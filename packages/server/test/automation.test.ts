@@ -91,15 +91,23 @@ it.live(
         const updated = await api.experimental.automation.update({
           automationID: created.id,
           trigger: { type: "every", every: "2 hours" },
-          state: { seen: 1 },
         })
         expect(updated).toMatchObject({
           id: created.id,
           name: "build",
           trigger: { type: "every", every: "2 hours" },
           runCount: 0,
-          state: { seen: 1 },
         })
+        const stateful = await api.experimental.automation.create({
+          sessionID: session.id,
+          name: "stateful",
+          trigger: hourly,
+          action: { type: "code", code: "return" },
+        })
+        expect(
+          await api.experimental.automation.update({ automationID: stateful.id, state: { seen: 1 } }),
+        ).toMatchObject({ state: { seen: 1 } })
+        await api.experimental.automation.delete({ automationID: stateful.id })
         expect(updated.expires).toEqual(created.expires)
         expect(
           (await api.experimental.automation.update({ automationID: created.id, expires: false })).expires,

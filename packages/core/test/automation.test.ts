@@ -1,12 +1,27 @@
 import { describe, expect } from "bun:test"
 import { FileSystem } from "@opencode/core/filesystem"
-import { Clock, DateTime, Deferred, Effect, Fiber, Latch, Layer, Option, Queue, Schedule, Schema, Stream } from "effect"
+import {
+  Clock,
+  DateTime,
+  Deferred,
+  Effect,
+  Fiber,
+  Latch,
+  Layer,
+  Option,
+  Queue,
+  Result,
+  Schedule,
+  Schema,
+  Stream,
+} from "effect"
 import { TestClock } from "effect/testing"
 import { eq, sql } from "drizzle-orm"
 import { Agent } from "@opencode/core/agent"
 import { App } from "@opencode/core/app"
 import { Automation } from "@opencode/core/automation"
 import { AutomationTable } from "@opencode/core/automation/sql"
+import { AutomationTime } from "@opencode/core/automation/time"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
@@ -477,9 +492,15 @@ const deliver = Effect.gen(function* () {
 const messageID = (automation: Automation.Info, run: number) =>
   SessionMessage.ID.make(`msg_${automation.id}_${run}${automation.action.type === "code" ? "_send" : ""}`)
 const iso = (time: DateTime.Utc | undefined) => time && DateTime.formatIso(time)
+const nextDue = (info: Automation.Info) =>
+  info.schedule.type === "timer" && info.schedule.state.type !== "done" ? info.schedule.state.nextDue : undefined
+const lastOutput = (info: Automation.Info) => (info.last && "output" in info.last ? info.last.output : undefined)
 const prompt = (text: string) => ({ type: "prompt" as const, prompt: text })
 const code = (text: string, args?: Schema.Json) => ({ type: "code" as const, code: text, args })
-const every = (value: string) => ({ type: "every" as const, every: value })
+const every = (value: string) => ({ type: "every" as const, every: AutomationTime.millis(value)! })
+const inMs = (value: string) =>
+  Clock.currentTimeMillis.pipe(Effect.map((now) => DateTime.makeUnsafe(now + AutomationTime.millis(value)!)))
+const atIn = (value: string) => inMs(value).pipe(Effect.map((at) => ({ type: "at" as const, at })))
 
 describe("Automation", () => {
   it.effect("runs an at automation once, into the creating Session by default", () =>
@@ -488,16 +509,20 @@ describe("Automation", () => {
       const automation = yield* automations.create({
         sessionID,
         name: "build",
-        trigger: { type: "at", at: "in 5 minutes" },
+        trigger: yield* atIn("5 minutes"),
         action: prompt("check the build"),
       })
       expect(automation).toMatchObject({
-        tz: "America/New_York",
         directory: enabledDirectory,
         projectID: (yield* creator).projectID,
         sessionID,
-        trigger: { type: "at", at: new Date(5 * 60_000).toISOString() },
-        action: { type: "prompt", prompt: "check the build", to: { session: sessionID } },
+        schedule: {
+          type: "timer",
+          trigger: { type: "at", at: DateTime.makeUnsafe(5 * 60_000) },
+          state: { type: "active", nextDue: DateTime.makeUnsafe(5 * 60_000) },
+        },
+        action: { type: "prompt", prompt: "check the build", to: { type: "session", sessionID } },
+        running: false,
       })
 
       yield* TestClock.adjust("4 minutes")
@@ -522,11 +547,9 @@ describe("Automation", () => {
         },
       })
       expect(yield* automations.get(automation.id)).toMatchObject({
-        status: "done",
+        schedule: { state: { type: "done", reason: "finished" } },
         runCount: 1,
-        lastOutcome: "fired",
-        lastOutput: `Prompted ${sessionID}`,
-        nextDueAt: undefined,
+        last: { type: "fired", output: `Prompted ${sessionID}` },
       })
 
       yield* TestClock.adjust("10 minutes")
@@ -539,10 +562,17 @@ describe("Automation", () => {
     Effect.gen(function* () {
       yield* setTime("2026-11-01T12:00:00Z")
       const automations = yield* setup()
-      const at = (value: string, tz?: string) =>
-        automations
-          .create({ sessionID, name: "at", trigger: { type: "at", at: value, tz }, action: prompt("at") })
-          .pipe(Effect.map((automation) => iso(automation.nextDueAt)))
+      const now = yield* Clock.currentTimeMillis
+      const parse = (value: string, tz = "America/New_York") => {
+        const zone = Result.getOrThrow(AutomationTime.zone(tz))
+        return AutomationTime.parse(value, zone, now)
+      }
+      const at = (value: string, tz?: string) => {
+        const ms = Option.getOrThrow(parse(value, tz))
+        return automations
+          .create({ sessionID, name: "at", trigger: { type: "at", at: DateTime.makeUnsafe(ms) }, action: prompt("at") })
+          .pipe(Effect.map((automation) => iso(nextDue(automation))))
+      }
       expect(yield* at("2026-11-02T14:30:00Z")).toBe("2026-11-02T14:30:00.000Z")
       expect(yield* at("2026-11-02T14:30:00.123Z")).toBe("2026-11-02T14:30:00.123Z")
       expect(yield* at("2026-11-02T14:30:00.123456Z")).toBe("2026-11-02T14:30:00.123Z")
@@ -557,16 +587,17 @@ describe("Automation", () => {
       expect(yield* at("in 10 minutes")).toBe("2026-11-01T12:10:00.000Z")
       expect(yield* Effect.flip(at("2026-11-01T11:00:00Z"))).toMatchObject({
         _tag: "Automation.InvalidError",
-        reason: "Time is in the past: 2026-11-01T11:00:00Z",
+        reason: "Time is in the past: 2026-11-01T11:00:00.000Z",
       })
-      expect(yield* Effect.flip(at("in 0 seconds"))).toMatchObject({ _tag: "Automation.InvalidError" })
+      expect(Option.isNone(parse("in 0 seconds"))).toBe(true)
     }),
   )
 
   it.effect("rejects non-ISO and invalid calendar times instead of shifting them", () =>
     Effect.gen(function* () {
       yield* setTime("2026-11-01T12:00:00Z")
-      const automations = yield* setup()
+      const now = yield* Clock.currentTimeMillis
+      const zone = Result.getOrThrow(AutomationTime.zone("America/New_York"))
       const invalid = [
         "Mon, 02 Nov 2026 14:30:00 GMT",
         "Mon Nov 02 2026 15:30:00 GMT+0100 (CET)",
@@ -589,53 +620,38 @@ describe("Automation", () => {
         "2026-11-02T09:30:00+05:60",
       ]
       for (const value of invalid) {
-        const error = yield* Effect.flip(
-          automations.create({
-            sessionID,
-            name: "bad",
-            trigger: { type: "at", at: value, tz: "America/New_York" },
-            action: prompt("bad"),
-          }),
+        expect(Option.isNone(AutomationTime.parse(value, zone, now))).toBe(true)
+        expect(AutomationTime.invalid(value)).toBe(
+          `Invalid time: ${value}. Use "in 10 minutes", an ISO 8601 timestamp with offset (2026-10-27T14:00:00Z), or a wall-clock time (2026-10-27T09:00).`,
         )
-        expect(error).toMatchObject({
-          _tag: "Automation.InvalidError",
-          reason: `Invalid time: ${value}. Use "in 10 minutes", an ISO 8601 timestamp with offset (2026-10-27T14:00:00Z), or a wall-clock time (2026-10-27T09:00).`,
-        })
       }
-      expect(
-        yield* Effect.flip(
-          automations.create({
-            sessionID,
-            name: "bad expires",
-            trigger: every("1 minute"),
-            expires: "Mon, 02 Nov 2026 14:30:00 GMT",
-            action: prompt("bad"),
-          }),
-        ),
-      ).toMatchObject({
-        _tag: "Automation.InvalidError",
-        reason:
-          'Invalid time: Mon, 02 Nov 2026 14:30:00 GMT. Use "in 10 minutes", an ISO 8601 timestamp with offset (2026-10-27T14:00:00Z), or a wall-clock time (2026-10-27T09:00).',
-      })
     }),
   )
 
   it.effect("rejects schedule times outside the DateTime range", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
-      const invalidInfinity =
-        'Invalid time: in Infinity. Use "in 10 minutes", an ISO 8601 timestamp with offset (2026-10-27T14:00:00Z), or a wall-clock time (2026-10-27T09:00).'
-      for (const [input, reason] of [
-        [{ trigger: { type: "at", at: "in Infinity" } }, invalidInfinity],
-        [{ trigger: every("Infinity") }, "Invalid duration: Infinity"],
-        [{ trigger: every("1000000000000000 hours") }, "Invalid duration: 1000000000000000 hours"],
-        [{ trigger: every("1 minute"), expires: "in Infinity" }, invalidInfinity],
-      ] as const)
+      const now = yield* Clock.currentTimeMillis
+      const zone = Result.getOrThrow(AutomationTime.zone("UTC"))
+      expect(Option.isNone(AutomationTime.parse("in Infinity", zone, now))).toBe(true)
+      expect(AutomationTime.invalid("in Infinity")).toBe(
+        'Invalid time: in Infinity. Use "in 10 minutes", an ISO 8601 timestamp with offset (2026-10-27T14:00:00Z), or a wall-clock time (2026-10-27T09:00).',
+      )
+      expect(AutomationTime.parseDuration("Infinity")).toEqual(Result.fail("Invalid duration: Infinity"))
+      expect(AutomationTime.parseDuration("1000000000000000 hours")).toEqual(
+        Result.fail("Invalid duration: 1000000000000000 hours"),
+      )
+      for (const ms of [Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER])
         expect(
           yield* Effect.flip(
-            automations.create({ sessionID, name: "out of range", action: prompt("out of range"), ...input }),
+            automations.create({
+              sessionID,
+              name: "out of range",
+              action: prompt("out of range"),
+              trigger: { type: "every", every: ms },
+            }),
           ),
-        ).toMatchObject({ _tag: "Automation.InvalidError", reason })
+        ).toMatchObject({ _tag: "Automation.InvalidError", reason: `Invalid duration: ${ms}` })
     }),
   )
 
@@ -648,22 +664,22 @@ describe("Automation", () => {
         trigger: every("1 minute"),
         action: prompt("poll"),
       })
-      expect((yield* automations.list({ projectID: (yield* creator).projectID })).map((item) => item.id)).toEqual([
+      expect((yield* automations.list({ projectID: (yield* creator).projectID })).data.map((item) => item.id)).toEqual([
         automation.id,
       ])
       expect(yield* Effect.flip(automations.list({ sessionID: otherID }))).toMatchObject({
         _tag: "Session.NotFoundError",
       })
 
-      expect((yield* automations.pause(automation.id)).status).toBe("paused")
+      expect((yield* automations.pause(automation.id)).schedule.state.type).toBe("paused")
       yield* TestClock.adjust("150 seconds")
       yield* automations.tick
       expect(yield* pendingIDs).toEqual([])
       expect(wakes).toEqual([])
 
       const resumed = yield* automations.resume(automation.id)
-      expect(resumed.status).toBe("active")
-      expect(iso(resumed.nextDueAt)).toBe(new Date(180_000).toISOString())
+      expect(resumed.schedule.state.type).toBe("active")
+      expect(iso(nextDue(resumed))).toBe(new Date(180_000).toISOString())
       yield* automations.remove(automation.id)
       expect(yield* Effect.flip(automations.get(automation.id))).toMatchObject({ _tag: "Automation.NotFoundError" })
     }),
@@ -680,8 +696,8 @@ describe("Automation", () => {
       })
 
       const ran = yield* automations.runNow(automation.id)
-      expect(ran).toMatchObject({ status: "active", runCount: 1, lastOutcome: "fired" })
-      expect(iso(ran.nextDueAt)).toBe(iso(automation.nextDueAt))
+      expect(ran).toMatchObject({ schedule: { state: { type: "active" } }, runCount: 1, last: { type: "fired" } })
+      expect(iso(nextDue(ran))).toBe(iso(nextDue(automation)))
       const { db } = yield* Database.Service
       expect(yield* SessionInbox.find(db, messageID(automation, 1))).toMatchObject({
         payload: { metadata: { automation: { trigger: "manual" } } },
@@ -689,30 +705,36 @@ describe("Automation", () => {
       expect(yield* pendingIDs).toEqual([messageID(automation, 1)])
 
       yield* automations.pause(automation.id)
-      expect(yield* Effect.flip(automations.runNow(automation.id))).toMatchObject({ _tag: "Automation.InvalidError" })
+      expect(yield* Effect.flip(automations.runNow(automation.id))).toMatchObject({ _tag: "Automation.ConflictError" })
 
       // Updates are validated like create, and a failed one changes nothing.
       for (const [changes, reason] of [
         [{ trigger: every("30 seconds") }, "every must be at least 1 minute"],
-        [{ trigger: { ...every("1 hour"), tz: "Mars/Olympus" } }, "Unknown time zone: Mars/Olympus"],
-        [{ expires: "in 30 minutes" }, "The automation expires before it first runs"],
-        [{ timeout: "5 minutes" }, "timeout is only allowed for code and shell actions"],
-        [{ action: code("tools.automation.update({})") }, "Tool automation.update cannot be used inside an automation"],
+        [{ trigger: { type: "cron" as const, cron: "0 * * * *", tz: "Mars/Olympus" } }, "Unknown time zone: Mars/Olympus"],
+        [{ expires: yield* inMs("30 minutes") }, "The automation expires before it first runs"],
       ] as const)
-        expect(yield* Effect.flip(automations.update({ id: automation.id, ...changes }))).toMatchObject({
+        expect(yield* Effect.flip(automations.update(automation.id, changes))).toMatchObject({
           _tag: "Automation.InvalidError",
           reason,
         })
       expect(
-        yield* Effect.flip(automations.update({ id: Automation.ID.make("aut_missing"), name: "x" })),
+        yield* Effect.flip(automations.update(automation.id, { action: code("tools.automation.update({})") })),
+      ).toMatchObject({ _tag: "Automation.ConflictError" })
+      expect(
+        yield* Effect.flip(automations.update(Automation.ID.make("aut_missing"), { name: "x" })),
       ).toMatchObject({ _tag: "Automation.NotFoundError" })
       // A paused automation stays paused, keeping its run count while its schedule moves.
-      const renamed = yield* automations.update({ id: automation.id, name: "poll daily", trigger: every("1 day") })
-      expect(renamed).toMatchObject({ id: automation.id, name: "poll daily", status: "paused", runCount: 1 })
-      expect(iso(renamed.nextDueAt)).toBe(new Date(24 * 60 * 60_000).toISOString())
-      // false removes an expiry.
-      expect((yield* automations.update({ id: automation.id, expires: "in 2 days" })).expires).toBeDefined()
-      expect((yield* automations.update({ id: automation.id, expires: false })).expires).toBeUndefined()
+      const renamed = yield* automations.update(automation.id, { name: "poll daily", trigger: every("1 day") })
+      expect(renamed).toMatchObject({
+        id: automation.id,
+        name: "poll daily",
+        schedule: { state: { type: "paused" } },
+        runCount: 1,
+      })
+      expect(iso(nextDue(renamed))).toBe(new Date(24 * 60 * 60_000).toISOString())
+      // null removes an expiry.
+      expect((yield* automations.update(automation.id, { expires: yield* inMs("2 days") })).time.expires).toBeDefined()
+      expect((yield* automations.update(automation.id, { expires: null })).time.expires).toBeUndefined()
     }),
   )
 
@@ -723,14 +745,14 @@ describe("Automation", () => {
       const helper = Agent.ID.make("helper")
       yield* sessions.setPermissions({ sessionID, permissions: [{ action: "*", resource: "*", effect: "allow" }] })
       yield* sessions.switchAgent({ sessionID, agent: helper })
-      for (const action of [code("return"), { ...prompt("triage"), to: { subagent: helper } }]) {
+      for (const action of [code("return"), { ...prompt("triage"), to: { type: "subagent" as const, agent: helper } }]) {
         const stale = automations.create({ sessionID, name: "stale", trigger: every("1 minute"), action }, invocation)
         expect(yield* Effect.flip(stale)).toMatchObject({
           _tag: "Automation.InvalidError",
           reason: expect.stringContaining("current agent"),
         })
       }
-      expect(yield* automations.list()).toEqual([])
+      expect((yield* automations.list()).data).toEqual([])
     }),
   )
 
@@ -744,13 +766,17 @@ describe("Automation", () => {
       )
       yield* sessions.switchAgent({ sessionID, agent: Agent.ID.make("helper") })
       expect(
-        yield* Effect.flip(automations.update({ id: automation.id, state: { step: 1 } }, invocation)),
+        yield* Effect.flip(
+          automations.update(automation.id, { action: { type: "code", state: { step: 1 } } }, invocation),
+        ),
       ).toMatchObject({
         _tag: "Automation.InvalidError",
         reason: "Use the session's current agent for the automation",
       })
-      expect(yield* automations.update({ id: automation.id, state: { step: 1 } })).toMatchObject({
-        state: { step: 1 },
+      expect(
+        yield* automations.update(automation.id, { action: { type: "code", state: { step: 1 } } }),
+      ).toMatchObject({
+        action: { state: { step: 1 } },
       })
     }),
   )
@@ -763,7 +789,7 @@ describe("Automation", () => {
         sessionID,
         name: "nudge",
         trigger: every("1 minute"),
-        action: { type: "prompt", prompt: "nudge", to: { session: otherID } },
+        action: { type: "prompt", prompt: "nudge", to: { type: "session", sessionID: otherID } },
       })
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
@@ -788,12 +814,12 @@ describe("Automation", () => {
             sessionID,
             name: "reach",
             trigger: every("1 hour"),
-            action: { type: "prompt", prompt: "x", to: { session: otherID } },
+            action: { type: "prompt", prompt: "x", to: { type: "session", sessionID: otherID } },
           }),
         ),
       ).toMatchObject({ reason: `Session ${otherID} is in another project` })
       // An unchanged prompt still validates its target.
-      expect(yield* Effect.flip(automations.update({ id: automation.id, name: "nudge again" }))).toMatchObject({
+      expect(yield* Effect.flip(automations.update(automation.id, { name: "nudge again" }))).toMatchObject({
         reason: `Session ${otherID} is in another project`,
       })
 
@@ -802,9 +828,9 @@ describe("Automation", () => {
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
       expect(yield* automations.get(automation.id)).toMatchObject({
-        status: "paused",
+        schedule: { state: { type: "paused" } },
         runCount: 1,
-        lastOutput: reason,
+        last: { output: reason },
       })
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
@@ -829,9 +855,13 @@ describe("Automation", () => {
         sessionID,
         name: "triage",
         trigger: every("1 minute"),
-        action: { type: "prompt", prompt: "triage the inbox", to: { subagent: helper } },
+        action: { type: "prompt", prompt: "triage the inbox", to: { type: "subagent", agent: helper } },
       })
-      expect(automation.action).toEqual({ type: "prompt", prompt: "triage the inbox", to: { subagent: helper } })
+      expect(automation.action).toEqual({
+        type: "prompt",
+        prompt: "triage the inbox",
+        to: { type: "subagent", agent: helper },
+      })
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
       yield* TestClock.adjust("1 minute")
@@ -853,7 +883,7 @@ describe("Automation", () => {
       })
       expect(yield* automations.get(automation.id)).toMatchObject({
         runCount: 2,
-        lastOutput: `Started subagent ${children[1]}`,
+        last: { output: `Started subagent ${children[1]}` },
       })
     }),
   )
@@ -866,7 +896,7 @@ describe("Automation", () => {
         sessionID,
         name: "triage",
         trigger: every("1 minute"),
-        action: { type: "prompt", prompt: "triage the inbox", to: { subagent: helper } },
+        action: { type: "prompt", prompt: "triage the inbox", to: { type: "subagent", agent: helper } },
       })
       const map = yield* LocationServiceMap.Service
       const ref = Location.Ref.make({ directory: AbsolutePath.make(enabledDirectory) })
@@ -877,12 +907,12 @@ describe("Automation", () => {
         { action: "subagent", resource: helper, effect: "ask" },
       ]
       yield* map.invalidate(ref)
-      expect(yield* automations.update({ id: automation.id, name: "renamed" })).toMatchObject({ name: "renamed" })
+      expect(yield* automations.update(automation.id, { name: "renamed" })).toMatchObject({ name: "renamed" })
 
       // The subagent is still validated.
       helperGone = true
       yield* map.invalidate(ref)
-      expect(yield* Effect.flip(automations.update({ id: automation.id, name: "still checking" }))).toMatchObject({
+      expect(yield* Effect.flip(automations.update(automation.id, { name: "still checking" }))).toMatchObject({
         _tag: "Automation.InvalidError",
         reason: `Unknown subagent: ${helper}`,
       })
@@ -905,22 +935,23 @@ describe("Automation", () => {
           variants: [{ id: Model.VariantID.make("low") }],
         },
       ]
+      const model = Model.Ref.parse("test/subagent#low")
       const automation = yield* automations.create({
         sessionID,
         name: "triage",
         trigger: every("1 minute"),
-        action: { type: "prompt", prompt: "triage the inbox", to: { subagent: helper, model: "test/subagent#low" } },
+        action: { type: "prompt", prompt: "triage the inbox", to: { type: "subagent", agent: helper, model } },
       })
       const inherited = yield* automations.create({
         sessionID,
         name: "triage without a model",
         trigger: every("1 minute"),
-        action: { type: "prompt", prompt: "triage the inbox", to: { subagent: helper } },
+        action: { type: "prompt", prompt: "triage the inbox", to: { type: "subagent", agent: helper } },
       })
       expect(automation.action).toEqual({
         type: "prompt",
         prompt: "triage the inbox",
-        to: { subagent: helper, model: "test/subagent#low" },
+        to: { type: "subagent", agent: helper, model },
       })
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
@@ -941,10 +972,9 @@ describe("Automation", () => {
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
       expect(yield* automations.get(automation.id)).toMatchObject({
-        status: "paused",
+        schedule: { state: { type: "paused" } },
         runCount: 1,
-        lastOutcome: "failed",
-        lastOutput: expect.stringContaining('Model "test/subagent" is not available'),
+        last: { type: "failed", output: expect.stringContaining('Model "test/subagent" is not available') },
       })
       const children = (yield* sessions.list({ parentID: sessionID })).data.map((session) => session.id)
       expect(children).toHaveLength(2)
@@ -977,7 +1007,7 @@ describe("Automation", () => {
         agent: "helper",
         model: { providerID: "test", id: "subagent" },
       })
-      expect(yield* automations.get(automation.id)).toMatchObject({ lastOutput: `Started subagent ${child}` })
+      expect(yield* automations.get(automation.id)).toMatchObject({ last: { output: `Started subagent ${child}` } })
     }),
   )
 
@@ -991,7 +1021,7 @@ describe("Automation", () => {
         sessionID,
         name: "triage",
         trigger: every("1 minute"),
-        action: { type: "prompt", prompt: "triage the inbox", to: { subagent: Agent.ID.make("helper") } },
+        action: { type: "prompt", prompt: "triage the inbox", to: { type: "subagent", agent: Agent.ID.make("helper") } },
       })
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
@@ -1011,7 +1041,7 @@ describe("Automation", () => {
             action: {
               type: "prompt",
               prompt: "triage",
-              to: { subagent: Agent.ID.make("helper"), model: "missing/model" },
+              to: { type: "subagent", agent: Agent.ID.make("helper"), model: Model.Ref.parse("missing/model") },
             },
           }),
         ),
@@ -1031,11 +1061,11 @@ describe("Automation", () => {
       const automation = yield* automations.create({
         sessionID,
         name: "triage",
-        trigger: { type: "at", at: "in 1 minute" },
+        trigger: yield* atIn("1 minute"),
         action: {
           type: "prompt",
           prompt: "once",
-          to: { subagent: Agent.ID.make("helper"), model: "test/subagent" },
+          to: { type: "subagent", agent: Agent.ID.make("helper"), model: Model.Ref.parse("test/subagent") },
         },
       })
       yield* TestClock.adjust("1 minute")
@@ -1054,7 +1084,10 @@ describe("Automation", () => {
       yield* automations.tick
       expect(yield* pending).toEqual([{ id: messageID(automation, 1), sessionID: child }])
       expect((yield* sessions.list({ parentID: sessionID })).data.map((session) => session.id)).toEqual([child])
-      expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1 })
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        schedule: { state: { type: "done" } },
+        runCount: 1,
+      })
     }),
   )
 
@@ -1066,11 +1099,11 @@ describe("Automation", () => {
       const automation = yield* automations.create({
         sessionID,
         name: "triage",
-        trigger: { type: "at", at: "in 1 minute" },
+        trigger: yield* atIn("1 minute"),
         action: {
           type: "prompt",
           prompt: "once",
-          to: { subagent: Agent.ID.make("helper"), model: "test/subagent" },
+          to: { type: "subagent", agent: Agent.ID.make("helper"), model: Model.Ref.parse("test/subagent") },
         },
       })
       yield* TestClock.adjust("1 minute")
@@ -1085,9 +1118,8 @@ describe("Automation", () => {
 
       yield* automations.tick
       expect(yield* automations.get(automation.id)).toMatchObject({
-        status: "paused",
-        lastOutcome: "failed",
-        lastOutput: expect.stringContaining("has a different parent, agent, model or project"),
+        schedule: { state: { type: "paused" } },
+        last: { type: "failed", output: expect.stringContaining("has a different parent, agent, model or project") },
       })
       expect(yield* pending).toEqual([])
     }),
@@ -1102,12 +1134,12 @@ describe("Automation", () => {
             sessionID,
             name: "x",
             trigger: every("1 hour"),
-            action: { ...prompt("x"), to: { subagent: Agent.ID.make(agent) } },
+            action: { ...prompt("x"), to: { type: "subagent", agent: Agent.ID.make(agent) } },
           },
           invocation,
         )
       const automation = yield* create("helper")
-      expect(automation.status).toBe("active")
+      expect(automation.schedule.state.type).toBe("active")
       expect(yield* Effect.flip(create("nobody"))).toMatchObject({ reason: "Unknown subagent: nobody" })
       expect(yield* Effect.flip(create("internal"))).toMatchObject({ reason: "Subagent internal is hidden" })
       expect(yield* Effect.flip(create(Agent.defaultID))).toMatchObject({
@@ -1141,9 +1173,9 @@ describe("Automation", () => {
       yield* TestClock.adjust("1 hour")
       yield* automations.tick
       expect(yield* automations.get(automation.id)).toMatchObject({
-        status: "paused",
+        schedule: { state: { type: "paused" } },
         runCount: 0,
-        lastOutput: "Unknown subagent: helper",
+        last: { output: "Unknown subagent: helper" },
       })
       expect(yield* pending).toEqual([])
     }),
@@ -1158,8 +1190,8 @@ describe("Automation", () => {
       const automation = yield* automations.create({
         name: "standalone",
         directory: enabledDirectory,
-        trigger: { type: "at", at: "in 1 minute" },
-        action: { type: "prompt", prompt: "hello", to: { session: target } },
+        trigger: yield* atIn("1 minute"),
+        action: { type: "prompt", prompt: "hello", to: { type: "session", sessionID: target } },
       })
       expect(automation).toMatchObject({ sessionID: undefined, directory: enabledDirectory })
       yield* TestClock.adjust("1 minute")
@@ -1177,7 +1209,7 @@ describe("Automation", () => {
             name: "x",
             directory: enabledDirectory,
             trigger: every("1 hour"),
-            action: { type: "prompt", prompt: "x", to: { subagent: Agent.ID.make("helper") } },
+            action: { type: "prompt", prompt: "x", to: { type: "subagent", agent: Agent.ID.make("helper") } },
           }),
         ),
       ).toMatchObject({ reason: "A prompt to a subagent needs a session to be its parent" })
@@ -1202,7 +1234,7 @@ describe("Automation", () => {
             name: "x",
             directory: "relative",
             trigger: every("1 hour"),
-            action: { type: "prompt", prompt: "x", to: { session: target } },
+            action: { type: "prompt", prompt: "x", to: { type: "session", sessionID: target } },
           }),
         ),
       ).toMatchObject({ reason: "Directory must be an absolute path: relative" })
@@ -1225,14 +1257,14 @@ describe("Automation", () => {
             automations.create({
               sessionID: sandboxed.id,
               name: "sandboxed",
-              trigger: { type: "at", at: "in 5 minutes" },
+              trigger: yield* atIn("5 minutes"),
               action,
             }),
           ),
         ).toMatchObject({
           reason: "Create or update an automation from a local session, not one in a workspace environment",
         })
-      expect(yield* automations.list()).toEqual([])
+      expect((yield* automations.list()).data).toEqual([])
     }),
   )
 
@@ -1260,9 +1292,9 @@ describe("Automation", () => {
       yield* automations.tick
       expect(slack.reads).toBe(0)
       expect(yield* automations.get(automation.id)).toMatchObject({
-        status: "paused",
+        schedule: { state: { type: "paused" } },
         runCount: 0,
-        lastOutput: "The session that authorized this automation's tools runs in a workspace environment",
+        last: { output: "The session that authorized this automation's tools runs in a workspace environment" },
       })
     }),
   )
@@ -1275,23 +1307,26 @@ describe("Automation", () => {
         sessionID,
         name: "poll",
         trigger: every("10 minutes"),
-        expires: "2026-10-26T12:25:00Z",
+        expires: DateTime.makeUnsafe("2026-10-26T12:25:00Z"),
         action: prompt("poll"),
       })
-      expect(iso(automation.expires)).toBe("2026-10-26T12:25:00.000Z")
+      expect(iso(automation.time.expires)).toBe("2026-10-26T12:25:00.000Z")
       for (const _ of [1, 2, 3]) {
         yield* TestClock.adjust("10 minutes")
         yield* automations.tick
         yield* deliver
       }
-      expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 2 })
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        schedule: { state: { type: "done" } },
+        runCount: 2,
+      })
       expect(
         yield* Effect.flip(
           automations.create({
             sessionID,
             name: "late",
-            trigger: { type: "at", at: "in 2 hours" },
-            expires: "in 1 hour",
+            trigger: yield* atIn("2 hours"),
+            expires: yield* inMs("1 hour"),
             action: prompt("x"),
           }),
         ),
@@ -1307,34 +1342,39 @@ describe("Automation", () => {
         sessionID,
         name: "poll",
         trigger: every("10 minutes"),
-        action: prompt("poll"),
+        action: code('return { send: { prompt: "poll" } }'),
       })
       yield* TestClock.adjust("10 minutes")
-      duringWake = automations.update({ id: poll.id, state: { updated: true } }).pipe(Effect.orDie, Effect.asVoid)
+      duringWake = automations
+        .update(poll.id, { action: { type: "code", state: { updated: true } } })
+        .pipe(Effect.orDie, Effect.asVoid)
       yield* automations.tick
       yield* deliver
       // The same tick time finds nothing due: the run advanced the schedule and kept the new state.
       yield* automations.tick
       const updated = yield* automations.get(poll.id)
-      expect(updated).toMatchObject({ status: "active", runCount: 1, state: { updated: true } })
-      expect(iso(updated.nextDueAt)).toBe("2026-10-26T12:20:00.000Z")
+      expect(updated).toMatchObject({
+        schedule: { state: { type: "active" } },
+        runCount: 1,
+        action: { state: { updated: true } },
+      })
+      expect(iso(nextDue(updated))).toBe("2026-10-26T12:20:00.000Z")
       yield* automations.remove(poll.id)
 
       const once = yield* automations.create({
         sessionID,
         name: "once",
-        trigger: { type: "at", at: "in 10 minutes" },
+        trigger: yield* atIn("10 minutes"),
         action: prompt("once"),
       })
       yield* TestClock.adjust("10 minutes")
-      duringWake = automations.update({ id: once.id, action: prompt("once more") }).pipe(Effect.orDie, Effect.asVoid)
+      duringWake = automations.update(once.id, { action: prompt("once more") }).pipe(Effect.orDie, Effect.asVoid)
       yield* automations.tick
       yield* deliver
       yield* automations.tick
       expect(yield* automations.get(once.id)).toMatchObject({
-        status: "done",
+        schedule: { state: { type: "done" } },
         runCount: 1,
-        nextDueAt: undefined,
         action: { prompt: "once more" },
       })
       yield* automations.remove(once.id)
@@ -1344,26 +1384,34 @@ describe("Automation", () => {
         sessionID,
         name: "last",
         trigger: every("10 minutes"),
-        expires: "in 15 minutes",
+        expires: yield* inMs("15 minutes"),
         action: prompt("last"),
       })
       yield* TestClock.adjust("10 minutes")
-      duringWake = automations.update({ id: last.id, expires: "in 1 hour" }).pipe(Effect.orDie, Effect.asVoid)
+      duringWake = inMs("1 hour").pipe(
+        Effect.flatMap((expires) => automations.update(last.id, { expires })),
+        Effect.orDie,
+        Effect.asVoid,
+      )
       yield* automations.tick
       yield* deliver
       yield* automations.tick
       const extended = yield* automations.get(last.id)
-      expect(extended).toMatchObject({ status: "active", runCount: 1 })
-      expect(iso(extended.nextDueAt)).toBe("2026-10-26T12:40:00.000Z")
+      expect(extended).toMatchObject({ schedule: { state: { type: "active" } }, runCount: 1 })
+      expect(iso(nextDue(extended))).toBe("2026-10-26T12:40:00.000Z")
 
       // An expiry shortened during a run ends the automation when its next slot comes after it.
       yield* TestClock.adjust("10 minutes")
-      duringWake = automations.update({ id: last.id, expires: "in 5 minutes" }).pipe(Effect.orDie, Effect.asVoid)
+      duringWake = inMs("5 minutes").pipe(
+        Effect.flatMap((expires) => automations.update(last.id, { expires })),
+        Effect.orDie,
+        Effect.asVoid,
+      )
       yield* automations.tick
       yield* deliver
       yield* TestClock.adjust("10 minutes")
       yield* automations.tick
-      expect(yield* automations.get(last.id)).toMatchObject({ status: "done", runCount: 2, nextDueAt: undefined })
+      expect(yield* automations.get(last.id)).toMatchObject({ schedule: { state: { type: "done" } }, runCount: 2 })
     }),
   )
 
@@ -1375,20 +1423,30 @@ describe("Automation", () => {
         sessionID,
         name: "poll",
         trigger: every("10 minutes"),
-        expires: "2026-10-26T12:15:00Z",
+        expires: DateTime.makeUnsafe("2026-10-26T12:15:00Z"),
         action: prompt("poll"),
       })
       yield* TestClock.adjust("10 minutes")
       yield* automations.tick
       yield* deliver
-      expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1, nextDueAt: undefined })
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        schedule: { state: { type: "done" } },
+        runCount: 1,
+      })
 
-      const restarted = yield* automations.update({ id: automation.id, expires: false })
-      expect(restarted).toMatchObject({ status: "active", runCount: 1, expires: undefined })
-      expect(iso(restarted.nextDueAt)).toBe("2026-10-26T12:20:00.000Z")
+      const restarted = yield* automations.update(automation.id, { expires: null })
+      expect(restarted).toMatchObject({
+        schedule: { state: { type: "active" } },
+        runCount: 1,
+        time: { expires: undefined },
+      })
+      expect(iso(nextDue(restarted))).toBe("2026-10-26T12:20:00.000Z")
       yield* TestClock.adjust("10 minutes")
       yield* automations.tick
-      expect(yield* automations.get(automation.id)).toMatchObject({ status: "active", runCount: 2 })
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        schedule: { state: { type: "active" } },
+        runCount: 2,
+      })
     }),
   )
 
@@ -1397,18 +1455,22 @@ describe("Automation", () => {
       yield* setTime("2026-10-26T12:00:00Z")
       const automations = yield* setup()
       // The update's subagent check waits here, as it would on a permission ask, until the test lets it go on.
-      const blocked = Effect.fnUntraced(function* (update: Automation.UpdateInput) {
+      const blocked = Effect.fnUntraced(function* (id: Automation.ID, update: Automation.ServiceUpdateInput) {
         const waiting = yield* Deferred.make<void>()
         const approved = yield* Deferred.make<void>()
         activationGate = Effect.suspend(() => {
           activationGate = Effect.void
           return Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Deferred.await(approved)))
         })
-        const fiber = yield* automations.update(update).pipe(Effect.forkChild({ startImmediately: true }))
+        const fiber = yield* automations.update(id, update).pipe(Effect.forkChild({ startImmediately: true }))
         yield* Deferred.await(waiting)
         return Deferred.succeed(approved, undefined).pipe(Effect.andThen(Fiber.join(fiber)))
       })
-      const helper = { type: "prompt" as const, prompt: "poll", to: { subagent: Agent.ID.make("helper") } }
+      const helper = {
+        type: "prompt" as const,
+        prompt: "poll",
+        to: { type: "subagent" as const, agent: Agent.ID.make("helper") },
+      }
 
       const poll = yield* automations.create({
         sessionID,
@@ -1417,30 +1479,30 @@ describe("Automation", () => {
         action: prompt("poll"),
       })
       yield* TestClock.adjust("10 minutes")
-      const approve = yield* blocked({ id: poll.id, action: helper })
+      const approve = yield* blocked(poll.id, { action: helper })
       yield* automations.tick
       yield* deliver
       yield* approve
       // The same tick time finds nothing due: the update kept the slot the run moved on from.
       yield* automations.tick
       const updated = yield* automations.get(poll.id)
-      expect(updated).toMatchObject({ status: "active", runCount: 1, action: helper })
-      expect(iso(updated.nextDueAt)).toBe("2026-10-26T12:20:00.000Z")
+      expect(updated).toMatchObject({ schedule: { state: { type: "active" } }, runCount: 1, action: helper })
+      expect(iso(nextDue(updated))).toBe("2026-10-26T12:20:00.000Z")
       yield* automations.remove(poll.id)
 
       const once = yield* automations.create({
         sessionID,
         name: "once",
-        trigger: { type: "at", at: "in 10 minutes" },
+        trigger: yield* atIn("10 minutes"),
         action: prompt("once"),
       })
       yield* TestClock.adjust("10 minutes")
-      const finish = yield* blocked({ id: once.id, action: helper })
+      const finish = yield* blocked(once.id, { action: helper })
       yield* automations.tick
       yield* deliver
       yield* finish
       yield* automations.tick
-      expect(yield* automations.get(once.id)).toMatchObject({ status: "done", runCount: 1, nextDueAt: undefined })
+      expect(yield* automations.get(once.id)).toMatchObject({ schedule: { state: { type: "done" } }, runCount: 1 })
       yield* automations.remove(once.id)
 
       const paused = yield* automations.create({
@@ -1449,10 +1511,13 @@ describe("Automation", () => {
         trigger: every("10 minutes"),
         action: prompt("paused"),
       })
-      const resume = yield* blocked({ id: paused.id, action: helper })
+      const resume = yield* blocked(paused.id, { action: helper })
       yield* automations.pause(paused.id)
       yield* resume
-      expect(yield* automations.get(paused.id)).toMatchObject({ status: "paused", action: helper })
+      expect(yield* automations.get(paused.id)).toMatchObject({
+        schedule: { state: { type: "paused" } },
+        action: helper,
+      })
     }),
   )
 
@@ -1470,7 +1535,7 @@ describe("Automation", () => {
         session_id: sessionID,
         directory: enabledDirectory,
         name: id,
-        trigger: every("1 hour"),
+        trigger: { type: "every" as const, every: "1 hour" },
         tz: "UTC",
         action: { type: "prompt" as const, prompt: "Run", to: { session: sessionID } },
         time_created: now,
@@ -1492,7 +1557,7 @@ describe("Automation", () => {
         ])
         .run()
         .pipe(Effect.orDie)
-      expect((yield* automations.list()).map((item) => `${item.id} ${item.status}`)).toEqual([
+      expect((yield* automations.list()).data.map((item) => `${item.id} ${item.schedule.state.type}`)).toEqual([
         "aut_done done",
         "aut_first_watch done",
         "aut_timer active",
@@ -1523,8 +1588,8 @@ describe("Automation", () => {
         .pipe(Effect.orDie, Effect.asVoid)
       yield* automations.tick
       const updated = yield* automations.get(poll.id)
-      expect(updated).toMatchObject({ status: "active", runCount: 1 })
-      expect(iso(updated.nextDueAt)).toBe("2026-10-26T14:00:00.000Z")
+      expect(updated).toMatchObject({ schedule: { state: { type: "active" } }, runCount: 1 })
+      expect(iso(nextDue(updated))).toBe("2026-10-26T14:00:00.000Z")
     }),
   )
   it.effect("never runs a slot that only comes up after expires, after downtime or on resume", () =>
@@ -1535,21 +1600,28 @@ describe("Automation", () => {
         sessionID,
         name: "poll",
         trigger: every("10 minutes"),
-        expires: "2026-10-26T12:25:00Z",
+        expires: DateTime.makeUnsafe("2026-10-26T12:25:00Z"),
         action: prompt("poll"),
       })
       const once = yield* automations.create({
         sessionID,
         name: "once",
-        trigger: { type: "at", at: "in 10 minutes" },
-        expires: "in 20 minutes",
+        trigger: yield* atIn("10 minutes"),
+        expires: yield* inMs("20 minutes"),
         action: prompt("once"),
       })
       yield* automations.pause(once.id)
       yield* TestClock.adjust("30 minutes")
       yield* automations.tick
-      expect(yield* automations.get(poll.id)).toMatchObject({ status: "done", runCount: 0, lastOutcome: "expired" })
-      expect(yield* automations.resume(once.id)).toMatchObject({ status: "done", runCount: 0 })
+      expect(yield* automations.get(poll.id)).toMatchObject({
+        schedule: { state: { type: "done", reason: "expired" } },
+        runCount: 0,
+        last: { type: "expired" },
+      })
+      expect(yield* automations.resume(once.id)).toMatchObject({
+        schedule: { state: { type: "done" } },
+        runCount: 0,
+      })
       yield* automations.tick
       expect(yield* pendingIDs).toEqual([])
     }),
@@ -1569,12 +1641,12 @@ describe("Automation", () => {
       const { db } = yield* Database.Service
       duringWake = db
         .update(AutomationTable)
-        .set({ run_count: 1, last_output: "other" })
+        .set({ run_count: 1, last_outcome: "fired", last_output: "other" })
         .where(eq(AutomationTable.id, automation.id))
         .run()
         .pipe(Effect.orDie, Effect.asVoid)
       yield* automations.tick
-      expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, lastOutput: "other" })
+      expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, last: { output: "other" } })
     }),
   )
 
@@ -1593,8 +1665,8 @@ describe("Automation", () => {
       yield* automations.tick
       yield* automations.tick
       expect(yield* pendingIDs).toEqual([messageID(automation, 1)])
-      expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, lastOutcome: "late" })
-      expect(iso((yield* automations.get(automation.id)).nextDueAt)).toBe("2026-10-26T13:10:00.000Z")
+      expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, last: { type: "late" } })
+      expect(iso(nextDue(yield* automations.get(automation.id)))).toBe("2026-10-26T13:10:00.000Z")
     }),
   )
 
@@ -1612,7 +1684,7 @@ describe("Automation", () => {
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
       expect(yield* pendingIDs).toEqual([messageID(automation, 1)])
-      expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, lastOutcome: "skipped" })
+      expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, last: { type: "skipped" } })
       // The skip wakes the Session again in case the wake after admission was lost.
       expect(wakes).toEqual([sessionID, sessionID])
 
@@ -1640,8 +1712,7 @@ describe("Automation", () => {
       expect(wakes).toEqual([])
       expect(yield* automations.get(timer.id)).toMatchObject({
         runCount: 0,
-        lastOutcome: "failed",
-        lastOutput: expect.stringContaining("closed and read-only"),
+        last: { type: "failed", output: expect.stringContaining("closed and read-only") },
       })
     }),
   )
@@ -1667,7 +1738,7 @@ describe("Automation", () => {
       yield* automations.tick
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
-      expect(yield* automations.get(timer.id)).toMatchObject({ runCount: 1, lastOutcome: "skipped" })
+      expect(yield* automations.get(timer.id)).toMatchObject({ runCount: 1, last: { type: "skipped" } })
       const runner = yield* Effect.forkChild(automations.run, { startImmediately: true })
       yield* TestClock.adjust("1 second")
       yield* Fiber.interrupt(runner)
@@ -1684,7 +1755,7 @@ describe("Automation", () => {
       const automation = yield* automations.create({
         sessionID,
         name: "once",
-        trigger: { type: "at", at: "in 1 minute" },
+        trigger: yield* atIn("1 minute"),
         action: prompt("once"),
       })
       yield* TestClock.adjust("1 minute")
@@ -1694,7 +1765,10 @@ describe("Automation", () => {
       yield* automations.tick
       expect(yield* pendingIDs).toEqual([messageID(automation, 1)])
       expect(wakes).toEqual([sessionID])
-      expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1 })
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        schedule: { state: { type: "done" } },
+        runCount: 1,
+      })
     }),
   )
 
@@ -1706,19 +1780,19 @@ describe("Automation", () => {
         sessionID: otherID,
         name: "elsewhere",
         trigger: every("1 minute"),
-        action: { type: "prompt", prompt: "go", to: { session: otherID } },
+        action: { type: "prompt", prompt: "go", to: { type: "session", sessionID: otherID } },
       })
       const child = yield* automations.create({
         sessionID,
         name: "child",
         trigger: every("1 minute"),
-        action: { type: "prompt", prompt: "go", to: { subagent: Agent.ID.make("helper") } },
+        action: { type: "prompt", prompt: "go", to: { type: "subagent", agent: Agent.ID.make("helper") } },
       })
       const targeted = yield* automations.create({
         sessionID: otherID,
         name: "targeted",
         trigger: every("1 minute"),
-        action: { type: "prompt", prompt: "go", to: { session: sessionID } },
+        action: { type: "prompt", prompt: "go", to: { type: "session", sessionID } },
       })
       const coded = yield* automations.create({
         sessionID,
@@ -1728,7 +1802,7 @@ describe("Automation", () => {
       })
       const { db } = yield* Database.Service
       yield* db.delete(SessionTable).where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie)
-      expect((yield* automations.list()).map((item) => item.id)).toEqual([
+      expect((yield* automations.list()).data.map((item) => item.id)).toEqual([
         elsewhere.id,
         child.id,
         targeted.id,
@@ -1737,21 +1811,24 @@ describe("Automation", () => {
 
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
-      expect(yield* automations.get(elsewhere.id)).toMatchObject({ status: "active", runCount: 1 })
+      expect(yield* automations.get(elsewhere.id)).toMatchObject({
+        schedule: { state: { type: "active" } },
+        runCount: 1,
+      })
       expect(yield* automations.get(child.id)).toMatchObject({
-        status: "paused",
+        schedule: { state: { type: "paused" } },
         runCount: 0,
-        lastOutput: "The session that created this automation no longer exists",
+        last: { output: "The session that created this automation no longer exists" },
       })
       expect(yield* automations.get(targeted.id)).toMatchObject({
-        status: "paused",
+        schedule: { state: { type: "paused" } },
         runCount: 0,
-        lastOutput: `Target session ${sessionID} no longer exists`,
+        last: { output: `Target session ${sessionID} no longer exists` },
       })
       expect(yield* automations.get(coded.id)).toMatchObject({
-        status: "paused",
+        schedule: { state: { type: "paused" } },
         runCount: 0,
-        lastOutput: "The session that authorized this automation's tools no longer exists",
+        last: { output: "The session that authorized this automation's tools no longer exists" },
       })
       const sessions = yield* Session.Service
       const notices = yield* sessions.inbox(otherID)
@@ -1775,11 +1852,11 @@ describe("Automation", () => {
       const automations = yield* setup(disabledDirectory)
       expect(
         yield* Effect.flip(
-          automations.create({ sessionID, name: "x", trigger: { type: "at", at: "in 1 minute" }, action: prompt("x") }),
+          automations.create({ sessionID, name: "x", trigger: yield* atIn("1 minute"), action: prompt("x") }),
         ),
       ).toMatchObject({ _tag: "Automation.DisabledError" })
 
-      expect(yield* automations.list()).toEqual([])
+      expect((yield* automations.list()).data).toEqual([])
     }),
   )
 
@@ -1787,29 +1864,25 @@ describe("Automation", () => {
     Effect.gen(function* () {
       const automations = yield* setup(toggleDirectory)
       toggle.on = true
-      const { id } = yield* automations.create({
+      const { id, projectID } = yield* automations.create({
         sessionID,
         name: "poll",
         trigger: every("1 minute"),
         action: prompt("poll"),
       })
-      expect((yield* automations.list({ directory: toggleDirectory })).map((item) => item.id)).toEqual([id])
-      expect(yield* Effect.flip(automations.list({ directory: "relative" }))).toMatchObject({
-        _tag: "Automation.InvalidError",
-      })
+      expect((yield* automations.list({ projectID })).data.map((item) => item.id)).toEqual([id])
 
       toggle.on = false
-      expect(yield* automations.list()).toEqual([])
-      expect(yield* Effect.flip(automations.list({ directory: toggleDirectory }))).toMatchObject({
-        _tag: "Automation.DisabledError",
-      })
+      expect((yield* automations.list()).data).toEqual([])
+      expect((yield* automations.list({ projectID })).data).toEqual([])
+      expect(yield* Effect.flip(automations.get(id))).toMatchObject({ _tag: "Automation.DisabledError" })
       expect(yield* Effect.flip(automations.list({ sessionID }))).toMatchObject({ _tag: "Automation.DisabledError" })
       expect(yield* Effect.flip(automations.pause(id))).toMatchObject({ _tag: "Automation.DisabledError" })
       expect(yield* Effect.flip(automations.remove(id))).toMatchObject({ _tag: "Automation.DisabledError" })
 
       toggle.on = true
       yield* automations.remove(id)
-      expect(yield* automations.list()).toEqual([])
+      expect((yield* automations.list()).data).toEqual([])
     }),
   )
 
@@ -1896,7 +1969,7 @@ describe("Automation", () => {
         yield* db.select().from(AutomationTable).where(eq(AutomationTable.id, id)).get().pipe(Effect.orDie),
       ).toMatchObject({ status: "active", run_count: 0, last_outcome: "disabled" })
       expect(yield* Effect.flip(automations.get(id))).toMatchObject({ _tag: "Automation.DisabledError" })
-      expect(yield* automations.list()).toEqual([])
+      expect((yield* automations.list()).data).toEqual([])
       expect(yield* pendingIDs).toEqual([])
 
       // A process with automations off leaves the lease free for one that has them on.
@@ -1921,10 +1994,9 @@ describe("Automation", () => {
       yield* automations.tick
       expect(yield* pendingIDs).toEqual([SessionMessage.ID.make(`msg_${id}_1`)])
       expect(yield* automations.get(id)).toMatchObject({
-        status: "active",
+        schedule: { state: { type: "active", nextDue: DateTime.makeUnsafe(63 * 60_000) } },
         runCount: 1,
-        lastOutcome: "late",
-        nextDueAt: DateTime.makeUnsafe(63 * 60_000),
+        last: { type: "late" },
       })
     }),
   )
@@ -1941,7 +2013,10 @@ describe("Automation", () => {
       yield* TestClock.adjust("1 minute")
       duringWake = automations.pause(automation.id).pipe(Effect.orDie, Effect.asVoid)
       yield* automations.tick
-      expect(yield* automations.get(automation.id)).toMatchObject({ status: "paused", runCount: 1 })
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        schedule: { state: { type: "paused" } },
+        runCount: 1,
+      })
       yield* deliver
 
       yield* automations.resume(automation.id)
@@ -1953,12 +2028,16 @@ describe("Automation", () => {
       // The run in progress finishes as it was; the next one follows the new trigger and prompt.
       yield* TestClock.adjust("1 minute")
       duringWake = automations
-        .update({ id: automation.id, trigger: every("1 hour"), action: prompt("poll hourly") })
+        .update(automation.id, { trigger: every("1 hour"), action: prompt("poll hourly") })
         .pipe(Effect.orDie, Effect.asVoid)
       yield* automations.tick
       const updated = yield* automations.get(automation.id)
-      expect(updated).toMatchObject({ status: "active", runCount: 3, action: { prompt: "poll hourly" } })
-      expect(iso(updated.nextDueAt)).toBe(new Date(3 * 60_000 + 60 * 60_000).toISOString())
+      expect(updated).toMatchObject({
+        schedule: { state: { type: "active" } },
+        runCount: 3,
+        action: { prompt: "poll hourly" },
+      })
+      expect(iso(nextDue(updated))).toBe(new Date(3 * 60_000 + 60 * 60_000).toISOString())
       const { db } = yield* Database.Service
       expect(yield* SessionInbox.find(db, messageID(automation, 3))).toMatchObject({ payload: { text: "poll" } })
     }),
@@ -1968,11 +2047,12 @@ describe("Automation", () => {
     Effect.gen(function* () {
       const automations = yield* setup()
       // Four earlier actions occupy the workers after the tick has selected every due timer.
+      const firstTrigger = yield* atIn("1 second")
       const first = yield* Effect.forEach([1, 2, 3, 4], (n) =>
         automations.create({
           sessionID,
           name: `first ${n}`,
-          trigger: { type: "at", at: "in 1 second" },
+          trigger: firstTrigger,
           action: code("return"),
         }),
       )
@@ -2020,9 +2100,8 @@ describe("Automation", () => {
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
       expect(yield* automations.get(automation.id)).toMatchObject({
-        status: "paused",
-        lastOutcome: "failed",
-        lastOutput: `Directory no longer exists: ${missingDirectory}`,
+        schedule: { state: { type: "paused" } },
+        last: { type: "failed", output: `Directory no longer exists: ${missingDirectory}` },
       })
       expect(
         yield* Effect.flip(automations.create({ sessionID, name: "x", trigger: every("1 hour"), action: prompt("x") })),
@@ -2044,7 +2123,7 @@ describe("Automation", () => {
       yield* map.invalidate(Location.Ref.make({ directory: AbsolutePath.make(missingDirectory) }))
       folders.missingLookups = 0
 
-      expect((yield* automations.list()).map((item) => item.id)).toEqual([automation.id])
+      expect((yield* automations.list()).data.map((item) => item.id)).toEqual([automation.id])
       expect((yield* automations.get(automation.id)).id).toBe(automation.id)
       expect(folders.missingLookups).toBe(0)
     }),
@@ -2068,7 +2147,7 @@ describe("Automation", () => {
 
       expect(yield* map.has(ref)).toBe(true)
       expect(Option.isNone(yield* Effect.scoped(map.contextEffectOption(ref)))).toBe(true)
-      expect((yield* automations.list()).map((item) => item.id)).toEqual([automation.id])
+      expect((yield* automations.list()).data.map((item) => item.id)).toEqual([automation.id])
       expect((yield* automations.get(automation.id)).id).toBe(automation.id)
       expect(folders.missingLookups).toBe(0)
     }),
@@ -2100,7 +2179,7 @@ describe("Automation", () => {
       const automation = yield* automations.create({
         sessionID,
         name: "soon",
-        trigger: { type: "at", at: "in 10 seconds" },
+        trigger: yield* atIn("10 seconds"),
         action: prompt("soon"),
       })
       yield* TestClock.adjust("9 seconds")
@@ -2118,7 +2197,7 @@ describe("Automation", () => {
       yield* automations.create({
         sessionID,
         name: "once",
-        trigger: { type: "at", at: "in 1 minute" },
+        trigger: yield* atIn("1 minute"),
         action: prompt("once"),
       })
       yield* TestClock.adjust("1 minute")
@@ -2138,16 +2217,16 @@ describe("Automation", () => {
       const automation = yield* automations.create({
         sessionID,
         name: "flaky",
-        trigger: { type: "at", at: "in 1 minute" },
+        trigger: yield* atIn("1 minute"),
         action: prompt("flaky"),
       })
       yield* TestClock.adjust("1 minute")
       duringWake = Effect.die("wake failed")
       yield* automations.tick
       expect(yield* automations.get(automation.id)).toMatchObject({
-        status: "active",
+        schedule: { state: { type: "active" } },
         runCount: 0,
-        lastOutcome: "failed",
+        last: { type: "failed" },
       })
 
       // Not retried on every tick.
@@ -2159,19 +2238,23 @@ describe("Automation", () => {
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
       expect(wakes).toEqual([sessionID])
-      expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1, lastOutcome: "late" })
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        schedule: { state: { type: "done" } },
+        runCount: 1,
+        last: { type: "late" },
+      })
 
       // A run that never ends holds only its own automation: the loop keeps leading and running the others.
       const stuck = yield* automations.create({
         sessionID,
         name: "stuck",
-        trigger: { type: "at", at: "in 1 minute" },
+        trigger: yield* atIn("1 minute"),
         action: code("return"),
       })
       const other = yield* automations.create({
         sessionID,
         name: "other",
-        trigger: { type: "at", at: "in 2 minutes" },
+        trigger: yield* atIn("2 minutes"),
         action: prompt("other"),
       })
       const entered = yield* Latch.make()
@@ -2183,6 +2266,7 @@ describe("Automation", () => {
       wakes.length = 0
       activationGate = Effect.void
       expect(yield* Effect.flip(automations.runNow(stuck.id))).toMatchObject({
+        _tag: "Automation.ConflictError",
         reason: "The automation is already running",
       })
 
@@ -2190,12 +2274,16 @@ describe("Automation", () => {
       yield* automations
         .get(other.id)
         .pipe(
-          Effect.repeat({ until: (row) => row.status === "done", schedule: Schedule.spaced("10 millis") }),
+          Effect.repeat({ until: (row) => row.schedule.state.type === "done", schedule: Schedule.spaced("10 millis") }),
           Effect.timeout("5 seconds"),
           TestClock.withLive,
         )
       expect(wakes).toEqual([sessionID])
-      expect(yield* automations.get(stuck.id)).toMatchObject({ status: "active", runCount: 0, running: true })
+      expect(yield* automations.get(stuck.id)).toMatchObject({
+        schedule: { state: { type: "active" } },
+        runCount: 0,
+        running: true,
+      })
       const { db } = yield* Database.Service
       const lease = yield* db
         .select()
@@ -2207,7 +2295,7 @@ describe("Automation", () => {
 
       // Deleting the stuck automation stops its run, so nothing is left running here.
       yield* automations.remove(stuck.id)
-      expect(yield* automations.list()).toSatisfy((rows) => rows.every((row) => row.running === undefined))
+      expect((yield* automations.list()).data).toSatisfy((rows) => rows.every((row) => row.running === false))
       yield* Fiber.interrupt(runner)
     }),
   )
@@ -2226,7 +2314,7 @@ describe("Automation", () => {
       yield* setTime("2026-11-01T05:50:00Z")
       const automations = yield* setup()
       // 1:50 EDT ran the last 1:xx slot; the next is 2:00 EST, an hour and ten minutes later.
-      expect(iso((yield* cron(automations, "*/10 * * * *")).nextDueAt)).toBe("2026-11-01T07:00:00.000Z")
+      expect(iso(nextDue(yield* cron(automations, "*/10 * * * *")))).toBe("2026-11-01T07:00:00.000Z")
       yield* setTime("2026-11-01T05:00:00Z")
       const fixed = yield* cron(automations, "30 1 * * *")
       yield* setTime("2026-11-01T05:30:00Z")
@@ -2245,7 +2333,7 @@ describe("Automation", () => {
         },
       ])
       expect(wakes).toEqual([sessionID])
-      expect(iso((yield* automations.get(fixed.id)).nextDueAt)).toBe("2026-11-02T06:30:00.000Z")
+      expect(iso(nextDue(yield* automations.get(fixed.id)))).toBe("2026-11-02T06:30:00.000Z")
       expect(yield* Effect.flip(cron(automations, "0 0 31 2 *"))).toMatchObject({ _tag: "Automation.InvalidError" })
     }),
   )
@@ -2262,7 +2350,7 @@ describe("Automation", () => {
       yield* automations.create({
         sessionID,
         name: "one post",
-        trigger: { type: "at", at: "in 30 seconds" },
+        trigger: yield* atIn("30 seconds"),
         action: code('await tools.slack.post({ text: "ready" })'),
       })
 
@@ -2307,7 +2395,11 @@ describe("Automation", () => {
       yield* TestClock.adjust("30 seconds")
       yield* Effect.repeat(Effect.yieldNow, { times: 5 })
       yield* Fiber.interrupt(runner)
-      expect(yield* primary.get(externalID)).toMatchObject({ status: "done", runCount: 1, lastOutcome: "fired" })
+      expect(yield* primary.get(externalID)).toMatchObject({
+        schedule: { state: { type: "done" } },
+        runCount: 1,
+        last: { type: "fired" },
+      })
     }),
   )
 
@@ -2324,7 +2416,7 @@ describe("Automation", () => {
       const automation = yield* automations.create({
         sessionID,
         name: "after the failure",
-        trigger: { type: "at", at: "in 10 seconds" },
+        trigger: yield* atIn("10 seconds"),
         action: prompt("still scheduled"),
       })
       const runner = yield* Effect.forkChild(automations.run)
@@ -2335,12 +2427,18 @@ describe("Automation", () => {
       yield* db.run("DROP TRIGGER fail_lease").pipe(Effect.orDie)
       yield* TestClock.adjust("10 seconds")
       yield* Effect.repeat(Effect.yieldNow, { times: 5 })
-      expect(yield* automations.get(automation.id)).toMatchObject({ status: "active", runCount: 0 })
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        schedule: { state: { type: "active" } },
+        runCount: 0,
+      })
 
       yield* TestClock.adjust("20 seconds")
       yield* Effect.repeat(Effect.yieldNow, { times: 5 })
       yield* Fiber.interrupt(runner)
-      expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1 })
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        schedule: { state: { type: "done" } },
+        runCount: 1,
+      })
     }),
   )
 
@@ -2386,8 +2484,7 @@ describe("Automation", () => {
           sessionID,
           name: "thread",
           trigger: every("1 minute"),
-          action: code(watchThread, { channel: "#ops" }),
-          state: { replies: 2 },
+          action: { ...code(watchThread, { channel: "#ops" }), state: { replies: 2 } },
         })
         // Nothing runs at creation.
         expect(slack.reads).toBe(0)
@@ -2395,11 +2492,10 @@ describe("Automation", () => {
         yield* TestClock.adjust("1 minute")
         yield* automations.tick
         expect(yield* automations.get(automation.id)).toMatchObject({
-          status: "active",
+          schedule: { state: { type: "active" } },
           runCount: 1,
-          lastOutcome: "fired",
-          lastOutput: "replies: 3",
-          state: { replies: 3, runs: 0 },
+          last: { type: "fired", output: "replies: 3" },
+          action: { state: { replies: 3, runs: 0 } },
         })
         expect(slack.posts).toEqual(["#ops: 3"])
 
@@ -2407,7 +2503,10 @@ describe("Automation", () => {
         yield* TestClock.adjust("1 minute")
         yield* automations.tick
         expect(slack.posts).toEqual(["#ops: 3", "#ops: 4"])
-        expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 2, state: { replies: 4, runs: 1 } })
+        expect(yield* automations.get(automation.id)).toMatchObject({
+          runCount: 2,
+          action: { state: { replies: 4, runs: 1 } },
+        })
         // No send was returned.
         expect(yield* pendingIDs).toEqual([])
 
@@ -2416,40 +2515,39 @@ describe("Automation", () => {
         yield* automations.tick
         // `done` without `state` keeps the previous state.
         expect(yield* automations.get(automation.id)).toMatchObject({
-          status: "done",
+          schedule: { state: { type: "done" } },
           runCount: 3,
-          nextDueAt: undefined,
-          state: { replies: 4, runs: 1 },
+          action: { state: { replies: 4, runs: 1 } },
         })
 
         // A new trigger restarts a finished automation, keeping its id and run count, with the state it is given.
-        const updated = yield* automations.update({
-          id: automation.id,
+        const updated = yield* automations.update(automation.id, {
           trigger: every("2 minutes"),
-          state: { replies: 9 },
-          timeout: "1 minute",
+          action: { type: "code", state: { replies: 9 }, timeout: 60_000 },
         })
         expect(updated).toMatchObject({
           id: automation.id,
           name: "thread",
-          status: "active",
+          schedule: { state: { type: "active" } },
           runCount: 3,
-          state: { replies: 9 },
-          timeout: "1 minute",
-          action: { args: { channel: "#ops" } },
+          action: { args: { channel: "#ops" }, state: { replies: 9 }, timeout: 60_000 },
         })
-        expect(iso(updated.nextDueAt)).toBe(new Date(5 * 60_000).toISOString())
+        expect(iso(nextDue(updated))).toBe(new Date(5 * 60_000).toISOString())
         yield* TestClock.adjust("2 minutes")
         yield* automations.tick
         expect(slack.posts).toEqual(["#ops: 3", "#ops: 4", "#ops: 10", "#ops: 10"])
-        expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 4 })
-        // A prompt action takes no timeout, so switching to one removes it explicitly.
-        expect(yield* Effect.flip(automations.update({ id: automation.id, action: prompt("check") }))).toMatchObject({
-          reason: "timeout is only allowed for code and shell actions; pass timeout: false when switching to prompt",
+        expect(yield* automations.get(automation.id)).toMatchObject({
+          schedule: { state: { type: "done" } },
+          runCount: 4,
         })
-        const switched = yield* automations.update({ id: automation.id, action: prompt("check"), timeout: false })
-        expect(switched).toMatchObject({ action: { type: "prompt" }, runCount: 4 })
-        expect(switched.timeout).toBeUndefined()
+        // Switching action.type is rejected; clearing timeout uses null.
+        expect(yield* Effect.flip(automations.update(automation.id, { action: prompt("check") }))).toMatchObject({
+          _tag: "Automation.ConflictError",
+          reason: "Cannot change automation action from code to prompt; remove and recreate it instead",
+        })
+        const cleared = yield* automations.update(automation.id, { action: { type: "code", timeout: null } })
+        expect(cleared).toMatchObject({ action: { type: "code" }, runCount: 4 })
+        expect(cleared.action.type === "code" ? cleared.action.timeout : undefined).toBeUndefined()
       }),
     )
 
@@ -2466,7 +2564,10 @@ describe("Automation", () => {
         })
         yield* TestClock.adjust("1 minute")
         yield* automations.tick
-        expect(yield* automations.get(automation.id)).toMatchObject({ lastOutcome: "fired", state: automation.id })
+        expect(yield* automations.get(automation.id)).toMatchObject({
+          last: { type: "fired" },
+          action: { state: automation.id },
+        })
       }),
     )
 
@@ -2484,10 +2585,10 @@ describe("Automation", () => {
           yield* automations.tick
         }
         expect(yield* automations.get(automation.id)).toMatchObject({
-          status: "active",
+          schedule: { state: { type: "active" } },
           runCount: 3,
-          state: { seen: 0 },
-          lastOutput: undefined,
+          action: { state: { seen: 0 } },
+          last: { output: undefined },
         })
       }),
     )
@@ -2528,8 +2629,8 @@ describe("Automation", () => {
         yield* automations.tick
         expect(asked).toHaveLength(1)
         expect(yield* automations.get(automation.id)).toMatchObject({
-          lastOutcome: "fired",
-          state: { sessionID, note: body },
+          last: { type: "fired" },
+          action: { state: { sessionID, note: body } },
         })
         expect(slack.posts).toEqual([])
       }),
@@ -2547,7 +2648,7 @@ describe("Automation", () => {
         slack.replies = 2
         yield* TestClock.adjust("1 minute")
         yield* automations.tick
-        expect((yield* automations.get(automation.id)).state).toEqual({ replies: 2 })
+        expect(yield* automations.get(automation.id)).toMatchObject({ action: { state: { replies: 2 } } })
 
         slack.failing = true
         slack.replies = 5
@@ -2556,13 +2657,12 @@ describe("Automation", () => {
           yield* automations.tick
           const failed = yield* automations.get(automation.id)
           expect(failed).toMatchObject({
-            status: "active",
+            schedule: { state: { type: "active" } },
             runCount: 1,
-            lastOutcome: "failed",
-            lastOutput: "Error: Slack is down\n    at <program>:1:17",
-            state: { replies: 2 },
+            last: { type: "failed", output: "Error: Slack is down\n    at <program>:1:17" },
+            action: { state: { replies: 2 } },
           })
-          expect(iso(failed.nextDueAt)).toBe(new Date(minute * 60_000).toISOString())
+          expect(iso(nextDue(failed))).toBe(new Date(minute * 60_000).toISOString())
           expect(yield* failures(automation.id)).toBe(minute - 2)
         }
 
@@ -2570,10 +2670,10 @@ describe("Automation", () => {
         yield* TestClock.adjust("1 minute")
         yield* automations.tick
         expect(yield* automations.get(automation.id)).toMatchObject({
-          status: "active",
+          schedule: { state: { type: "active" } },
           runCount: 2,
-          lastOutcome: "fired",
-          state: { replies: 5 },
+          last: { type: "fired" },
+          action: { state: { replies: 5 } },
         })
         expect(yield* failures(automation.id)).toBe(0)
       }),
@@ -2600,27 +2700,28 @@ describe("Automation", () => {
         yield* automations.tick
         const failed = yield* automations.get(automation.id)
         expect(failed).toMatchObject({
-          status: "active",
+          schedule: { state: { type: "active" } },
           runCount: 0,
-          lastOutcome: "failed",
-          lastOutput: expect.stringContaining("must return nothing or { state?, done?, send? }"),
+          last: { type: "failed", output: expect.stringContaining("must return nothing or { state?, done?, send? }") },
         })
         expect(yield* automations.get(oversized.id)).toMatchObject({
-          status: "active",
+          schedule: { state: { type: "active" } },
           runCount: 0,
-          lastOutcome: "failed",
-          lastOutput: expect.stringContaining("return value exceeded the 32768-byte output limit"),
+          last: {
+            type: "failed",
+            output: expect.stringContaining("return value exceeded the 32768-byte output limit"),
+          },
         })
-        expect(iso(failed.nextDueAt)).toBe(new Date(2 * 60_000).toISOString())
+        expect(iso(nextDue(failed))).toBe(new Date(2 * 60_000).toISOString())
 
         slack.replies = 1
         yield* TestClock.adjust("1 minute")
         yield* automations.tick
         expect(yield* automations.get(automation.id)).toMatchObject({
-          status: "active",
+          schedule: { state: { type: "active" } },
           runCount: 1,
-          lastOutcome: "fired",
-          state: 1,
+          last: { type: "fired" },
+          action: { state: 1 },
         })
       }),
     )
@@ -2644,12 +2745,11 @@ describe("Automation", () => {
           yield* automations.tick
           const skipped = yield* automations.get(automation.id)
           expect(skipped).toMatchObject({
-            status: "active",
+            schedule: { state: { type: "active" } },
             runCount: 0,
-            lastOutcome: "skipped",
-            lastOutput: "skipped: slack.read_thread unavailable",
+            last: { type: "skipped", output: "skipped: slack.read_thread unavailable" },
           })
-          expect(iso(skipped.nextDueAt)).toBe(new Date(minute * 60_000).toISOString())
+          expect(iso(nextDue(skipped))).toBe(new Date(minute * 60_000).toISOString())
           expect(yield* failures(automation.id)).toBe(0)
         }
         expect(slack.reads).toBe(0)
@@ -2660,10 +2760,10 @@ describe("Automation", () => {
         yield* TestClock.adjust("1 minute")
         yield* automations.tick
         expect(yield* automations.get(automation.id)).toMatchObject({
-          status: "active",
+          schedule: { state: { type: "active" } },
           runCount: 1,
-          lastOutcome: "fired",
-          state: { replies: 2 },
+          last: { type: "fired" },
+          action: { state: { replies: 2 } },
         })
         expect(slack.reads).toBe(1)
       }),
@@ -2690,14 +2790,14 @@ describe("Automation", () => {
         yield* tick(automations)
         expect(wakes).toEqual([])
         expect(yield* pending).toEqual([])
-        expect((yield* automations.get(automation.id)).lastOutput).toBeUndefined()
+        expect(lastOutput(yield* automations.get(automation.id))).toBeUndefined()
         slack.replies = 1
         yield* tick(automations)
         expect(yield* automations.get(automation.id)).toMatchObject({
-          status: "active",
+          schedule: { state: { type: "active" } },
           runCount: 2,
-          state: "in progress",
-          lastOutput: `Prompted ${sessionID}`,
+          action: { state: "in progress" },
+          last: { output: `Prompted ${sessionID}` },
         })
         slack.replies = 2
         yield* tick(automations)
@@ -2714,10 +2814,10 @@ describe("Automation", () => {
           },
         })
         expect(yield* automations.get(automation.id)).toMatchObject({
-          status: "done",
+          schedule: { state: { type: "done" } },
           runCount: 3,
-          state: "in progress",
-          lastOutput: `Prompted ${sessionID}\nchecks complete`,
+          action: { state: "in progress" },
+          last: { output: `Prompted ${sessionID}\nchecks complete` },
         })
       }),
     )
@@ -2745,8 +2845,13 @@ describe("Automation", () => {
         expect(slack.messageIDs).toEqual([SessionMessage.ID.make(`msg_${automation.id}_1`)])
         expect(slack.messageIDs).not.toContain(messageID(automation, 1))
         expect(yield* sessions.get(child)).toMatchObject({ agent: "helper", parentID: sessionID, permissions })
-        expect(yield* automations.list({ sessionID })).toMatchObject([
-          { id: automation.id, status: "active", runCount: 1, lastOutput: `Started subagent ${child}` },
+        expect((yield* automations.list({ sessionID })).data).toMatchObject([
+          {
+            id: automation.id,
+            schedule: { state: { type: "active" } },
+            runCount: 1,
+            last: { output: `Started subagent ${child}` },
+          },
         ])
       }),
     )
@@ -2762,7 +2867,7 @@ describe("Automation", () => {
           action: code(`console.log("界".repeat(10900)); return { send: { prompt: "ready" } }`),
         })
         yield* tick(automations)
-        const output = (yield* automations.get(automation.id)).lastOutput ?? ""
+        const output = lastOutput(yield* automations.get(automation.id)) ?? ""
         expect(output.startsWith(`Prompted ${owner.id}\n界`)).toBe(true)
         expect(output.endsWith("界…")).toBe(true)
         expect(Buffer.byteLength(output)).toBeLessThanOrEqual(32 * 1024)
@@ -2780,9 +2885,9 @@ describe("Automation", () => {
         })
         yield* tick(automations)
         const row = yield* automations.get(automation.id)
-        const output = row.lastOutput ?? ""
+        const output = lastOutput(row) ?? ""
         expect(Buffer.byteLength(output)).toBeLessThanOrEqual(32 * 1024)
-        expect(row.status).toBe("active")
+        expect(row.schedule.state.type).toBe("active")
         expect(output).toContain("check failed: ")
         expect(output.endsWith("🧪…")).toBe(true)
       }),
@@ -2830,40 +2935,38 @@ describe("Automation", () => {
         yield* tick(automations)
         // A result that doesn't decode is a failed run; a target that can't be reached is a setup problem.
         expect(yield* automations.get(rows[0]!.id)).toMatchObject({
-          status: "active",
-          lastOutcome: "failed",
-          lastOutput: expect.stringContaining("must return nothing or"),
+          schedule: { state: { type: "active" } },
+          last: { type: "failed", output: expect.stringContaining("must return nothing or") },
           runCount: 1,
-          state: "before",
+          action: { state: "before" },
         })
         // A malformed send model fails to decode, which is a failed run, not a bad target.
         expect(yield* automations.get(rows[5]!.id)).toMatchObject({
-          status: "active",
-          lastOutcome: "failed",
-          lastOutput: expect.stringContaining("must return nothing or"),
+          schedule: { state: { type: "active" } },
+          last: { type: "failed", output: expect.stringContaining("must return nothing or") },
           runCount: 1,
-          state: "before",
+          action: { state: "before" },
         })
         for (const row of [...rows.slice(1, 5), rows[6]!, deep, blocked])
           expect(yield* automations.get(row.id)).toMatchObject({
-            status: "paused",
-            lastOutcome: "failed",
+            schedule: { state: { type: "paused" } },
+            last: { type: "failed" },
             runCount: 1,
-            state: "before",
+            action: { state: "before" },
           })
-        expect((yield* automations.get(deep.id)).lastOutput).toBe("Subagent depth limit reached (2)")
-        expect((yield* automations.get(blocked.id)).lastOutput).toBe(
+        expect(lastOutput(yield* automations.get(deep.id))).toBe("Subagent depth limit reached (2)")
+        expect(lastOutput(yield* automations.get(blocked.id))).toBe(
           "Cannot start subagent helper: Permission denied: subagent",
         )
         expect(
-          (yield* Effect.forEach(rows.slice(1, 5), (row) => automations.get(row.id))).map((row) => row.lastOutput),
+          (yield* Effect.forEach(rows.slice(1, 5), (row) => automations.get(row.id))).map((row) => lastOutput(row)),
         ).toEqual([
           "Subagent internal is hidden",
           `Agent ${Agent.defaultID} is primary-only`,
           "Unknown subagent: missing",
           expect.stringContaining("subagent helper: Permission subagent needs approval"),
         ])
-        expect((yield* automations.get(rows[6]!.id)).lastOutput).toContain('Model "missing/model" is not available')
+        expect(lastOutput(yield* automations.get(rows[6]!.id))).toContain('Model "missing/model" is not available')
         expect(yield* pending).toEqual([])
         expect(wakes.toSorted()).toEqual(
           [sessionID, sessionID, sessionID, sessionID, sessionID, nested.id, denied.id].toSorted(),
@@ -2892,10 +2995,10 @@ describe("Automation", () => {
         expect(yield* pending).toEqual([{ id, sessionID: otherID }])
         expect(wakes).toEqual([])
         expect(yield* automations.get(automation.id)).toMatchObject({
-          status: "active",
+          schedule: { state: { type: "active" } },
           runCount: 0,
-          state: undefined,
-          lastOutcome: "failed",
+          action: { state: null },
+          last: { type: "failed" },
         })
         yield* sessions.cancelInbox({ sessionID: otherID, inboxID: id })
         yield* TestClock.adjust("59 seconds")
@@ -2905,7 +3008,11 @@ describe("Automation", () => {
         yield* automations.tick
         expect(yield* pending).toEqual([{ id, sessionID }])
         expect(wakes).toEqual([sessionID])
-        expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1, state: 42 })
+        expect(yield* automations.get(automation.id)).toMatchObject({
+          schedule: { state: { type: "done" } },
+          runCount: 1,
+          action: { state: 42 },
+        })
       }),
     )
 
@@ -2931,10 +3038,10 @@ describe("Automation", () => {
         folders.missingNow = true
         yield* tick(automations)
         expect(yield* automations.get(automation.id)).toMatchObject({
-          status: "paused",
+          schedule: { state: { type: "paused" } },
           runCount: 0,
-          state: undefined,
-          lastOutput: expect.stringContaining(missingDirectory),
+          action: { state: null },
+          last: { output: expect.stringContaining(missingDirectory) },
         })
         yield* tick(automations)
         expect(slack.posts).toEqual(["checked"])
@@ -3005,7 +3112,10 @@ describe("Automation", () => {
         const child = Session.ID.make(`ses_${automation.id}_1`)
         const item = [{ id: messageID(automation, 1), sessionID: child }]
         expect(yield* pending).toEqual(item)
-        expect(yield* automations.get(automation.id)).toMatchObject({ status: "active", runCount: 0 })
+        expect(yield* automations.get(automation.id)).toMatchObject({
+          schedule: { state: { type: "active" } },
+          runCount: 0,
+        })
         yield* sessions.setPermissions({ sessionID, permissions: [{ action: "edit", resource: "*", effect: "deny" }] })
         wakes.length = 0
         yield* TestClock.adjust("5 minutes")
@@ -3013,10 +3123,10 @@ describe("Automation", () => {
         expect(wakes).toEqual([sessionID])
         expect(yield* pending).toEqual(item)
         expect(yield* automations.get(automation.id)).toMatchObject({
-          status: "paused",
+          schedule: { state: { type: "paused" } },
           runCount: 0,
-          state: undefined,
-          lastOutput: expect.stringContaining("no longer matches the creator's permissions"),
+          action: { state: null },
+          last: { output: expect.stringContaining("no longer matches the creator's permissions") },
         })
       }),
     )
@@ -3047,7 +3157,10 @@ describe("Automation", () => {
         expect(yield* pending).toEqual([])
         expect(wakes).toEqual([child])
         expect((yield* sessions.list({ parentID: sessionID })).data.map((item) => item.id)).toEqual([child])
-        expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, status: "done" })
+        expect(yield* automations.get(automation.id)).toMatchObject({
+          runCount: 1,
+          schedule: { state: { type: "done" } },
+        })
       }),
     )
 
@@ -3063,7 +3176,7 @@ describe("Automation", () => {
         })
         const { asked, answerLoop } = yield* answerAsks
         const automation = yield* automations.create(
-          { sessionID, name: "png", trigger: every("1 minute"), action: read, state: { step: 0 } },
+          { sessionID, name: "png", trigger: every("1 minute"), action: { ...read, state: { step: 0 } } },
           invocation,
         )
         expect(asked.map((request) => request.action)).toEqual(["read"])
@@ -3071,55 +3184,50 @@ describe("Automation", () => {
 
         // State, name and limits do not change the approved definition, so nobody is asked again.
         const updated = yield* automations
-          .update({
-            id: automation.id,
-            state: { step: 1 },
+          .update(automation.id, {
             name: "png renamed",
-            timeout: "1 minute",
-            expires: "in 2 days",
+            expires: yield* inMs("2 days"),
+            action: { type: "code", state: { step: 1 }, timeout: 60_000 },
           })
           .pipe(Effect.provideService(Permission.Unattended, []))
         expect(updated).toMatchObject({
           name: "png renamed",
-          state: { step: 1 },
-          timeout: "1 minute",
+          action: { state: { step: 1 }, timeout: 60_000 },
         })
-        expect(updated.expires).toBeDefined()
-        expect(updated.action).toEqual(automation.action)
-        expect(updated.trigger).toStrictEqual(automation.trigger)
+        expect(updated.time.expires).toBeDefined()
+        expect(updated.action).toEqual({ ...read, state: { step: 1 }, timeout: 60_000 })
+        expect(updated.schedule.trigger).toStrictEqual(automation.schedule.trigger)
 
         // Resubmitting the same action and trigger with changed metadata also needs no reapproval.
         const resubmitted = yield* automations.update(
+          automation.id,
           {
-            id: automation.id,
             name: "png again",
-            trigger: { ...every("1 minute"), tz: undefined },
-            action: read,
-            state: { step: 2 },
+            trigger: every("1 minute"),
+            action: { ...read, state: { step: 2 } },
           },
           invocation,
         )
         expect(asked).toHaveLength(1)
         expect(resubmitted.name).toBe("png again")
-        expect(resubmitted.state).toEqual({ step: 2 })
-        expect(resubmitted.trigger).toStrictEqual(automation.trigger)
-        expect(iso(resubmitted.nextDueAt)).toBe(iso(automation.nextDueAt))
+        expect(resubmitted.action).toMatchObject({ state: { step: 2 } })
+        expect(resubmitted.schedule.trigger).toStrictEqual(automation.schedule.trigger)
+        expect(iso(nextDue(resubmitted))).toBe(iso(nextDue(automation)))
 
         // Changing the action still authorizes it, as create did.
         const next = code(`const file = Bun.file("generated.png"); return { state: { size: file.size, step: 3 } }`, {
           kind: "png",
         })
-        yield* automations.update({ id: automation.id, action: next }, invocation)
+        yield* automations.update(automation.id, { action: next }, invocation)
         expect(asked).toHaveLength(2)
         expect(asked[1]?.action).toBe("read")
         expect(yield* automations.get(automation.id)).toMatchObject({
           name: "png again",
-          action: { type: "code", code: next.code },
-          state: { step: 2 },
+          action: { type: "code", code: next.code, state: { step: 2 } },
         })
 
         // Changing only the trigger still authorizes the definition again.
-        yield* automations.update({ id: automation.id, trigger: every("2 minutes") }, invocation)
+        yield* automations.update(automation.id, { trigger: every("2 minutes") }, invocation)
         expect(asked).toHaveLength(3)
         expect(asked[2]?.action).toBe("read")
         yield* Fiber.interrupt(answerLoop)
@@ -3144,11 +3252,10 @@ describe("Automation", () => {
         extraPolicies = [{ action: "tool.use", resource: `read:${root}/*`, effect: "deny" }]
         const firstLoop = yield* answerAsks
         const created = yield* automations
-          .create({ sessionID, name: "read-deny", trigger: every("1 minute"), action: read, state: { step: 0 } })
+          .create({ sessionID, name: "read-deny", trigger: every("1 minute"), action: { ...read, state: { step: 0 } } })
           .pipe(Effect.provideService(Permission.Unattended, []))
         yield* automations
-          .update({
-            id: created.id,
+          .update(created.id, {
             action: code(`const file = Bun.file("generated.png"); return { state: { size: file.size } }`),
           })
           .pipe(Effect.provideService(Permission.Unattended, []))
@@ -3170,8 +3277,10 @@ describe("Automation", () => {
         expect(firstLoop.asked).toEqual([])
         expect(yield* automations.get(envRead.id)).toMatchObject({
           runCount: 0,
-          lastOutcome: "failed",
-          lastOutput: expect.stringContaining("Permission read needs approval, and nobody is present to give it"),
+          last: {
+            type: "failed",
+            output: expect.stringContaining("Permission read needs approval, and nobody is present to give it"),
+          },
         })
         yield* Fiber.interrupt(firstLoop.answerLoop)
 
@@ -3183,7 +3292,7 @@ describe("Automation", () => {
         ]
         const secondLoop = yield* answerAsks
         yield* automations.create(
-          { sessionID, name: "read-allow", trigger: every("1 minute"), action: read, state: { step: 0 } },
+          { sessionID, name: "read-allow", trigger: every("1 minute"), action: { ...read, state: { step: 0 } } },
           invocation,
         )
         expect(secondLoop.asked.map((request) => [request.action, request.resources])).toEqual([["read", ["*"]]])
@@ -3261,17 +3370,17 @@ describe("Automation", () => {
         yield* automations.tick
         expect(asked).toHaveLength(2)
         expect(slack.posts).toEqual(["#ops: 2"])
-        expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 2, lastOutcome: "fired" })
+        expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 2, last: { type: "fired" } })
 
         // Only the owning session can approve it again.
         const other = { ...invocation, sessionID: otherID }
-        expect(yield* Effect.flip(automations.update({ id: automation.id, name: "renamed" }, other))).toMatchObject({
+        expect(yield* Effect.flip(automations.update(automation.id, { name: "renamed" }, other))).toMatchObject({
           _tag: "Automation.InvalidError",
           reason: `Update this automation from its owning session (${sessionID}) to approve the action or trigger`,
         })
         // An update is authorized again, as create was.
         const again = yield* answerAsks
-        yield* automations.update({ id: automation.id, action: code(watchThread, { channel: "#dev" }) }, invocation)
+        yield* automations.update(automation.id, { action: code(watchThread, { channel: "#dev" }) }, invocation)
         yield* Fiber.interrupt(again.answerLoop)
         expect(again.asked.map((request) => request.action)).toEqual(["slack_read_thread", "slack_post"])
         expect(yield* automations.get(automation.id)).toMatchObject({
@@ -3322,8 +3431,10 @@ describe("Automation", () => {
         expect(slack.posts).not.toContain("leak")
         expect(yield* automations.get(secret.id)).toMatchObject({
           runCount: 0,
-          lastOutcome: "failed",
-          lastOutput: expect.stringContaining("Permission slack_post needs approval, and nobody is present to give it"),
+          last: {
+            type: "failed",
+            output: expect.stringContaining("Permission slack_post needs approval, and nobody is present to give it"),
+          },
         })
         expect((yield* automations.get(automation.id)).runCount).toBe(2)
       }),
@@ -3379,18 +3490,21 @@ describe("Automation", () => {
             automations.create({ sessionID, name: "fast", trigger: every("10 seconds"), action: code("return") }),
           ),
         ).toMatchObject({ reason: "every must be at least 15 seconds" })
+        expect(AutomationTime.parseTimeout("soon")).toEqual(
+          Result.fail('Invalid timeout: soon. Use a positive duration like "10 minutes", or omit for no limit.'),
+        )
         expect(
           yield* Effect.flip(
             automations.create({
               sessionID,
               name: "limit",
               trigger: every("1 minute"),
-              action: code("return"),
-              timeout: "soon",
+              action: { ...code("return"), timeout: 0 },
             }),
           ),
         ).toMatchObject({
-          reason: 'Invalid timeout: soon. Use a positive duration like "10 minutes", or omit for no limit.',
+          _tag: "Automation.InvalidError",
+          reason: "Invalid timeout: 0. Use a positive number of milliseconds, or omit for no limit.",
         })
         expect(
           yield* Effect.flip(
@@ -3398,28 +3512,16 @@ describe("Automation", () => {
               sessionID,
               name: "limit",
               trigger: every("1 minute"),
-              action: code("return"),
-              timeout: false as never,
+              action: { ...code("return"), timeout: false as never },
             }),
           ),
         ).toMatchObject({ _tag: "Automation.InvalidError" })
-        expect(
-          yield* Effect.flip(
-            automations.create({
-              sessionID,
-              name: "limit",
-              trigger: every("1 minute"),
-              action: prompt("check"),
-              timeout: "5 minutes",
-            }),
-          ),
-        ).toMatchObject({ reason: "timeout is only allowed for code and shell actions" })
 
         agentRules = [{ action: "slack_post", resource: "*", effect: "deny" }]
         const map = yield* LocationServiceMap.Service
         yield* map.invalidate(Location.Ref.make({ directory: AbsolutePath.make(enabledDirectory) }))
         expect(yield* bad("await tools.slack.post({ text: 'x' })")).toMatchObject({ _tag: "Permission.BlockedError" })
-        expect(yield* automations.list()).toEqual([])
+        expect((yield* automations.list()).data).toEqual([])
       }),
     )
 
@@ -3437,19 +3539,18 @@ describe("Automation", () => {
           }),
         )
         yield* Effect.repeat(Effect.yieldNow, { times: 5 })
-        expect(yield* automations.list()).toEqual([])
+        expect((yield* automations.list()).data).toEqual([])
         yield* gate.open
         const automation = yield* Fiber.join(creating)
-        expect(automation.status).toBe("active")
+        expect(automation.schedule.state.type).toBe("active")
 
         const limited = yield* automations.create({
           sessionID,
           name: "limited",
           trigger: every("1 minute"),
-          action: code(`await tools.slack.read_thread({}); return`),
-          timeout: "3 seconds",
+          action: { ...code(`await tools.slack.read_thread({}); return`), timeout: 3_000 },
         })
-        expect(limited.timeout).toBe("3 seconds")
+        expect(limited.action.type === "code" ? limited.action.timeout : undefined).toBe(3_000)
 
         // Plugin activation doesn't count toward the limit, however long it takes.
         yield* gate.close
@@ -3466,17 +3567,16 @@ describe("Automation", () => {
         yield* Effect.repeat(Effect.yieldNow, { times: 20 })
         yield* TestClock.adjust("3 seconds")
         expect(yield* automations.get(limited.id)).toMatchObject({
-          status: "active",
+          schedule: { state: { type: "active" } },
           runCount: 0,
-          lastOutcome: "failed",
-          lastOutput: "Timed out after 3 seconds",
+          last: { type: "failed", output: "Timed out after 3 seconds" },
         })
-        expect((yield* automations.get(limited.id)).running).toBeUndefined()
+        expect((yield* automations.get(limited.id)).running).toBe(false)
         yield* TestClock.adjust("1 hour")
         expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 0, running: true })
         yield* reading.open
         yield* Fiber.join(running)
-        expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, lastOutcome: "fired" })
+        expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, last: { type: "fired" } })
       }),
     )
   })

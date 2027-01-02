@@ -101,14 +101,16 @@ it.live("lists automations across cold and deleted directories without booting L
 
     watches = 0
 
-    const first = yield* automations.list()
-    const second = yield* automations.list()
+    const first = (yield* automations.list()).data
+    const second = (yield* automations.list()).data
 
-    expect(first.map((item) => item.directory)).toEqual(
+    expect(first.map((item): string => item.directory)).toEqual(
       entries.map((entry) => entry.directory).filter((dir) => dir !== disabledDir),
     )
     expect(second.map((item) => item.id)).toEqual(first.map((item) => item.id))
-    expect(yield* Effect.flip(automations.list({ directory: disabledDir }))).toMatchObject({
+    const disabledIndex = entries.findIndex((entry) => entry.directory === disabledDir)
+    const disabledID = Automation.ID.make(`aut_cold_${String(disabledIndex).padStart(2, "0")}`)
+    expect(yield* Effect.flip(automations.get(disabledID))).toMatchObject({
       _tag: "Automation.DisabledError",
     })
     expect(yield* locations.keys).toEqual([])

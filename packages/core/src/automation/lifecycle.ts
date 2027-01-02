@@ -1,13 +1,17 @@
 export * as AutomationLifecycle from "./lifecycle.js"
 
 import { isDeepStrictEqual } from "node:util"
-import { Cron, Option, Result, Schema } from "effect"
+import { Cron, DateTime, Option, Result, Schema } from "effect"
 import { Agent } from "@opencode/schema/agent"
 import { Automation } from "@opencode/schema/automation"
+import { Model } from "@opencode/schema/model"
 import type { ProjectID } from "@opencode/schema/project-id"
+import { AbsolutePath, optional } from "@opencode/schema/schema"
+import { SessionID } from "@opencode/schema/session-id"
 import type { SessionMessage } from "../session/message.js"
 import type { SessionSchema } from "../session/schema.js"
-import type { AutomationTable } from "./sql.js"
+import type { AutomationTable, StoredAction, StoredTrigger } from "./sql.js"
+import { AutomationTime } from "./time.js"
 
 type Row = typeof AutomationTable.$inferSelect
 
@@ -18,9 +22,6 @@ export const LATE_AFTER = MINUTE
 
 /** A watch's resume point. Null means from now, with no replay. */
 const Cursor = Schema.NullOr(Schema.String)
-
-export const TimerTrigger = Schema.Union([Automation.At, Automation.Every, Automation.Cron])
-export type TimerTrigger = typeof TimerTrigger.Type
 
 /** Running is not a lifecycle state: a run can still be in flight after its automation is paused. */
 const TimerActive = Schema.TaggedStruct("Active", {
@@ -41,9 +42,9 @@ const WatchPaused = Schema.TaggedStruct("Paused", { cursor: Cursor })
 const WatchDone = Schema.TaggedStruct("Done", { cursor: Cursor })
 const WatchLifecycle = Schema.Union([WatchActive, WatchPaused, WatchDone])
 
-const Timer = Schema.TaggedStruct("Timer", { trigger: TimerTrigger, lifecycle: TimerLifecycle })
+const Timer = Schema.TaggedStruct("Timer", { trigger: Automation.TimerTrigger, lifecycle: TimerLifecycle })
 const Watch = Schema.TaggedStruct("Watch", {
-  trigger: Automation.Event,
+  trigger: Automation.EventTrigger,
   /** The agent that authorized the watch, checked again before each stream and event. */
   agent: Agent.ID,
   lifecycle: WatchLifecycle,
@@ -72,18 +73,19 @@ export type Note = {
   readonly [K in "lastOutcome" | "lastOutput" | "lastDeliverySessionID" | "lastMessageID"]?: History[K] | undefined
 }
 
-/** An automation as stored, decoded once when read. */
+/** An automation as stored, decoded once into the canonical `Automation.*` model when read. */
 export type Record = {
   readonly id: Automation.ID
   readonly projectID: ProjectID
   readonly sessionID?: SessionSchema.ID
   readonly directory: string
   readonly name: string
+  /** Kept populated for the `NOT NULL` SQLite `tz` column so older binaries can still read rows. */
   readonly tz: string
+  /** Explicit `tz` carried on a stored `at` or `every` trigger JSON, if one was supplied. */
+  readonly triggerTz?: string
   readonly action: Automation.Action
-  readonly timeout?: string
   readonly expiresAt?: number
-  readonly state: Schema.Json | null
   readonly history: History
   readonly created: number
   readonly updated: number
@@ -120,10 +122,10 @@ export type Run = {
 
 /** What create and edit schedule. `firstDue` is the new trigger's first slot: undefined when an edit keeps an `at`. */
 export const TimerPlan = Schema.TaggedStruct("Timer", {
-  trigger: TimerTrigger,
+  trigger: Automation.TimerTrigger,
   firstDue: Schema.optionalKey(Schema.Number),
 })
-export const WatchPlan = Schema.TaggedStruct("Watch", { trigger: Automation.Event, agent: Agent.ID })
+export const WatchPlan = Schema.TaggedStruct("Watch", { trigger: Automation.EventTrigger, agent: Agent.ID })
 export const Plan = Schema.Union([TimerPlan, WatchPlan])
 export type Plan = typeof Plan.Type
 
@@ -132,22 +134,64 @@ export type Definition = {
   readonly sessionID?: SessionSchema.ID
   readonly name: string
   readonly tz: string
+  readonly triggerTz?: string
   readonly action: Automation.Action
-  readonly timeout?: string
   readonly expiresAt?: number
   readonly plan: Plan
 }
 
 type Change = Definition & {
-  /** The expiry as given: false removes it, undefined keeps it. A new or removed expiry restarts a finished timer. */
-  readonly expires?: string | false
-  /** New code state, or undefined to keep it. */
-  readonly state?: Schema.Json
+  /** The expiry as given: null removes it, undefined keeps it. A new or removed expiry restarts a finished timer. */
+  readonly expires?: DateTime.Utc | null
 }
 
-/** Stored durations were validated on create. */
-export const millis = (value: string) =>
-  Option.getOrThrowWith(Automation.durationMillis(value), () => new Error(`Invalid duration: ${value}`))
+/** Compares two triggers by meaning (epoch ms for `at`, normalized ms for `every`, expression + zone for `cron`). */
+export const sameTrigger = (a: Automation.Trigger, b: Automation.Trigger): boolean => {
+  if (a === b) return true
+  switch (a.type) {
+    case "at":
+      return b.type === "at" && DateTime.toEpochMillis(a.at) === DateTime.toEpochMillis(b.at)
+    case "every":
+      return b.type === "every" && a.every === b.every
+    case "cron":
+      return b.type === "cron" && a.cron === b.cron && a.tz === b.tz
+    case "event":
+      return b.type === "event" && a.server === b.server && a.event === b.event && isDeepStrictEqual(a.args, b.args)
+  }
+}
+
+const sameTarget = (a: Automation.Target, b: Automation.Target): boolean => {
+  if (a.type === "session") return b.type === "session" && a.sessionID === b.sessionID
+  return (
+    b.type === "subagent" &&
+    a.agent === b.agent &&
+    a.model?.providerID === b.model?.providerID &&
+    a.model?.id === b.model?.id &&
+    a.model?.variant === b.model?.variant
+  )
+}
+
+/**
+ * Compares the authorized fields of two actions (`prompt`/`to`, `code`/`args`, `command`), excluding `timeout` and
+ * `state` so tuning them or settling a run's state never forces re-authorization or a false update conflict.
+ */
+export const sameExecutable = (
+  a: Automation.ActionInput,
+  b: Automation.Action,
+  defaultSessionID?: SessionSchema.ID,
+): boolean => {
+  switch (a.type) {
+    case "code":
+      return b.type === "code" && a.code === b.code && isDeepStrictEqual(a.args, b.args)
+    case "shell":
+      return b.type === "shell" && a.command === b.command
+    case "prompt": {
+      if (b.type !== "prompt" || a.prompt !== b.prompt) return false
+      const to = a.to ?? (defaultSessionID === undefined ? undefined : { type: "session" as const, sessionID: defaultSessionID })
+      return to !== undefined && sameTarget(to, b.to)
+    }
+  }
+}
 
 const cronNext = Option.liftThrowable(Cron.next)
 
@@ -167,17 +211,15 @@ export const nextCron = (cron: Cron.Cron, now: number, from = now): number | und
  * The first slot strictly after `now`, or undefined for `at`. Missed slots are skipped, so downtime runs once. An
  * `every` keeps the phase of `phase`, the slot it last had.
  */
-const following = (trigger: TimerTrigger, tz: string, phase: number, now: number) => {
+const following = (trigger: Automation.TimerTrigger, phase: number, now: number) => {
   switch (trigger.type) {
     case "at":
       return undefined
-    case "every": {
+    case "every":
       // Skip every missed slot rather than running them in a burst.
-      const every = millis(trigger.every)
-      return phase + (Math.floor((now - phase) / every) + 1) * every
-    }
+      return phase + (Math.floor((now - phase) / trigger.every) + 1) * trigger.every
     case "cron":
-      return nextCron(Cron.parseUnsafe(trigger.cron, tz), now)
+      return nextCron(Cron.parseUnsafe(trigger.cron, trigger.tz), now)
   }
 }
 
@@ -186,11 +228,35 @@ const finished = (expiresAt: number | undefined, next: number | undefined) =>
 
 const pastExpiry = (expiresAt: number | undefined, now: number) => expiresAt !== undefined && now > expiresAt
 
-// The JSON columns are only typed by Drizzle, so they are checked here.
+// Private on-disk JSON codecs. Columns are only typed by Drizzle, so every read is validated and normalized here.
+const absent = Schema.optionalKey(Schema.Never)
+const storedZone = { tz: Schema.String.pipe(optional) }
+const StoredTriggerSchema = Schema.Union([
+  Schema.Struct({ type: Schema.tag("at"), at: Schema.String, ...storedZone }),
+  Schema.Struct({ type: Schema.tag("every"), every: Schema.String, ...storedZone }),
+  Schema.Struct({ type: Schema.tag("cron"), cron: Schema.NonEmptyString, ...storedZone }),
+  Automation.EventTrigger,
+]).pipe(Schema.toTaggedUnion("type"))
+
+const StoredTargetSchema = Schema.Union([
+  Schema.Struct({ session: SessionID, subagent: absent, model: absent }),
+  Schema.Struct({
+    subagent: Agent.ID,
+    session: absent,
+    model: Schema.String.check(Schema.isPattern(AutomationTime.MODEL_REF)).pipe(optional),
+  }),
+])
+
+const StoredActionSchema = Schema.Union([
+  Schema.Struct({ type: Schema.tag("prompt"), prompt: Schema.String, to: StoredTargetSchema }),
+  Schema.Struct({ type: Schema.tag("code"), code: Schema.String, args: Schema.Json.pipe(optional) }),
+  Schema.Struct({ type: Schema.tag("shell"), command: Schema.NonEmptyString }),
+]).pipe(Schema.toTaggedUnion("type"))
+
 const decodeColumns = Schema.decodeUnknownResult(
   Schema.Struct({
-    trigger: Automation.Trigger,
-    action: Automation.Action,
+    trigger: StoredTriggerSchema,
+    action: StoredActionSchema,
     state: Schema.NullOr(Schema.Json),
     event_position: Schema.NullOr(Schema.Struct({ agent: Agent.ID, cursor: Schema.optionalKey(Cursor) })),
     status: Automation.Status,
@@ -198,11 +264,107 @@ const decodeColumns = Schema.decodeUnknownResult(
   }),
 )
 
+const decodeTrigger = (raw: typeof StoredTriggerSchema.Type, row: Row): Automation.Trigger | string => {
+  switch (raw.type) {
+    case "at": {
+      const zone = Option.getOrElse(DateTime.zoneMakeNamed(row.tz), DateTime.zoneMakeLocal)
+      const ms = AutomationTime.parse(raw.at, zone, row.time_created)
+      return Option.isSome(ms) ? { type: "at", at: DateTime.makeUnsafe(ms.value) } : `Invalid time: ${raw.at}`
+    }
+    case "every": {
+      const every = AutomationTime.millis(raw.every)
+      return every === undefined ? `Invalid interval: ${raw.every}` : { type: "every", every }
+    }
+    case "cron": {
+      const tz = raw.tz ?? row.tz
+      return tz.length === 0 ? "A cron trigger has no time zone" : { type: "cron", cron: raw.cron, tz }
+    }
+    case "event":
+      return raw
+  }
+}
+
+const decodeAction = (
+  raw: typeof StoredActionSchema.Type,
+  state: Schema.Json | null,
+  rawTimeout: string | null,
+): Automation.Action => {
+  // Non-finite stored timeouts (such as "Infinity") mean no limit and are omitted.
+  const timeout = rawTimeout === null ? undefined : AutomationTime.millis(rawTimeout)
+  switch (raw.type) {
+    case "prompt":
+      return {
+        type: "prompt",
+        prompt: raw.prompt,
+        to:
+          raw.to.session !== undefined
+            ? { type: "session", sessionID: raw.to.session }
+            : {
+                type: "subagent",
+                agent: raw.to.subagent,
+                ...(raw.to.model !== undefined && { model: Model.Ref.parse(raw.to.model) }),
+              },
+      }
+    case "code":
+      return {
+        type: "code",
+        code: raw.code,
+        ...(raw.args !== undefined && { args: raw.args }),
+        state,
+        ...(timeout !== undefined && { timeout }),
+      }
+    case "shell":
+      return { type: "shell", command: raw.command, ...(timeout !== undefined && { timeout }) }
+  }
+}
+
+/** Encodes a trigger into its string-formatted wire/storage shape (also used in permission-ask metadata). */
+export const encodeTrigger = (trigger: Automation.Trigger, triggerTz?: string): StoredTrigger => {
+  const tz = triggerTz === undefined ? {} : { tz: triggerTz }
+  switch (trigger.type) {
+    case "at":
+      return { type: "at", at: DateTime.formatIso(trigger.at), ...tz }
+    case "every":
+      return { type: "every", every: Automation.formatDuration(trigger.every), ...tz }
+    case "cron":
+      return { type: "cron", cron: trigger.cron, tz: trigger.tz }
+    case "event":
+      return trigger.args === undefined
+        ? { type: "event", server: trigger.server, event: trigger.event }
+        : { type: "event", server: trigger.server, event: trigger.event, args: trigger.args }
+  }
+}
+
+const encodeAction = (action: Automation.Action): StoredAction => {
+  switch (action.type) {
+    case "prompt":
+      return {
+        type: "prompt",
+        prompt: action.prompt,
+        to:
+          action.to.type === "session"
+            ? { session: action.to.sessionID }
+            : {
+                subagent: action.to.agent,
+                ...(action.to.model !== undefined && { model: AutomationTime.formatModel(action.to.model) }),
+              },
+      }
+    case "code":
+      return action.args === undefined
+        ? { type: "code", code: action.code }
+        : { type: "code", code: action.code, args: action.args }
+    case "shell":
+      return { type: "shell", command: action.command }
+  }
+}
+
 /** Decodes a row, failing with the reason when it holds something the model can't represent. */
 export const decode = (row: Row): Result.Result<Record, string> => {
   const columns = decodeColumns(row)
   if (Result.isFailure(columns)) return Result.fail(columns.failure.message)
-  const schedule = decodeSchedule(row, columns.success.trigger, columns.success.event_position)
+  const trigger = decodeTrigger(columns.success.trigger, row)
+  if (typeof trigger === "string") return Result.fail(trigger)
+  const schedule = decodeSchedule(row, trigger, columns.success.event_position)
   if (typeof schedule === "string") return Result.fail(schedule)
   return Result.succeed({
     id: row.id,
@@ -211,10 +373,10 @@ export const decode = (row: Row): Result.Result<Record, string> => {
     directory: row.directory,
     name: row.name,
     tz: row.tz,
-    action: columns.success.action,
-    ...(row.timeout !== null && { timeout: row.timeout }),
+    ...((columns.success.trigger.type === "at" || columns.success.trigger.type === "every") &&
+      columns.success.trigger.tz !== undefined && { triggerTz: columns.success.trigger.tz }),
+    action: decodeAction(columns.success.action, columns.success.state, row.timeout),
     ...(row.expires_at !== null && { expiresAt: row.expires_at }),
-    state: columns.success.state,
     history: {
       runCount: row.run_count,
       failures: row.failures,
@@ -260,22 +422,24 @@ const decodeSchedule = (
 /** The row's columns for a record. Only this writes the lifecycle columns, so they always match the schedule. */
 export const encode = (record: Record) => {
   const schedule = record.schedule
+  const action = record.action
+  const timeout = action.type === "prompt" ? undefined : action.timeout
   return {
     id: record.id,
     project_id: record.projectID,
     session_id: record.sessionID ?? null,
     directory: record.directory,
     name: record.name,
-    trigger: schedule.trigger,
+    trigger: encodeTrigger(schedule.trigger, record.triggerTz),
     tz: record.tz,
-    action: record.action,
+    action: encodeAction(action),
     status: status(schedule),
     next_due_at: nextDue(schedule) ?? null,
     retry_at: schedule.lifecycle._tag === "Active" ? (schedule.lifecycle.retryAt ?? null) : null,
     event_position: schedule._tag === "Watch" ? { agent: schedule.agent, cursor: schedule.lifecycle.cursor } : null,
     expires_at: record.expiresAt ?? null,
-    timeout: record.timeout ?? null,
-    state: record.state,
+    timeout: timeout === undefined ? null : Automation.formatDuration(timeout),
+    state: action.type === "code" ? action.state : null,
     run_count: record.history.runCount,
     failures: record.history.failures,
     last_run_at: record.history.lastRunAt ?? null,
@@ -287,6 +451,69 @@ export const encode = (record: Record) => {
     time_created: record.created,
     time_updated: record.updated,
   } satisfies typeof AutomationTable.$inferInsert
+}
+
+const optionalTime = (ms: number | undefined) => (ms === undefined ? undefined : DateTime.makeUnsafe(ms))
+
+const toLast = (history: History): Automation.LastResult | undefined => {
+  const type = history.lastOutcome
+  if (type === undefined) return undefined
+  if (type === "fired" || type === "late")
+    return {
+      type,
+      at: optionalTime(history.lastOutcomeAt ?? history.lastRunAt),
+      output: history.lastOutput,
+      sessionID: history.lastDeliverySessionID,
+    }
+  // Do not fabricate `at` from `time_updated` for pre-migration rows without `last_outcome_at`.
+  const at = optionalTime(history.lastOutcomeAt)
+  return type === "skipped" || type === "failed" ? { type, at, output: history.lastOutput } : { type, at }
+}
+
+/** Projects a decoded record into the public `Automation.Info` contract. */
+export const toInfo = (record: Record, running: boolean): Automation.Info => {
+  const reason: Automation.DoneReason = record.history.lastOutcome === "expired" ? "expired" : "finished"
+  const s = record.schedule
+  const schedule: Automation.Schedule =
+    s._tag === "Watch"
+      ? {
+          type: "watch",
+          trigger: s.trigger,
+          state:
+            s.lifecycle._tag === "Active"
+              ? { type: "active" }
+              : s.lifecycle._tag === "Paused"
+                ? { type: "paused" }
+                : { type: "done", reason },
+        }
+      : {
+          type: "timer",
+          trigger: s.trigger,
+          state:
+            s.lifecycle._tag === "Active"
+              ? { type: "active", nextDue: DateTime.makeUnsafe(s.lifecycle.nextDue) }
+              : s.lifecycle._tag === "Paused"
+                ? { type: "paused", nextDue: DateTime.makeUnsafe(s.lifecycle.nextDue) }
+                : { type: "done", reason },
+        }
+  return {
+    id: record.id,
+    name: record.name,
+    projectID: record.projectID,
+    sessionID: record.sessionID,
+    directory: AbsolutePath.make(record.directory),
+    schedule,
+    action: record.action,
+    running,
+    runCount: record.history.runCount,
+    last: toLast(record.history),
+    time: {
+      created: DateTime.makeUnsafe(record.created),
+      updated: DateTime.makeUnsafe(record.updated),
+      expires: optionalTime(record.expiresAt),
+      lastRun: optionalTime(record.history.lastRunAt),
+    },
+  }
 }
 
 export const status = (schedule: Schedule): Automation.Status =>
@@ -302,7 +529,6 @@ export const create = (
     readonly id: Automation.ID
     readonly projectID: ProjectID
     readonly directory: string
-    readonly state: Schema.Json | null
   },
   now: number,
 ): Record => ({
@@ -310,7 +536,6 @@ export const create = (
   projectID: input.projectID,
   directory: input.directory,
   ...definition(input),
-  state: input.state,
   history: { runCount: 0, failures: 0 },
   created: now,
   updated: now,
@@ -321,8 +546,8 @@ const definition = (input: Definition) => ({
   ...(input.sessionID !== undefined && { sessionID: input.sessionID }),
   name: input.name,
   tz: input.tz,
+  ...(input.triggerTz !== undefined && { triggerTz: input.triggerTz }),
   action: input.action,
-  ...(input.timeout !== undefined && { timeout: input.timeout }),
   ...(input.expiresAt !== undefined && { expiresAt: input.expiresAt }),
 })
 
@@ -337,7 +562,8 @@ const started = (plan: Plan): Schedule =>
 /** The run `record` starts, or undefined when it can't: it isn't active, or the slot isn't due yet. */
 export const claim = (record: Record, claim: Claim): Run | undefined => {
   const schedule = record.schedule
-  const run = { claim, runCount: record.history.runCount, trigger: schedule.trigger, state: record.state }
+  const state = record.action.type === "code" ? record.action.state : null
+  const run = { claim, runCount: record.history.runCount, trigger: schedule.trigger, state }
   if (schedule._tag === "Watch") return schedule.lifecycle._tag === "Active" && claim._tag === "Event" ? run : undefined
   const lifecycle = schedule.lifecycle
   if (lifecycle._tag !== "Active") return undefined
@@ -381,12 +607,16 @@ export const settle = (current: Record, run: Run, outcome: Outcome): Record | un
   if (current.history.runCount !== run.runCount || status === "Done") return undefined
   if (status === "Paused" && outcome.ran === undefined) return undefined
   const history = noted(current.history, outcome.note, outcome.ended, outcome.failures)
+  const action =
+    current.action.type === "code" && outcome.state !== undefined && isDeepStrictEqual(current.action.state, run.state)
+      ? { ...current.action, state: outcome.state }
+      : current.action
   return {
     ...current,
-    state: outcome.state !== undefined && isDeepStrictEqual(current.state, run.state) ? outcome.state : current.state,
+    action,
     history: outcome.ran === undefined ? history : { ...history, runCount: run.runCount + 1, lastRunAt: outcome.ran },
     updated: outcome.updated ?? current.updated,
-    schedule: isDeepStrictEqual(current.schedule.trigger, run.trigger)
+    schedule: sameTrigger(current.schedule.trigger, run.trigger)
       ? advance(current, run, outcome.ended, outcome.done === true, status)
       : held(current.schedule, status),
   }
@@ -401,7 +631,7 @@ const advance = (current: Record, run: Run, ended: number, done: boolean, status
   if (schedule.lifecycle._tag === "Done") return schedule
   if (run.claim._tag !== "Scheduled")
     return done ? Timer.make({ ...schedule, lifecycle: TimerDone.make({}) }) : held(schedule, status)
-  const next = following(schedule.trigger, current.tz, schedule.lifecycle.nextDue, ended)
+  const next = following(schedule.trigger, schedule.lifecycle.nextDue, ended)
   return Timer.make({
     ...schedule,
     lifecycle:
@@ -485,7 +715,7 @@ export const resume = (current: Record, now: number): Record | undefined => {
     }
   }
   const due = schedule.lifecycle.nextDue
-  const next = due > now ? due : (following(schedule.trigger, current.tz, due, now) ?? due)
+  const next = due > now ? due : (following(schedule.trigger, due, now) ?? due)
   return {
     ...resumed,
     schedule: Timer.make({
@@ -552,17 +782,17 @@ export const note = (current: Record, runCount: number, note: Note, now: number)
     : undefined
 
 /**
- * Applies an edit. Replacing the trigger starts the new one's schedule, and a finished automation runs again. Otherwise the schedule is kept, and a new or removed expiry restarts a finished watch, from
- * now, or a finished repeating timer, at its next slot.
+ * Applies an edit. Replacing the trigger starts the new one's schedule, and a finished automation runs again. Otherwise
+ * the schedule is kept, and a new or removed expiry restarts a finished watch, from now, or a finished repeating
+ * timer, at its next slot.
  */
 export const edit = (current: Record, change: Change, now: number): Record => {
-  const replaced = !isDeepStrictEqual(current.schedule.trigger, change.plan.trigger)
+  const replaced = !sameTrigger(current.schedule.trigger, change.plan.trigger)
   return {
     id: current.id,
     projectID: current.projectID,
     directory: current.directory,
     ...definition(change),
-    state: change.state === undefined ? current.state : change.state,
     history: { ...current.history, failures: 0 },
     created: current.created,
     updated: now,
@@ -601,8 +831,8 @@ export const expiresFirst = (
 ) => {
   if (change.expiresAt === undefined) return false
   if (current === undefined) return (nextDue(started(change.plan)) ?? now) > change.expiresAt
-  const replaced = !isDeepStrictEqual(current.schedule.trigger, change.plan.trigger)
-  if (!replaced && typeof change.expires !== "string") return false
+  const replaced = !sameTrigger(current.schedule.trigger, change.plan.trigger)
+  if (!replaced && (change.expires === undefined || change.expires === null)) return false
   const next = replaced ? replace(current.schedule, change.plan) : keep(current.schedule, change)
   return (nextDue(next) ?? now) > change.expiresAt
 }

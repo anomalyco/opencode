@@ -14,6 +14,7 @@ import { McpTool } from "../tool/mcp.js"
 
 import { type Invocation, matchesAuthor } from "./author.js"
 import type { AutomationEvent } from "./event.js"
+import { AutomationLifecycle } from "./lifecycle.js"
 
 const MAX_OUTPUT_BYTES = 32 * 1024
 const CODE_LIMITS: CodeMode.ExecutionLimits = { maxOutputBytes: MAX_OUTPUT_BYTES }
@@ -46,8 +47,6 @@ export interface RunInput {
   readonly state: Schema.Json
   readonly now: number
   readonly runs: number
-  /** The automation's `timeout`, a duration. No limit when unset. */
-  readonly timeout?: string
   readonly event?: ReturnType<typeof AutomationEvent.input>
 }
 
@@ -130,7 +129,7 @@ export const authorize = Effect.fnUntraced(function* (
         {
           ...request(item),
           // No `save`: "always" would save a project-wide allow, while runs are allowed through Unattended.
-          metadata: { automation: name, trigger, unattended: true, code: action.code, tools: [...scanned.tools] },
+          metadata: { automation: name, trigger: AutomationLifecycle.encodeTrigger(trigger), unattended: true, code: action.code, tools: [...scanned.tools] },
         },
         patternOptions,
       ),
@@ -254,8 +253,7 @@ export const run = Effect.fnUntraced(function* (
     args: action.args ?? null,
     ...(input.event && { event: input.event }),
   }
-  const timeout = input.timeout
-  const limit = timeout === undefined ? Option.none() : Automation.durationMillis(timeout)
+  const timeout = action.timeout
   const executed = yield* resolved.success.tools
     .check({
       code: action.code,
@@ -274,9 +272,10 @@ export const run = Effect.fnUntraced(function* (
       },
     })
     .pipe(Effect.provideService(Permission.Unattended, unattended), (program) =>
-      Option.isSome(limit) ? Effect.timeoutOption(program, limit.value) : Effect.asSome(program),
+      timeout !== undefined ? Effect.timeoutOption(program, timeout) : Effect.asSome(program),
     )
-  if (Option.isNone(executed)) return { ok: false as const, error: `Timed out after ${timeout}` }
+  if (Option.isNone(executed))
+    return { ok: false as const, error: timeout === undefined ? "Timed out" : `Timed out after ${Automation.formatDuration(timeout)}` }
   const result = executed.value
 
   const output = result.logs?.length ? boundedOutput(result.logs.join("\n")) : undefined

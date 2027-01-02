@@ -454,17 +454,22 @@ export type BrowserTunnelToken = {
 
 export type AutomationID = string
 
-export type AutomationTriggerAt = { type: "at"; at: string; tz?: string }
+export type ExperimentalAutomationTriggerAt = { type: "at"; at: string; tz?: string }
 
 export type AutomationDuration = string
 
-export type AutomationTriggerCron = { type: "cron"; cron: string; tz?: string }
+export type ExperimentalAutomationTriggerCron = { type: "cron"; cron: string; tz?: string }
 
-export type AutomationTriggerEvent = { type: "event"; server: string; event: string; args?: { [x: string]: JsonValue } }
+export type ExperimentalAutomationTriggerEvent = {
+  type: "event"
+  server: string
+  event: string
+  args?: { [x: string]: JsonValue }
+}
 
-export type AutomationActionCode = { type: "code"; code: string; args?: JsonValue }
+export type ExperimentalAutomationActionCode = { type: "code"; code: string; args?: JsonValue }
 
-export type AutomationActionShell = { type: "shell"; command: string }
+export type ExperimentalAutomationActionShell = { type: "shell"; command: string }
 
 export type AutomationStatus = "active" | "paused" | "done"
 
@@ -588,7 +593,7 @@ export type PermissionRule = { action: string; resource: string; effect: Permiss
 
 export type PluginInfo = { id?: PluginID; source: PluginSource; features: PluginFeatures; state: PluginState }
 
-export type AutomationTarget =
+export type ExperimentalAutomationTarget =
   | { session: SessionID; subagent?: never; model?: never }
   | { subagent: AgentID; session?: never; model?: string }
 
@@ -1314,7 +1319,7 @@ export type FormAnswer1 = { [x: string]: FormValue1 }
 
 export type SpaceEntry = { key: SpaceKey; value: SpaceValue }
 
-export type AutomationTriggerEvery = { type: "every"; every: AutomationDuration; tz?: string }
+export type ExperimentalAutomationTriggerEvery = { type: "every"; every: AutomationDuration; tz?: string }
 
 export type ArtifactProvider = {
   id: string
@@ -1479,7 +1484,7 @@ export type ModelVariant = {
 
 export type PermissionRuleset = Array<PermissionRule>
 
-export type AutomationActionPrompt = { type: "prompt"; prompt: string; to: AutomationTarget }
+export type ExperimentalAutomationActionPrompt = { type: "prompt"; prompt: string; to: ExperimentalAutomationTarget }
 
 export type UsageLimitsBudget = {
   id: string
@@ -2786,11 +2791,11 @@ export type SpaceDelta = {
   deleted: Array<SpaceKey>
 }
 
-export type AutomationTrigger =
-  | AutomationTriggerAt
-  | AutomationTriggerEvery
-  | AutomationTriggerCron
-  | AutomationTriggerEvent
+export type ExperimentalAutomationTrigger =
+  | ExperimentalAutomationTriggerAt
+  | ExperimentalAutomationTriggerEvery
+  | ExperimentalAutomationTriggerCron
+  | ExperimentalAutomationTriggerEvent
 
 export type ArtifactContent = {
   info: ArtifactInfo
@@ -3223,7 +3228,10 @@ export type ConfigEntry =
     }
   | { type: "directory"; path: AbsolutePath }
 
-export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
+export type ExperimentalAutomationAction =
+  | ExperimentalAutomationActionPrompt
+  | ExperimentalAutomationActionCode
+  | ExperimentalAutomationActionShell
 
 export type UsageLimitsInfo = {
   workspace: { id: string; name?: string; usageURL: string }
@@ -3353,15 +3361,15 @@ export type SessionsResponse = {
   cursor: { previous?: SessionsCursor | null; next?: SessionsCursor | null }
 }
 
-export type AutomationInfo = {
+export type ExperimentalAutomationInfo = {
   id: AutomationID
   name: string
   projectID: ProjectID
   sessionID?: SessionID
   directory: string
-  trigger: AutomationTrigger
+  trigger: ExperimentalAutomationTrigger
   tz: string
-  action: AutomationAction
+  action: ExperimentalAutomationAction
   expires?: number
   status: AutomationStatus
   nextDueAt?: number
@@ -5547,18 +5555,18 @@ export type ExperimentalAutomationCreateInput = {
   readonly state?: JsonValue | undefined
 }
 
-export type ExperimentalAutomationCreateOutput = { data: AutomationInfo }["data"]
+export type ExperimentalAutomationCreateOutput = { data: ExperimentalAutomationInfo }["data"]
 
 export type ExperimentalAutomationListInput = {
   readonly sessionID?: string | undefined
   readonly directory?: string | undefined
 }
 
-export type ExperimentalAutomationListOutput = { data: Array<AutomationInfo> }["data"]
+export type ExperimentalAutomationListOutput = { data: Array<ExperimentalAutomationInfo> }["data"]
 
 export type ExperimentalAutomationGetInput = { readonly automationID: string }
 
-export type ExperimentalAutomationGetOutput = { data: AutomationInfo }["data"]
+export type ExperimentalAutomationGetOutput = { data: ExperimentalAutomationInfo }["data"]
 
 export type ExperimentalAutomationUpdateInput = {
   readonly automationID: string
@@ -5594,19 +5602,19 @@ export type ExperimentalAutomationUpdateInput = {
   readonly state?: JsonValue | undefined
 }
 
-export type ExperimentalAutomationUpdateOutput = { data: AutomationInfo }["data"]
+export type ExperimentalAutomationUpdateOutput = { data: ExperimentalAutomationInfo }["data"]
 
 export type ExperimentalAutomationPauseInput = { readonly automationID: string }
 
-export type ExperimentalAutomationPauseOutput = { data: AutomationInfo }["data"]
+export type ExperimentalAutomationPauseOutput = { data: ExperimentalAutomationInfo }["data"]
 
 export type ExperimentalAutomationResumeInput = { readonly automationID: string }
 
-export type ExperimentalAutomationResumeOutput = { data: AutomationInfo }["data"]
+export type ExperimentalAutomationResumeOutput = { data: ExperimentalAutomationInfo }["data"]
 
 export type ExperimentalAutomationRunInput = { readonly automationID: string }
 
-export type ExperimentalAutomationRunOutput = { data: AutomationInfo }["data"]
+export type ExperimentalAutomationRunOutput = { data: ExperimentalAutomationInfo }["data"]
 
 export type ExperimentalAutomationDeleteInput = { readonly automationID: string }
 

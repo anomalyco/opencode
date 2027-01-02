@@ -1,8 +1,9 @@
 import { Automation } from "@opencode/schema/automation"
+import { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import { Session } from "@opencode/schema/session"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiSchema, OpenApi } from "effect/http-api"
-import { AutomationNotFoundError, ForbiddenError, InvalidRequestError, SessionNotFoundError } from "../errors.js"
+import { AutomationNotFoundError, ForbiddenError, InvalidRequestError, SessionNotFoundError } from "../../errors.js"
 
 const EXPERIMENTAL =
   "Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access."
@@ -17,25 +18,35 @@ const annotations = (identifier: string, summary: string, description: string) =
     transform: (operation) => ({ ...operation, tags: ["experimental"] }),
   })
 
-export const CreatePayload = Automation.CreateInput.annotate({ identifier: "Automation.CreatePayload" })
+/** @deprecated Use `Automation.CreateInput`. Removed in the next minor. */
+export const CreatePayload = AutomationLegacy.CreateInput.annotate({
+  identifier: "ExperimentalAutomation.CreatePayload",
+})
+/** @deprecated Use `Automation.CreateInput`. Removed in the next minor. */
 export type CreatePayload = typeof CreatePayload.Type
 
-export const UpdatePayload = Automation.Update.annotate({ identifier: "Automation.UpdatePayload" })
+/** @deprecated Use `Automation.Update`. Removed in the next minor. */
+export const UpdatePayload = AutomationLegacy.Update.annotate({
+  identifier: "ExperimentalAutomation.UpdatePayload",
+})
+/** @deprecated Use `Automation.Update`. Removed in the next minor. */
 export type UpdatePayload = typeof UpdatePayload.Type
 
+/** @deprecated Removed in the next minor. */
 export const ListQuery = Schema.Struct({
   sessionID: Session.ID.pipe(Schema.optional).annotate({ description: "Only automations created by this Session." }),
   directory: Schema.String.pipe(Schema.optional).annotate({
     description: "Only automations in the project that owns this directory.",
   }),
-}).annotate({ identifier: "Automation.ListQuery" })
+}).annotate({ identifier: "ExperimentalAutomation.ListQuery" })
+/** @deprecated Removed in the next minor. */
 export type ListQuery = typeof ListQuery.Type
 
 /** Lives in the `server.experimental` group (see `groups/experimental.ts`). */
 export const AutomationEndpoints = [
   HttpApiEndpoint.post("automation.create", "/api/experimental/automation", {
     payload: CreatePayload,
-    success: Schema.Struct({ data: Automation.Info }),
+    success: Schema.Struct({ data: AutomationLegacy.Info }),
     error: [InvalidRequestError, SessionNotFoundError, ForbiddenError],
   }).annotateMerge(
     annotations(
@@ -46,18 +57,18 @@ export const AutomationEndpoints = [
   ),
   HttpApiEndpoint.get("automation.list", "/api/experimental/automation", {
     query: ListQuery,
-    success: Schema.Struct({ data: Schema.Array(Automation.Info) }),
+    success: Schema.Struct({ data: Schema.Array(AutomationLegacy.Info) }),
     error: [SessionNotFoundError, ForbiddenError, InvalidRequestError],
   }).annotateMerge(annotations("list", "List automations", "List automations, oldest first.")),
   HttpApiEndpoint.get("automation.get", "/api/experimental/automation/:automationID", {
     params,
-    success: Schema.Struct({ data: Automation.Info }),
+    success: Schema.Struct({ data: AutomationLegacy.Info }),
     error: errors,
   }).annotateMerge(annotations("get", "Get automation", "Read one automation.")),
   HttpApiEndpoint.patch("automation.update", "/api/experimental/automation/:automationID", {
     params,
     payload: UpdatePayload,
-    success: Schema.Struct({ data: Automation.Info }),
+    success: Schema.Struct({ data: AutomationLegacy.Info }),
     error: [...errors, InvalidRequestError, SessionNotFoundError],
   }).annotateMerge(
     annotations(
@@ -68,12 +79,12 @@ export const AutomationEndpoints = [
   ),
   HttpApiEndpoint.post("automation.pause", "/api/experimental/automation/:automationID/pause", {
     params,
-    success: Schema.Struct({ data: Automation.Info }),
+    success: Schema.Struct({ data: AutomationLegacy.Info }),
     error: errors,
   }).annotateMerge(annotations("pause", "Pause automation", "Stop an automation from running until it is resumed.")),
   HttpApiEndpoint.post("automation.resume", "/api/experimental/automation/:automationID/resume", {
     params,
-    success: Schema.Struct({ data: Automation.Info }),
+    success: Schema.Struct({ data: AutomationLegacy.Info }),
     error: errors,
   }).annotateMerge(
     annotations(
@@ -84,7 +95,7 @@ export const AutomationEndpoints = [
   ),
   HttpApiEndpoint.post("automation.run", "/api/experimental/automation/:automationID/run", {
     params,
-    success: Schema.Struct({ data: Automation.Info }),
+    success: Schema.Struct({ data: AutomationLegacy.Info }),
     error: [...errors, InvalidRequestError],
   }).annotateMerge(
     annotations(

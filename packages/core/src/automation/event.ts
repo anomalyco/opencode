@@ -14,14 +14,14 @@ export const input = (message: Message) => ({
 })
 
 /** Fails unless the server is connected and offers this event type for push or poll with these arguments. */
-export const check = Effect.fnUntraced(function* (trigger: Automation.Event) {
+export const check = Effect.fnUntraced(function* (trigger: Automation.EventTrigger) {
   const mcp = yield* Mcp.Service
   const events = yield* mcp.events(trigger.server)
   if (!events) return yield* Effect.fail(new Error(`MCP server ${trigger.server} is not connected or offers no events`))
   yield* events.check({ name: trigger.event, arguments: trigger.args })
 })
 
-export const follow = Effect.fnUntraced(function* (trigger: Automation.Event, position?: Mcp.EventPosition) {
+export const follow = Effect.fnUntraced(function* (trigger: Automation.EventTrigger, position?: Mcp.EventPosition) {
   const mcp = yield* Mcp.Service
   const lifecycle = yield* LocationLifecycle.Service
   return mcp.follow(trigger.server, { name: trigger.event, arguments: trigger.args, position }).pipe(

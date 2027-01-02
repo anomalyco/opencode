@@ -49,10 +49,35 @@ const memory = () => {
     const info = rows.get(id)
     return info ? Effect.succeed(info) : Effect.fail(new Automation.NotFoundError({ automationID: id }))
   }
-  const update = (id: Automation.ID, status: Automation.Info["status"]) =>
+  const schedule = (trigger: Automation.Trigger, status: "active" | "paused" = "active"): Automation.Schedule =>
+    trigger.type === "event"
+      ? { type: "watch", trigger, state: { type: status } }
+      : { type: "timer", trigger, state: { type: status, nextDue: DateTime.add(now, { minutes: 20 }) } }
+  const mergeAction = (base: Automation.Action, patch: Automation.ActionUpdate | undefined): Automation.Action => {
+    if (patch === undefined) return base
+    if (base.type === "prompt" && patch.type === "prompt")
+      return { type: "prompt", prompt: patch.prompt ?? base.prompt, to: patch.to ?? base.to }
+    if (base.type === "code" && patch.type === "code") {
+      const args = patch.args === undefined ? base.args : (patch.args ?? undefined)
+      const timeout = patch.timeout === undefined ? base.timeout : (patch.timeout ?? undefined)
+      return {
+        type: "code",
+        code: patch.code ?? base.code,
+        ...(args !== undefined && { args }),
+        state: patch.state === undefined ? base.state : patch.state,
+        ...(timeout !== undefined && { timeout }),
+      }
+    }
+    if (base.type === "shell" && patch.type === "shell") {
+      const timeout = patch.timeout === undefined ? base.timeout : (patch.timeout ?? undefined)
+      return { type: "shell", command: patch.command ?? base.command, ...(timeout !== undefined && { timeout }) }
+    }
+    return base
+  }
+  const setStatus = (id: Automation.ID, status: "active" | "paused") =>
     find(id).pipe(
       Effect.map((info) => {
-        const next = { ...info, status }
+        const next: Automation.Info = { ...info, schedule: schedule(info.schedule.trigger, status) }
         rows.set(id, next)
         return next
       }),
@@ -60,27 +85,32 @@ const memory = () => {
   const service = Automation.Service.of({
     create: (input) =>
       Effect.sync(() => {
+        const action: Automation.Action =
+          input.action.type === "prompt"
+            ? { ...input.action, to: input.action.to ?? { type: "session", sessionID: input.sessionID! } }
+            : input.action.type === "code"
+              ? { ...input.action, state: input.action.state ?? null }
+              : input.action
         const info: Automation.Info = {
           id: Automation.ID.make(`aut_${rows.size + 1}`),
           name: input.name,
           projectID: projects[input.sessionID!]!,
           sessionID: input.sessionID,
-          directory: "/project",
-          trigger: input.trigger,
-          tz: "America/New_York",
-          action:
-            input.action.type === "prompt"
-              ? { ...input.action, to: input.action.to ?? { session: input.sessionID! } }
-              : input.action,
-          status: "active",
-          ...(input.trigger.type === "event" ? {} : { nextDueAt: DateTime.add(now, { minutes: 20 }) }),
+          directory: AbsolutePath.make("/project"),
+          schedule: schedule(input.trigger),
+          action,
+          running: false,
           runCount: 0,
-          time: { created: now, updated: now },
+          time: { created: now, updated: now, ...(input.expires !== undefined && { expires: input.expires }) },
         }
         rows.set(info.id, info)
         return info
       }),
-    list: (input) => Effect.sync(() => [...rows.values()].filter((info) => info.projectID === input?.projectID)),
+    list: (input) =>
+      Effect.sync(() => ({
+        data: [...rows.values()].filter((info) => info.projectID === input?.projectID),
+        cursor: {},
+      })),
     get: (id, options) =>
       find(id).pipe(
         Effect.filterOrFail(
@@ -88,22 +118,38 @@ const memory = () => {
           () => new Automation.NotFoundError({ automationID: id }),
         ),
       ),
-    update: ({ id, expires: _expires, timeout: _timeout, ...changes }) =>
+    update: (id, changes) =>
       find(id).pipe(
         Effect.map((info) => {
-          const next = {
+          const expires = changes.expires === undefined ? info.time.expires : (changes.expires ?? undefined)
+          const status = info.schedule.state.type === "paused" ? "paused" : "active"
+          const next: Automation.Info = {
             ...info,
-            ...changes,
-            action: changes.action ? { ...info.action, ...changes.action } : info.action,
+            name: changes.name ?? info.name,
+            schedule: changes.trigger ? schedule(changes.trigger, status) : info.schedule,
+            action: changes.replaceAction
+              ? changes.replaceAction.type === "prompt"
+                ? { ...changes.replaceAction, to: changes.replaceAction.to ?? { type: "session", sessionID: info.sessionID! } }
+                : changes.replaceAction.type === "code"
+                  ? { ...changes.replaceAction, state: changes.replaceAction.state ?? null }
+                  : changes.replaceAction
+              : mergeAction(info.action, changes.action),
+            time: {
+              created: info.time.created,
+              updated: now,
+              ...(expires !== undefined && { expires }),
+              ...(info.time.lastRun !== undefined && { lastRun: info.time.lastRun }),
+            },
           }
-          rows.set(id, next as Automation.Info)
-          return next as Automation.Info
+          rows.set(id, next)
+          return next
         }),
       ),
-    pause: (id) => update(id, "paused"),
-    resume: (id) => update(id, "active"),
+    pause: (id) => setStatus(id, "paused"),
+    resume: (id) => setStatus(id, "active"),
     runNow: find,
     remove: (id) => find(id).pipe(Effect.map(() => void rows.delete(id))),
+    zones: () => Effect.succeed(new Map()),
     enabled: () => Effect.sync(() => config.enabled),
     tick: Effect.void,
     run: Effect.never,
@@ -135,7 +181,12 @@ const setup = (automationsEnabled?: boolean) =>
       session: { prompt: (input) => Effect.sync(() => prompts.push(input)).pipe(Effect.as(undefined as never)) },
     }).pipe(
       Effect.provide(
-        Config.testLayer([new Document({ type: "document", info: new Info({ automations: automationsEnabled }) })]),
+        Config.testLayer([
+          new Document({
+            type: "document",
+            info: new Info({ automations: automationsEnabled, timezone: "America/New_York" }),
+          }),
+        ]),
       ),
       Effect.provide(Layer.succeed(Automation.Service, automations.service)),
       Effect.provide(sessions),
@@ -246,7 +297,7 @@ describe("AutomationTools", () => {
         id: "aut_1",
         name: "build",
         sessionID,
-        trigger: { type: "at", at: "in 20 minutes" },
+        trigger: { type: "at", at: "1970-01-01T00:20:00.000Z" },
         action: { type: "prompt", prompt: "check the build", to: { session: sessionID } },
         status: "active",
         nextDueAt: "2026-10-27T09:20:00.000-04:00",
@@ -261,17 +312,38 @@ describe("AutomationTools", () => {
         yield* run(registry, "automation_update", {
           id: "aut_1",
           trigger: { type: "every", every: "2 hours" },
-          state: 3,
           expires: false,
         }),
-      ).toMatchObject({ id: "aut_1", name: "build", trigger: { type: "every", every: "2 hours" }, state: 3 })
+      ).toMatchObject({ id: "aut_1", name: "build", trigger: { type: "every", every: "2 hours" } })
       expect(update).toHaveBeenCalledWith(
-        { id: "aut_1", trigger: { type: "every", every: "2 hours" }, state: 3, expires: false },
+        "aut_1",
+        { name: undefined, trigger: { type: "every", every: 7_200_000 }, tz: null, expires: null },
+        expect.objectContaining({ sessionID, agent: toolIdentity.agent }),
+      )
+      yield* run(registry, "automation_create", {
+        name: "counter",
+        trigger: { type: "every", every: "1 hour" },
+        action: { type: "code", code: "return { state: (state ?? 0) + 1 }" },
+      })
+      expect(yield* run(registry, "automation_update", { id: "aut_2", state: 3 })).toMatchObject({
+        id: "aut_2",
+        state: 3,
+      })
+      expect(update).toHaveBeenCalledWith(
+        "aut_2",
+        {
+          name: undefined,
+          trigger: undefined,
+          tz: undefined,
+          expires: undefined,
+          action: { type: "code", timeout: undefined, state: 3 },
+        },
         expect.objectContaining({ sessionID, agent: toolIdentity.agent }),
       )
       expect(yield* run(registry, "automation_pause", { id: "aut_1" })).toMatchObject({ status: "paused" })
       expect(yield* run(registry, "automation_resume", { id: "aut_1" })).toMatchObject({ status: "active" })
       expect(yield* run(registry, "automation_delete", { id: "aut_1" })).toEqual({ id: "aut_1", removed: true })
+      expect(yield* run(registry, "automation_delete", { id: "aut_2" })).toEqual({ id: "aut_2", removed: true })
       expect(rows.size).toBe(0)
     }),
   )
@@ -313,7 +385,7 @@ describe("AutomationTools", () => {
           metadata: { error: true },
         })
       }
-      expect(rows.get(Automation.ID.make("aut_1"))).toMatchObject({ status: "active", name: "ping" })
+      expect(rows.get(Automation.ID.make("aut_1"))).toMatchObject({ schedule: { state: { type: "active" } }, name: "ping" })
     }),
   )
 
@@ -408,7 +480,7 @@ describe("AutomationTools", () => {
         {
           trigger: { type: "at", at: "2026-10-27T14:00:00Z" },
           action: { type: "shell", command: "echo once" },
-          triggerText: "at 2026-10-27T14:00:00Z",
+          triggerText: "at 2026-10-27T14:00:00.000Z",
           actionText: `shell: "echo once"`,
         },
         {
@@ -520,7 +592,7 @@ describe("AutomationTools", () => {
           metadata: { error: true },
         })
       }
-      expect(rows.get(Automation.ID.make("aut_1"))).toMatchObject({ status: "active", sessionID: otherSessionID })
+      expect(rows.get(Automation.ID.make("aut_1"))).toMatchObject({ schedule: { state: { type: "active" } }, sessionID: otherSessionID })
     }),
   )
 })

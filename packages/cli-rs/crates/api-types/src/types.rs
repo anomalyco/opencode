@@ -12059,7 +12059,7 @@ pub struct ExperimentalBrowserTunnelGrantInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct AutomationTriggerAt {
+pub struct ExperimentalAutomationTriggerAt {
     pub r#type: tag::At,
     pub at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -12069,7 +12069,7 @@ pub struct AutomationTriggerAt {
 string_type!(AutomationDuration, "`Automation.Duration`");
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct AutomationTriggerEvery {
+pub struct ExperimentalAutomationTriggerEvery {
     pub r#type: tag::Every,
     pub every: AutomationDuration,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -12077,7 +12077,7 @@ pub struct AutomationTriggerEvery {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct AutomationTriggerCron {
+pub struct ExperimentalAutomationTriggerCron {
     pub r#type: tag::Cron,
     pub cron: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -12085,7 +12085,7 @@ pub struct AutomationTriggerCron {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct AutomationTriggerEvent {
+pub struct ExperimentalAutomationTriggerEvent {
     pub r#type: tag::Event,
     pub server: String,
     pub event: String,
@@ -12093,25 +12093,25 @@ pub struct AutomationTriggerEvent {
     pub args: Option<IndexMap<String, serde_json::Value>>,
 }
 
-/// `Automation.Trigger`, tagged by `type`.
+/// `ExperimentalAutomation.Trigger`, tagged by `type`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
-pub enum AutomationTrigger {
-    At(AutomationTriggerAt),
-    Every(AutomationTriggerEvery),
-    Cron(AutomationTriggerCron),
-    Event(AutomationTriggerEvent),
+pub enum ExperimentalAutomationTrigger {
+    At(ExperimentalAutomationTriggerAt),
+    Every(ExperimentalAutomationTriggerEvery),
+    Cron(ExperimentalAutomationTriggerCron),
+    Event(ExperimentalAutomationTriggerEvent),
     /// A member this client does not know, kept as it arrived.
     Unknown(serde_json::Value),
 }
 
-impl<'de> Deserialize<'de> for AutomationTrigger {
+impl<'de> Deserialize<'de> for ExperimentalAutomationTrigger {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         crate::de::union(deserializer, Self::from_raw)
     }
 }
 
-impl AutomationTrigger {
+impl ExperimentalAutomationTrigger {
     pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
         match raw.field("type").as_str() {
             Some("at") => raw.variant().map(Self::At),
@@ -12123,7 +12123,7 @@ impl AutomationTrigger {
     }
 }
 
-impl AutomationTrigger {
+impl ExperimentalAutomationTrigger {
     /// The `type` tag, also of an unknown member.
     pub fn tag(&self) -> &str {
         match self {
@@ -12147,34 +12147,34 @@ impl AutomationTrigger {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct AutomationTargetObject {
+pub struct ExperimentalAutomationTargetObject {
     pub session: SessionID,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct AutomationTargetObject2 {
+pub struct ExperimentalAutomationTargetObject2 {
     pub subagent: AgentID,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 }
 
-/// `Automation.Target`
+/// `ExperimentalAutomation.Target`
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
-pub enum AutomationTarget {
-    Object(AutomationTargetObject),
-    Object2(AutomationTargetObject2),
+pub enum ExperimentalAutomationTarget {
+    Object(ExperimentalAutomationTargetObject),
+    Object2(ExperimentalAutomationTargetObject2),
     /// A shape this client does not know, kept as it arrived.
     Unknown(serde_json::Value),
 }
 
-impl<'de> Deserialize<'de> for AutomationTarget {
+impl<'de> Deserialize<'de> for ExperimentalAutomationTarget {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         crate::de::union(deserializer, Self::from_raw)
     }
 }
 
-impl AutomationTarget {
+impl ExperimentalAutomationTarget {
     fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
         if let Ok(member) = raw.decode() {
             return Ok(Self::Object(member));
@@ -12187,16 +12187,16 @@ impl AutomationTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct AutomationPromptActionInput {
+pub struct ExperimentalAutomationPromptActionInput {
     pub r#type: tag::Prompt,
     pub prompt: String,
     /// Where the prompt goes: { session: "ses_..." }, or { subagent: "<agent>", model?: "providerID/modelID" | "providerID/modelID#variant" } to start a new child of the creating Session each run (model overrides the agent's and creating Session's). Defaults to the creating Session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub to: Option<AutomationTarget>,
+    pub to: Option<ExperimentalAutomationTarget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct AutomationCodeActionInput {
+pub struct ExperimentalAutomationCodeActionInput {
     pub r#type: tag::Code,
     pub code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -12204,29 +12204,29 @@ pub struct AutomationCodeActionInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct AutomationShellActionInput {
+pub struct ExperimentalAutomationShellActionInput {
     pub r#type: tag::Shell,
     pub command: String,
 }
 
-/// `Automation.ActionInput`, tagged by `type`.
+/// `ExperimentalAutomation.ActionInput`, tagged by `type`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
-pub enum AutomationActionInput {
-    Prompt(AutomationPromptActionInput),
-    Code(AutomationCodeActionInput),
-    Shell(AutomationShellActionInput),
+pub enum ExperimentalAutomationActionInput {
+    Prompt(ExperimentalAutomationPromptActionInput),
+    Code(ExperimentalAutomationCodeActionInput),
+    Shell(ExperimentalAutomationShellActionInput),
     /// A member this client does not know, kept as it arrived.
     Unknown(serde_json::Value),
 }
 
-impl<'de> Deserialize<'de> for AutomationActionInput {
+impl<'de> Deserialize<'de> for ExperimentalAutomationActionInput {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         crate::de::union(deserializer, Self::from_raw)
     }
 }
 
-impl AutomationActionInput {
+impl ExperimentalAutomationActionInput {
     pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
         match raw.field("type").as_str() {
             Some("prompt") => raw.variant().map(Self::Prompt),
@@ -12237,7 +12237,7 @@ impl AutomationActionInput {
     }
 }
 
-impl AutomationActionInput {
+impl ExperimentalAutomationActionInput {
     /// The `type` tag, also of an unknown member.
     pub fn tag(&self) -> &str {
         match self {
@@ -12255,8 +12255,8 @@ pub struct ExperimentalAutomationCreateInput {
     pub session_id: Option<SessionID>,
     pub directory: Option<String>,
     pub name: String,
-    pub trigger: AutomationTrigger,
-    pub action: AutomationActionInput,
+    pub trigger: ExperimentalAutomationTrigger,
+    pub action: ExperimentalAutomationActionInput,
     pub expires: Option<String>,
     pub timeout: Option<String>,
     pub state: Option<serde_json::Value>,
@@ -12265,14 +12265,14 @@ pub struct ExperimentalAutomationCreateInput {
 string_type!(AutomationID, "`Automation.ID`");
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AutomationActionPrompt {
+pub struct ExperimentalAutomationActionPrompt {
     pub r#type: tag::Prompt,
     pub prompt: String,
-    pub to: AutomationTarget,
+    pub to: ExperimentalAutomationTarget,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct AutomationActionCode {
+pub struct ExperimentalAutomationActionCode {
     pub r#type: tag::Code,
     pub code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -12280,29 +12280,29 @@ pub struct AutomationActionCode {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct AutomationActionShell {
+pub struct ExperimentalAutomationActionShell {
     pub r#type: tag::Shell,
     pub command: String,
 }
 
-/// `Automation.Action`, tagged by `type`.
+/// `ExperimentalAutomation.Action`, tagged by `type`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
-pub enum AutomationAction {
-    Prompt(AutomationActionPrompt),
-    Code(AutomationActionCode),
-    Shell(AutomationActionShell),
+pub enum ExperimentalAutomationAction {
+    Prompt(ExperimentalAutomationActionPrompt),
+    Code(ExperimentalAutomationActionCode),
+    Shell(ExperimentalAutomationActionShell),
     /// A member this client does not know, kept as it arrived.
     Unknown(serde_json::Value),
 }
 
-impl<'de> Deserialize<'de> for AutomationAction {
+impl<'de> Deserialize<'de> for ExperimentalAutomationAction {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         crate::de::union(deserializer, Self::from_raw)
     }
 }
 
-impl AutomationAction {
+impl ExperimentalAutomationAction {
     pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
         match raw.field("type").as_str() {
             Some("prompt") => raw.variant().map(Self::Prompt),
@@ -12313,7 +12313,7 @@ impl AutomationAction {
     }
 }
 
-impl AutomationAction {
+impl ExperimentalAutomationAction {
     /// The `type` tag, also of an unknown member.
     pub fn tag(&self) -> &str {
         match self {
@@ -12347,7 +12347,7 @@ AutomationOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AutomationInfo {
+pub struct ExperimentalAutomationInfo {
     pub id: AutomationID,
     pub name: String,
     #[serde(rename = "projectID")]
@@ -12355,9 +12355,9 @@ pub struct AutomationInfo {
     #[serde(rename = "sessionID", default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<SessionID>,
     pub directory: String,
-    pub trigger: AutomationTrigger,
+    pub trigger: ExperimentalAutomationTrigger,
     pub tz: String,
-    pub action: AutomationAction,
+    pub action: ExperimentalAutomationAction,
     #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
     pub expires: Option<f64>,
     pub status: AutomationStatus,
@@ -12391,7 +12391,7 @@ pub struct AutomationInfo {
 }
 
 /// Output of `Client::experimental_automation_create`.
-pub type ExperimentalAutomationCreateOutput = AutomationInfo;
+pub type ExperimentalAutomationCreateOutput = ExperimentalAutomationInfo;
 
 /// Input of `Client::experimental_automation_list`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -12401,7 +12401,7 @@ pub struct ExperimentalAutomationListInput {
 }
 
 /// Output of `Client::experimental_automation_list`.
-pub type ExperimentalAutomationListOutput = Vec<AutomationInfo>;
+pub type ExperimentalAutomationListOutput = Vec<ExperimentalAutomationInfo>;
 
 /// Input of `Client::experimental_automation_get`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -12410,7 +12410,7 @@ pub struct ExperimentalAutomationGetInput {
 }
 
 /// Output of `Client::experimental_automation_get`.
-pub type ExperimentalAutomationGetOutput = AutomationInfo;
+pub type ExperimentalAutomationGetOutput = ExperimentalAutomationInfo;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -12471,15 +12471,15 @@ impl ExperimentalAutomationUpdateInputTimeout {
 pub struct ExperimentalAutomationUpdateInput {
     pub automation_id: AutomationID,
     pub name: Option<String>,
-    pub trigger: Option<AutomationTrigger>,
-    pub action: Option<AutomationActionInput>,
+    pub trigger: Option<ExperimentalAutomationTrigger>,
+    pub action: Option<ExperimentalAutomationActionInput>,
     pub expires: Option<ExperimentalAutomationUpdateInputExpires>,
     pub timeout: Option<ExperimentalAutomationUpdateInputTimeout>,
     pub state: Option<serde_json::Value>,
 }
 
 /// Output of `Client::experimental_automation_update`.
-pub type ExperimentalAutomationUpdateOutput = AutomationInfo;
+pub type ExperimentalAutomationUpdateOutput = ExperimentalAutomationInfo;
 
 /// Input of `Client::experimental_automation_pause`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -12488,7 +12488,7 @@ pub struct ExperimentalAutomationPauseInput {
 }
 
 /// Output of `Client::experimental_automation_pause`.
-pub type ExperimentalAutomationPauseOutput = AutomationInfo;
+pub type ExperimentalAutomationPauseOutput = ExperimentalAutomationInfo;
 
 /// Input of `Client::experimental_automation_resume`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -12497,7 +12497,7 @@ pub struct ExperimentalAutomationResumeInput {
 }
 
 /// Output of `Client::experimental_automation_resume`.
-pub type ExperimentalAutomationResumeOutput = AutomationInfo;
+pub type ExperimentalAutomationResumeOutput = ExperimentalAutomationInfo;
 
 /// Input of `Client::experimental_automation_run`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -12506,7 +12506,7 @@ pub struct ExperimentalAutomationRunInput {
 }
 
 /// Output of `Client::experimental_automation_run`.
-pub type ExperimentalAutomationRunOutput = AutomationInfo;
+pub type ExperimentalAutomationRunOutput = ExperimentalAutomationInfo;
 
 /// Input of `Client::experimental_automation_delete`.
 #[derive(Debug, Clone, PartialEq, Default)]

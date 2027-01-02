@@ -14629,7 +14629,7 @@
                   "type": "object",
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/Automation.Info"
+                      "$ref": "#/components/schemas/ExperimentalAutomation.Info"
                     }
                   },
                   "required": ["data"],
@@ -14685,7 +14685,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Automation.CreatePayload"
+                "$ref": "#/components/schemas/ExperimentalAutomation.CreatePayload"
               }
             }
           },
@@ -14735,7 +14735,7 @@
                     "data": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/Automation.Info"
+                        "$ref": "#/components/schemas/ExperimentalAutomation.Info"
                       }
                     }
                   },
@@ -14814,7 +14814,7 @@
                   "type": "object",
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/Automation.Info"
+                      "$ref": "#/components/schemas/ExperimentalAutomation.Info"
                     }
                   },
                   "required": ["data"],
@@ -14890,7 +14890,7 @@
                   "type": "object",
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/Automation.Info"
+                      "$ref": "#/components/schemas/ExperimentalAutomation.Info"
                     }
                   },
                   "required": ["data"],
@@ -14953,7 +14953,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Automation.UpdatePayload"
+                "$ref": "#/components/schemas/ExperimentalAutomation.UpdatePayload"
               }
             }
           },
@@ -15047,7 +15047,7 @@
                   "type": "object",
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/Automation.Info"
+                      "$ref": "#/components/schemas/ExperimentalAutomation.Info"
                     }
                   },
                   "required": ["data"],
@@ -15125,7 +15125,7 @@
                   "type": "object",
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/Automation.Info"
+                      "$ref": "#/components/schemas/ExperimentalAutomation.Info"
                     }
                   },
                   "required": ["data"],
@@ -15203,7 +15203,7 @@
                   "type": "object",
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/Automation.Info"
+                      "$ref": "#/components/schemas/ExperimentalAutomation.Info"
                     }
                   },
                   "required": ["data"],
@@ -20792,135 +20792,6 @@
         "required": ["_tag", "artifactID", "message"],
         "additionalProperties": false
       },
-      "Automation.Action": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/Automation.Action.Prompt"
-          },
-          {
-            "$ref": "#/components/schemas/Automation.Action.Code"
-          },
-          {
-            "$ref": "#/components/schemas/Automation.Action.Shell"
-          }
-        ]
-      },
-      "Automation.Action.Code": {
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string",
-            "enum": ["code"]
-          },
-          "code": {
-            "type": "string"
-          },
-          "args": {}
-        },
-        "required": ["type", "code"],
-        "additionalProperties": false
-      },
-      "Automation.Action.Prompt": {
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string",
-            "enum": ["prompt"]
-          },
-          "prompt": {
-            "type": "string"
-          },
-          "to": {
-            "$ref": "#/components/schemas/Automation.Target"
-          }
-        },
-        "required": ["type", "prompt", "to"],
-        "additionalProperties": false
-      },
-      "Automation.Action.Shell": {
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string",
-            "enum": ["shell"]
-          },
-          "command": {
-            "type": "string",
-            "minLength": 1
-          }
-        },
-        "required": ["type", "command"],
-        "additionalProperties": false
-      },
-      "Automation.ActionInput": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/Automation.PromptActionInput"
-          },
-          {
-            "$ref": "#/components/schemas/Automation.CodeActionInput"
-          },
-          {
-            "$ref": "#/components/schemas/Automation.ShellActionInput"
-          }
-        ],
-        "description": "What it does: { type: \"prompt\", prompt, to? } sends a prompt; { type: \"code\", code, args? } runs Code Mode; { type: \"shell\", command } runs a fixed shell command."
-      },
-      "Automation.CodeActionInput": {
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string",
-            "enum": ["code"]
-          },
-          "code": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Code Mode JavaScript run on each trigger with no model (32 KB output cap). Call tools statically as tools.<ns>.<tool>(...) or tools[\"ns-name\"].tool(...); each is authorized once at creation to run unattended. A shell command still running at its timeout is stopped and the call throws; it never moves to the background. Receives input = { state, now, runs, args } (also globals): state starts null, now is epoch ms, runs counts earlier runs. Event triggers also receive input.event = { id, timestamp, data }; data follows the event type's payloadSchema. Return nothing, or { state?, done?, send? }. JSON state is kept for the next run; done: true stops. lastOutput shows the delivery target and any logs. Return at most one send per run. { send: { prompt } } steers the creating session; { send: { prompt, to: { subagent, model? } } } starts a permitted child that does not report back, where model \"providerID/modelID\" (or \"providerID/modelID#variant\") picks the child's model. No session IDs. Omit send to stay quiet. A rejected send commits neither state nor done. Example code string: if (runs < 2) return; return { done: true, send: { prompt: \"Three checks elapsed. Review the build.\" } }"
-          },
-          "args": {
-            "description": "JSON passed to every run as input.args."
-          }
-        },
-        "required": ["type", "code"],
-        "additionalProperties": false
-      },
-      "Automation.CreatePayload": {
-        "type": "object",
-        "properties": {
-          "sessionID": {
-            "$ref": "#/components/schemas/Session.ID"
-          },
-          "directory": {
-            "type": "string",
-            "description": "Where it runs when there is no Session. Defaults to the server user's home folder."
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "description": "A short label shown in lists."
-          },
-          "trigger": {
-            "$ref": "#/components/schemas/Automation.Trigger"
-          },
-          "action": {
-            "$ref": "#/components/schemas/Automation.ActionInput"
-          },
-          "expires": {
-            "type": "string",
-            "description": "When it stops for good: an instant, a wall-clock time in tz, or \"in 8 hours\"."
-          },
-          "timeout": {
-            "type": "string",
-            "description": "Max run duration for code and shell only, like \"10 minutes\" (no limit if unset)."
-          },
-          "state": {
-            "description": "Initial JSON state (`input.state` for code actions). Defaults to `null`."
-          }
-        },
-        "required": ["name", "trigger", "action"],
-        "additionalProperties": false
-      },
       "Automation.Duration": {
         "type": "string",
         "description": "A duration such as \"90 seconds\", \"5 minutes\" or \"2 hours\"."
@@ -20929,319 +20800,13 @@
         "type": "string",
         "pattern": "^aut_"
       },
-      "Automation.Info": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/Automation.ID"
-          },
-          "name": {
-            "type": "string"
-          },
-          "projectID": {
-            "$ref": "#/components/schemas/Project.ID"
-          },
-          "sessionID": {
-            "$ref": "#/components/schemas/Session.ID"
-          },
-          "directory": {
-            "type": "string"
-          },
-          "trigger": {
-            "$ref": "#/components/schemas/Automation.Trigger_1"
-          },
-          "tz": {
-            "type": "string"
-          },
-          "action": {
-            "$ref": "#/components/schemas/Automation.Action"
-          },
-          "expires": {
-            "type": "number"
-          },
-          "status": {
-            "$ref": "#/components/schemas/Automation.Status"
-          },
-          "nextDueAt": {
-            "type": "number"
-          },
-          "runCount": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "lastRunAt": {
-            "type": "number"
-          },
-          "lastOutcome": {
-            "$ref": "#/components/schemas/Automation.Outcome"
-          },
-          "lastOutput": {
-            "type": "string"
-          },
-          "timeout": {
-            "$ref": "#/components/schemas/Automation.Duration"
-          },
-          "running": {
-            "type": "boolean"
-          },
-          "state": {},
-          "time": {
-            "type": "object",
-            "properties": {
-              "created": {
-                "type": "number"
-              },
-              "updated": {
-                "type": "number"
-              }
-            },
-            "required": ["created", "updated"],
-            "additionalProperties": false
-          }
-        },
-        "required": ["id", "name", "projectID", "directory", "trigger", "tz", "action", "status", "runCount", "time"],
-        "additionalProperties": false
-      },
       "Automation.Outcome": {
         "type": "string",
         "enum": ["fired", "late", "skipped", "disabled", "failed", "expired"]
       },
-      "Automation.PromptActionInput": {
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string",
-            "enum": ["prompt"]
-          },
-          "prompt": {
-            "type": "string",
-            "minLength": 1,
-            "description": "The message the target Session receives, with enough context to act on it without this conversation."
-          },
-          "to": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Automation.Target"
-              },
-              {
-                "description": "Where the prompt goes: { session: \"ses_...\" }, or { subagent: \"<agent>\", model?: \"providerID/modelID\" | \"providerID/modelID#variant\" } to start a new child of the creating Session each run (model overrides the agent's and creating Session's). Defaults to the creating Session."
-              }
-            ]
-          }
-        },
-        "required": ["type", "prompt"],
-        "additionalProperties": false
-      },
-      "Automation.ShellActionInput": {
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string",
-            "enum": ["shell"]
-          },
-          "command": {
-            "type": "string",
-            "minLength": 1,
-            "description": "The fixed shell command to run on each trigger without a model."
-          }
-        },
-        "required": ["type", "command"],
-        "additionalProperties": false
-      },
       "Automation.Status": {
         "type": "string",
         "enum": ["active", "paused", "done"]
-      },
-      "Automation.Target": {
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "session": {
-                "$ref": "#/components/schemas/Session.ID"
-              },
-              "subagent": {
-                "not": {}
-              },
-              "model": {
-                "not": {}
-              }
-            },
-            "required": ["session"],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "subagent": {
-                "$ref": "#/components/schemas/Agent.ID"
-              },
-              "session": {
-                "not": {}
-              },
-              "model": {
-                "type": "string",
-                "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$",
-                "description": "A model written \"providerID/modelID\", or \"providerID/modelID#variant\" to include a variant."
-              }
-            },
-            "required": ["subagent"],
-            "additionalProperties": false
-          }
-        ]
-      },
-      "Automation.Trigger": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/Automation.Trigger.At"
-          },
-          {
-            "$ref": "#/components/schemas/Automation.Trigger.Every"
-          },
-          {
-            "$ref": "#/components/schemas/Automation.Trigger.Cron"
-          },
-          {
-            "$ref": "#/components/schemas/Automation.Trigger.Event"
-          }
-        ],
-        "description": "When it runs: { type: \"at\", at: \"in 20 minutes\" | \"2026-10-27T09:00\" }, { type: \"every\", every: \"1 hour\" } or { type: \"cron\", cron: \"0 9 * * 1-5\" }, each with an optional tz. Or { type: \"event\", server, event, args? } for an event from a connected MCP server."
-      },
-      "Automation.Trigger.At": {
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string",
-            "enum": ["at"]
-          },
-          "at": {
-            "type": "string",
-            "description": "An instant with an offset, a wall-clock time in tz such as \"2026-10-27T09:00\", or \"in 10 minutes\"."
-          },
-          "tz": {
-            "type": "string",
-            "description": "IANA time zone. Defaults to the configured timezone, then the server's local zone."
-          }
-        },
-        "required": ["type", "at"],
-        "additionalProperties": false
-      },
-      "Automation.Trigger.Cron": {
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string",
-            "enum": ["cron"]
-          },
-          "cron": {
-            "type": "string"
-          },
-          "tz": {
-            "type": "string",
-            "description": "IANA time zone. Defaults to the configured timezone, then the server's local zone."
-          }
-        },
-        "required": ["type", "cron"],
-        "additionalProperties": false
-      },
-      "Automation.Trigger.Event": {
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string",
-            "enum": ["event"]
-          },
-          "server": {
-            "type": "string",
-            "minLength": 1
-          },
-          "event": {
-            "type": "string",
-            "minLength": 1
-          },
-          "args": {
-            "type": "object"
-          }
-        },
-        "required": ["type", "server", "event"],
-        "additionalProperties": false
-      },
-      "Automation.Trigger.Every": {
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string",
-            "enum": ["every"]
-          },
-          "every": {
-            "$ref": "#/components/schemas/Automation.Duration"
-          },
-          "tz": {
-            "type": "string",
-            "description": "IANA time zone. Defaults to the configured timezone, then the server's local zone."
-          }
-        },
-        "required": ["type", "every"],
-        "additionalProperties": false
-      },
-      "Automation.Trigger_1": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/Automation.Trigger.At"
-          },
-          {
-            "$ref": "#/components/schemas/Automation.Trigger.Every"
-          },
-          {
-            "$ref": "#/components/schemas/Automation.Trigger.Cron"
-          },
-          {
-            "$ref": "#/components/schemas/Automation.Trigger.Event"
-          }
-        ]
-      },
-      "Automation.UpdatePayload": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "description": "A short label shown in lists."
-          },
-          "trigger": {
-            "$ref": "#/components/schemas/Automation.Trigger"
-          },
-          "action": {
-            "$ref": "#/components/schemas/Automation.ActionInput"
-          },
-          "expires": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "boolean",
-                "enum": [false]
-              }
-            ],
-            "description": "When it stops for good: an instant, a wall-clock time in tz, \"in 8 hours\", or false to remove."
-          },
-          "timeout": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "boolean",
-                "enum": [false]
-              }
-            ],
-            "description": "Max run duration for code and shell only, like \"10 minutes\", or false to remove."
-          },
-          "state": {}
-        },
-        "additionalProperties": false
       },
       "AutomationNotFoundErrorEncoded": {
         "type": "object",
@@ -23986,6 +23551,441 @@
         "required": ["type", "aggregateID"],
         "additionalProperties": false,
         "description": "Marker emitted once when a log read reaches its captured watermark. The reader holds every event committed at or below seq."
+      },
+      "ExperimentalAutomation.Action": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ExperimentalAutomation.Action.Prompt"
+          },
+          {
+            "$ref": "#/components/schemas/ExperimentalAutomation.Action.Code"
+          },
+          {
+            "$ref": "#/components/schemas/ExperimentalAutomation.Action.Shell"
+          }
+        ]
+      },
+      "ExperimentalAutomation.Action.Code": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["code"]
+          },
+          "code": {
+            "type": "string"
+          },
+          "args": {}
+        },
+        "required": ["type", "code"],
+        "additionalProperties": false
+      },
+      "ExperimentalAutomation.Action.Prompt": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["prompt"]
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "to": {
+            "$ref": "#/components/schemas/ExperimentalAutomation.Target"
+          }
+        },
+        "required": ["type", "prompt", "to"],
+        "additionalProperties": false
+      },
+      "ExperimentalAutomation.Action.Shell": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["shell"]
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["type", "command"],
+        "additionalProperties": false
+      },
+      "ExperimentalAutomation.ActionInput": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ExperimentalAutomation.PromptActionInput"
+          },
+          {
+            "$ref": "#/components/schemas/ExperimentalAutomation.CodeActionInput"
+          },
+          {
+            "$ref": "#/components/schemas/ExperimentalAutomation.ShellActionInput"
+          }
+        ],
+        "description": "What it does: { type: \"prompt\", prompt, to? } sends a prompt; { type: \"code\", code, args? } runs Code Mode; { type: \"shell\", command } runs a fixed shell command."
+      },
+      "ExperimentalAutomation.CodeActionInput": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["code"]
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Code Mode JavaScript run on each trigger with no model (32 KB output cap). Call tools statically as tools.<ns>.<tool>(...) or tools[\"ns-name\"].tool(...); each is authorized once at creation to run unattended. A shell command still running at its timeout is stopped and the call throws; it never moves to the background. Receives input = { state, now, runs, args } (also globals): state starts null, now is epoch ms, runs counts earlier runs. Event triggers also receive input.event = { id, timestamp, data }; data follows the event type's payloadSchema. Return nothing, or { state?, done?, send? }. JSON state is kept for the next run; done: true stops. lastOutput shows the delivery target and any logs. Return at most one send per run. { send: { prompt } } steers the creating session; { send: { prompt, to: { subagent, model? } } } starts a permitted child that does not report back, where model \"providerID/modelID\" (or \"providerID/modelID#variant\") picks the child's model. No session IDs. Omit send to stay quiet. A rejected send commits neither state nor done. Example code string: if (runs < 2) return; return { done: true, send: { prompt: \"Three checks elapsed. Review the build.\" } }"
+          },
+          "args": {
+            "description": "JSON passed to every run as input.args."
+          }
+        },
+        "required": ["type", "code"],
+        "additionalProperties": false
+      },
+      "ExperimentalAutomation.CreatePayload": {
+        "type": "object",
+        "properties": {
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "directory": {
+            "type": "string",
+            "description": "Where it runs when there is no Session. Defaults to the server user's home folder."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A short label shown in lists."
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/ExperimentalAutomation.Trigger"
+          },
+          "action": {
+            "$ref": "#/components/schemas/ExperimentalAutomation.ActionInput"
+          },
+          "expires": {
+            "type": "string",
+            "description": "When it stops for good: an instant, a wall-clock time in tz, or \"in 8 hours\"."
+          },
+          "timeout": {
+            "type": "string",
+            "description": "Max run duration for code and shell only, like \"10 minutes\" (no limit if unset)."
+          },
+          "state": {
+            "description": "Initial JSON state (`input.state` for code actions). Defaults to `null`."
+          }
+        },
+        "required": ["name", "trigger", "action"],
+        "additionalProperties": false
+      },
+      "ExperimentalAutomation.Info": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Automation.ID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "projectID": {
+            "$ref": "#/components/schemas/Project.ID"
+          },
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "directory": {
+            "type": "string"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/ExperimentalAutomation.Trigger_1"
+          },
+          "tz": {
+            "type": "string"
+          },
+          "action": {
+            "$ref": "#/components/schemas/ExperimentalAutomation.Action"
+          },
+          "expires": {
+            "type": "number"
+          },
+          "status": {
+            "$ref": "#/components/schemas/Automation.Status"
+          },
+          "nextDueAt": {
+            "type": "number"
+          },
+          "runCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "lastRunAt": {
+            "type": "number"
+          },
+          "lastOutcome": {
+            "$ref": "#/components/schemas/Automation.Outcome"
+          },
+          "lastOutput": {
+            "type": "string"
+          },
+          "timeout": {
+            "$ref": "#/components/schemas/Automation.Duration"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "state": {},
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              },
+              "updated": {
+                "type": "number"
+              }
+            },
+            "required": ["created", "updated"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "name", "projectID", "directory", "trigger", "tz", "action", "status", "runCount", "time"],
+        "additionalProperties": false
+      },
+      "ExperimentalAutomation.PromptActionInput": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["prompt"]
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The message the target Session receives, with enough context to act on it without this conversation."
+          },
+          "to": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ExperimentalAutomation.Target"
+              },
+              {
+                "description": "Where the prompt goes: { session: \"ses_...\" }, or { subagent: \"<agent>\", model?: \"providerID/modelID\" | \"providerID/modelID#variant\" } to start a new child of the creating Session each run (model overrides the agent's and creating Session's). Defaults to the creating Session."
+              }
+            ]
+          }
+        },
+        "required": ["type", "prompt"],
+        "additionalProperties": false
+      },
+      "ExperimentalAutomation.ShellActionInput": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["shell"]
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The fixed shell command to run on each trigger without a model."
+          }
+        },
+        "required": ["type", "command"],
+        "additionalProperties": false
+      },
+      "ExperimentalAutomation.Target": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "session": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "subagent": {
+                "not": {}
+              },
+              "model": {
+                "not": {}
+              }
+            },
+            "required": ["session"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "subagent": {
+                "$ref": "#/components/schemas/Agent.ID"
+              },
+              "session": {
+                "not": {}
+              },
+              "model": {
+                "type": "string",
+                "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$",
+                "description": "A model written \"providerID/modelID\", or \"providerID/modelID#variant\" to include a variant."
+              }
+            },
+            "required": ["subagent"],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "ExperimentalAutomation.Trigger": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ExperimentalAutomation.Trigger.At"
+          },
+          {
+            "$ref": "#/components/schemas/ExperimentalAutomation.Trigger.Every"
+          },
+          {
+            "$ref": "#/components/schemas/ExperimentalAutomation.Trigger.Cron"
+          },
+          {
+            "$ref": "#/components/schemas/ExperimentalAutomation.Trigger.Event"
+          }
+        ],
+        "description": "When it runs: { type: \"at\", at: \"in 20 minutes\" | \"2026-10-27T09:00\" }, { type: \"every\", every: \"1 hour\" } or { type: \"cron\", cron: \"0 9 * * 1-5\" }, each with an optional tz. Or { type: \"event\", server, event, args? } for an event from a connected MCP server."
+      },
+      "ExperimentalAutomation.Trigger.At": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["at"]
+          },
+          "at": {
+            "type": "string",
+            "description": "An instant with an offset, a wall-clock time in tz such as \"2026-10-27T09:00\", or \"in 10 minutes\"."
+          },
+          "tz": {
+            "type": "string",
+            "description": "IANA time zone. Defaults to the configured timezone, then the server's local zone."
+          }
+        },
+        "required": ["type", "at"],
+        "additionalProperties": false
+      },
+      "ExperimentalAutomation.Trigger.Cron": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["cron"]
+          },
+          "cron": {
+            "type": "string"
+          },
+          "tz": {
+            "type": "string",
+            "description": "IANA time zone. Defaults to the configured timezone, then the server's local zone."
+          }
+        },
+        "required": ["type", "cron"],
+        "additionalProperties": false
+      },
+      "ExperimentalAutomation.Trigger.Event": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["event"]
+          },
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "event": {
+            "type": "string",
+            "minLength": 1
+          },
+          "args": {
+            "type": "object"
+          }
+        },
+        "required": ["type", "server", "event"],
+        "additionalProperties": false
+      },
+      "ExperimentalAutomation.Trigger.Every": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["every"]
+          },
+          "every": {
+            "$ref": "#/components/schemas/Automation.Duration"
+          },
+          "tz": {
+            "type": "string",
+            "description": "IANA time zone. Defaults to the configured timezone, then the server's local zone."
+          }
+        },
+        "required": ["type", "every"],
+        "additionalProperties": false
+      },
+      "ExperimentalAutomation.Trigger_1": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ExperimentalAutomation.Trigger.At"
+          },
+          {
+            "$ref": "#/components/schemas/ExperimentalAutomation.Trigger.Every"
+          },
+          {
+            "$ref": "#/components/schemas/ExperimentalAutomation.Trigger.Cron"
+          },
+          {
+            "$ref": "#/components/schemas/ExperimentalAutomation.Trigger.Event"
+          }
+        ]
+      },
+      "ExperimentalAutomation.UpdatePayload": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A short label shown in lists."
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/ExperimentalAutomation.Trigger"
+          },
+          "action": {
+            "$ref": "#/components/schemas/ExperimentalAutomation.ActionInput"
+          },
+          "expires": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean",
+                "enum": [false]
+              }
+            ],
+            "description": "When it stops for good: an instant, a wall-clock time in tz, \"in 8 hours\", or false to remove."
+          },
+          "timeout": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean",
+                "enum": [false]
+              }
+            ],
+            "description": "Max run duration for code and shell only, like \"10 minutes\", or false to remove."
+          },
+          "state": {}
+        },
+        "additionalProperties": false
       },
       "FileDiff.Info": {
         "type": "object",
