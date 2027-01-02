@@ -19,7 +19,7 @@ import type { Tool } from "../../tool.js"
 import { LiveText } from "./live-text.js"
 import { LiveToolMetadata } from "./live-tool-metadata.js"
 import { HOSTED_JSON_RESULT_KEY } from "./to-llm-message.js"
-import { jsonMetadata, stringify } from "../../tool/runtime.js"
+import { jsonMetadata, replaceNul, stringify } from "../../tool/runtime.js"
 
 type Input = {
   readonly sessionID: SessionSchema.ID
@@ -398,16 +398,18 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     if (!tool || tool.settled) return false
     tool.settled = true
     LiveToolMetadata.clear(assistantMessageID, id)
+    const message = replaceNul(error.message)
+    const cleaned = message === error.message ? error : { ...error, message }
     yield* bus.publish(SessionEvent.Tool.Failed, {
       sessionID: input.sessionID,
       assistantMessageID,
       id,
       error:
         tool.name === "subagent" &&
-        (error.type === "aborted" || error.type === "tool.interrupted") &&
+        (cleaned.type === "aborted" || cleaned.type === "tool.interrupted") &&
         typeof tool.progress?.sessionID === "string"
-          ? { ...error, message: `${error.message} (sessionID: ${tool.progress.sessionID})` }
-          : error,
+          ? { ...cleaned, message: `${cleaned.message} (sessionID: ${tool.progress.sessionID})` }
+          : cleaned,
       ...failureSnapshot(tool, metadata === undefined ? undefined : jsonMetadata(metadata)),
       executed: tool.providerExecuted,
     })
@@ -561,7 +563,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
             sessionID: input.sessionID,
             assistantMessageID,
             id: event.id,
-            error: { type: "tool.execution", message: stringify(event.result.value) },
+            error: { type: "tool.execution", message: replaceNul(stringify(event.result.value)) },
             ...failureSnapshot(tool),
             executed,
             native: native(event.native),
