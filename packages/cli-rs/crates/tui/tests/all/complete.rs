@@ -37,10 +37,20 @@ fn fake() -> Fake {
             200,
             list(
                 DIRECTORY,
-                json!([{
-                    "id": "release-notes", "name": "release-notes", "description": "Write release notes.",
-                    "path": "/skills/release-notes/SKILL.md", "content": "",
-                }]),
+                json!([
+                    {
+                        "id": "release-notes", "name": "release-notes", "description": "Write release notes.",
+                        "path": "/skills/release-notes/SKILL.md", "content": "",
+                    },
+                    {
+                        "id": "grill-me", "name": "grill-me", "description": "Grill the plan.",
+                        "path": "/skills/grill-me/SKILL.md", "content": "",
+                    },
+                    {
+                        "id": "grill-me-html", "name": "grill-me-html", "description": "Grill the plan as HTML.",
+                        "path": "/skills/grill-me-html/SKILL.md", "content": "",
+                    },
+                ]),
             ),
         ),
         ("GET", "/api/reference") => (
@@ -482,6 +492,26 @@ fn skills_and_references_are_listed_and_sent() {
     assert_eq!(
         sent[0].1["skills"],
         json!([{ "id": "release-notes", "mention": { "start": 6, "end": 20, "text": "@release-notes" } }])
+    );
+}
+
+#[test]
+fn extending_a_picked_skill_attaches_the_longer_skill() {
+    let setup = Setup::new();
+    setup.app.type_text("@grill-me");
+    setup.wait_for("@grill-me-html");
+    setup.app.press("return");
+    assert_eq!(setup.text(), "@grill-me ");
+    setup.app.press("backspace");
+    setup.app.type_text("-html");
+    setup.app.press("escape");
+    assert_eq!(setup.text(), "@grill-me-html");
+    setup.app.press("return");
+    let sent = setup.wait_request("POST", "/api/session/ses_a/prompt", 1);
+    assert_eq!(sent[0].1["text"], "@grill-me-html");
+    assert_eq!(
+        sent[0].1["skills"],
+        json!([{ "id": "grill-me-html", "mention": { "start": 0, "end": 14, "text": "@grill-me-html" } }])
     );
 }
 

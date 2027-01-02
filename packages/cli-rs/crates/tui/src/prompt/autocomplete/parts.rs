@@ -266,23 +266,81 @@ pub fn skills(entry: &Value) -> Option<Vec<PromptInputSkillAttachment>> {
     serde_json::from_value::<Vec<_>>(entry.get(Kind::Skill.key())?.clone()).ok().filter(|skills| !skills.is_empty())
 }
 
+const PUNCT: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"'];
+
+/// Splits a typed `@token` into the skill ID it names, ignoring trailing prose punctuation unless a skill is named so.
+fn typed_skill_id<'a>(token: &'a str, known: &std::collections::HashSet<&str>) -> &'a str {
+    if known.contains(token) { token } else { token.trim_end_matches(PUNCT) }
+}
+
+/// Drops picked skill mentions whose text was edited into a different known `@skill-id` (`currentSkillMentions`),
+/// e.g. a `@grill-me` chip extended to `@grill-me-html`. The typed scan then attaches the skill the text names
+/// instead. Ranges are cell offsets produced by `measure`.
+pub fn current_skill_mentions(entry: &Value, skill_ids: &[&str], measure: impl Fn(&str) -> u32) -> Vec<Value> {
+    let skills = entry[Kind::Skill.key()].as_array().cloned().unwrap_or_default();
+    let known: std::collections::HashSet<&str> = skill_ids.iter().copied().collect();
+    if skills.is_empty() || known.is_empty() {
+        return skills;
+    }
+    let text = entry["text"].as_str().unwrap_or_default();
+    let mut tokens: HashMap<u32, &str> = HashMap::new();
+    let mut cursor = 0;
+    while let Some(rel) = text[cursor..].find('@') {
+        let at = cursor + rel;
+        cursor = at + 1;
+        if text[..at].chars().next_back().is_some_and(|ch| !ch.is_whitespace()) {
+            continue;
+        }
+        let after = at + 1;
+        let end_byte = text[after..].find(char::is_whitespace).map_or(text.len(), |i| after + i);
+        let id = typed_skill_id(&text[after..end_byte], &known);
+        if !known.contains(id) {
+            continue;
+        }
+        tokens.insert(measure(&text[..at]), id);
+    }
+    skills
+        .into_iter()
+        .filter(|skill| {
+            let Some(mention) = skill.get("mention") else { return true };
+            let Some(label) = mention.get("text").and_then(Value::as_str).filter(|text| !text.is_empty()) else {
+                return true;
+            };
+            let Some(start) = mention.get("start").and_then(Value::as_f64) else { return true };
+            let Some(id) = tokens.get(&(start as u32)) else { return true };
+            *label == format!("@{id}")
+        })
+        .collect()
+}
+
 /// Finds skill mentions typed as plain `@skill-id` text instead of picked from the `@` popup (`typedSkillMentions`).
 /// A token counts when whitespace-delimited, naming a known skill (ignoring trailing prose punctuation), not already
-/// attached, and not overlapping an existing mention. Ranges are cell offsets produced by `measure`.
+/// attached, and not overlapping an existing mention. Existing skill mentions superseded by a longer typed skill ID
+/// (see `current_skill_mentions`) do not count. Ranges are cell offsets produced by `measure`.
 pub fn typed_skill_mentions(entry: &Value, skill_ids: &[&str], measure: impl Fn(&str) -> u32) -> Vec<Value> {
+    let skills = current_skill_mentions(entry, skill_ids, &measure);
+    typed_skill_mentions_with(entry, &skills, skill_ids, &measure)
+}
+
+pub(crate) fn typed_skill_mentions_with(
+    entry: &Value,
+    skills: &[Value],
+    skill_ids: &[&str],
+    measure: &impl Fn(&str) -> u32,
+) -> Vec<Value> {
     let text = entry["text"].as_str().unwrap_or_default();
     let known: std::collections::HashSet<&str> = skill_ids.iter().copied().collect();
     let mut attached: std::collections::HashSet<&str> =
-        entry["skills"].as_array().into_iter().flatten().filter_map(|skill| skill["id"].as_str()).collect();
-    let taken: Vec<(u32, u32)> = [Kind::File, Kind::Agent, Kind::Skill]
+        skills.iter().filter_map(|skill| skill["id"].as_str()).collect();
+    let taken: Vec<(u32, u32)> = [Kind::File, Kind::Agent]
         .into_iter()
         .flat_map(|kind| entry[kind.key()].as_array().into_iter().flatten())
+        .chain(skills.iter())
         .filter_map(|part| {
             let mention = part.get("mention")?.as_object()?;
             Some((mention.get("start")?.as_f64()? as u32, mention.get("end")?.as_f64()? as u32))
         })
         .collect();
-    const PUNCT: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"'];
     let mut result = Vec::new();
     let mut cursor = 0;
     while let Some(rel) = text[cursor..].find('@') {
@@ -293,8 +351,7 @@ pub fn typed_skill_mentions(entry: &Value, skill_ids: &[&str], measure: impl Fn(
         }
         let after = at + 1;
         let end_byte = text[after..].find(char::is_whitespace).map_or(text.len(), |i| after + i);
-        let token = &text[after..end_byte];
-        let id = if known.contains(token) { token } else { token.trim_end_matches(PUNCT) };
+        let id = typed_skill_id(&text[after..end_byte], &known);
         if id.is_empty() || !known.contains(id) || attached.contains(id) {
             continue;
         }
@@ -354,4 +411,22 @@ fn typed_skill_mentions_match_plain_tokens() {
         ),
         vec![]
     );
+}
+
+#[cfg(test)]
+#[test]
+fn extended_skill_chip_is_replaced_by_the_longer_skill() {
+    let measure = |s: &str| s.len() as u32;
+    let ids = ["grill-me", "grill-me-html"];
+    let short = json!({ "id": "grill-me", "mention": { "start": 0, "end": 9, "text": "@grill-me" } });
+    let long = json!({ "id": "grill-me-html", "mention": { "start": 0, "end": 14, "text": "@grill-me-html" } });
+    let extended = json!({ "text": "@grill-me-html review this", "skills": [short.clone()] });
+    assert_eq!(current_skill_mentions(&extended, &ids, measure), Vec::<Value>::new());
+    assert_eq!(typed_skill_mentions(&extended, &ids, measure), vec![long]);
+    // An unchanged chip, one followed by punctuation, or one extended into unknown text keeps its skill.
+    for text in ["@grill-me review", "@grill-me, review", "@grill-mex review"] {
+        let entry = json!({ "text": text, "skills": [short.clone()] });
+        assert_eq!(current_skill_mentions(&entry, &ids, measure), vec![short.clone()], "{text}");
+        assert_eq!(typed_skill_mentions(&entry, &ids, measure), Vec::<Value>::new(), "{text}");
+    }
 }
