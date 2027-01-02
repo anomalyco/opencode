@@ -28589,6 +28589,9 @@
               "updating": {
                 "type": "boolean",
                 "enum": [true]
+              },
+              "checkError": {
+                "type": "string"
               }
             },
             "required": ["type", "target"],

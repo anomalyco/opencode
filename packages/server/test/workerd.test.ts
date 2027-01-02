@@ -427,7 +427,7 @@ it.effect("skips the 24-hour PluginUpdate interval loop when Npm is unsupported"
     )
     yield* Effect.gen(function* () {
       const updates = yield* PluginUpdate.Service
-      expect(yield* updates.check("some-plugin")).toBe(false)
+      expect((yield* updates.check("some-plugin")).outdated).toBe(false)
       yield* Effect.yieldNow
       expect(sleeps.pending()).toBe(0)
       yield* TestClock.adjust(PluginUpdate.interval)

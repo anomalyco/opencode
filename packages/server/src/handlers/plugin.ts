@@ -76,25 +76,29 @@ export const PluginHandler = HttpApiBuilder.group(Api, "server.plugin", (handler
             field: "target",
           })
         const updates = yield* PluginUpdate.Service
-        const outdated = new Map(
+        const checks = new Map(
           yield* Effect.forEach(
             targets,
-            (target) => updates.check(target, { refresh: true }).pipe(Effect.map((value) => [target, value] as const)),
+            (target) =>
+              updates.check(target, { refresh: true }).pipe(Effect.map((result) => [target, result] as const)),
             { concurrency: "unbounded" },
           ),
         )
         return yield* response(
           Effect.succeed(
             inventory.map((plugin) => {
-              if (plugin.source.type !== "package" || !outdated.has(plugin.source.target)) return plugin
+              if (plugin.source.type !== "package") return plugin
+              const check = checks.get(plugin.source.target)
+              if (!check) return plugin
               return {
                 ...plugin,
                 source: {
                   type: "package" as const,
                   target: plugin.source.target,
                   ...(plugin.source.version ? { version: plugin.source.version } : {}),
-                  ...(outdated.get(plugin.source.target) ? { outdated: true as const } : {}),
+                  ...(check.outdated ? { outdated: true as const } : {}),
                   ...(plugin.source.updating ? { updating: true as const } : {}),
+                  ...(check.error !== undefined ? { checkError: check.error } : {}),
                 },
               }
             }),

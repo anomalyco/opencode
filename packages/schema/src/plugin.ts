@@ -15,6 +15,8 @@ export const Source = Schema.Union([
     version: Schema.String.pipe(optional),
     outdated: Schema.Literal(true).pipe(optional),
     updating: Schema.Literal(true).pipe(optional),
+    /** Why the update check failed, in the response of `plugin.check`. `outdated` then keeps the last known result. */
+    checkError: Schema.String.pipe(optional),
   }),
   Schema.Struct({ type: Schema.Literal("local"), path: Schema.String }),
   Schema.Struct({ type: Schema.Literal("sdk") }),

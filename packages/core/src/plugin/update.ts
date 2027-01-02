@@ -1,6 +1,6 @@
 export * as PluginUpdate from "./update.js"
 
-import { Context, Deferred, Effect, Exit, Layer, Option, PubSub, Scope, Stream } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, PubSub, Result, Scope, Stream } from "effect"
 import { Npm } from "@opencode/util/npm"
 import { EffectFlock } from "@opencode/util/effect-flock"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -15,8 +15,15 @@ interface Change {
   readonly updating: boolean
 }
 
+interface Check {
+  /** Whether a newer version is available. A failed check keeps the previous result. */
+  readonly outdated: boolean
+  /** Why the check failed. */
+  readonly error?: string
+}
+
 export interface Interface {
-  readonly check: (target: string, options?: { readonly refresh?: boolean }) => Effect.Effect<boolean>
+  readonly check: (target: string, options?: { readonly refresh?: boolean }) => Effect.Effect<Check>
   readonly update: (target: string) => Effect.Effect<void, Npm.InstallFailedError | EffectFlock.LockError>
   readonly changes: () => Stream.Stream<Change>
   /** Emits the number of each new check interval. Checks after it ask the registry or Git remote again. */
@@ -34,7 +41,7 @@ const layer = Layer.effect(
     const running = new Map<string, Deferred.Deferred<void, Npm.InstallFailedError | EffectFlock.LockError>>()
     // A result stays fresh until its interval ends, however late in the interval it was checked. A fixed age from the
     // check would still be fresh when the next interval starts, skipping that interval's check.
-    const status = new Map<string, { readonly outdated: boolean; readonly cycle: number }>()
+    const status = new Map<string, Check & { readonly cycle: number }>()
     const changes = yield* PubSub.unbounded<Change>()
     const intervals = yield* PubSub.unbounded<number>()
     let cycle = 0
@@ -52,16 +59,18 @@ const layer = Layer.effect(
           Effect.gen(function* () {
             const checking = cycle
             const previous = status.get(target)
-            if (!options?.refresh && previous?.cycle === checking) return previous.outdated
-            const outdated = yield* npm.check(target).pipe(
+            if (!options?.refresh && previous?.cycle === checking) return previous
+            const result = yield* npm.check(target).pipe(
               Effect.tapCause((cause) => Effect.logWarning("failed to check plugin update", { target, cause })),
-              Effect.option,
+              Effect.result,
             )
-            const value = Option.getOrElse(outdated, () => previous?.outdated ?? false)
-            status.set(target, { outdated: value, cycle: checking })
-            if ((previous?.outdated ?? false) !== value)
-              yield* PubSub.publish(changes, { target, outdated: value, updating: false })
-            return value
+            const checked = Result.isSuccess(result)
+              ? { outdated: result.success, cycle: checking }
+              : { outdated: previous?.outdated ?? false, error: result.failure.message, cycle: checking }
+            status.set(target, checked)
+            if ((previous?.outdated ?? false) !== checked.outdated)
+              yield* PubSub.publish(changes, { target, outdated: checked.outdated, updating: false })
+            return checked
           }),
         ),
       // Callers that arrive while an update of the same target runs join it: every location sharing the target asks
