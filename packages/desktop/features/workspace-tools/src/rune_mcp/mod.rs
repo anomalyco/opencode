@@ -44,7 +44,7 @@ pub const REMOTE_HOST_CONTROL_MCP_ERROR: &str =
     "Local host settings and knobs MCP tools are refused on remote servers.";
 /// Sent in `initialize.result.instructions` for the attached `rune` client MCP server.
 #[cfg(not(target_arch = "wasm32"))]
-pub const MCP_INSTRUCTIONS: &str = "OpenCode (Rune) UI tools for sessions open in OpenCode (Rune). For the in-app browser, use `browse` with `browser: \"in-app\"`; use `focus_tab` to show an already-open tab.";
+pub const MCP_INSTRUCTIONS: &str = "OpenCode (Rune) UI tools for sessions open in OpenCode (Rune). `browse` defaults to `browser: \"in-app\"` (best for local apps and previews; usually signed out). For signed-in sites, check `browse.status()` and use a paired browser if connected. Use `focus_tab` to show an already-open tab.";
 #[cfg(target_arch = "wasm32")]
 pub const MCP_INSTRUCTIONS: &str = "OpenCode (Rune) UI tools for sessions open in OpenCode (Rune).";
 
