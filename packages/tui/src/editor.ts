@@ -20,10 +20,12 @@ export async function openEditor(input: { value: string; renderer: CliRenderer; 
   try {
     await new Promise<void>((resolve, reject) => {
       const parts = editor.split(" ")
-      const child = spawn(parts[0]!, [...parts.slice(1), file], {
+      const shell = process.platform === "win32"
+      // The shell splits an unquoted path at spaces, as in `C:\Users\Jane Doe\AppData\Local\Temp`.
+      const child = spawn(parts[0]!, [...parts.slice(1), shell ? `"${file}"` : file], {
         cwd: input.cwd && existsSync(input.cwd) ? input.cwd : process.cwd(),
         stdio: [input.stdin ?? "inherit", "inherit", "inherit"],
-        shell: process.platform === "win32",
+        shell,
       })
       child.on("error", reject)
       child.on("exit", (code, signal) => {

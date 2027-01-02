@@ -69,9 +69,8 @@ fn editor_command(command: &str, file: &Path) -> Command {
 }
 
 /// The arguments Node gives `cmd.exe` for a shell spawn: `/d /s /c "<editor> <file>"`, verbatim. `/s` strips the
-/// outer quotes, so the editor string reaches cmd as written. TS leaves the file bare, which splits a temp path with
-/// a space; this quotes it, which also keeps `&` and `^` literal (`parity/deviations/DW6-editor-file-quoted.md`).
-/// cmd still expands a defined `%VAR%` inside quotes, as it does for TS; a Windows path holds no `"`.
+/// outer quotes, so the editor string reaches cmd as written. Quoting the file keeps a temp path with a space whole,
+/// and `&` and `^` literal. cmd still expands a defined `%VAR%` inside quotes, as it does for TS; a Windows path holds no `"`.
 #[cfg(any(windows, test))]
 fn shell_command_line(command: &str, file: &str) -> String {
     format!("/d /s /c \"{command} \"{file}\"\"")
