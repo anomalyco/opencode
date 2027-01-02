@@ -125,6 +125,124 @@ describe("MCP tools", () => {
     }),
   )
 
+  it.live("preserves structuredContent and embedded text resource headers", () =>
+    Effect.gen(function* () {
+      const { call, run } = yield* setup
+      const result = (value: unknown) => call("direct_result", { result: value })
+
+      // Non-empty text summary alongside structuredContent preserves both output and model-facing content.
+      const mixed = yield* result({
+        content: [text("Found 2 matching issues")],
+        structuredContent: { total: 2, items: [{ id: 1 }, { id: 2 }] },
+      })
+      expect(mixed).toMatchObject({
+        status: "completed",
+        output: { total: 2, items: [{ id: 1 }, { id: 2 }] },
+        content: [text("Found 2 matching issues"), text(JSON.stringify({ total: 2, items: [{ id: 1 }, { id: 2 }] }))],
+      })
+
+      // Media block alongside structuredContent appends serialized structuredContent.
+      const withMedia = yield* result({
+        content: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
+        structuredContent: { width: 100, height: 50 },
+      })
+      expect(withMedia).toMatchObject({
+        status: "completed",
+        output: { width: 100, height: 50 },
+        content: [
+          { type: "file", mime: "image/png", uri: "data:image/png;base64,aGVsbG8=" },
+          text(JSON.stringify({ width: 100, height: 50 })),
+        ],
+      })
+
+      // Pretty-printed JSON text shim matching structuredContent is deduplicated.
+      const shim = yield* result({
+        content: [text(JSON.stringify({ ok: true, count: 3 }, null, 2))],
+        structuredContent: { ok: true, count: 3 },
+      })
+      expect(shim).toMatchObject({
+        status: "completed",
+        output: { ok: true, count: 3 },
+        content: [text(JSON.stringify({ ok: true, count: 3 }, null, 2))],
+      })
+
+      // Embedded UTF-8 text resources preserve [Resource <uri> (<mimeType>)] and [Resource <uri>] headers.
+      const withMime = yield* result({
+        content: [
+          {
+            type: "resource",
+            resource: { uri: "file:///notes.md", mimeType: "text/markdown", text: "# Hello" },
+          },
+        ],
+      })
+      expect(withMime.content).toEqual([text("[Resource file:///notes.md (text/markdown)]\n# Hello")])
+
+      const withoutMime = yield* result({
+        content: [
+          {
+            type: "resource",
+            resource: { uri: "file:///plain.txt", text: "plain body" },
+          },
+        ],
+      })
+      expect(withoutMime.content).toEqual([text("[Resource file:///plain.txt]\nplain body")])
+
+      // Embedded JSON resource (UTF-8 or textual blob) matching structuredContent is not duplicated.
+      const jsonResDedup = yield* result({
+        content: [
+          {
+            type: "resource",
+            resource: { uri: "file:///data.json", mimeType: "application/json", text: '{"count":4}' },
+          },
+        ],
+        structuredContent: { count: 4 },
+      })
+      expect(jsonResDedup.content).toEqual([text('[Resource file:///data.json (application/json)]\n{"count":4}')])
+
+      const blobResDedup = yield* result({
+        content: [
+          {
+            type: "resource",
+            resource: {
+              uri: "file:///blob.json",
+              mimeType: "application/json",
+              blob: Buffer.from('{"count":4}').toString("base64"),
+            },
+          },
+        ],
+        structuredContent: { count: 4 },
+      })
+      expect(blobResDedup.content).toEqual([text('[Resource file:///blob.json (application/json)]\n{"count":4}')])
+
+      // MCP SDK JSON-quoted string fallback matches string structuredContent; meaningful whitespace is preserved.
+      const quotedString = yield* result({
+        content: [text('"ok"')],
+        structuredContent: "ok",
+      })
+      expect(quotedString.content).toEqual([text('"ok"')])
+
+      const paddedString = yield* result({
+        content: [text("hello")],
+        structuredContent: " hello ",
+      })
+      expect(paddedString.content).toEqual([text("hello"), text(" hello ")])
+
+      // Code Mode still parses schemaless JSON text resources as objects.
+      const jsonRes = {
+        content: [
+          {
+            type: "resource",
+            resource: { uri: "file:///data.json", mimeType: "application/json", text: '{"count":4}' },
+          },
+        ],
+      }
+      const cm = yield* run(
+        `const r = await tools.fixture.result({ result: ${JSON.stringify(jsonRes)} }); return r.count`,
+      )
+      expect(cm.output?.output).toBe("4")
+    }),
+  )
+
   it.live("carry the calling session and advertise output schemas", () =>
     Effect.gen(function* () {
       const { tools, call, run } = yield* setup
