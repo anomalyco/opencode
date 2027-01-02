@@ -33,7 +33,10 @@ export const statics =
   (schema: S): S & M =>
     withStatics(schema, methods(schema))
 
-export const DateTimeUtcFromMillis = Schema.Finite.pipe(
+export const DateTimeUtcFromMillis = Schema.Finite.check(
+  Schema.isGreaterThanOrEqualTo(-8640000000000000),
+  Schema.isLessThanOrEqualTo(8640000000000000),
+).pipe(
   Schema.decodeTo(Schema.DateTimeUtc, {
     decode: SchemaGetter.dateTimeUtcFromInput(),
     encode: SchemaGetter.transform((value) => DateTime.toEpochMillis(value)),
