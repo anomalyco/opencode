@@ -102,6 +102,11 @@ async fn streams_an_admitted_turn_and_resolves_with_usage_after_its_terminal_eve
             reasoning_delta(session, "msg_assistant", " continued", 0),
             text_delta(session, "msg_assistant", "hello", 0),
             reasoning_delta(session, "msg_assistant", "think-2", 1),
+            // Core ends the text part before the tool parts; the thought held behind it flushes there.
+            durable_event(
+                "session.text.ended",
+                json!({ "sessionID": session, "assistantMessageID": "msg_assistant", "ordinal": 0, "text": "hello" }),
+            ),
             tool_started(session, "call_ok", "shell"),
             tool_called(session, "call_ok", json!({ "command": "printf done", "workdir": "sub" })),
             tool_progress(session, "call_ok", json!({ "phase": 1 })),

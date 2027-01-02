@@ -2,8 +2,9 @@ use opencode_acp::translate::{self, Event, Output, StartKind, Terminal, TurnCont
 use serde_json::{Value, json};
 
 use crate::wire::{
-    assert_matches, background_shell, child_created, delivered, durable_event, failed, reasoning_delta, shell_notice,
-    step_ended, succeeded, text_delta, tool_called, tool_failed, tool_progress, tool_started, tool_succeeded, usage,
+    assert_matches, background_shell, child_created, delivered, durable_event, failed, interrupted, reasoning_delta,
+    shell_notice, step_ended, succeeded, text_delta, tool_called, tool_failed, tool_progress, tool_started,
+    tool_succeeded, usage,
 };
 
 const ROOT: &str = "ses_root";
@@ -854,4 +855,204 @@ fn replay_rows() {
         );
         assert!(crate::wire::matches(&actual, &expected), "{name}\n  actual:   {actual}\n  expected: {expected}");
     }
+}
+
+#[test]
+fn buffers_thoughts_that_arrive_after_their_text_until_the_step_ends() {
+    let ctx = ctx(false);
+    // Reasoning streams while the model thinks, but once a message's text is underway no thought lands
+    // between its chunks; the held reasoning flushes as one chunk when the step moves on.
+    let events = live(vec![
+        reasoning_delta(ROOT, "msg_a", "before ", 0),
+        text_delta(ROOT, "msg_a", "Hello", 0),
+        reasoning_delta(ROOT, "msg_a", "mid ", 0),
+        text_delta(ROOT, "msg_a", " world", 0),
+        reasoning_delta(ROOT, "msg_a", "after", 0),
+        step_ended(ROOT, "msg_a", "stop", usage(1, 1, 0, 0, 0)),
+        succeeded(ROOT),
+    ]);
+    let result = run(&events, &ctx);
+    let chunks: Vec<(String, Value)> = result
+        .updates
+        .iter()
+        .filter_map(|update| {
+            let kind = update["sessionUpdate"].as_str()?;
+            (kind == "agent_thought_chunk" || kind == "agent_message_chunk")
+                .then(|| (kind.to_owned(), update["content"]["text"].clone()))
+        })
+        .collect();
+    assert_eq!(
+        chunks,
+        vec![
+            ("agent_thought_chunk".to_owned(), json!("before ")),
+            ("agent_message_chunk".to_owned(), json!("Hello")),
+            ("agent_message_chunk".to_owned(), json!(" world")),
+            ("agent_thought_chunk".to_owned(), json!("mid after")),
+        ]
+    );
+    assert!(matches!(result.terminal, Some(Terminal::Succeeded)));
+}
+
+#[test]
+fn abandon_flushes_thoughts_held_behind_text() {
+    let ctx = ctx(false);
+    let events = live(vec![text_delta(ROOT, "msg_a", "Hello", 0), reasoning_delta(ROOT, "msg_a", "held", 1)]);
+    let mut result = run(&events, &ctx);
+    let abandoned = updates(&translate::abandon(&mut result.state, &ctx).outputs);
+    assert_eq!(
+        abandoned,
+        json!([{ "sessionUpdate": "agent_thought_chunk", "messageId": "msg_a:reasoning:1", "content": { "type": "text", "text": "held" } }]),
+    );
+}
+
+#[test]
+fn a_reasoning_end_before_the_text_tail_holds_the_thought_until_the_text_ends() {
+    let ctx = ctx(false);
+    // OpenAI Chat finishes reasoning before the text's last batched delta, so reasoning.ended arrives while the
+    // text part is still open; the held thought must not land between the text's chunks.
+    let events = live(vec![
+        text_delta(ROOT, "msg_a", "Hello", 0),
+        reasoning_delta(ROOT, "msg_a", "mid", 0),
+        durable_event(
+            "session.reasoning.ended",
+            json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 0, "text": "mid" }),
+        ),
+        text_delta(ROOT, "msg_a", " world", 0),
+        durable_event(
+            "session.text.ended",
+            json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 0, "text": "Hello world" }),
+        ),
+        step_ended(ROOT, "msg_a", "stop", usage(1, 1, 0, 0, 0)),
+        succeeded(ROOT),
+    ]);
+    let result = run(&events, &ctx);
+    let chunks: Vec<(String, Value)> = result
+        .updates
+        .iter()
+        .filter_map(|update| {
+            let kind = update["sessionUpdate"].as_str()?;
+            (kind == "agent_thought_chunk" || kind == "agent_message_chunk")
+                .then(|| (kind.to_owned(), update["content"]["text"].clone()))
+        })
+        .collect();
+    assert_eq!(
+        chunks,
+        vec![
+            ("agent_message_chunk".to_owned(), json!("Hello")),
+            ("agent_message_chunk".to_owned(), json!(" world")),
+            ("agent_thought_chunk".to_owned(), json!("mid")),
+        ]
+    );
+}
+
+#[test]
+fn a_reasoning_end_remainder_waits_behind_the_open_text() {
+    let ctx = ctx(false);
+    // The reasoning.ended snapshot adds a remainder no delta carried, and the text.ended snapshot adds the text's
+    // tail: the tail goes out first, then the whole held thought, so neither snapshot duplicates a delta.
+    let events = live(vec![
+        text_delta(ROOT, "msg_a", "Hello", 0),
+        reasoning_delta(ROOT, "msg_a", "mid", 0),
+        durable_event(
+            "session.reasoning.ended",
+            json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 0, "text": "mid and more" }),
+        ),
+        durable_event(
+            "session.text.ended",
+            json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 0, "text": "Hello world" }),
+        ),
+        step_ended(ROOT, "msg_a", "stop", usage(1, 1, 0, 0, 0)),
+        succeeded(ROOT),
+    ]);
+    let result = run(&events, &ctx);
+    let chunks: Vec<(String, Value)> = result
+        .updates
+        .iter()
+        .filter_map(|update| {
+            let kind = update["sessionUpdate"].as_str()?;
+            (kind == "agent_thought_chunk" || kind == "agent_message_chunk")
+                .then(|| (kind.to_owned(), update["content"]["text"].clone()))
+        })
+        .collect();
+    assert_eq!(
+        chunks,
+        vec![
+            ("agent_message_chunk".to_owned(), json!("Hello")),
+            ("agent_message_chunk".to_owned(), json!(" world")),
+            ("agent_thought_chunk".to_owned(), json!("mid and more")),
+        ]
+    );
+}
+
+#[test]
+fn a_terminal_without_a_text_end_releases_the_held_thought() {
+    let ctx = ctx(false);
+    // An interrupt can end the turn while the text part is still open, with no text.ended or step.ended after it:
+    // the terminal itself must release the held thought, or it strands in the state the background inherits.
+    let events =
+        live(vec![text_delta(ROOT, "msg_a", "Hello", 0), reasoning_delta(ROOT, "msg_a", "held", 1), interrupted(ROOT)]);
+    let result = run(&events, &ctx);
+    let chunks: Vec<(String, Value)> = result
+        .updates
+        .iter()
+        .filter_map(|update| {
+            let kind = update["sessionUpdate"].as_str()?;
+            (kind == "agent_thought_chunk" || kind == "agent_message_chunk")
+                .then(|| (kind.to_owned(), update["content"]["text"].clone()))
+        })
+        .collect();
+    assert_eq!(
+        chunks,
+        vec![("agent_message_chunk".to_owned(), json!("Hello")), ("agent_thought_chunk".to_owned(), json!("held")),]
+    );
+    assert!(matches!(result.terminal, Some(Terminal::Interrupted)));
+    assert!(result.state.open_text.is_empty());
+    assert!(result.state.thoughts.is_empty());
+}
+
+#[test]
+fn abandon_clears_the_open_text_so_a_late_reasoning_end_streams_live() {
+    let ctx = ctx(false);
+    // Cut short mid-text with nothing held: the open part must not survive into the state the background inherits,
+    // or a late reasoning end would hold forever behind a text that never ends.
+    let events = live(vec![text_delta(ROOT, "msg_a", "Hello", 0)]);
+    let mut result = run(&events, &ctx);
+    let _ = translate::abandon(&mut result.state, &ctx);
+    assert!(result.state.open_text.is_empty());
+    let mut late = durable_event(
+        "session.reasoning.ended",
+        json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 0, "text": "late" }),
+    );
+    late["id"] = json!("evt_late");
+    let late: Event = serde_json::from_value(late).unwrap();
+    let folded = translate::fold(&mut result.state, &late, &ctx);
+    assert_eq!(
+        updates(&folded.outputs),
+        json!([{ "sessionUpdate": "agent_thought_chunk", "messageId": "msg_a:reasoning:0", "content": { "type": "text", "text": "late" } }]),
+    );
+}
+
+#[test]
+fn a_held_thought_flushes_before_a_tool_call_that_follows_it() {
+    let ctx = ctx(false);
+    // A reasoning delta held behind the open text part must not wait for the text's end when a tool call arrives:
+    // the thought precedes the card, in arrival order, instead of landing after it.
+    let events = live(vec![
+        text_delta(ROOT, "msg_a", "Hello", 0),
+        reasoning_delta(ROOT, "msg_a", "mid", 0),
+        tool_started(ROOT, "call_1", "read"),
+        tool_called(ROOT, "call_1", json!({ "path": "/workspace/src/index.ts" })),
+        text_delta(ROOT, "msg_a", " world", 0),
+        durable_event(
+            "session.text.ended",
+            json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 0, "text": "Hello world" }),
+        ),
+        step_ended(ROOT, "msg_a", "stop", usage(1, 1, 0, 0, 0)),
+        succeeded(ROOT),
+    ]);
+    let result = run(&events, &ctx);
+    let kinds: Vec<&str> = result.updates.iter().filter_map(|update| update["sessionUpdate"].as_str()).collect();
+    let thought = kinds.iter().position(|kind| *kind == "agent_thought_chunk").expect("a thought chunk");
+    let card = kinds.iter().position(|kind| *kind == "tool_call").expect("a tool card");
+    assert!(thought < card, "the thought must precede the tool card: {kinds:?}");
 }
