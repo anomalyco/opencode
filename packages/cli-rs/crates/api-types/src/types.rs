@@ -15107,6 +15107,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_gui_plugins: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_limit_resume: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_codemode: Option<ConfigEntryDocumentInfoExperimentalFullCodemode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_generate: Option<ConfigEntryDocumentInfoExperimentalVideoGenerate>,

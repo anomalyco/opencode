@@ -19,6 +19,8 @@ interface Input {
   readonly model: Model.Ref
   readonly hook: (event: PluginHooks.Domains["session"]["retry"]) => Effect.Effect<void>
   readonly retry: boolean
+  /** Wait out a usage window instead of failing; the session pauses until the window resets. */
+  readonly pauseForUsage?: boolean
 }
 
 export interface Decision {

@@ -6,7 +6,16 @@ import { Clock, Duration, Effect, Pull, Schedule } from "effect"
 interface Input {
   readonly cause: AIError
   readonly retry: boolean
+  /** Session turns wait out a usage window; one-shot calls fail instead. */
+  readonly pauseForUsage?: boolean
 }
+
+/** The longest usage window a session waits out. A longer one fails the step at once. */
+const USAGE_WINDOW_MAX = Duration.toMillis("7 days")
+/** Usage-window pauses one step may take, so a window that keeps refusing cannot hold a session forever. */
+const MAX_USAGE_PAUSES = 3
+/** Provider-requested waits above this are usage windows (paused for), not throttles (retried quickly). */
+const RETRY_AFTER_MAX = Duration.toMillis("15 minutes")
 
 // Exponential from 2s capped at 10s per gap, for 10 retries, honoring `retryAfterMs` up to 15 minutes.
 // `shouldRetry` stays open so `policy` still yields `{ retry: false }` to the `session.retry` plugin hook
@@ -50,15 +59,50 @@ const unreachableSchedule = Schedule.max([
 // dead provider hold a call for most of an hour. Cap those attempts well below it.
 const MAX_TIMEOUT_RETRIES = 3
 
+// A wait beyond the transient cap is a usage window, such as a five-hour or weekly allowance, not a throttle: retries
+// inside the cap would only be refused until it resets. The reset is the provider's retry-after, or the Go window
+// reset that OpenCode Console names in its refusal.
+const usageWindowWait = (input: Input, now: number) => {
+  if (input.pauseForUsage !== true) return undefined
+  const reason = input.cause.reason
+  if (reason._tag !== "RateLimit" && reason._tag !== "QuotaExceeded") return undefined
+  // Waiting does not help this refusal: switching models does, as QuotaExceeded.isRetryable already says.
+  if (reason.body?.includes("FreeLimitGoActiveError")) return undefined
+  const wait = input.cause.retryAfterMs ?? goResetInBody(reason.body, now)
+  return wait !== undefined && wait > RETRY_AFTER_MAX ? wait : undefined
+}
+
+// Only OpenCode Go's rolling windows are paused for. A budget's reset is a spending decision, so it still fails.
+const goResetInBody = (body: string | undefined, now: number) => {
+  if (body === undefined || !body.includes("GoUsageLimitError")) return undefined
+  const reset = /"resetsAt"\s*:\s*"([^"]+)"/.exec(body)?.[1]
+  if (reset === undefined) return undefined
+  const at = Date.parse(reset)
+  return Number.isNaN(at) ? undefined : Math.max(0, at - now)
+}
+
 export const policy = Effect.gen(function* () {
   const step = yield* Schedule.toStep(schedule)
   const unreachable = yield* Schedule.toStep(unreachableSchedule)
   let attempt = 1
   let timeouts = 0
+  let pauses = 0
   return (input: Input) =>
     Effect.gen(function* () {
       if (isCertificateFailure(input.cause.reason)) return undefined
       const now = yield* Clock.currentTimeMillis
+      const usageWait = usageWindowWait(input, now)
+      // Waiting out the window is what makes the retry worthwhile, so the proposed `input.retry` does not apply. The
+      // transient allowance is untouched, so a short throttle later in the same step still gets its retries.
+      if (usageWait !== undefined) {
+        attempt++
+        pauses++
+        return {
+          attempt,
+          delay: Math.ceil(usageWait),
+          retry: usageWait <= USAGE_WINDOW_MAX && pauses <= MAX_USAGE_PAUSES,
+        }
+      }
       // Unreachable failures don't spend the general allowance, so a flaky link that also drops streams keeps it.
       const next = yield* (
         input.retry && isUnreachable(input.cause) ? unreachable(now, input) : step(now, input.cause)

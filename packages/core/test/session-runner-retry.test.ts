@@ -41,13 +41,14 @@ const certificate = new AIError({
   }),
 })
 
-const input = (cause: AIError) => ({
+const input = (cause: AIError, pauseForUsage = false) => ({
   cause,
   error: toSessionError(cause),
   agent: Agent.ID.make("build"),
   model: Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.ID.make("provider") }),
   hook: () => Effect.void,
   retry: cause.isRetryable,
+  pauseForUsage,
 })
 
 // Decisions for `count` consecutive failures of the same cause within one step.
@@ -113,6 +114,102 @@ describe("SessionRunnerRetry.policy", () => {
       const results: boolean[] = []
       for (let i = 0; i < 11; i++) results.push((yield* policy(input(internal))).retry)
       expect(results).toEqual([...Array(10).fill(true), false])
+    }),
+  )
+})
+
+const FIVE_HOURS = Duration.toMillis("5 hours")
+const usageWindow = (retryAfterMs: number) =>
+  new AIError({ reason: new AIError.RateLimit({ message: "Usage limit reached", retryAfterMs }) })
+
+describe("SessionRunnerRetry.policy usage windows", () => {
+  it.effect("waits out a five-hour window instead of retrying through it", () =>
+    Effect.gen(function* () {
+      const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
+      expect(yield* policy(input(usageWindow(FIVE_HOURS), true))).toMatchObject({ retry: true, delay: FIVE_HOURS })
+    }),
+  )
+
+  it.effect("keeps the fifteen-minute cap when the step doesn't pause for usage", () =>
+    Effect.gen(function* () {
+      const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
+      expect(yield* policy(input(usageWindow(FIVE_HOURS)))).toMatchObject({
+        retry: true,
+        delay: Duration.toMillis("15 minutes"),
+      })
+    }),
+  )
+
+  it.effect("pauses a quota window with a reset even when its retry isn't proposed", () =>
+    Effect.gen(function* () {
+      const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
+      const quota = new AIError({
+        reason: new AIError.QuotaExceeded({ message: "Usage limit reached", retryAfterMs: FIVE_HOURS }),
+      })
+      expect(yield* policy({ ...input(quota, true), retry: false })).toMatchObject({ retry: true, delay: FIVE_HOURS })
+    }),
+  )
+
+  it.effect("fails a window longer than a week at once", () =>
+    Effect.gen(function* () {
+      const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
+      expect(yield* policy(input(usageWindow(Duration.toMillis("8 days")), true))).toMatchObject({ retry: false })
+    }),
+  )
+
+  it.effect("stops pausing after three windows in one step", () =>
+    Effect.gen(function* () {
+      const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
+      const results: boolean[] = []
+      for (let i = 0; i < 4; i++) results.push((yield* policy(input(usageWindow(FIVE_HOURS), true))).retry)
+      expect(results).toEqual([true, true, true, false])
+    }),
+  )
+
+  it.effect("pauses until the Go window reset named in the refusal when no retry-after is sent", () =>
+    Effect.gen(function* () {
+      const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
+      const now = yield* Clock.currentTimeMillis
+      const reset = new Date(now + FIVE_HOURS).toISOString()
+      const cause = new AIError({
+        reason: new AIError.QuotaExceeded({
+          message: "OpenCode Go 5 hour usage limit reached",
+          body: JSON.stringify({ error: { type: "GoUsageLimitError", resetsAt: reset } }),
+        }),
+      })
+      const decision = yield* policy({ ...input(cause, true), retry: false })
+      expect(decision.retry).toBe(true)
+      expect(decision.retry && decision.delay).toBeGreaterThan(FIVE_HOURS - 60_000)
+      expect(decision.retry && decision.delay).toBeLessThanOrEqual(FIVE_HOURS)
+    }),
+  )
+
+  it.effect("doesn't pause a budget whose reset is named in the refusal", () =>
+    Effect.gen(function* () {
+      const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
+      const now = yield* Clock.currentTimeMillis
+      const reset = new Date(now + FIVE_HOURS).toISOString()
+      const cause = new AIError({
+        reason: new AIError.QuotaExceeded({
+          message: "Workspace usage limit reached",
+          body: JSON.stringify({ error: { type: "BudgetLimitError", resetsAt: reset } }),
+        }),
+      })
+      expect(yield* policy({ ...input(cause, true), retry: false })).toMatchObject({ retry: false })
+    }),
+  )
+
+  it.effect("doesn't pause a Go-active refusal, which switching models fixes", () =>
+    Effect.gen(function* () {
+      const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
+      const cause = new AIError({
+        reason: new AIError.QuotaExceeded({
+          message: "Free limit reached",
+          retryAfterMs: FIVE_HOURS,
+          body: JSON.stringify({ error: { type: "FreeLimitGoActiveError" } }),
+        }),
+      })
+      expect(yield* policy({ ...input(cause, true), retry: false })).toMatchObject({ retry: false })
     }),
   )
 })

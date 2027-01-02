@@ -1510,6 +1510,7 @@ declare module "opencode:plugin" {
       sidebar_multi_select?: boolean
       side_threads?: boolean
       remote_gui_plugins?: boolean
+      usage_limit_resume?: boolean
       full_codemode?: boolean | Record<string, boolean>
       video_generate?: boolean | {
         model?: ConfigModelShort | {
