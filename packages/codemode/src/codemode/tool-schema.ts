@@ -276,10 +276,12 @@ export type InputProperty = {
 
 export const inputProperties = <R>(tool: Tool<R>): Array<InputProperty> => {
   try {
-    const schema = inputDocument(tool)?.schema
-    const required = new Set(schema?.required ?? [])
-    return Object.entries(schema?.properties ?? {}).map(([name, value]) => {
-      const description = documented(value).description
+    const document = inputDocument(tool)
+    if (!document) return []
+    const required = new Set(document.schema.required)
+    return Object.entries(document.schema.properties ?? {}).map(([name, value]) => {
+      const field = resolveInput(value, document.definitions)
+      const description = documented(field?.schema ?? value).description
       return {
         name,
         description: typeof description === "string" ? description : undefined,
@@ -298,30 +300,44 @@ export const stringParameter = <R>(tool: Tool<R>) => {
     const document = inputDocument(tool)
     const fields = Object.entries(document?.schema.properties ?? {})
     if (document === undefined || fields.length !== 1) return undefined
-    const [name, field] = fields[0]!
-    if (field.type !== "string" || !document.schema.required?.includes(name)) return undefined
+    const [name, value] = fields[0]!
+    const field = resolveInput(value, document.definitions)
+    if (field?.schema.type !== "string" || !document.schema.required?.includes(name)) return undefined
     const label = identifierSegment.test(name) ? name : "input"
-    const type = renderSchema(field, { definitions: document.definitions, pretty: false })
-    return { name, signature: `(${jsdoc(field, "").replace(/\n$/, " ")}${label}: ${type})` }
+    const type = renderSchema(value, { definitions: document.definitions, pretty: false })
+    return { name, signature: `(${jsdoc(field.schema, "").replace(/\n$/, " ")}${label}: ${type})` }
   } catch {
     return undefined
   }
 }
 
 const inputDocument = <R>(tool: Tool<R>) => {
-  const document = isEffectSchema(tool.input)
-    ? (Schema.toJsonSchemaDocument(tool.input, { onExcessProperty: "error" }) as {
-        readonly schema: JsonSchema
-        readonly definitions: Readonly<Record<string, JsonSchema>>
-      })
-    : {
-        schema: tool.input,
-        definitions: { ...(tool.input.definitions ?? {}), ...(tool.input.$defs ?? {}) },
-      }
-  if (document.schema.$ref === undefined) return document
-  const name = definitionName(document.schema.$ref)
-  const schema = name === undefined ? undefined : document.definitions[name]
-  return schema && { schema, definitions: document.definitions }
+  if (!isEffectSchema(tool.input)) return resolveInput(tool.input, {})
+  const document = Schema.toJsonSchemaDocument(tool.input, { onExcessProperty: "error" }) as {
+    readonly schema: JsonSchema
+    readonly definitions: Readonly<Record<string, JsonSchema>>
+  }
+  return resolveInput(document.schema, document.definitions)
+}
+
+const resolveInput = (schema: JsonSchema, inherited: RenderContext["definitions"]) => {
+  const scope = (value: JsonSchema, parent: RenderContext["definitions"]) =>
+    value.definitions || value.$defs ? { ...parent, ...value.definitions, ...value.$defs } : parent
+
+  let definitions = scope(schema, inherited)
+  if (schema.$ref === undefined) return { schema, definitions }
+  const seen = new Set<JsonSchema>()
+  while (schema.$ref !== undefined) {
+    const name = definitionName(schema.$ref)
+    if (name === undefined || !Object.hasOwn(definitions, name)) return undefined
+    const target = definitions[name]
+    if (seen.has(target)) return undefined
+    seen.add(target)
+    definitions = scope(target, definitions)
+    // Keep annotations next to the reference, but follow the target's next link.
+    schema = { ...target, ...schema, $ref: target.$ref }
+  }
+  return { schema, definitions }
 }
 
 export const inputTypeScript = <R>(tool: Tool<R>, pretty = false): string =>
