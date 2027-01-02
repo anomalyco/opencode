@@ -531,10 +531,11 @@ fn render_session_row(
             let show_draft = has_draft && !is_editing;
             if muted || show_draft {
                 let tab_status = match sr.status {
-                    Status::Working => Some(rune_kit::shell::TabItemStatus::Busy),
-                    Status::Approval | Status::Question => Some(rune_kit::shell::TabItemStatus::Attention),
-                    Status::Failed => Some(rune_kit::shell::TabItemStatus::Failed),
-                    Status::Unread => Some(rune_kit::shell::TabItemStatus::Unread),
+                    Status::Working => Some(crate::TabStatus::Busy),
+                    Status::Background => Some(crate::TabStatus::Background),
+                    Status::Approval | Status::Question => Some(crate::TabStatus::Attention),
+                    Status::Failed => Some(crate::TabStatus::Failed),
+                    Status::Unread => Some(crate::TabStatus::Unread),
                     Status::Idle => None,
                 };
                 row_el.description(crate::view::sidebar::pins::row_description(tab_status, muted, show_draft))

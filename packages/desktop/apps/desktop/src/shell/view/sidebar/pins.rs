@@ -1,7 +1,7 @@
 //! Shared muted-tab and unsent-draft indicator helpers for sidebar rows, tabs, and pinned items.
 
 use opencode_kit::servers::ServerKey;
-use rune_kit::shell::TabItemStatus;
+use crate::TabStatus;
 
 use super::*;
 use opencode_i18n::t;
@@ -57,14 +57,14 @@ pub(crate) fn muted_mark(p: &Pal) -> El {
 }
 
 /// Accessible description combining underlying status, muted state, and unsent-draft state.
-pub(crate) fn row_description(mark: Option<TabItemStatus>, muted: bool, has_draft: bool) -> String {
+pub(crate) fn row_description(mark: Option<TabStatus>, muted: bool, has_draft: bool) -> String {
     let words = super::super::tab_strip::tab_words();
     let status = match mark {
-        Some(TabItemStatus::Busy) => Some(words.busy),
-        Some(TabItemStatus::Attention) => Some(words.attention),
-        Some(TabItemStatus::Unread) => Some(words.unread),
-        Some(TabItemStatus::Failed) => Some(words.failed),
-        Some(TabItemStatus::Saved) => Some(words.saved),
+        Some(TabStatus::Busy) => Some(words.busy),
+        Some(TabStatus::Attention) => Some(words.attention),
+        Some(TabStatus::Unread) => Some(words.unread),
+        Some(TabStatus::Failed) => Some(words.failed),
+        Some(TabStatus::Background) => Some(t!("rune.notice.backgroundShell")),
         None => None,
     };
     let mut parts = [""; 3];
@@ -77,11 +77,11 @@ pub(crate) fn row_description(mark: Option<TabItemStatus>, muted: bool, has_draf
 
 /// Accessible description for a muted `role("tab")`: preserves both `"Muted"` and any underlying
 /// status (`Needs attention`, `Unread`, `Failed`, `Working`) that the muted bell replaced visually.
-pub(crate) fn muted_description(mark: Option<TabItemStatus>) -> String { row_description(mark, true, false) }
+pub(crate) fn muted_description(mark: Option<TabStatus>) -> String { row_description(mark, true, false) }
 
 /// The kit's decorated element wraps the entire tab. Reserve a column beside the
 /// pill so its title and close button keep their own space.
-pub(crate) fn marked_slot(slot: El, mark: El, status: Option<TabItemStatus>) -> El {
+pub(crate) fn marked_slot(slot: El, mark: El, status: Option<TabStatus>) -> El {
     slot.description(muted_description(status))
         .pr(22.0)
         .child(el().pin(None, Some(0.0), Some(4.0), Some(0.0)).w(16.0).center().child(mark))
@@ -111,7 +111,7 @@ pub(crate) const fn slot_marks_pad(muted: bool, has_draft: bool) -> f32 {
     match (muted, has_draft) { (true, true) => 40.0, (true, false) | (false, true) => 22.0, (false, false) => 0.0 }
 }
 
-pub(crate) fn decorate_slot_marks(slot: El, p: &Pal, muted: bool, has_draft: bool, status: Option<TabItemStatus>) -> El {
+pub(crate) fn decorate_slot_marks(slot: El, p: &Pal, muted: bool, has_draft: bool, status: Option<TabStatus>) -> El {
     if !muted && !has_draft { return slot; }
     let mut slot = slot.description(row_description(status, muted, has_draft)).pr(slot_marks_pad(muted, has_draft));
     if has_draft {

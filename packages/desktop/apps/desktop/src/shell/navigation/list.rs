@@ -745,11 +745,11 @@ fn row_matches_deferred(r: &Row, key: &str) -> bool {
 
 /// A person's own section's header: side tabs' header, folded by this list.
 fn user_header(s: &App, p: &Pal, sec: &Section, id: &str, name: &str) -> El {
-    use rune_kit::shell::TabItemStatus;
+    use crate::TabStatus;
     let status = sec.hidden_mark.map(|m| match m {
-        HiddenMark::Attention => TabItemStatus::Attention,
-        HiddenMark::Unread => TabItemStatus::Unread,
-        HiddenMark::Working => TabItemStatus::Busy,
+        HiddenMark::Attention => TabStatus::Attention,
+        HiddenMark::Unread => TabStatus::Unread,
+        HiddenMark::Working => TabStatus::Busy,
     });
     let count = sec.hidden_sessions.len() + sec.rows.len();
     opencode_ui::virtual_key::with_prefixed_key("nav-sec-hdr-", &sec.id, |key| {

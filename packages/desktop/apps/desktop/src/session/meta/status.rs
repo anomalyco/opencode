@@ -29,8 +29,11 @@ use crate::{App, Route, Source};
 pub struct Marks {
     /// A permission or a form waits on a person somewhere in the family.
     pub attention: bool,
-    /// Something in the family works, and nothing waits on a person.
+    /// A turn runs somewhere in the family, and nothing waits on a person.
     pub busy: bool,
+    /// No turn runs and nothing waits on a person, but a shell or script the family started still
+    /// runs. It can be `unread` too: the reply is in, so it mustn't read as `busy`.
+    pub background: bool,
     /// Waiting on a person, or finished since it was last read.
     pub unread: bool,
 }
@@ -70,16 +73,16 @@ impl<'a> MarksSnapshot<'a> {
     pub(crate) fn marks_for_root(&self, root_id: &str) -> Marks {
         let (permission, form) = self.family_requests(root_id);
         let attention = permission.is_some() || form.is_some();
-        let busy = !attention && (self.family_busy(root_id) || self.working_job(root_id).is_some() || self.app.run_expected(root_id));
+        let busy = !attention && (self.family_busy(root_id) || self.app.run_expected(root_id));
         Marks {
             attention,
             busy,
+            background: !attention && !busy && self.working_job(root_id).is_some(),
             unread: attention
                 || self.app.session_untracked(root_id).is_some_and(SessionInfo::unread)
                 || crate::session_menu::unread::manual(self.app, self.active_server, root_id),
         }
     }
-
 }
 
 /// Missing starts arrive as zero. Keep the earliest known start across all matching jobs.
@@ -205,8 +208,8 @@ impl App {
         MarksSnapshot { app: self, active_server, requests_by_root, busy_roots, working_jobs, queued_by_root }
     }
 
-    /// List marks include detached work. Keep family_busy and session_busy about execution:
-    /// MCP, browser lifetime and the composer rely on those semantics.
+    /// Detached work marks a session `background`, never `busy`. Keep family_busy and session_busy
+    /// about execution: MCP, browser lifetime and the composer rely on those semantics.
     pub(crate) fn working_job(&self, root: &str) -> Option<Option<i64>> {
         self.working_job_scoped(root, true)
     }
@@ -239,10 +242,11 @@ impl App {
         let (permission, form) = if root { self.family_requests(id) } else { self.subtree_requests(id) };
         let attention = permission.is_some() || form.is_some();
         let active = || if root { self.family_busy(id) } else { self.own_busy(id) };
-        let busy = !attention && (active() || self.working_job_scoped(id, root).is_some() || self.run_expected(id));
+        let busy = !attention && (active() || self.run_expected(id));
         Marks {
             attention,
             busy,
+            background: !attention && !busy && self.working_job_scoped(id, root).is_some(),
             unread: attention || self.session_untracked(id).is_some_and(SessionInfo::unread) || crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), id),
         }
     }

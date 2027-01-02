@@ -276,9 +276,8 @@ impl App {
         fast
     }
 
-    /// A tab's mark, from its family's marks (`session_status`): busy while anything in the
-    /// family works (unless it's waiting on you), then nothing for the open tab, then attention
-    /// before unread.
+    /// A tab's mark, from its family's marks: busy while a turn runs (unless it's waiting on you),
+    /// then attention before unread, neither on the open tab, then background work left running.
     pub fn tab_status(&self, id: &str) -> Option<TabStatus> {
         match self.tab(id) {
             Some(t) if !t.is_draft() => self.tab_status_of(t),
@@ -325,13 +324,14 @@ impl App {
         if marks.busy {
             return Some(TabStatus::Busy);
         }
+        let background = marks.background.then_some(TabStatus::Background);
         if open && !crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), id) {
-            return None;
+            return background;
         }
         if marks.attention {
             return Some(TabStatus::Attention);
         }
-        let info = self.session_untracked(id).filter(|_| marks.unread)?;
+        let Some(info) = self.session_untracked(id).filter(|_| marks.unread) else { return background };
         // As in the inbox, an unread run that failed gets the danger dot.
         Some(if info.outcome_str() == Some("failed") { TabStatus::Failed } else { TabStatus::Unread })
     }

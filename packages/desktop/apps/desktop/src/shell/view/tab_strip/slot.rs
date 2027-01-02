@@ -10,6 +10,7 @@ use std::rc::Rc;
 use rustc_hash::FxHasher;
 
 use rune::{El, TextStyle, Tx, el, icon, row, text};
+use crate::TabStatus;
 use rune_kit::shell::{TabBreak, TabDensity, TabItem, TabItemStatus};
 
 use super::{DRAFT_PENCIL, StripCtx, TabMeta, active_flight};
@@ -247,7 +248,7 @@ fn decorate_slot(
     vertical: bool,
     hover_none: bool,
     pal: Pal,
-    mark: Option<TabItemStatus>,
+    mark: Option<TabStatus>,
     display_mark: Option<TabItemStatus>,
     muted: bool,
     has_draft: bool,
@@ -359,9 +360,9 @@ pub(super) fn item<'a>(
     // Ordinary strips omit server badges (only previews name the server, `tab-nav.tsx:158-164`);
     // vertical strips like Customize supply an optional faint trailing `label` (`tab-nav.tsx:585`).
     let mark = meta.mark;
-    let unread = mark == Some(TabItemStatus::Unread);
+    let unread = mark == Some(TabStatus::Unread);
     let muted = meta.muted;
-    let display_mark = if muted { None } else { mark };
+    let display_mark = mark.filter(|_| !muted).and_then(super::strip_mark);
     let is_active = ctx.active_index == Some(index);
     let panel_controls = is_active && !ctx.vertical && !s.settings_open() && !s.narrow();
     // `rune_kit::shell::tab_strip` draws the separator on the trailing tab (`prev_is_active`);

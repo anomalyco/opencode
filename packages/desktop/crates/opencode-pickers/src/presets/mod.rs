@@ -45,12 +45,7 @@ pub static STAR_FILLED: Icon = Icon {
     body: r#"<path d="M8 1.75L9.9 5.64L14.18 6.26L11.09 9.27L11.82 13.52L8 11.51L4.18 13.52L4.91 9.27L1.82 6.26L6.1 5.64L8 1.75Z" fill="currentColor" stroke="currentColor" stroke-linejoin="round"/>"#,
 };
 
-/// Clock icon from `packages/ui/src/icons/catalog.ts` (`opencode#66393`).
-pub static CLOCK: Icon = Icon {
-    name: "clock",
-    view: 16.0,
-    body: r#"<path d="M14.5 8C14.5 11.5899 11.5899 14.5 8 14.5C4.41015 14.5 1.5 11.5899 1.5 8C1.5 4.41015 4.41015 1.5 8 1.5C11.5899 1.5 14.5 4.41015 14.5 8Z" stroke="currentColor"/><path d="M8 4.5V8L10.5 9.75" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
+pub use opencode_ui::style::CLOCK;
 
 /// A model with the effort and speed to run it at: one row of the preset menu, switched to in one action.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

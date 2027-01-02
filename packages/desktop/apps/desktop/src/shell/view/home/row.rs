@@ -151,6 +151,7 @@ pub(super) struct RowMeta<'a> {
     pub name: Cow<'a, str>,
     pub open: bool,
     pub busy: bool,
+    pub background: bool,
     pub dot: Option<Dot>,
     pub show_location: bool,
     pub branch: Option<&'a str>,
@@ -189,7 +190,7 @@ impl<'a> RowMeta<'a> {
             rune::Tracked::id(&s.appearance_state.icons),
             rune::Tracked::version(&s.appearance_state.icons),
         );
-        Self { server, project, name, open, busy, dot, show_location, branch, icons_ver }
+        Self { server, project, name, open, busy, background: marks.background, dot, show_location, branch, icons_ver }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -221,7 +222,7 @@ impl<'a> RowMeta<'a> {
             self.server.as_str(),
             (ses.id.as_str(), &*ses.title, ses.directory.as_str()),
             project_key,
-            (&*self.name, self.open, self.busy, self.dot, self.show_location, self.branch),
+            (&*self.name, self.open, self.busy, self.background, self.dot, self.show_location, self.branch),
             (show_project, labels_w.to_bits(), stacked, gap.to_bits()),
         )
             .hash(h);
@@ -400,7 +401,12 @@ impl Parts {
             }
             labels
         };
-        Parts { avatar, labels, project: project_el, ring: meta.busy.then(|| activity_ring(p).key("ring")) }
+        let ring = if meta.busy {
+            Some(activity_ring(p).key("ring"))
+        } else {
+            meta.background.then(|| session_view::style::background_glyph(p, 14.0))
+        };
+        Parts { avatar, labels, project: project_el, ring }
     }
 }
 

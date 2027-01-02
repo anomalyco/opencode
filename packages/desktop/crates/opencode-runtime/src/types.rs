@@ -167,6 +167,8 @@ pub enum TabStatus {
     Unread,
     /// Unread, and its run failed.
     Failed,
+    /// Its turn is over and read, but a shell or script it started still runs.
+    Background,
 }
 
 /// Pure-data descriptor of one open window tab shared by project tracking, Home landing, and

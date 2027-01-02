@@ -16,14 +16,14 @@ use crate::tabs::sections::{self as sec, Drop, FIELD, LIVE, SECTIONS, Section, n
 use opencode_i18n::t;
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Drag, Key};
-use rune_kit::shell::TabItemStatus;
+use crate::TabStatus;
 
 /// The header's height (`model::HEAD_H`), and the name field's inside it.
 const H: f32 = super::HEAD_H;
 const FIELD_H: f32 = 28.0;
 
-/// What a folded section's tabs are doing, most pressing first.
-fn mark(s: &App, tabs: &[usize]) -> Option<TabItemStatus> {
+/// What a folded section's tabs are doing, most pressing first. Background work alone marks nothing.
+fn mark(s: &App, tabs: &[usize]) -> Option<TabStatus> {
     let mut best = None;
     for status in tabs
         .iter()
@@ -31,9 +31,10 @@ fn mark(s: &App, tabs: &[usize]) -> Option<TabItemStatus> {
         .filter_map(|t| crate::view::tab_strip::status(s, t))
     {
         match status {
-            TabItemStatus::Busy => return Some(TabItemStatus::Busy),
-            TabItemStatus::Attention => best = Some(TabItemStatus::Attention),
-            _ => best = best.or(Some(TabItemStatus::Unread)),
+            TabStatus::Busy => return Some(TabStatus::Busy),
+            TabStatus::Attention => best = Some(TabStatus::Attention),
+            TabStatus::Unread | TabStatus::Failed => best = best.or(Some(TabStatus::Unread)),
+            TabStatus::Background => {}
         }
     }
     best
@@ -80,7 +81,7 @@ fn wire_header_actions(node: El, id: &str) -> El {
 }
 
 /// The slot at a header's end, on the rows' status column: `status` while folded.
-pub(crate) fn end_slot(p: &Pal, status: Option<TabItemStatus>, hover_hide: bool) -> El {
+pub(crate) fn end_slot(p: &Pal, status: Option<TabStatus>, hover_hide: bool) -> El {
     let slot = el().key("end").size(super::row::SLOT, super::row::SLOT);
     match status.map(|m| super::row::in_slot(super::row::status_mark(p, m))) {
         Some(m) if hover_hide => slot.child(m.group_opacity(1.0, 0.0)),
@@ -109,18 +110,18 @@ fn remove_button(p: &Pal, id: &str) -> El {
 
 /// End slot for a removable section: swaps `status` for the remove ✕ on hover, or lays them
 /// side-by-side when `hover_none()` keeps ✕ permanently visible.
-fn removable_end_slot(p: &Pal, id: &str, status: Option<TabItemStatus>) -> El {
+fn removable_end_slot(p: &Pal, id: &str, status: Option<TabStatus>) -> El {
     action_end_slot(p, status, remove_button(p, id))
 }
 
 /// End slot for a project's group in either sort: `status`, swapped for the + on hover.
-pub(crate) fn project_end_slot(p: &Pal, status: Option<TabItemStatus>, server: ServerKey, project: model::Project) -> El {
+pub(crate) fn project_end_slot(p: &Pal, status: Option<TabStatus>, server: ServerKey, project: model::Project) -> El {
     action_end_slot(p, status, project_head::new_button(p, super::row::SLOT, server, project))
 }
 
 /// End slot that swaps `status` for `action` on hover, or lays them side-by-side when
 /// `hover_none()` keeps `action` permanently visible.
-fn action_end_slot(p: &Pal, status: Option<TabItemStatus>, action: El) -> El {
+fn action_end_slot(p: &Pal, status: Option<TabStatus>, action: El) -> El {
     let hover_none = session_view::style::hover_none();
     match (hover_none, status) {
         (true, Some(m)) => super::row::side_by_side_slot("end", super::row::status_mark(p, m), action),
@@ -283,7 +284,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
 /// among them. A press folds it, a double press or Rename section names it in place, the end slot
 /// removes it (its sessions go back to the list) and a right-click opens its menu.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapsed: bool, count: usize, status: Option<TabItemStatus>) -> El {
+pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapsed: bool, count: usize, status: Option<TabStatus>) -> El {
     let editing = sec::state(s).naming.editing().filter(|(cur, _)| *cur == id).map(|(_, field)| field);
     if let Some(field) = editing {
         let head = section_head::motion(row().key(key).role("button").label(if collapsed { format!("{name} ({count})") } else { name.to_owned() }).expanded(!collapsed)
