@@ -108,27 +108,30 @@ function match(input: string): Locale | null {
   const value = input.trim().toLowerCase()
   if (!value) return null
 
-  if (value.startsWith("zh")) {
+  // Compare the whole primary subtag: "frr" (North Frisian) is not "fr".
+  const language = value.split(/[-_]/)[0]
+
+  if (language === "zh") {
     if (value.includes("hant") || value.includes("-tw") || value.includes("-hk") || value.includes("-mo")) return "zht"
     return "zh"
   }
 
-  if (value.startsWith("ko")) return "ko"
-  if (value.startsWith("de")) return "de"
-  if (value.startsWith("es")) return "es"
-  if (value.startsWith("fr")) return "fr"
-  if (value.startsWith("it")) return "it"
-  if (value.startsWith("da")) return "da"
-  if (value.startsWith("ja")) return "ja"
-  if (value.startsWith("pl")) return "pl"
-  if (value.startsWith("ru")) return "ru"
-  if (value.startsWith("uk")) return "uk"
-  if (value.startsWith("ar")) return "ar"
-  if (value.startsWith("tr")) return "tr"
-  if (value.startsWith("th")) return "th"
-  if (value.startsWith("pt")) return "br"
-  if (value.startsWith("no") || value.startsWith("nb") || value.startsWith("nn")) return "no"
-  if (value.startsWith("en")) return "en"
+  if (language === "ko") return "ko"
+  if (language === "de") return "de"
+  if (language === "es") return "es"
+  if (language === "fr") return "fr"
+  if (language === "it") return "it"
+  if (language === "da") return "da"
+  if (language === "ja") return "ja"
+  if (language === "pl") return "pl"
+  if (language === "ru") return "ru"
+  if (language === "uk") return "uk"
+  if (language === "ar") return "ar"
+  if (language === "tr") return "tr"
+  if (language === "th") return "th"
+  if (language === "pt") return "br"
+  if (language === "no" || language === "nb" || language === "nn") return "no"
+  if (language === "en") return "en"
   return null
 }
 
@@ -159,6 +162,8 @@ export function detectFromAcceptLanguage(header: string | null) {
         q: q ? Number.parseFloat(q) : 1,
       }
     })
+    // q=0 means "not acceptable" (RFC 9110, section 12.4.2).
+    .filter((item) => item.q !== 0)
     .sort((a, b) => b.q - a.q)
 
   for (const item of items) {

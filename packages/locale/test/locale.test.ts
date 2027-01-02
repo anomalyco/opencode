@@ -68,4 +68,16 @@ describe("locale detection", () => {
     expect(detectFromLanguages(["xx", "ko-KR"])).toBe("ko")
     expect(detectFromLanguages(["xx"])).toBe("en")
   })
+
+  test("skips languages refused with q=0", () => {
+    expect(detectFromAcceptLanguage("de;q=0")).toBe("en")
+    expect(detectFromAcceptLanguage("fr;q=0,de;q=0.0")).toBe("en")
+    expect(detectFromAcceptLanguage("de;q=0,fr;q=0.5")).toBe("fr")
+  })
+
+  test("matches the whole primary language subtag", () => {
+    expect(detectFromAcceptLanguage("frr")).toBe("en")
+    expect(detectFromAcceptLanguage("kok-IN,de;q=0.5")).toBe("de")
+    expect(detectFromLanguages(["arn", "ja"])).toBe("ja")
+  })
 })
