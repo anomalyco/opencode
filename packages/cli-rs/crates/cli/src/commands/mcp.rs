@@ -36,8 +36,16 @@ fn servers(server: &Server) -> error::Result<Vec<McpServer>> {
     Ok(server.run(server.client().mcp_list(&input))?.data)
 }
 
+/// MCP servers are registered by a plugin, so a cold location has none until its plugins load.
+fn wait_for_plugins(server: &Server) -> error::Result<()> {
+    server
+        .run(super::client::wait_for_plugins(server.client(), location()?))
+        .map_err(|error| super::client::report_plugins_not_loaded(&error))
+}
+
 fn list(context: &Context) -> error::Result<()> {
     let server = Server::connect(context)?;
+    wait_for_plugins(&server)?;
     let mut servers = servers(&server)?;
     if servers.is_empty() {
         return print("No MCP servers configured\n");
@@ -263,6 +271,7 @@ fn remove(server: &Server, credentials: &[String]) -> error::Result<()> {
 
 fn logout(context: &Context, args: &McpLogoutArgs) -> error::Result<()> {
     let server = Server::connect(context)?;
+    wait_for_plugins(&server)?;
     let servers = servers(&server)?;
     let Some(found) = servers.iter().find(|server| server.name == args.name) else {
         bail!("MCP server not found: {}", args.name);
