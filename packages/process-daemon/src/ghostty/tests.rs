@@ -43,7 +43,7 @@ fn empty_native_values_and_small_buffers_are_safe() {
     );
     let mut terminal = terminal();
     assert_eq!(terminal.title().unwrap(), "");
-    assert!(terminal.format(Format::Plain).unwrap().is_empty());
+    assert!(terminal.format(Format::Plain, 0).unwrap().is_empty());
     assert_eq!(terminal.format_row(0, &mut []).unwrap(), 0);
     assert_eq!(terminal.selection_text(&mut []).unwrap(), None);
     terminal.vt_write("a\u{301}界".as_bytes());
@@ -60,7 +60,7 @@ fn formatted_bytes_outlive_the_native_terminal() {
     let bytes = {
         let mut terminal = terminal();
         terminal.vt_write("hello 界".as_bytes());
-        terminal.format(Format::Plain).unwrap()
+        terminal.format(Format::Plain, 0).unwrap()
     };
     assert_eq!(bytes, "hello 界".as_bytes());
 }

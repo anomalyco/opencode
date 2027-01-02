@@ -63,6 +63,10 @@ A snapshot is built on the actor thread and contains owned values only:
 
 No borrowed libghostty object crosses a thread boundary.
 
+A snapshot or resize whose history does not fit in one 8 MiB frame leaves out the
+oldest rows until it does. The visible screen is never cut, so a screen that is
+too large on its own still fails.
+
 ## Row Reads
 
 `Request::ReadRows { id, rows: Option<u16> }` (`op: "read_rows"`) returns

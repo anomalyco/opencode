@@ -7,8 +7,11 @@ use std::env;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use opencode_pty::service::{CreatePty, ProcessMode, TerminalLifecycle, TerminalService};
-use opencode_pty::{protocol::AttachmentRole, service::StreamEvent};
+use base64::Engine;
+use opencode_pty::protocol::{AttachmentRole, Response, write_frame};
+use opencode_pty::service::{
+    CreatePty, ProcessMode, StreamEvent, TerminalId, TerminalLifecycle, TerminalService,
+};
 use resize_fixture::ResizeFixture;
 
 #[test]
@@ -619,4 +622,80 @@ fn terminate_kills_a_program_that_ignores_sighup() {
     }
     assert_eq!(answer, Ok(true), "terminate did not return");
     wait_for(|| !is_running(child_pid));
+}
+
+/// Prints 1,500 lines of a two-color half-block picture, too much for one frame.
+fn dense_history(service: &TerminalService) -> TerminalId {
+    let mut request = command(
+        r#"awk 'BEGIN { for (y = 0; y < 1500; y++) {
+            s = ""
+            for (x = 0; x < 200; x++) {
+                c = (x * 7 + y * 13) % 256
+                s = s sprintf("\033[38;2;%d;%d;200;48;2;%d;100;%dm\342\226\200", c, 255 - c, 255 - c, c)
+            }
+            printf "%s\033[0m\r\n", s
+        } printf "the end" }'; exec cat"#,
+    );
+    // The process info shares the frame, so make it large enough to matter.
+    request.args.push("x".repeat(64 * 1024));
+    request.cols = 200;
+    request.rows = 50;
+    let id = service.create_pty(request).unwrap().id;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while service.read_rows(id, None).unwrap().lines.last().unwrap() != "the end" {
+        assert!(Instant::now() < deadline, "the picture never ended");
+        thread::sleep(Duration::from_millis(50));
+    }
+    id
+}
+
+#[test]
+fn snapshot_of_a_dense_history_fits_one_frame() {
+    let service = TerminalService::default();
+    let id = dense_history(&service);
+    let snapshot = service.snapshot(id).unwrap();
+    assert!(snapshot.text.ends_with("the end"));
+    let response = Response::Snapshot {
+        process: snapshot.info,
+        text: snapshot.text,
+        checkpoint_base64: base64::engine::general_purpose::STANDARD.encode(snapshot.checkpoint),
+        cursor_x: snapshot.cursor_x,
+        cursor_y: snapshot.cursor_y,
+    };
+    write_frame(std::io::sink(), &response).unwrap();
+    service.terminate(id).unwrap();
+}
+
+#[test]
+fn resizes_of_a_dense_history_fit_one_frame() {
+    let service = TerminalService::default();
+    let id = dense_history(&service);
+    let name = "controller".to_string();
+    let controller = service
+        .attach(id, 0, name.clone(), AttachmentRole::Controller, false)
+        .unwrap();
+    service.resize_for(id, Some(name.clone()), 200, 40).unwrap();
+    service.control(id, name, 200, 45).unwrap();
+    for expected in [40, 45] {
+        let response = loop {
+            let event = controller.events.recv_timeout(Duration::from_secs(30));
+            if let StreamEvent::Resized {
+                cols,
+                rows,
+                generation,
+                checkpoint,
+            } = event.unwrap()
+            {
+                assert_eq!(rows, expected);
+                break Response::Resized {
+                    cols,
+                    rows,
+                    generation,
+                    checkpoint_base64: base64::engine::general_purpose::STANDARD.encode(checkpoint),
+                };
+            }
+        };
+        write_frame(std::io::sink(), &response).unwrap();
+    }
+    service.terminate(id).unwrap();
 }
