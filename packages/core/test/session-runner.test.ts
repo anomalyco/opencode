@@ -170,6 +170,7 @@ const undersizedContextModel = testModel("undersized-context", { context: 1, out
 const recoveryModel = testModel("recovery", { context: 200_000, output: 1_000 })
 const fittedOutputModel = testModel("fitted-output", { context: 100_000, output: 64_000 })
 const smallWindowModel = testModel("small-window", { context: 64_000, output: 16_000 })
+const constrainedModel = testModel("constrained-window", { context: 32_768, input: 24_000, output: 8_000 })
 const largeOutputModel = testModel("large-output", { context: 1_000_000, output: 1_000_000 })
 
 test("calculates step cost using the matching context tier", () => {
@@ -9012,6 +9013,81 @@ describe("SessionRunnerLLM", () => {
       ),
     ).toBe(false)
   })
+
+  scenario(
+    "retries cleanly after transient reasoning failure on a constrained window without Nothing to compact yet",
+    function* (s) {
+      s.currentModel = constrainedModel
+      const compaction = yield* SessionCompaction.Service
+      yield* compaction.transform((editor) => editor.configure({ buffer: 15_000, keep: 15_000, background: false }))
+
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "retry", (event) =>
+        Effect.sync(() => {
+          event.decision = { retry: true, delay: 0 }
+        }),
+      )
+
+      // First turn pushes over the 9,000 ceiling (24,000 - 15,000) and triggers compaction; the post-compaction
+      // retry sees [completed compaction, reasoning-only assistant] whose estimate is still >= 9,000.
+      yield* s.llm.push(
+        TestLLM.text("## Objective\n- " + "x".repeat(40_000), "summary-constrained"),
+        TestLLM.failAfter(
+          streamDisconnected(),
+          StreamEvent.reasoningStart({ id: "r1" }),
+          StreamEvent.reasoningDelta({ id: "r1", text: "Thinking..." }),
+        ),
+        TestLLM.text("Recovered answer.", "final-answer"),
+      )
+
+      yield* s.runPrompt("Prompt " + "a".repeat(38_000))
+
+      const messages = yield* s.messages
+      expect(messages.some((m) => m.type === "compaction" && m.status === "failed")).toBe(false)
+      const context = yield* s.context
+      expect(context.at(-1)).toMatchObject({
+        type: "assistant",
+        content: [{ type: "text", text: "Recovered answer." }],
+      })
+    },
+  )
+
+  scenario(
+    "does not compact on every tool step when the post-compaction floor already meets the ceiling",
+    function* (s) {
+      s.currentModel = constrainedModel
+      const compaction = yield* SessionCompaction.Service
+      yield* compaction.transform((editor) => editor.configure({ buffer: 15_000, keep: 15_000, background: false }))
+
+      const call = (index: number) =>
+        TestLLM.complete(
+          { reason: "tool-calls", usage: { nonCachedInputTokens: 9_200, outputTokens: 20 } },
+          StreamEvent.toolCall({ id: `call-tight-${index}`, name: "echo", input: { text: `step-${index}` } }),
+        )
+
+      // Initial large prompt triggers one compaction; then 4 small tool steps run with measured prompt_tokens = 9,200
+      // (above the 9,000 ceiling) before finishing.
+      yield* s.llm.push(
+        TestLLM.text("## Objective\n- Initial summary", "summary-tight"),
+        call(1),
+        call(2),
+        call(3),
+        call(4),
+        TestLLM.text("All tool steps done.", "done-tight"),
+      )
+
+      yield* s.runPrompt("Large task " + "b".repeat(38_000))
+
+      const messages = yield* s.messages
+      const compactions = messages.filter((m) => m.type === "compaction")
+      expect(compactions).toHaveLength(1)
+      const context = yield* s.context
+      expect(context.at(-1)).toMatchObject({
+        type: "assistant",
+        content: [{ type: "text", text: "All tool steps done." }],
+      })
+    },
+  )
 
   scenario("evicts cached session history when a drain finishes or is interrupted", function* (s) {
     const watched = () =>

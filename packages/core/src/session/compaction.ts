@@ -310,11 +310,8 @@ export const layer = Layer.effect(
 
       // Only the user compacts when automatic compaction is off, overflow included.
       if (trigger.reason !== "manual" && !settings.auto) return { status: "skipped" }
-      if (
-        trigger.reason === "auto" &&
-        !due(context, calculateCeiling(context.model.limit, settings.buffer), trigger.estimate)
-      )
-        return { status: "skipped" }
+      const ceiling = calculateCeiling(context.model.limit, settings.buffer)
+      if (trigger.reason === "auto" && !due(context, ceiling, trigger.estimate)) return { status: "skipped" }
       const held = precomputed.get(context.session.id)
       precomputed.delete(context.session.id)
       const native = context.model.compaction?.type === "native"
@@ -324,18 +321,22 @@ export const layer = Layer.effect(
         trigger.reason === "overflow"
           ? Math.min(model.cap, Math.floor(total(trigger.estimate ?? estimatePrompt(context)) * SHRINK_STEPS[0]))
           : model.cap
+      // Retained tails replay on the session's primary model, which may have a smaller window than the compaction agent.
+      const replayBudget = Number.isFinite(ceiling) ? Math.min(budget, ceiling) : budget
+      const maxTail = trigger.reason === "manual" ? undefined : Math.max(0, tailLimit(replayBudget))
 
       const selected = model.context === context ? trigger : { ...trigger, context: model.context }
       // The runner opened the manual compaction's message when it delivered the `/compact` item. An automatic one
       // opens here, before any wait, so a background summary still being written shows as a running compaction.
       if (trigger.reason !== "manual")
         yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
-      const swapped = held ? yield* usePrecomputed(selected, held, budget, native) : undefined
+      const swapped = held ? yield* usePrecomputed(selected, held, replayBudget, native) : undefined
+      const nativeKeep = maxTail === undefined ? settings.keep : Math.min(settings.keep, maxTail)
       const compaction = swapped
         ? Effect.succeed(swapped)
         : native
-          ? compactNatively(selected, budget, settings.keep)
-          : summarize(selected, budget, settings.keep)
+          ? compactNatively(selected, budget, nativeKeep)
+          : summarize(selected, budget, settings.keep, undefined, maxTail)
       return yield* compaction.pipe(
         Effect.matchEffect({
           // A window replays only on the model it is stamped with. One a hook supplied for a summary was not written by
@@ -368,17 +369,20 @@ export const layer = Layer.effect(
       // end of a turn, the next prompt then swaps it in instead of waiting for a summary.
       const ceiling = calculateCeiling(context.model.limit, settings.buffer)
       const estimate = given ?? estimatePrompt(context)
+      const target = triggerCeiling(context, ceiling, estimate)
       const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
       const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
-      if (total(estimate) < ceiling - Math.min(PRECOMPUTE_LEAD, (ceiling - cycleStart) / 2)) return
-      yield* startSummary(context)
+      if (total(estimate) < target - Math.min(PRECOMPUTE_LEAD, Math.max(0, (target - cycleStart) / 2))) return
+      yield* startSummary(context, ceiling)
     })
 
-    const startSummary = Effect.fnUntraced(function* (context: SessionContext.Loaded) {
+    const startSummary = Effect.fnUntraced(function* (context: SessionContext.Loaded, ceiling: number) {
       const settings = state.get()
       const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
       const anchor = context.messages[anchorIndex]
       if (anchorIndex <= 0 || anchor?.type !== "assistant" || !anchor.tokens) return
+      const prefix = context.messages.slice(0, anchorIndex)
+      if (!prefix.some(SessionRecentText.messageToText)) return
 
       const sessionID = context.session.id
       const existing = precomputed.get(sessionID)
@@ -413,7 +417,7 @@ export const layer = Layer.effect(
       const model = yield* selectModel(context, settings.buffer, false)
       const usage: SessionUsage.Recorded[] = []
       const fiber = yield* summarize({ reason: "auto", context: model.context }, model.cap, settings.keep, {
-        messages: context.messages.slice(0, anchorIndex),
+        messages: prefix,
         usage: (recorded) => usage.push(recorded),
       }).pipe(
         Effect.tapCause((cause) =>
@@ -426,10 +430,11 @@ export const layer = Layer.effect(
         }),
         Effect.forkIn(scope),
       )
+      const replayCap = Number.isFinite(ceiling) ? Math.min(model.cap, ceiling) : model.cap
       precomputed.set(sessionID, {
         firstID: context.messages[0]?.id,
         keepID: anchor.id,
-        tailLimit: tailLimit(model.cap),
+        tailLimit: tailLimit(replayCap),
         failures,
         usage,
         fiber,
@@ -492,10 +497,13 @@ export const layer = Layer.effect(
       // A compaction just completed; let the runner rebuild the request from it first.
       const last = messages.at(-1)
       if (last?.type === "compaction" && last.status === "completed") return false
+      // Skip automatic compaction when nothing in the window contributes compactable text.
+      if (!messages.some(SessionRecentText.messageToText)) return false
       // An encrypted native window estimates as nothing, so wait for a response to measure it.
       const measured = messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
       if (measured < messages.findLastIndex(SessionHistory.isNativeCompaction)) return false
-      return total(estimate ?? estimatePrompt(context)) >= ceiling
+      const prompt = estimate ?? estimatePrompt(context)
+      return total(prompt) >= triggerCeiling(context, ceiling, prompt)
     }
 
     /**
@@ -523,10 +531,11 @@ export const layer = Layer.effect(
       budget: number,
       keep: number,
       background?: Background,
+      maxTail?: number,
     ): Effect.fn.Return<Result, Failure> {
       const context = trigger.context
       const messages = background?.messages ?? context.messages
-      const split = splitConversation(messages, keep)
+      const split = splitConversation(messages, keep, maxTail)
       if (split === undefined) return yield* Effect.fail(NOTHING_TO_COMPACT)
       // A background summary covers all of its messages; what follows them is kept when it is swapped in.
       const keepID = background ? undefined : split.keepID
@@ -1057,6 +1066,47 @@ const tailTokens = (context: SessionContext.Loaded, index: number) =>
 
 const tailLimit = (budget: number) => Math.floor(budget * PRECOMPUTED_TAIL_SHARE)
 
+/**
+ * Effective auto-compaction trigger ceiling. Only when the fixed overhead at the start of a cycle already meets or
+ * exceeds `ceiling` does it require meaningful new growth before compacting again, preventing per-step livelocks on
+ * constrained windows without raising the trigger on normal windows.
+ */
+const triggerCeiling = (context: SessionContext.Loaded, ceiling: number, estimate: Estimate) => {
+  if (!Number.isFinite(ceiling)) return ceiling
+  const floor = cycleFloor(context, previousCompaction(context.messages), estimate)
+  if (floor === undefined || floor < ceiling) return ceiling
+  const window = inputWindow(context.model.limit)
+  const growth = Math.min(tailLimit(ceiling), Math.max(0, Math.floor((window - floor) / 2)))
+  return floor + growth
+}
+
+const cycleFloor = (
+  context: SessionContext.Loaded,
+  previous: SessionMessage.CompactionCompleted | undefined,
+  estimate: Estimate,
+) => {
+  if (previous) {
+    // Native compactions carry opaque encrypted state and already wait for one measured response before compacting.
+    if (SessionHistory.isNativeCompaction(previous)) return undefined
+    const firstIndex = context.messages.findIndex((message) => hasMeasuredPrompt(message, context.model.ref))
+    const first = context.messages[firstIndex]
+    if (first?.type === "assistant" && first.tokens) {
+      // Subtract compactable messages sent between the checkpoint and the first response so a large first-turn
+      // prompt is not treated as fixed overhead.
+      const extra =
+        firstIndex <= 1
+          ? 0
+          : estimatePrompt({ ...context, messages: context.messages.slice(0, firstIndex) }).estimated -
+            estimatePrompt({ ...context, messages: [previous] }).estimated
+      return Math.max(0, promptTokens(first.tokens) - Math.max(0, extra))
+    }
+    if (estimate.measured === 0) return total(estimatePrompt({ ...context, messages: [previous] }))
+    return undefined
+  }
+  if (estimate.measured === 0) return total(estimatePrompt({ ...context, messages: [] }))
+  return undefined
+}
+
 export const promptTokens = (tokens: { input: number; cache: { read: number; write: number } }) =>
   tokens.input + tokens.cache.read + tokens.cache.write
 
@@ -1087,14 +1137,23 @@ const transcript = (context: SessionContext.Loaded, messages: ReadonlyArray<Sess
  * The newest messages within `keep` tokens, from `keepID` on, are kept verbatim beside the summary.
  * Undefined when there is nothing to compact.
  */
-const splitConversation = (messages: ReadonlyArray<SessionMessage.Info>, keep: number) => {
+const splitConversation = (messages: ReadonlyArray<SessionMessage.Info>, keep: number, maxTail?: number) => {
   const entries = messages.flatMap((message) => {
     const text = SessionRecentText.messageToText(message)
     return text ? [{ message, text }] : []
   })
   if (entries.length === 0) return undefined
 
-  const first = entries[recentStart(entries, keep, previousCompaction(messages))]
+  const start = recentStart(entries, keep, previousCompaction(messages))
+  // Tighten only when the chosen tail would exceed `maxTail`, never expanding it to pull older exchanges back in.
+  const capped =
+    maxTail === undefined
+      ? start
+      : Math.max(
+          start,
+          oldestToDrop(entries, (entry) => Token.estimate(entry.text) + 1, maxTail),
+        )
+  const first = entries[capped]
   return {
     keepID: first?.message.id,
   }

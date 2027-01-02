@@ -2027,3 +2027,272 @@ it.effect("a fork drops the subagents and background jobs its parent's checkpoin
     expect(forked?.metadata).not.toHaveProperty("background")
   }),
 )
+
+it.effect("auto compaction skips instead of failing when there is no compactable text", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    const session = yield* insertSession(Session.ID.make("ses_nothing_to_compact_auto"))
+    const smallModel = { ...resolved, limit: { context: 32_768, input: 24_000, output: 8_000 } }
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* compaction.transform((editor) => editor.configure({ buffer: 15_000, background: false }))
+        const checkpoint = SessionMessage.CompactionCompleted.make({
+          id: SessionMessage.ID.create(),
+          type: "compaction",
+          status: "completed",
+          reason: "auto",
+          summary: "x".repeat(40_000),
+          time: { created: DateTime.makeUnsafe(0) },
+        })
+        const reasoningOnly = Schema.decodeUnknownSync(SessionMessage.Assistant)({
+          id: SessionMessage.ID.create(),
+          type: "assistant",
+          agent: Agent.defaultID,
+          model: { id: "summary-model", providerID: "test" },
+          content: [{ type: "reasoning", text: "Thinking..." }],
+          time: { created: 1 },
+        })
+        const context = { ...loaded(session, [checkpoint, reasoningOnly]), model: smallModel }
+        // Pass an estimate above both ceiling and any raised triggerCeiling so this exercises the empty-text guard.
+        expect(
+          yield* compaction.compact({ reason: "auto", context, estimate: { measured: 0, estimated: 20_000 } }),
+        ).toEqual({ status: "skipped" })
+        expect(requests).toHaveLength(0)
+      }),
+    )
+  }),
+)
+
+it.effect("background precompute skips when the prefix before the anchor has no compactable text", () =>
+  Effect.gen(function* () {
+    requests = []
+    const spans: Tracer.NativeSpan[] = []
+    const tracer = Tracer.make({
+      span(options) {
+        const span = new Tracer.NativeSpan(options)
+        spans.push(span)
+        return span
+      },
+    })
+    const compaction = yield* SessionCompaction.Service
+    const session = yield* insertSession(Session.ID.make("ses_precompute_empty_prefix"))
+    const smallModel = { ...resolved, limit: { context: 32_768, input: 24_000, output: 8_000 } }
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* compaction.transform((editor) => editor.configure({ buffer: 15_000, background: true }))
+        const checkpoint = SessionMessage.CompactionCompleted.make({
+          id: SessionMessage.ID.create(),
+          type: "compaction",
+          status: "completed",
+          reason: "auto",
+          summary: "## Objective\n- Previous summary",
+          time: { created: DateTime.makeUnsafe(0) },
+        })
+        const reply = measured("First reply after compaction", 10_000)
+        const context = { ...loaded(session, [checkpoint, reply]), model: smallModel }
+        // Pass an estimate past target so precompute enters startSummary and hits the empty-prefix guard.
+        yield* compaction
+          .precompute(Effect.succeed(context), { measured: 10_000, estimated: 5_000 })
+          .pipe(Effect.withTracer(tracer))
+        yield* TestClock.adjust("10 millis")
+        expect(spans.filter((span) => span.name === "SessionCompaction.background")).toHaveLength(0)
+        expect(requests).toHaveLength(0)
+      }),
+    )
+  }),
+)
+
+it.effect("compaction clamps retained tail budget to fit below the ceiling on constrained windows", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    const session = yield* insertSession(Session.ID.make("ses_clamped_keep"))
+    const smallModel = { ...resolved, limit: { context: 32_768, input: 24_000, output: 8_000 } }
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        // Ceiling is 24_000 - 15_000 = 9_000 while default keep is 15_000.
+        yield* compaction.transform((editor) => editor.configure({ buffer: 15_000, background: false }))
+        // Newest message is ~5,000 tokens: under default 15_000 keep, but above 40% of the 9,000 budget (3,600).
+        const messages = [textUser("Earlier question"), textUser(`Large prompt ${"x".repeat(20_000)}`)]
+        yield* storeMessages(session.id, messages)
+        const context = { ...loaded(session, messages), model: smallModel }
+        expect(
+          yield* compaction.compact({ reason: "auto", context, estimate: { measured: 10_000, estimated: 0 } }),
+        ).toEqual({ status: "completed" })
+        const [checkpoint] = yield* SessionStore.Service.use((store) => store.context(session.id))
+        expect(checkpoint?.type).toBe("compaction")
+        expect(checkpoint?.metadata?.keepID).toBeUndefined()
+      }),
+    )
+  }),
+)
+
+it.effect("auto compaction waits for meaningful growth when the post-compaction floor already meets the ceiling", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    const session = yield* insertSession(Session.ID.make("ses_compaction_floor_growth"))
+    const smallModel = { ...resolved, limit: { context: 32_768, input: 24_000, output: 8_000 } }
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        // Ceiling is 9,000; post-compaction baseline measured at 9,200.
+        yield* compaction.transform((editor) => editor.configure({ buffer: 15_000, background: false }))
+        const checkpoint = SessionMessage.CompactionCompleted.make({
+          id: SessionMessage.ID.create(),
+          type: "compaction",
+          status: "completed",
+          reason: "auto",
+          summary: "## Objective\n- Ongoing task",
+          time: { created: DateTime.makeUnsafe(0) },
+        })
+        const smallStep = [checkpoint, measured("Small step", 9_200), textUser("One short follow-up")]
+        expect(
+          yield* compaction.compact({ reason: "auto", context: { ...loaded(session, smallStep), model: smallModel } }),
+        ).toEqual({ status: "skipped" })
+        expect(requests).toHaveLength(0)
+
+        // Overflow still compacts even right after a small step.
+        expect(
+          yield* compaction.compact({
+            reason: "overflow",
+            context: { ...loaded(session, smallStep), model: smallModel },
+          }),
+        ).toEqual({ status: "completed" })
+        expect(requests).toHaveLength(1)
+
+        // Once the cycle accumulates enough new content past the floor (9,200 + 3,600 = 12,800), auto compaction fires.
+        requests = []
+        const grownStep = [checkpoint, measured("Small step", 9_200), textUser("x".repeat(16_000))]
+        expect(
+          yield* compaction.compact({ reason: "auto", context: { ...loaded(session, grownStep), model: smallModel } }),
+        ).toEqual({ status: "completed" })
+        expect(requests).toHaveLength(1)
+      }),
+    )
+  }),
+)
+
+it.effect("auto compaction respects configured buffer on normal windows after a large post-compaction turn", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    const session = yield* insertSession(Session.ID.make("ses_normal_window_buffer"))
+    const hundredK = { ...resolved, limit: { context: 100_000, output: 16_000 } }
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        // 20% buffer on 100k -> ceiling = 80,000.
+        yield* compaction.transform((editor) => editor.configure({ buffer: "20%", background: false }))
+        const checkpoint = SessionMessage.CompactionCompleted.make({
+          id: SessionMessage.ID.create(),
+          type: "compaction",
+          status: "completed",
+          reason: "auto",
+          summary: "## Objective\n- Ongoing task",
+          time: { created: DateTime.makeUnsafe(0) },
+        })
+        // First response after compaction measured 70k (< 80k ceiling), followed by a 12k turn -> total 82k >= 80k.
+        const largeTurn = [
+          checkpoint,
+          textUser("x".repeat(220_000)),
+          measured("Reply", 70_000),
+          textUser("y".repeat(48_000)),
+        ]
+        expect(
+          yield* compaction.compact({ reason: "auto", context: { ...loaded(session, largeTurn), model: hundredK } }),
+        ).toEqual({ status: "completed" })
+        expect(requests).toHaveLength(1)
+
+        // Even when the first response after compaction measured 82k because of a large user prompt (fixed floor ~17k),
+        // the cycle floor stays below ceiling so auto compaction still fires at 82k.
+        requests = []
+        const hugeFirstPrompt = [
+          checkpoint,
+          textUser("z".repeat(260_000)),
+          measured("Reply after huge prompt", 82_000),
+          textUser("Follow-up"),
+        ]
+        expect(
+          yield* compaction.compact({
+            reason: "auto",
+            context: { ...loaded(session, hugeFirstPrompt), model: hundredK },
+          }),
+        ).toEqual({ status: "completed" })
+        expect(requests).toHaveLength(1)
+      }),
+    )
+  }),
+)
+
+testEffect(
+  AppNodeBuilder.build(
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      Job.node,
+      SessionProjector.node,
+      SessionStore.node,
+      SessionCompaction.node,
+      SessionModelRequest.node,
+      PluginHooks.node,
+      Agent.node,
+    ]),
+    [
+      Bus.node.replace(Bus.configured({ persist: true })),
+      aiClient.replace(client),
+      Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
+      SessionRunnerModel.node.replace(
+        Layer.succeed(
+          SessionRunnerModel.Service,
+          SessionRunnerModel.Service.of({
+            select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
+            resolve: () =>
+              Effect.succeed(
+                SessionRunnerModel.resolved(
+                  languageModel({
+                    id: "large-compaction-model",
+                    provider: "test",
+                    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                  }),
+                  {
+                    capabilities: { tools: true, input: ["text"], output: ["text"] },
+                    cost: [],
+                    limit: { context: 100_000, output: 16_000 },
+                  },
+                ),
+              ),
+          }),
+        ),
+      ),
+    ],
+  ),
+).effect("cross-model compaction clamps retained tail to the primary session model budget", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    yield* Agent.Service.use((agents) =>
+      agents.transform((editor) => {
+        editor.update(Agent.ID.make("compaction"), (agent) => {
+          agent.model = { providerID: Provider.ID.make("test"), id: Model.ID.make("large-compaction-model") }
+        })
+      }),
+    )
+    const session = yield* insertSession(Session.ID.make("ses_cross_model_tail_clamp"))
+    const smallPrimary = { ...resolved, limit: { context: 32_768, input: 24_000, output: 8_000 } }
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        // Primary ceiling is 9,000 (tailLimit 3,600) while the compaction agent model has an 85,000 ceiling.
+        yield* compaction.transform((editor) => editor.configure({ buffer: 15_000, background: false }))
+        const messages = [textUser("Earlier question"), textUser(`Large prompt ${"x".repeat(20_000)}`)]
+        yield* storeMessages(session.id, messages)
+        const context = { ...loaded(session, messages), model: smallPrimary }
+        expect(
+          yield* compaction.compact({ reason: "auto", context, estimate: { measured: 10_000, estimated: 0 } }),
+        ).toEqual({ status: "completed" })
+        const [checkpoint] = yield* SessionStore.Service.use((store) => store.context(session.id))
+        expect(checkpoint?.type).toBe("compaction")
+        expect(checkpoint?.metadata?.keepID).toBeUndefined()
+      }),
+    )
+  }),
+)
