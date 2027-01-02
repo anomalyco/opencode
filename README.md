@@ -1,4 +1,4 @@
-<p align="center">
+[![contextlint](https://img.shields.io/badge/agent%20instructions-contextlint-blue)](https://github.com/rzj5/contextlint) <p align="center">
   <a href="https://opencode.ai">
     <picture>
       <source srcset=".github/assets/logo-ornate-dark.svg" media="(prefers-color-scheme: dark)">
@@ -114,3 +114,13 @@ If you are working on a project that's related to OpenCode and is using "opencod
 ---
 
 **Join our community** [Discord](https://discord.gg/opencode) | [X.com](https://x.com/opencode)
+
+## Agent instruction lint
+
+This repo's `AGENTS.md` / `CLAUDE.md` can be checked locally with zero dependencies:
+
+```sh
+npx -y @rzj5/contextlint@latest . --json
+```
+
+See [contextlint](https://github.com/rzj5/contextlint) for the rule set and GitHub Action wiring.
