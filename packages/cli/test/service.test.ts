@@ -320,6 +320,96 @@ test.skipIf(reservedPort === undefined)("port owner names the range Windows rese
   expect(await run(PortOwner.reserved(listener.port ?? 0, "127.0.0.1", "10 seconds"))).toBeUndefined()
 })
 
+test("reserved port selection falls back below the Windows reserved pool only for managed services", () => {
+  const netsh = "Start Port    End Port\n-----------   --------\n     54990       55089\n     50000       50059     *\n"
+  expect(PortOwner.reservedRange(netsh, 55000)).toBe("54990-55089")
+  expect(PortOwner.reservedRange(netsh, 50001)).toBe("50000-50059")
+  expect(PortOwner.reservedRange(netsh, 4096)).toBeUndefined()
+  expect(PortOwner.fallbackPort(55000, true, true)).toEqual([0x76d8, 0])
+  expect(PortOwner.fallbackPort(55000, true, false)).toEqual([])
+  expect(PortOwner.fallbackPort(55000, false, true)).toEqual([])
+  expect(PortOwner.fallbackPort(undefined, true, true)).toEqual([])
+  expect(PortOwner.fallbackPort(0x70de, true, true)).toEqual([0])
+})
+
+test("kernel probe is Windows-only and never throws", async () => {
+  expect(await Effect.runPromise(PortOwner.kernelRefused(80, "127.0.0.1", "linux"))).toBe(false)
+  expect(await Effect.runPromise(PortOwner.kernelRefused(80, "127.0.0.1", "darwin"))).toBe(false)
+})
+
+test.skipIf(reservedPort === undefined)("kernel probe detects Windows-refused ports without a listener", async () => {
+  expect(await Effect.runPromise(PortOwner.kernelRefused(reservedPort ?? 0, "127.0.0.1"))).toBe(true)
+  expect(await Effect.runPromise(PortOwner.kernelRefused(await availablePort(), "127.0.0.1"))).toBe(false)
+})
+
+test.skipIf(reservedPort === undefined)(
+  "managed service moves to an unreserved port when the configured port is Windows-reserved",
+  async () => {
+    const port = reservedPort ?? 0
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-reserved-"))
+    await fs.mkdir(path.join(root, "config", "opencode"), { recursive: true })
+    const config = path.join(root, "config", "opencode", "service-local.json")
+    await fs.writeFile(config, JSON.stringify({ port }))
+    const owner = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
+      env: serviceEnv(root),
+      stderr: "pipe",
+      stdout: "ignore",
+    })
+    try {
+      const info = await Promise.race([
+        waitForInfo(path.join(root, "state", "opencode", "service-local.json")),
+        owner.exited.then(() => Promise.reject(new Error("service exited before registering"))),
+      ])
+      const bound = Number(new URL(info.url).port)
+      expect(bound).not.toBe(port)
+      expect(bound).toBeGreaterThanOrEqual(0x7000)
+      expect(bound).toBeLessThan(0x8000)
+      await waitForReady(info)
+      expect(JSON.parse(await fs.readFile(config, "utf8")).port).toBe(port)
+    } finally {
+      owner.kill("SIGTERM")
+      await owner.exited
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  },
+  30_000,
+)
+
+test.skipIf(reservedPort === undefined)(
+  "managed service falls through to an OS-assigned port when the fallback candidate is held",
+  async () => {
+    const port = reservedPort ?? 0
+    const candidate = 0x7000 | (port & 0xfff)
+    using blocker = Bun.serve({ hostname: "127.0.0.1", port: candidate, fetch: () => new Response() })
+    expect(blocker.port).toBe(candidate)
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-reserved-"))
+    await fs.mkdir(path.join(root, "config", "opencode"), { recursive: true })
+    const config = path.join(root, "config", "opencode", "service-local.json")
+    await fs.writeFile(config, JSON.stringify({ port }))
+    const owner = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
+      env: serviceEnv(root),
+      stderr: "pipe",
+      stdout: "ignore",
+    })
+    try {
+      const info = await Promise.race([
+        waitForInfo(path.join(root, "state", "opencode", "service-local.json")),
+        owner.exited.then(() => Promise.reject(new Error("service exited before registering"))),
+      ])
+      const bound = Number(new URL(info.url).port)
+      expect(bound).not.toBe(port)
+      expect(bound).not.toBe(candidate)
+      await waitForReady(info)
+      expect(JSON.parse(await fs.readFile(config, "utf8")).port).toBe(port)
+    } finally {
+      owner.kill("SIGTERM")
+      await owner.exited
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  },
+  30_000,
+)
+
 test.skipIf(process.platform !== "win32")("port owner remedy names the OpenCode process to end on Windows", () => {
   expect(PortOwner.remedy("PID 20788 (opencode-cli.exe)")).toContain("taskkill /PID 20788 /F")
   expect(PortOwner.remedy("PID 20788 (opencode-cli.exe)")).toStartWith("It is likely an OpenCode process")

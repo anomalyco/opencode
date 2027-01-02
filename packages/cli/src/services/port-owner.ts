@@ -28,16 +28,50 @@ export const describe = Effect.fnUntraced(function* (
   return `PID ${pid} (${command.length > 200 ? command.slice(0, 199) + "…" : command})`
 })
 
-// Windows refuses to bind a port in one of its excluded ranges (Hyper-V, WinNAT, WSL), and Bun reports that as
-// EADDRINUSE, so a reserved port looks like one another process holds. Returns the range, like "19405-19504".
+// Bun.serve collapses WSAEACCES (10013, a port refused by Windows with no listener) into EADDRINUSE,
+// hiding the only signal that separates an excluded port from one another process holds. Probe with
+// node:net to read the underlying Winsock error before deciding whether the service can move.
+export const kernelRefused = Effect.fnUntraced(function* (
+  port: number,
+  hostname?: string,
+  platform = process.platform,
+) {
+  if (platform !== "win32") return false
+  const host = hostname?.replace(/^\[(.*)\]$/, "$1")
+  return yield* Effect.promise((signal) =>
+    new Promise<boolean>((resolve) => {
+      const server = net.createServer()
+      const onError = (error: NodeJS.ErrnoException) =>
+        resolve(error.code === "EACCES" || error.code === "EPERM")
+      signal.addEventListener(
+        "abort",
+        () => {
+          server.off("error", onError)
+          if (server.listening) server.close()
+        },
+        { once: true },
+      )
+      server.once("error", onError)
+      server.listen({ port, host }, () => server.close(() => resolve(false)))
+    }),
+  ).pipe(Effect.timeout("1 second"), Effect.catch(() => Effect.succeed(false)))
+})
+
+// Windows refuses to bind a port in one of its excluded ranges (Hyper-V, WinNAT, WSL) with WSAEACCES;
+// netsh only names the range for diagnostics. Returns the range, like "19405-19504".
 export const reserved = Effect.fnUntraced(function* (
   port: number,
   hostname?: string,
   timeout: Duration.Input = "1 second",
+  platform = process.platform,
 ) {
-  if (process.platform !== "win32") return undefined
+  if (platform !== "win32") return undefined
   const family = net.isIPv6(hostname?.replace(/^\[(.*)\]$/, "$1") ?? "") ? "ipv6" : "ipv4"
   const output = yield* run("netsh", ["interface", family, "show", "excludedportrange", "protocol=tcp"], timeout)
+  return reservedRange(output, port)
+})
+
+export function reservedRange(output: string, port: number) {
   // Match only the rows of numbers: netsh localizes its headings.
   const range = output
     .split("\n")
@@ -45,7 +79,18 @@ export const reserved = Effect.fnUntraced(function* (
     .find((row) => row !== null && Number(row[1]) <= port && port <= Number(row[2]))
   if (!range) return undefined
   return range[1] === range[2] ? range[1] : `${range[1]}-${range[2]}`
-})
+}
+
+// A port in a Windows excluded range has no listener: the kernel refuses the bind itself. Windows and
+// WSL reserve inside the dynamic port pool (and WSL mirrored networking hides a 4096-port block from
+// netsh), so prefer the 0x7000 block used by defaultPort; if a real process holds it, let the OS pick.
+// Only a managed service can move, because clients follow its registration file; a foreground listener
+// must honour the port the user asked for.
+export function fallbackPort(port: number | undefined, refused: boolean, managed: boolean) {
+  if (!managed || port === undefined || !refused) return []
+  const preferred = 0x7000 | (port & 0xfff)
+  return preferred === port ? [0] : [preferred, 0]
+}
 
 // What to do about a port the service can't bind. On Windows the usual holder is an OpenCode server that stopped
 // responding, so a new service can't take it over; name the process to end, since few users know about taskkill.
