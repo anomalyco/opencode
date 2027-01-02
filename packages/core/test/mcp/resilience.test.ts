@@ -211,6 +211,83 @@ describe("MCP reconnect", () => {
     }),
   )
 
+  it.effect("reconnects a server with retained tools on a later step without a call", () =>
+    Effect.gen(function* () {
+      const fake = fakeStdio()
+      const place = yield* open(fake)
+      yield* place.settled("fixture")
+      const tools = yield* place.mcp.tools()
+      fake.state.exit(1)
+      yield* until("the dropped connection", place.status("fixture"), (status) => status?.status === "failed")
+
+      fake.state.broken = "still starting"
+      yield* echo(place).pipe(Effect.flip)
+      expect(fake.state.spawns).toBe(2)
+
+      fake.state.broken = undefined
+      const gate = yield* Deferred.make<void>()
+      yield* Effect.addFinalizer(() => Deferred.succeed(gate, undefined))
+      fake.state.gate = gate
+      yield* TestClock.adjust("999 millis")
+      yield* place.mcpTool.flush
+      yield* drain
+      expect(fake.state.spawns).toBe(2)
+
+      // The step finishes with the retained tools while the reconnect is still held at the gate.
+      yield* TestClock.adjust("1 millis")
+      yield* place.mcpTool.flush
+      yield* until(
+        "the retry",
+        Effect.sync(() => fake.state.spawns),
+        (spawns) => spawns === 3,
+      )
+      expect(yield* place.mcp.tools()).toEqual(tools)
+
+      yield* Deferred.succeed(gate, undefined)
+      yield* until("the revived connection", place.status("fixture"), (status) => status?.status === "connected")
+      expect(fake.state.spawns).toBe(3)
+    }),
+  )
+
+  it.effect("backs off step reconnects of a server that keeps exiting, but not calls", () =>
+    Effect.gen(function* () {
+      const fake = fakeStdio()
+      const place = yield* open(fake)
+      yield* place.settled("fixture")
+      const crash = Effect.gen(function* () {
+        fake.state.exit(1)
+        yield* until("the dropped connection", place.status("fixture"), (status) => status?.status === "failed")
+      })
+      const step = Effect.gen(function* () {
+        yield* place.mcpTool.flush
+        yield* until("the revived connection", place.status("fixture"), (status) => status?.status === "connected")
+      })
+      // Real time only: `drain` would advance the clock past the backoff.
+      const idleStep = place.mcpTool.flush.pipe(Effect.andThen(TestClock.withLive(Effect.sleep("10 millis"))))
+
+      yield* crash
+      for (const [index, delay] of [1_000, 2_000, 4_000].entries()) {
+        yield* TestClock.adjust(delay - 1)
+        yield* idleStep
+        expect(fake.state.spawns).toBe(index + 1)
+        yield* TestClock.adjust(1)
+        yield* step
+        expect(fake.state.spawns).toBe(index + 2)
+        yield* crash
+      }
+
+      // A call reconnects at once, whatever the steps' backoff.
+      expect((yield* echo(place)).isError).toBe(false)
+      expect(fake.state.spawns).toBe(5)
+
+      // A connection that lasted starts over: the next step reconnects at once.
+      yield* TestClock.adjust("1 minute")
+      yield* crash
+      yield* step
+      expect(fake.state.spawns).toBe(6)
+    }),
+  )
+
   it.effect("drops retained tools on an explicit disconnect but not a manual reconnect", () =>
     Effect.gen(function* () {
       const fake = fakeStdio()

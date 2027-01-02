@@ -127,9 +127,11 @@ type ServerEntry = {
   // The credential that authenticated this connection (null for anonymous, undefined before first selection).
   credentialID?: string | null
   registration?: State.Registration
-  // Set once the server connects: a remote server's 404 or 410 after that is a restart that forgot the session, not a
-  // server that's gone.
-  connected?: true
+  // When the server last connected. Once it has, a remote server's 404 or 410 is a restart that forgot the session, not
+  // a server that's gone.
+  connectedAt?: number
+  // Counts drops soon after connecting, so steps don't keep restarting a server that can't stay up. Calls ignore it.
+  drops?: McpResilience.Retry
 }
 
 // Where a server's credentials live: its identity's for a server that uses one, otherwise its own integration's.
@@ -173,6 +175,9 @@ type AttachedEntry = {
 
 // How long a model call may wait for a server that is still connecting, counted from when it began.
 const STARTUP_GRACE_MS = 2_000
+
+// How long a connection must last for its drop not to count towards the backoff of reconnects started by steps.
+const STABLE_CONNECTION_MS = 60_000
 
 // Bounds re-listing the tools of an attached connection that takes over the top of its stack.
 const FALLBACK_LIST_TIMEOUT = "5 seconds"
@@ -225,7 +230,7 @@ export interface Interface extends State.Transformable<Editor> {
   readonly tools: () => Effect.Effect<Tool[]>
   /**
    * Waits for servers that are still connecting, each until it settles or until its startup grace
-   * window ends. Servers past their window never wait.
+   * window ends. Servers past their window never wait. Also starts due reconnects, without waiting for them.
    */
   readonly awaitStartup: () => Effect.Effect<void>
   readonly callTool: (input: {
@@ -654,7 +659,7 @@ export const layer = (options?: Options) =>
         return entry
       })
       const ensureReady = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
-        if (McpLifecycle.retry(entry.phase)) yield* transition(revive(entry).pipe(locks.withLock(name)))
+        if (McpLifecycle.retry(entry.phase)) yield* transition(revive(entry, "request").pipe(locks.withLock(name)))
         else if (McpLifecycle.needsAuth(entry.phase))
           yield* transition(reauthenticate(name, entry).pipe(locks.withLock(name)))
       })
@@ -698,12 +703,15 @@ export const layer = (options?: Options) =>
         )
       })
 
-      // Reconnect only when a request needs the server. The caller holds the server lock, so concurrent requests
-      // share one attempt; a failed attempt leaves its backoff in place for the others to observe.
-      const revive = Effect.fnUntraced(function* (entry: ServerEntry) {
+      // Reconnect when a request needs the server or a step finds a retry due. The caller holds the server lock, so
+      // concurrent requests share one attempt; a failed attempt leaves its backoff in place for the others to observe.
+      // A step also waits out the backoff of repeated drops, checked here since a drop can land while it waits for the lock.
+      const revive = Effect.fnUntraced(function* (entry: ServerEntry, trigger: "request" | "step") {
         const scheduled = McpLifecycle.retry(entry.phase)
         if (!scheduled || entry.connection.client) return
-        if ((yield* Clock.currentTimeMillis) < scheduled.retryAt) return
+        const now = yield* Clock.currentTimeMillis
+        if (now < scheduled.retryAt) return
+        if (trigger === "step" && entry.drops && now < entry.drops.retryAt) return
         yield* entry.connection.start
       })
 
@@ -820,6 +828,11 @@ export const layer = (options?: Options) =>
         failure: McpConnection.Failure,
         snapshot?: McpConnection.Snapshot,
       ) {
+        const now = yield* Clock.currentTimeMillis
+        entry.drops =
+          now - (entry.connectedAt ?? now) < STABLE_CONNECTION_MS
+            ? McpResilience.nextRetry(entry.drops, now)
+            : undefined
         const toolsChanged = advance(entry, fail(failure, snapshotOf(entry, snapshot), { failures: 0, retryAt: 0 }))
         yield* entry.connection.stop
         yield* Effect.logWarning("mcp connection dropped", { server: name, error: failure.error })
@@ -944,7 +957,7 @@ export const layer = (options?: Options) =>
             connected: Effect.gen(function* () {
               // Only skills the connection has yet to list still show the retained ones, until it lists them.
               const kept = McpLifecycle.retained(entry.phase)
-              entry.connected = true
+              entry.connectedAt = yield* Clock.currentTimeMillis
               advance(entry, {
                 _tag: "Reset",
                 retained: kept && !entry.connection.skills ? { tools: [], skills: kept.skills } : undefined,
@@ -967,7 +980,7 @@ export const layer = (options?: Options) =>
                 // start that a remote server answered and refused would fail the same way again, as would one that
                 // needs auth or has an invalid config; a local process that exited, or a server that couldn't be reached
                 // for now, may come back.
-                const gone = refusal === "missing" && !(entry.connected && remoteTarget(entry))
+                const gone = refusal === "missing" && !(entry.connectedAt !== undefined && remoteTarget(entry))
                 const kept = gone ? undefined : McpLifecycle.retained(entry.phase)
                 const nextRetry = gone
                   ? undefined
@@ -1472,11 +1485,11 @@ export const layer = (options?: Options) =>
         }),
         awaitStartup: Effect.fn("MCP.awaitStartup")(function* () {
           const now = yield* Clock.currentTimeMillis
-          // Servers without retained tools have nothing a call could revive, so a due cold-start retry runs here.
+          // Due retries run here in the background. A call to a retained tool also revives its server, but waiting for
+          // one would leave a server that is back shown as failed.
           for (const [name, entry] of entries) {
             const retry = McpLifecycle.retry(entry.phase)
-            if (!McpLifecycle.retained(entry.phase) && retry && now >= retry.retryAt)
-              fork(revive(entry).pipe(locks.withLock(name)))
+            if (retry && now >= retry.retryAt) fork(revive(entry, "step").pipe(locks.withLock(name)))
           }
           yield* Effect.all(
             Array.from(entries.values()).flatMap((entry) => {
