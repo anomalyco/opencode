@@ -51,6 +51,7 @@ function currentBuildId(): string {
 /** Stable identifier for the Code Mode REPL extension profile. */
 export const modeKey = (agents: boolean) => `full:${agents ? "agents" : "plain"}`
 const ZSTD_LEVEL = 1
+const SNAPSHOT_BUDGET_MS = 8
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 const locationKey = (ref: Location.Ref) => `${LocationServiceMap.canonical(ref).directory}\0${ref.workspaceID ?? ""}`
 
@@ -548,6 +549,23 @@ export const make = Effect.gen(function* () {
   const pendingBackground = new Set<string>()
   const wake = yield* Queue.sliding<void>(1)
 
+  // Snapshot capture, JSON encoding and restore are synchronous. Share a budget across sessions
+  // so a burst of idle cells gives I/O a turn between expensive stages. Keep capture and encode
+  // together under one permit so queued sessions don't all retain an intermediate snapshot.
+  const codec = Semaphore.makeUnsafe(1)
+  let spent = 0
+  const snapshotStep = <A, E>(work: Effect.Effect<A, E>) =>
+    Effect.gen(function* () {
+      const start = performance.now()
+      const result = yield* Effect.exit(work)
+      spent += performance.now() - start
+      if (spent >= SNAPSHOT_BUDGET_MS) {
+        spent = 0
+        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
+      }
+      return yield* result
+    })
+
   const nowMs = () => clock.currentTimeMillisUnsafe()
   const notifySweep = () => {
     Queue.offerUnsafe(wake, undefined)
@@ -795,9 +813,12 @@ export const make = Effect.gen(function* () {
       if (!isCurrent()) return
     }
     const captured = yield* Effect.gen(function* () {
-      const snapshot = yield* entry.session.save()
-      return { snapshot, raw: CodeMode.toBytes(snapshot) }
-    }).pipe(Effect.exit)
+      if (!isCurrent()) return
+      const snapshot = yield* snapshotStep(entry.session.save())
+      if (!isCurrent()) return
+      const raw = yield* snapshotStep(Effect.sync(() => CodeMode.toBytes(snapshot)))
+      return { snapshot, raw }
+    }).pipe(codec.withPermit, Effect.exit)
     if (!isCurrent()) return
     if (Exit.isFailure(captured)) {
       yield* Effect.logWarning("failed to capture Code Mode REPL snapshot", {
@@ -808,6 +829,7 @@ export const make = Effect.gen(function* () {
       evictIfNeeded(input.sessionID)
       return
     }
+    if (!captured.value) return
     const { snapshot, raw } = captured.value
     yield* Effect.annotateCurrentSpan("repl.bytes", raw.byteLength)
     if (entry.db === undefined) {
@@ -1388,6 +1410,8 @@ export const make = Effect.gen(function* () {
     return yield* input.runtime.experimental
       .restore(raw.value, { extensions: input.extensions, store: input.store.store })
       .pipe(
+        snapshotStep,
+        codec.withPermit,
         Effect.map((session) => session as unknown as CodeMode.Session<never>),
         Effect.result,
       )
