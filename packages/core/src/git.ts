@@ -182,6 +182,8 @@ export interface Interface {
     readonly restore: (input: {
       repository: Repository
       files: ReadonlyMap<RelativePath, TreeID>
+      /** Source repository whose ignore rules keep existing ignored files from being removed. */
+      ignores?: Repository
     }) => Effect.Effect<void, OperationError>
   }
   readonly objects: {
@@ -1213,33 +1215,50 @@ const layer = Layer.effect(
       return new Set(listed)
     })
 
-    /** Batched paths cost one ls-tree and one checkout per source tree instead of two processes per file. */
+    /**
+     * Batched paths cost one ls-tree and one checkout per source tree instead of two processes per file.
+     *
+     * Files are checked out before any absent path is removed, so restored ignore rules (a `.gitignore`
+     * reverted by the same undo) decide which absent paths the source repository ignores. Absent paths
+     * the source ignores are kept: snapshots leave ignored paths out, so they may exist on disk from before
+     * the step, and removing them would delete files the step never touched.
+     */
     const restore = Effect.fn("Git.tree.restore")(
-      (input: { repository: Repository; files: ReadonlyMap<RelativePath, TreeID> }) =>
+      (input: { repository: Repository; files: ReadonlyMap<RelativePath, TreeID>; ignores?: Repository }) =>
         locked(
           input.repository,
           Effect.gen(function* () {
             if (!input.files.size) return
-            if (!canBatchRestore([...input.files.keys()]))
-              return yield* Effect.forEach(
-                input.files,
-                ([file, tree]) =>
-                  Effect.gen(function* () {
-                    if (!(yield* hasEntry(input.repository, tree, file)))
-                      return yield* removePath(input.repository, file)
-                    yield* withTemporaryIndex(input.repository, (index) =>
-                      repositoryOperation(
-                        "restore",
-                        input.repository,
-                        ["checkout", tree, "--", literalPathspec(file)],
-                        {
-                          index,
-                        },
-                      ),
-                    )
-                  }),
+            if (!canBatchRestore([...input.files.keys()])) {
+              const entries = yield* Effect.forEach(input.files, ([file, tree]) =>
+                hasEntry(input.repository, tree, file).pipe(Effect.map((found) => ({ file, tree, found }))),
+              )
+              yield* Effect.forEach(
+                entries.filter((entry) => entry.found),
+                (entry) =>
+                  withTemporaryIndex(input.repository, (index) =>
+                    repositoryOperation(
+                      "restore",
+                      input.repository,
+                      ["checkout", entry.tree, "--", literalPathspec(entry.file)],
+                      {
+                        index,
+                      },
+                    ),
+                  ),
                 { discard: true },
               )
+              const absent = entries.filter((entry) => !entry.found).map((entry) => entry.file)
+              const excluded = input.ignores
+                ? yield* ignored({ repository: input.ignores, paths: absent })
+                : new Set<RelativePath>()
+              yield* Effect.forEach(
+                absent.filter((file) => !excluded.has(file)),
+                (file) => removePath(input.repository, file),
+                { discard: true },
+              )
+              return
+            }
             const groups = new Map<TreeID, RelativePath[]>()
             input.files.forEach((tree, file) => {
               const list = groups.get(tree)
@@ -1271,8 +1290,12 @@ const layer = Layer.effect(
                   { discard: true },
                 ),
               )
+            const absent = plan.flatMap((item) => item.absent)
+            const excluded = input.ignores
+              ? yield* ignored({ repository: input.ignores, paths: absent })
+              : new Set<RelativePath>()
             yield* Effect.forEach(
-              plan.flatMap((item) => item.absent),
+              absent.filter((file) => !excluded.has(file)),
               (file) => removePath(input.repository, file),
               { concurrency: 16, discard: true },
             )

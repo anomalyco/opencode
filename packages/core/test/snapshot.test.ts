@@ -422,6 +422,14 @@ describe.concurrent("Snapshot", () => {
     ),
   )
 
+  testEffect(Layer.empty).live("keeps ignored files when restoring a tree that un-ignored them", () =>
+    restoresIgnoredFiles(),
+  )
+
+  testEffect(Layer.empty).live("keeps ignored files when restore takes the ordered path", () =>
+    restoresIgnoredFiles(["zz-notação.txt"]),
+  )
+
   testEffect(Layer.empty).live("restores and diffs a selection too long for one command line", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
@@ -604,6 +612,49 @@ function snapshotLayer(data: string, directory: string) {
     Location.node.replace(Location.boundNode(Location.Ref.make({ directory: AbsolutePath.make(directory) }))),
     Global.node.replace(Global.layerWith({ data, config: path.join(data, "config") })),
   ])
+}
+
+/**
+ * Captures a repo whose `.gitignore` hides `.env` and `build/out.js`, then a state that stops ignoring them and adds
+ * new files, and restores every changed path from the first tree the way undo does.
+ */
+function restoresIgnoredFiles(extra: readonly string[] = []) {
+  return withTempDir((tmp) =>
+    Effect.gen(function* () {
+      const project = path.join(tmp.path, "project")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(project)
+        await fs.writeFile(path.join(project, ".gitignore"), ".env\nbuild/\n")
+        await fs.writeFile(path.join(project, "README.md"), "# project\n")
+        await initGit(project, true)
+        await fs.writeFile(path.join(project, ".env"), "SECRET=keep\n")
+        await fs.mkdir(path.join(project, "build"))
+        await fs.writeFile(path.join(project, "build", "out.js"), "console.log('built')\n")
+      })
+      yield* Effect.gen(function* () {
+        const snapshot = yield* Snapshot.Service
+        const before = yield* snapshot.capture()
+        if (!before) throw new globalThis.Error("capture failed")
+        yield* Effect.promise(async () => {
+          await fs.writeFile(path.join(project, ".gitignore"), "node_modules/\n")
+          await fs.writeFile(path.join(project, "fresh.txt"), "created by the step\n")
+          for (const file of extra) await fs.writeFile(path.join(project, file), "created by the step\n")
+        })
+        const after = yield* snapshot.capture()
+        if (!after) throw new globalThis.Error("capture failed")
+        const files = yield* snapshot.files({ from: before, to: after })
+        expect(files).toEqual(
+          [".env", ".gitignore", "build/out.js", "fresh.txt", ...extra].map((file) => RelativePath.make(file)),
+        )
+        yield* snapshot.restore({ files: new Map(files.map((file) => [file, before])) })
+        expect(yield* read(path.join(project, ".gitignore"))).toBe(".env\nbuild/\n")
+        expect(yield* read(path.join(project, ".env"))).toBe("SECRET=keep\n")
+        expect(yield* read(path.join(project, "build", "out.js"))).toBe("console.log('built')\n")
+        expect(yield* exists(path.join(project, "fresh.txt"))).toBe(false)
+        for (const file of extra) expect(yield* exists(path.join(project, file))).toBe(false)
+      }).pipe(Effect.provide(snapshotLayer(tmp.path, project)))
+    }),
+  )
 }
 
 function snapshotDirectory(data: string) {
