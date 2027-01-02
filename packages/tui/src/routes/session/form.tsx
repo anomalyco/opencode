@@ -4,12 +4,12 @@ import { usePaste, useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import {
   decodePasteBytes,
-  stripAnsiSequences,
   TextAttributes,
   type BoxRenderable,
   type ScrollBoxRenderable,
   type TextareaRenderable,
 } from "@opentui/core"
+import { stripPasteSequences } from "../../util/paste"
 import { openUrl } from "@opencode/util/open"
 import { useTheme } from "../../context/theme"
 import type { FormAnswer, FormField, FormValue } from "@opencode/client"
@@ -356,7 +356,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
 
   usePaste((event) => {
     if (!active()) return
-    const value = stripAnsiSequences(decodePasteBytes(event.bytes)).replace(/\r\n?/g, "\n")
+    const value = stripPasteSequences(decodePasteBytes(event.bytes)).replace(/\r\n?/g, "\n")
     if (store.editing && renderer.currentFocusedEditor === textarea) {
       textarea.insertText(value)
       event.preventDefault()
@@ -371,7 +371,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
       .read()
       .then((content) => {
         if (!active() || content?.mime !== "text/plain") return
-        const value = stripAnsiSequences(content.data).replace(/\r\n?/g, "\n")
+        const value = stripPasteSequences(content.data).replace(/\r\n?/g, "\n")
         if (store.editing || textual()) {
           textarea?.insertText(value)
           return
