@@ -131,7 +131,7 @@ pub fn BulkWriter.open(
 
     match mode {
         .Write => {
-            if std.path.parent_view(path) is .Some(parent) {
+            if std.path.parent_view_in(std.path.host_flavor(), path) is .Some(parent) {
                 if !parent.is_empty() {
                     try {
                         std.sys.Fs.make_dir_all(parent.to_owned())?

@@ -150,7 +150,7 @@ priv fn deliver_signal(pid: u32, sig: i32) -> SignalDelivery needs { std.sys.Pro
 }
 
 priv fn open_output_file(path: str) -> std.Result<std.os.Fd, str> needs { std.sys.Fs } {
-    if std.path.parent_view(path) is .Some(parent) {
+    if std.path.parent_view_in(std.path.host_flavor(), path) is .Some(parent) {
         if !parent.is_empty() {
             let dir_err: Option<str> = try {
                 std.sys.Fs.make_dir_all(parent.to_owned())?

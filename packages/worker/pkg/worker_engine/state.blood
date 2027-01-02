@@ -29,16 +29,20 @@ pub fn resolve_state_dir(override_dir: Option<str>) -> str needs { std.sys.Env }
         if !d.is_empty() { return d.clone() }
     }
     if std.sys.Env.var("XDG_STATE_HOME") is .Some(xdg) {
-        if !xdg.is_empty() { return std.path.join(xdg, "opencode-link") }
+        if !xdg.is_empty() { return std.path.join_in(std.path.host_flavor(), xdg, "opencode-link") }
     }
     if std.os.target() is .MacOs {
         let .Some(home) = std.sys.Env.var("HOME") else { fail StateError.NoStateDir }
         return std.path.join(std.path.join(home, "Library/Application Support"), "opencode-link")
     }
     if std.os.target() is .Windows {
-        let base = std.sys.Env.var("LOCALAPPDATA") ?? (std.sys.Env.var("USERPROFILE") ?? "")
-        if base.is_empty() { fail StateError.NoStateDir }
-        return std.path.join(base, "opencode-link")
+        if std.sys.Env.var("LOCALAPPDATA") is .Some(local) && !local.is_empty() {
+            return std.path.join_in(std.path.host_flavor(), local, "opencode-link")
+        }
+        if std.sys.Env.var("USERPROFILE") is .Some(profile) && !profile.is_empty() {
+            return std.path.join_in(std.path.host_flavor(), profile, ".opencode-link")
+        }
+        fail StateError.NoStateDir
     }
     let .Some(home) = std.sys.Env.var("HOME") else { fail StateError.NoStateDir }
     std.path.join(std.path.join(home, ".local/state"), "opencode-link")

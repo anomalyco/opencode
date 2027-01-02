@@ -157,17 +157,9 @@ test "rotating worker.log cap and UTC timestamp formatting" {
     assert format_utc_timestamp(0u64) == "1970-01-01T00:00:00Z"
 
     provide { std.sys.Host } {
-        let rand_b = std.sys.Random.bytes(6u64)?
-        let dir = "/tmp/opencode/worker-log-test-${std.enc.hex_str(rand_b.view_of())}"
-        std.sys.Fs.make_dir_all(dir)?
-        defer {
-            let _ = try {
-                std.sys.Fs.remove_tree(dir)?
-                true
-            } catch {
-                std.sys.IoError { .. } => false
-            }
-        }
+        let td = std.r#test.TempDir.with_prefix("ocw-log-")?
+        let dir = td.path().clone()
+        defer std.r#test.TempDir.close_quiet(move td)
 
         let logger_a = WorkerLogger.open_with_cap(dir, 110u64, false)?
         let logger_b = WorkerLogger.open_with_cap(dir, 110u64, false)?
@@ -253,10 +245,16 @@ test "in-process end-to-end: p2p_pair opencode-pair-token/1 + opencode-link-v1 +
         // 2. Dispatch a real command through worker_app.dispatch_to_worker + worker_engine
         let pm = worker_engine.ProcessManager.new()
         defer worker_engine.ProcessManager.shutdown_all(move pm)
+        let e2e_argv: Vec<str> = if std.os.target() is .Windows {
+            ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write('blood-worker-ok')"]
+        } else {
+            ["/bin/sh", "-c", "printf blood-worker-ok"]
+        }
+        let e2e_cwd = if std.os.target() is .Windows { "C:\\" } else { "/" }
         let cmd = worker_proto.ToWorker.Start {
             id: "e2e-1",
-            argv: ["/bin/sh", "-c", "printf blood-worker-ok"],
-            cwd: "/",
+            argv: e2e_argv,
+            cwd: e2e_cwd,
             env: [],
             stdin: false,
             output_file: .None,
@@ -264,14 +262,13 @@ test "in-process end-to-end: p2p_pair opencode-pair-token/1 + opencode-link-v1 +
         let replies = dispatch_to_worker(mut pm, cmd, worker_proto.LINK_MAX_MESSAGE)
         assert replies.len() == 1u64
         assert replies[0] is .Started { .. }
-        let saw_ok = false
+        let out_bytes = Vec.new<u8>()
         let saw_exit = false
-        for _t: u64 in 0u64..100u64 {
+        for _t: u64 in 0u64..500u64 {
             let evs = pm.poll(10000000u64)
             for i: u64 in 0u64..evs.len() {
                 if evs[i] is .Output { data, .. } {
-                    let txt = std.text.from_utf8(data)?
-                    if txt == "blood-worker-ok" { saw_ok = true }
+                    std.Vec.push_bytes(mut out_bytes, data.view_of())
                 }
                 if evs[i] is .Exit { code, .. } {
                     assert code == .Some(0i32)
@@ -280,7 +277,7 @@ test "in-process end-to-end: p2p_pair opencode-pair-token/1 + opencode-link-v1 +
             }
             if saw_exit { break }
         }
-        assert saw_ok
+        assert std.text.from_utf8(out_bytes)? == "blood-worker-ok"
         assert saw_exit
     }
 }
@@ -307,17 +304,9 @@ test "address parsing, PID file round-trip, and stdio incremental frame pop" {
         let exe = resolve_current_exe()
         assert !exe.is_empty()
 
-        let rand_b = std.sys.Random.bytes(6u64)?
-        let dir = "/tmp/opencode/worker-pid-test-${std.enc.hex_str(rand_b.view_of())}"
-        std.sys.Fs.make_dir_all(dir)?
-        defer {
-            let _ = try {
-                std.sys.Fs.remove_tree(dir)?
-                true
-            } catch {
-                std.sys.IoError { .. } => false
-            }
-        }
+        let td = std.r#test.TempDir.with_prefix("ocw-pid-")?
+        let dir = td.path().clone()
+        defer std.r#test.TempDir.close_quiet(move td)
         write_pid_file(dir, 42424u32)?
         assert read_pid_file(dir) == .Some(42424u32)
         remove_pid_file_if_mine(dir, 11111u32)
@@ -597,10 +586,19 @@ test "cli parsing: -- prefixed 22-char base64url token and token redaction" {
     }
 }
 
-test "service path escaping: systemd ExecStart and launchd XML" {
+test "service path escaping: systemd ExecStart, launchd XML, and Windows Run" {
     assert systemd_quote_arg("/home/alice/.local/state/opencode-link") == "/home/alice/.local/state/opencode-link"
     assert systemd_quote_arg("/home/a b/100%/$$HOME/\"q\"\\x") == "\"/home/a b/100%%/$$$$HOME/\\\"q\\\"\\\\x\""
     assert xml_escape("/Users/a&b/<c>\"d\"'e'") == "/Users/a&amp;b/&lt;c&gt;&quot;d&quot;&apos;e&apos;"
+    assert win_quote_arg("C:\\Users\\alice\\opencode-link.exe") == "C:\\Users\\alice\\opencode-link.exe"
+    assert win_quote_arg("") == "\"\""
+    assert win_quote_arg("C:\\Users\\Alice Smith\\opencode-link\\") == "\"C:\\Users\\Alice Smith\\opencode-link\\\\\""
+    assert win_quote_arg("a\\\"b c") == "\"a\\\\\\\"b c\""
+    assert windows_run_command(
+        "C:\\Windows",
+        "C:\\Users\\Alice Smith\\AppData\\Local\\opencode-link\\bin\\opencode-link.exe",
+        "C:\\Users\\Alice Smith\\AppData\\Local\\opencode-link",
+    ) == "C:\\Windows\\System32\\conhost.exe --headless \"C:\\Users\\Alice Smith\\AppData\\Local\\opencode-link\\bin\\opencode-link.exe\" --state \"C:\\Users\\Alice Smith\\AppData\\Local\\opencode-link\" run"
 }
 
 test "relay helpers: normalize_relays, ws_dial_config_for, routing, and duplicate_login" {
