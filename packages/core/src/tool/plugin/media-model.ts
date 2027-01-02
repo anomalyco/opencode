@@ -3,6 +3,7 @@ export * as MediaModel from "./media-model.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Stream } from "effect"
+import { Environment } from "../../environment/index.js"
 import { Model } from "../../model.js"
 import { BackgroundResult } from "../../session/background-result.js"
 
@@ -143,6 +144,65 @@ export const observeAvailability = Effect.fnUntraced(function* (ctx: Context, wa
   )
   enabled = yield* wanted
   return () => enabled
+})
+
+/** Bounds in-flight chunk reads to stay under workerd's 8 MiB link waiting limit and 128 MiB DO isolate heap. */
+const READ_IN_FLIGHT = 4 * 1024 * 1024
+
+/**
+ * Stream a local file in bounded chunks into a single buffer, enforcing `maxBytes` on the resolved
+ * target (including through symlinks, since `files.stat` does not follow them) and avoiding
+ * whole-file base64 JSON messages over remote machine links.
+ */
+export const readFileBytes = Effect.fn("MediaModel.readFileBytes")(function* (
+  files: Environment.Files,
+  absolute: string,
+  value: string,
+  maxBytes: number,
+) {
+  const notFound = () => new ToolFailure({ message: `File not found: ${value}` })
+  const isDir = () => new ToolFailure({ message: `${value} is a directory, not a file.` })
+  const tooLarge = () => new ToolFailure({ message: `${value} is larger than ${Math.round(maxBytes / (1024 * 1024))} MiB.` })
+  const info = yield* files.stat(absolute).pipe(Effect.catchTag("Environment.NotFound", notFound))
+  if (info.type === "directory") return yield* isDir()
+  if (info.type !== "symlink" && info.size > maxBytes) return yield* tooLarge()
+  const state: { buffer?: Uint8Array; knownSize: number; written: number } = {
+    knownSize: info.type === "symlink" ? 0 : info.size,
+    written: 0,
+  }
+  yield* Environment.readAhead(
+    { offset: 0, bytesToRead: maxBytes + 1 },
+    (offset, length) =>
+      files.read(absolute, { offset, length }).pipe(
+        Effect.catchTag("Environment.NotFound", notFound),
+        Effect.catchTag("Environment.WrongKind", (error) =>
+          Effect.fail(error.actual === "directory" ? isDir() : error),
+        ),
+        Effect.flatMap((result) => {
+          if (result.info.size > maxBytes) return Effect.fail(tooLarge())
+          state.knownSize = result.info.size
+          return Effect.succeed(result.bytes)
+        }),
+      ),
+    READ_IN_FLIGHT,
+  ).pipe(
+    Stream.runForEach((chunk) => {
+      const next = state.written + chunk.byteLength
+      if (next > maxBytes) return Effect.fail(tooLarge())
+      if (state.buffer === undefined)
+        state.buffer = new Uint8Array(Math.min(maxBytes, Math.max(state.knownSize, next)))
+      if (next > state.buffer.byteLength) {
+        const grown = new Uint8Array(Math.min(maxBytes, Math.max(state.knownSize, next, state.buffer.byteLength * 2)))
+        grown.set(state.buffer.subarray(0, state.written), 0)
+        state.buffer = grown
+      }
+      state.buffer.set(chunk, state.written)
+      state.written = next
+      return Effect.void
+    }),
+  )
+  if (state.buffer === undefined) return new Uint8Array(0)
+  return state.written === state.buffer.byteLength ? state.buffer : state.buffer.slice(0, state.written)
 })
 
 export function notice(kind: "image" | "video", input: { id: string; state: string; body: string }) {

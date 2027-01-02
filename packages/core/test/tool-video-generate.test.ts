@@ -661,6 +661,27 @@ describe("classify", () => {
         error: { message: expect.stringContaining("None of the available decision models accept pdf input.") },
       })
 
+      // Symlinks to oversized files and directories are rejected with clear errors
+      if (process.platform !== "win32") {
+        const big = path.join(dir, "big.png")
+        const sub = path.join(dir, "sub")
+        yield* Effect.promise(async () => {
+          await fs.writeFile(big, png)
+          await fs.truncate(big, ClassifyTool.MAX_INPUT_BYTES + 1)
+          await fs.symlink(big, path.join(dir, "big-link.png"))
+          await fs.mkdir(sub)
+          await fs.symlink(sub, path.join(dir, "sub-link"))
+        })
+        expect(yield* call({ files: ["big-link.png"], questions })).toMatchObject({
+          status: "error",
+          error: { message: expect.stringContaining("larger than 20 MiB") },
+        })
+        expect(yield* call({ files: ["sub-link"], questions })).toMatchObject({
+          status: "error",
+          error: { message: expect.stringContaining("is a directory, not a file") },
+        })
+      }
+
       // Read permission enforced on local files
       fixture.denyAction = "read"
       expect(yield* call({ files: ["README.md"], questions })).toMatchObject({ status: "error" })
