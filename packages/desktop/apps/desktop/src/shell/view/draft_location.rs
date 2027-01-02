@@ -129,16 +129,18 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
             .children(skeleton.then(|| el().key("branch-skeleton").size(48.0, 8.0).radius(4.0).fill(p.layer2).a11y_hidden()))
             .children(onboarding.then(|| el().key("workspace-onboarding-dot").size(6.0, 6.0).radius(3.0).fill(p.accent)))
     });
+    let is_local = crate::servers::runtime::is_local_sidecar(server);
+    let show_server = projectless || (home && (crate::servers::registry::visible(s).len() > 1 || !is_local));
     let pickers = row()
         .key("location-pickers")
         .shrink()
         .min_w(0.0)
         .py(6.0)
         .center_y()
-        .children(projectless.then(|| {
+        .children(show_server.then(|| {
             let label = crate::servers::runtime::label(server);
             row().key("projectless-server").h(28.0).px(6.0).gap(6.0).center_y().shrink().min_w(0.0)
-                .child(icon(if server.is_sidecar() { &ic::MONITOR } else { &ic::SERVER }, 16.0).color(p.icon_muted))
+                .child(icon(if is_local { &ic::MONITOR } else { &ic::SERVER }, 16.0).color(p.icon_muted))
                 .child(text(label).font(UI).color(p.muted).truncate_fade())
         }))
         .child(button)

@@ -150,6 +150,7 @@ fn view_inner(host: &dyn ProjectSwitcherHost, ops: &dyn ProjectSwitcherOps, p: &
         let waiting = matches!(open.mode, StepMode::Branches { list: branches::List::Loading(_), .. });
         list = list.child(dlg::compact_empty_box(p, "project-switcher-empty", (!waiting).then(|| t!("palette.empty"))));
     }
+    let active_server = host.active_server();
     let mut children = Vec::with_capacity(if window.is_some() { 32 } else { list_rows.len() });
     let mut skipped: Option<(usize, usize)> = None;
     for (idx, r) in list_rows.iter().enumerate() {
@@ -174,8 +175,8 @@ fn view_inner(host: &dyn ProjectSwitcherHost, ops: &dyn ProjectSwitcherOps, p: &
         }
         flush_gap(&mut children, &mut skipped);
         let checked = current.is_some_and(|dir| matches!(&r.kind, RowKind::Worktree { directory, .. } if same_directory(directory, dir)));
-        let shortcut = match r.kind {
-            RowKind::Home { .. } => Some(Bind::HomeFolder),
+        let shortcut = match &r.kind {
+            RowKind::Home { server, .. } if server.as_ref().is_none_or(|k| *k == active_server) => Some(Bind::HomeFolder),
             RowKind::Add => Some(Bind::OpenProject),
             _ => None,
         };
@@ -325,10 +326,21 @@ fn row_main(s: &dyn ProjectSwitcherHost, p: &Pal, r: &SwitcherRow, q: &str, w: f
             main.child(icon(glyph, 16.0).color(p.icon_muted))
                 .child(row().key("text").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y().child(named(title, 0.6)).child(description(&r.subtitle)))
         }
-        RowKind::Home { directory } => main
-            .child(icon(&HOUSE, 16.0).color(p.icon_muted))
-            .child(row().key("text").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y().child(named(title, 0.55)).child(description(&r.subtitle)))
-            .children(s.draft_dir().is_some_and(|dir| same_directory(dir, directory)).then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))),
+        RowKind::Home { directory, server } => {
+            let tag = server.as_ref().and_then(|k| servers::tag(s, p, k));
+            let name = row()
+                .key("name")
+                .max_w(text_w * 0.55)
+                .gap(6.0)
+                .center_y()
+                .child(title.shrink().min_w(0.0))
+                .children(tag);
+            let on_active = server.as_ref().is_none_or(|k| *k == s.active_server());
+            let checked = on_active && s.draft_dir().is_some_and(|dir| same_directory(dir, directory));
+            main.child(icon(&HOUSE, 16.0).color(p.icon_muted))
+                .child(row().key("text").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y().child(name).child(description(&r.subtitle)))
+                .children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted)))
+        }
         RowKind::Add => main.child(icon(&ic::PLUS, 16.0).color(p.icon_muted)).child(title.shrink().min_w(0.0)),
     }
 }

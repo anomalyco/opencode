@@ -1,7 +1,7 @@
 //! ⇧⌘O ("Search projects"), Desktop's project and worktree switcher (`new-session/location/dialog.tsx`),
 //! which the new-session page's project and worktree buttons open too.
 //!
-//! Lists `+ Add project` (`⌘O`) and the server's home folder at the top, followed by a single
+//! Lists `+ Add project` (`⌘O`) and each server's home folder at the top, followed by a single
 //! flat list of projects (this client's used ones first, then the rest), with each Git project's
 //! worktrees behind its chevron. Selecting a project updates the open draft's folder on a New
 //! Session page, or opens a new session in that project from anywhere else.
@@ -242,8 +242,8 @@ pub enum RowKind {
     Create { project_id: String, directory: String, server: Option<ServerKey> },
     Branch,
     Add,
-    /// The active server's home folder.
-    Home { directory: String },
+    /// A server's home folder (`None`: the active server in single-server mode).
+    Home { directory: String, server: Option<ServerKey> },
     /// A server Add project adds to (the Servers step).
     Server { key: ServerKey },
 }
@@ -382,6 +382,7 @@ pub fn active(host: &dyn ProjectSwitcherHost, rows: &[SwitcherRow]) -> Option<St
     }
     rows.iter()
         .find(|r| !is_top_action(&r.kind))
+        .or_else(|| servers::active_home(host, rows))
         .or_else(|| rows.iter().find(|r| r.kind != RowKind::Add))
         .or_else(|| rows.first())
         .map(|r| r.key.clone())
@@ -588,23 +589,22 @@ pub fn choose(host: &mut dyn ProjectSwitcherHost, key: &str, tx: &mut Tx) {
     let active_server = host.active_server();
     // Another server's row: the new session moves there first (`selectProject`).
     let elsewhere = match &row.kind {
-        RowKind::Project { server: Some(k), .. } | RowKind::Worktree { server: Some(k), .. } | RowKind::Create { server: Some(k), .. } if *k != active_server => Some(k.clone()),
+        RowKind::Project { server: Some(k), directory, .. } | RowKind::Worktree { server: Some(k), directory, .. }
+        | RowKind::Create { server: Some(k), directory, .. } | RowKind::Home { server: Some(k), directory }
+            if *k != active_server => Some((k.clone(), directory.clone())),
         _ => None,
     };
-    if let Some(server) = elsewhere {
-        let (RowKind::Project { directory, .. } | RowKind::Worktree { directory, .. } | RowKind::Create { directory, .. }) = &row.kind else {
-            return;
-        };
+    if let Some((server, directory)) = elsewhere {
         tx.instant();
         close(host, false);
-        host.select_server_location(&server, directory.clone(), tx);
-        if !matches!(row.kind, RowKind::Project { .. }) {
-            // The worktree step's own choices (New worktree, a worktree) run there now.
-            choose_here(host, row, worktree, base, tx);
-            return;
+        host.select_server_location(&server, directory, tx);
+        if matches!(row.kind, RowKind::Worktree { .. } | RowKind::Create { .. })
+            || (matches!(row.kind, RowKind::Home { .. }) && host.is_draft_route())
+        {
+            // Worktree choices (and a draft's exact Home folder) finish on the target server.
+            return choose_here(host, row, worktree, base, tx);
         }
-        host.auto_focus_composer(tx);
-        return;
+        return host.auto_focus_composer(tx);
     }
     choose_here(host, row, worktree, base, tx);
 }
@@ -616,7 +616,7 @@ fn choose_here(host: &mut dyn ProjectSwitcherHost, row: SwitcherRow, worktree: b
             location_event(host, location::Event::BranchChosen(row.title), tx);
         }
         RowKind::Add => add_project(host, tx),
-        RowKind::Home { directory } => {
+        RowKind::Home { directory, .. } => {
             tx.instant();
             host.enqueue_branch_dir(directory.clone());
             close(host, false);
@@ -690,7 +690,7 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
         return true;
     }
     if !only && host.project_switcher().mode() == Some(&StepMode::Projects) && Bind::HomeFolder.matches_tx(ev, tx) && let Some(home) = host.home_folder() {
-        let row = servers::home_row(home.into_owned());
+        let row = servers::home_row(home.into_owned(), None);
         choose_here(host, row, false, None, tx);
         return true;
     }

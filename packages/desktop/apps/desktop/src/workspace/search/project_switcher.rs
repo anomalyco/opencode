@@ -189,8 +189,11 @@ impl ProjectSwitcherHost for App {
             Tracked::version(&self.projects),
             Tracked::id(&self.project_state.used),
             Tracked::version(&self.project_state.used),
+            Tracked::id(&self.home),
+            Tracked::version(&self.home),
         ]
         .hash(&mut h);
+        Tracked::untracked(&self.settings).home_folder().hash(&mut h);
         opencode_i18n::I18N.locale_untracked().hash(&mut h);
         let drilled = drilled_project.is_some();
         if drilled {
@@ -259,11 +262,13 @@ impl ProjectSwitcherHost for App {
             let Some((used, others, worktrees, checkout_branch)) = crate::servers::runtime::with_server(self, &key, read) else {
                 continue;
             };
+            let home = self.home_folder_on(&key).map(Cow::into_owned);
             out.push(ListedServer {
                 name: crate::servers::registry::label(&e.conn),
                 hint: crate::servers::registry::hint(&e.conn),
                 key,
                 kind,
+                home,
                 used,
                 others,
                 worktrees,
