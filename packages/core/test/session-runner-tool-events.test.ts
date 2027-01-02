@@ -600,6 +600,32 @@ test("tool input deltas are accumulated without being published", async () => {
   })
 })
 
+test("flush publishes malformed tool input as text and still terminalizes the call", async () => {
+  const { published, publisher } = capture()
+  const raw = '{"path":'
+  await Effect.runPromise(
+    Effect.forEach(
+      [
+        StreamEvent.toolInputStart({ id: "call-leak", name: "read" }),
+        StreamEvent.toolInputDelta({ id: "call-leak", name: "read", text: raw }),
+        StreamEvent.toolInputEnd({ id: "call-leak", name: "read" }),
+        StreamEvent.toolInputError({ id: "call-leak", name: "read", raw }),
+      ],
+      publisher.publish,
+      { discard: true },
+    ),
+  )
+  await Effect.runPromise(publisher.flush())
+
+  // The raw input is published as a text part so the model sees its own prose.
+  expect(published.find((event) => event.type === "session.text.ended.1")?.data).toMatchObject({ text: raw })
+  // The call terminalizes as failed, so replay never sees a dangling streaming tool call.
+  expect(published.find((event) => event.type === "session.tool.failed.2")?.data).toMatchObject({
+    id: "call-leak",
+    error: { type: "tool.input-json" },
+  })
+})
+
 test("provider-executed tool metadata is flattened using the route key", async () => {
   const { published, publisher } = capture("openai")
   await Effect.runPromise(
