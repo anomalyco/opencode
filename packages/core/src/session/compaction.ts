@@ -95,6 +95,8 @@ type Result = {
 
 type Failure = {
   readonly error: SessionError.Error
+  /** Provider-reported input tokens when a `length` finish was clamped by the remaining context window. */
+  readonly actualInput?: number
 }
 
 type Prepared = Effect.Success<ReturnType<SessionModelRequest.Interface["compaction"]>>
@@ -677,8 +679,8 @@ export const layer = Layer.effect(
      * each shortening the transcript again from scratch, and a rejection after those gives up. A "payload too large"
      * rejection is about bytes, which inline media almost always accounts for, so one on the unchanged request resends
      * it as text, which carries no media, without counting; one on text counts as "too long". Other provider errors
-     * resend the same request under the session's retry policy. A `Failure` from `send` is a reply that cannot be
-     * used, and is never retried.
+     * resend the same request under the session's retry policy. A `Failure` from `send` is only retried by shrinking
+     * when it carries a window-clamped `actualInput`.
      */
     const deliver = Effect.fnUntraced(function* (
       trigger: Trigger,
@@ -701,6 +703,7 @@ export const layer = Layer.effect(
 
       const scale = Token.scale(context.model)
       const policy = yield* SessionRunnerRetry.policy(context.session.id)
+      const initialTarget = target
       let rejections = 0
       let rejected: number | undefined
       let asText = shrink.text ?? false
@@ -737,30 +740,45 @@ export const layer = Layer.effect(
         const attempt = yield* Effect.result(send(request, size))
         if (Result.isSuccess(attempt)) return attempt.success
         const cause = attempt.failure
-        if (!(cause instanceof AIError)) return yield* Effect.fail(cause)
-        const error = toSessionError(cause)
-        const tooLarge = cause.reason._tag === "PayloadTooLarge"
+        const isAIError = cause instanceof AIError
+        const isUnchanged = request === prepared.request || request === shrink.history
+        const tooLarge = isAIError && cause.reason._tag === "PayloadTooLarge"
 
-        if (
-          (tooLarge || cause.reason._tag === "MediaLimit") &&
-          (request === prepared.request || request === shrink.history)
-        ) {
+        if (isAIError && (tooLarge || cause.reason._tag === "MediaLimit") && isUnchanged) {
           asText = true
           continue
         }
 
-        if (tooLarge || cause.reason._tag === "ContextOverflow") {
+        if (
+          (!isAIError && cause.actualInput !== undefined) ||
+          tooLarge ||
+          (isAIError && cause.reason._tag === "ContextOverflow")
+        ) {
           const step = SHRINK_STEPS[rejections]
-          if (step === undefined) return yield* Effect.fail<Failure>({ error })
-          rejected ??= size ? total(size) : estimateRequest(request, scale)
+          if (step === undefined) {
+            return yield* Effect.fail<Failure>({ error: isAIError ? toSessionError(cause) : cause.error })
+          }
+          const actualInput = isAIError ? undefined : cause.actualInput
+          const est = estimateRequest(request, scale)
+          // Keep the shrink baseline in estimator units so a measured count above `est` never inflates `target`.
+          rejected ??= Math.min(size ? total(size) : Number.POSITIVE_INFINITY, est)
           // The characters can still say a rejected request fits, so the conversation or the history before the tail
           // only goes out again as text.
-          if (size || request === shrink.history) asText = true
-          target = Math.floor(rejected * step)
+          if (size || request === shrink.history || actualInput !== undefined) asText = true
+          const calibrated =
+            actualInput !== undefined && est > 0
+              ? Math.floor(initialTarget / Math.max(1, actualInput / est))
+              : Number.POSITIVE_INFINITY
+          const next = Math.min(Math.floor(rejected * step), calibrated)
+          // Once flattened, aim strictly below what was just sent so an identical transcript is never resent.
+          target = isUnchanged ? next : Math.min(next, Math.floor(est * SHRINK_STEPS[0]))
           fit = target
           rejections++
           continue
         }
+
+        if (!isAIError) return yield* Effect.fail(cause)
+        const error = toSessionError(cause)
 
         const decision = yield* policy({
           cause,
@@ -879,7 +897,8 @@ export const layer = Layer.effect(
             }
 
             if (event.type !== "finish") return Effect.succeed(streamed)
-            return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
+            const recorded = SessionUsage.record(event.usage, context.model.cost)
+            return spend(sessionID, recorded, background?.usage).pipe(
               Effect.andThen((): Effect.Effect<Streamed, AIError | Failure> => {
                 switch (event.reason) {
                   case "unknown":
@@ -897,11 +916,19 @@ export const layer = Layer.effect(
                         reason: new AIError.Provider({ message: "Compaction generation failed", problem: "unknown" }),
                       }),
                     )
-                  case "length":
-                    return unusable({
-                      type: "compaction.failed",
-                      message: "Compaction summary reached the output token limit",
+                  case "length": {
+                    const actualInput = promptTokens(recorded.tokens)
+                    const actualOutput = recorded.tokens.output + recorded.tokens.reasoning
+                    return Effect.fail<Failure>({
+                      error: {
+                        type: "compaction.failed",
+                        message: "Compaction summary reached the output token limit",
+                      },
+                      ...(isWindowClamped(context.model.limit, request.maxTokens, actualInput, actualOutput)
+                        ? { actualInput }
+                        : {}),
                     })
+                  }
                   case "content-filter":
                     return unusable(contentFilterError("Compaction summary was blocked by the provider", event.detail))
                   default:
@@ -1317,6 +1344,27 @@ export const calculateCeiling = (limit: SessionContext.Loaded["model"]["limit"],
  */
 const summaryRoom = (limit: SessionContext.Loaded["model"]["limit"], output = RESERVE_MIN) =>
   Math.max(0, inputWindow(limit) - Math.min(RESERVE_MIN, output))
+
+/**
+ * Whether a `length` finish was cut short by the remaining context window rather than exhausting a standalone output
+ * budget. Uses `limit.context` (not `inputWindow`) because `limit.input` caps only the prompt when reported separately.
+ */
+const isWindowClamped = (
+  limit: SessionContext.Loaded["model"]["limit"],
+  maxTokens: number | undefined,
+  actualInput: number,
+  actualOutput: number,
+) => {
+  if (actualInput <= 0) return false
+  const window = limit.context
+  const reserve = limit.output > 0 ? Math.min(RESERVE_MIN, limit.output) : RESERVE_MIN
+  if (window > 0 && actualInput > window - reserve) return true
+  return (
+    maxTokens !== undefined &&
+    actualOutput < maxTokens * 0.9 &&
+    (window <= 0 ? actualOutput < RESERVE_MIN : actualInput + actualOutput >= window * 0.95)
+  )
+}
 
 /**
  * The largest prompt the model takes, or 0 when unknown. Unknown limits are reported as 0, and an unknown input limit
