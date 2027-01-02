@@ -165,6 +165,17 @@ pub(super) fn shows_sub_line(item: &Item) -> bool {
         && !matches!(item.group.as_str(), "opencode" | "opencode-go")
 }
 
+/// What the lead header calls its own group: the provider, or its sub-line's name.
+pub(super) fn lead_title(item: &Item) -> &str {
+    if !shows_sub_line(item) {
+        opencode_i18n::t!("provider.connect.opencode.name")
+    } else if item.heading.is_empty() {
+        &item.group
+    } else {
+        &item.heading
+    }
+}
+
 /// Height of the lead workspace header content (`20` for single line, `44` with a sub-line).
 pub(super) fn lead_header_height(item: &Item) -> f32 {
     if shows_sub_line(item) { 44.0 } else { 20.0 }
@@ -237,29 +248,26 @@ fn static_account_face(p: &Pal, info: &WorkspaceHeaderInfo) -> El {
 }
 
 #[inline(never)]
-fn lead_header_frame(p: &Pal, account_el: El, go_el: Option<El>, item: &Item) -> El {
-    let provider_name = opencode_i18n::t!("provider.connect.opencode.name");
+fn lead_header_frame(p: &Pal, account_el: El, go_el: Option<El>, item: &Item, title: Option<El>) -> El {
+    let plain = |name: &str| text(name.to_owned()).font(pop::HEADER).color(p.faint);
+    let (provider, sub) = if shows_sub_line(item) {
+        let sub = title.unwrap_or_else(|| plain(lead_title(item)).shrink().truncate());
+        (plain(opencode_i18n::t!("provider.connect.opencode.name")), Some(sub))
+    } else {
+        (title.unwrap_or_else(|| plain(lead_title(item))), None)
+    };
     let top_line = row()
         .key("model-dialog-header-line")
         .w_full()
         .h(20.0)
         .gap(6.0)
         .center_y()
-        .child(
-            text(provider_name.to_owned())
-                .font(pop::HEADER)
-                .color(p.faint),
-        )
+        .child(provider)
         .child(account_el)
         .child(el().grow(1.0).min_w(0.0))
         .children(go_el);
-    if !shows_sub_line(item) {
+    let Some(sub) = sub else {
         return top_line;
-    }
-    let heading = if item.heading.is_empty() {
-        item.group.as_str()
-    } else {
-        item.heading.as_str()
     };
     let sub_line = row()
         .key("model-dialog-header-sub")
@@ -267,13 +275,7 @@ fn lead_header_frame(p: &Pal, account_el: El, go_el: Option<El>, item: &Item) ->
         .h(18.0)
         .gap(6.0)
         .center_y()
-        .child(
-            text(heading.to_owned())
-                .font(pop::HEADER)
-                .color(p.faint)
-                .shrink()
-                .truncate(),
-        );
+        .child(sub);
     col()
         .key("model-dialog-header-label")
         .w_full()
@@ -402,6 +404,7 @@ fn lead_header_inner(
     p: &Pal,
     info: &WorkspaceHeaderInfo,
     item: &Item,
+    title: Option<El>,
     first_row_key: Option<String>,
 ) -> El {
     let accounts_open = matches!(s.pickers().header_menu, HeaderMenu::Accounts { .. });
@@ -444,19 +447,20 @@ fn lead_header_inner(
         }
         row().key("go-meter-wrap").pl(8.0).shrink().min_w(0.0).child(trigger)
     });
-    lead_header_frame(p, account_el, go_el, item)
+    lead_header_frame(p, account_el, go_el, item, title)
 }
 
 /// The OpenCode group's header in the model picker (`WorkspaceHeader`, `picker-header.tsx`,
-/// `select-dialog.tsx:1278-1325`).
+/// `select-dialog.tsx:1278-1325`). `title` is its fold button, while the group can fold.
 pub(super) fn lead_header<S: PickerHost>(
     s: &S,
     p: &Pal,
     info: &WorkspaceHeaderInfo,
     item: &Item,
+    title: Option<El>,
     first_row_key: Option<String>,
 ) -> El {
-    lead_header_inner(s, p, info, item, first_row_key)
+    lead_header_inner(s, p, info, item, title, first_row_key)
 }
 
 fn plan_badge(p: &Pal) -> El {

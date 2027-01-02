@@ -29,6 +29,9 @@ pub struct ModelPrefs {
     /// The speed last chosen for each model, by `provider:id` (`ModelState.speed`, keyed
     /// `provider/model` there; absent means standard speed).
     speeds: BTreeMap<String, String>,
+    /// Provider groups folded shut in the model dialog and the preset menu: a provider's id, or the
+    /// group's own (`Free`, `console`).
+    collapsed: Vec<String>,
     write: Option<Write>,
 }
 
@@ -52,7 +55,8 @@ impl ModelPrefs {
         let speeds = v["speed"].as_object().into_iter().flatten()
             .filter_map(|(k, speed)| Some((k.split_once('/').map(|(p, m)| [p, ":", m].concat())?, speed.as_str()?.to_owned())))
             .collect();
-        ModelPrefs { favorites: keys(&v["favorite"]), recent, user, variants, speeds, write }
+        let collapsed = v["collapsed"].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect();
+        ModelPrefs { favorites: keys(&v["favorite"]), recent, user, variants, speeds, collapsed, write }
     }
 
     pub fn is_favorite(&self, key: &str) -> bool {
@@ -121,6 +125,21 @@ impl ModelPrefs {
             self.user[idx].1 = shown;
         }
         self.user.extend(to_add.into_iter().map(|key| (key.to_owned(), shown)));
+    }
+
+    /// Whether the provider group `id` is folded shut.
+    pub fn is_collapsed(&self, id: &str) -> bool {
+        self.collapsed.iter().any(|c| c == id)
+    }
+
+    /// Folds the provider group `id` shut, or opens it again.
+    pub fn toggle_collapsed(&mut self, id: &str) {
+        let before = self.collapsed.len();
+        self.collapsed.retain(|c| c != id);
+        if self.collapsed.len() == before {
+            self.collapsed.push(id.to_owned());
+        }
+        self.save();
     }
 
     /// Stars or unstars a model; a new favourite goes first.
@@ -232,6 +251,7 @@ impl ModelPrefs {
             .capacity()
             .saturating_mul(size_of::<String>())
             .saturating_add(self.recent.capacity().saturating_mul(size_of::<String>()))
+            .saturating_add(self.collapsed.capacity().saturating_mul(size_of::<String>()))
             .saturating_add(self.user.capacity().saturating_mul(size_of::<(String, bool)>()))
             .saturating_add(
                 self.variants
@@ -247,6 +267,9 @@ impl ModelPrefs {
             total = total.saturating_add(s.capacity());
         }
         for s in &self.recent {
+            total = total.saturating_add(s.capacity());
+        }
+        for s in &self.collapsed {
             total = total.saturating_add(s.capacity());
         }
         for (k, _) in &self.user {
@@ -269,6 +292,9 @@ fn estimated_json_bytes(prefs: &ModelPrefs) -> usize {
     }
     for k in &prefs.recent {
         total = total.saturating_add(k.len()).saturating_add(30);
+    }
+    for id in &prefs.collapsed {
+        total = total.saturating_add(id.len()).saturating_add(3);
     }
     for (k, _) in &prefs.user {
         total = total.saturating_add(k.len()).saturating_add(50);
@@ -385,15 +411,19 @@ struct PrefsWire<'a>(&'a ModelPrefs);
 impl Serialize for PrefsWire<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         // Destructure exhaustively so adding a field to `ModelPrefs` updates this serializer.
-        let ModelPrefs { favorites, recent, user, variants, speeds, write: _ } = self.0;
+        let ModelPrefs { favorites, recent, user, variants, speeds, collapsed, write: _ } = self.0;
         let has_speed = speeds.keys().any(|k| k.contains(':'));
-        let mut s = serializer.serialize_struct("ModelPrefs", if has_speed { 5 } else { 4 })?;
+        let fields = 4 + usize::from(has_speed) + usize::from(!collapsed.is_empty());
+        let mut s = serializer.serialize_struct("ModelPrefs", fields)?;
         s.serialize_field("favorite", &RefListWire(favorites))?;
         s.serialize_field("recent", &RefListWire(recent))?;
         s.serialize_field("user", &UserListWire(user))?;
         s.serialize_field("variant", &SlashMapWire(variants))?;
         if has_speed {
             s.serialize_field("speed", &SlashMapWire(speeds))?;
+        }
+        if !collapsed.is_empty() {
+            s.serialize_field("collapsed", collapsed)?;
         }
         s.end()
     }

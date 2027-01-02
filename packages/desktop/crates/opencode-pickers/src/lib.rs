@@ -18,6 +18,7 @@ pub mod dialog;
 pub mod drawer;
 pub mod effort;
 pub mod flyout;
+pub mod fold;
 pub mod go_badge;
 pub mod go_meter;
 mod host;

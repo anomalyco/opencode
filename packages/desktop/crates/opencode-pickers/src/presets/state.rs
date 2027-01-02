@@ -10,6 +10,7 @@ use super::{
     Offer, OfferFilter, Preset, account_name, account_of_str, offer_of, offer_query,
     speed_for, speed_query,
 };
+use crate::fold::Fold;
 use crate::{PickerHost, Pickers, search};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -114,6 +115,9 @@ pub enum Entry<'a> {
     Section {
         heading: Heading<'a>,
         label: String,
+        fold: Fold,
+        /// How many models it has: `rows` is empty while it is shut.
+        count: usize,
         rows: Vec<Row<'a>>,
     },
     Found {
@@ -433,6 +437,8 @@ pub(super) fn group_rows<'a>(pk: &Pickers, rows: Vec<Row<'a>>) -> Vec<Entry<'a>>
         Some(Entry::Section {
             heading: Heading::Account(model_account_str(pk, model)),
             label: model_account_name(pk, model),
+            fold: Fold::Fixed,
+            count: rows.len(),
             rows,
         })
     }).collect()

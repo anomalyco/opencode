@@ -127,7 +127,7 @@ fn picker_keys_ops(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool
                             let pk = s.pickers();
                             items
                                 .iter()
-                                .filter(|i| !in_drawer || super::drawer_item_visible(pk, i))
+                                .filter(|i| super::model_item_visible(pk, i, in_drawer))
                                 .map(|i| i.key.as_str())
                                 .collect()
                         };
