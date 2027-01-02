@@ -1,8 +1,11 @@
 import { expect } from "bun:test"
 import { InMemoryTransport } from "@modelcontextprotocol/client"
 import { McpClient } from "@opencode/core/mcp/client"
-import { Effect, Exit, Fiber, FiberSet, Latch, Queue, Scope } from "effect"
+import { McpTarget } from "@opencode/core/mcp/target"
+import { Cause, Effect, Exit, Fiber, FiberSet, Latch, Queue, Result, Scope } from "effect"
+import { FetchHttpClient } from "effect/http"
 import { hostEnvironmentLayer } from "../fixture/environment"
+import { advance } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { make } from "./fixture/server"
 
@@ -99,5 +102,81 @@ it.effect("intentional shutdown clears earlier transport errors", () =>
       }),
     )
     expect(closed).toEqual(["Connection closed"])
+  }),
+)
+
+it.effect("treats Bun and Node socket errors as transient while refusing permanent TLS and HTTP 400 errors", () =>
+  Effect.gen(function* () {
+    const target = Result.getOrThrow(
+      McpTarget.remote("fixture", {
+        type: "remote",
+        url: "http://mcp.invalid/mcp",
+        oauth: false,
+        codemode: false,
+      }),
+    )
+    const dial = Effect.fnUntraced(function* (respond: () => Promise<Response>) {
+      const state = { calls: 0 }
+      const stub: typeof fetch = Object.assign(
+        () => {
+          state.calls++
+          return respond()
+        },
+        { preconnect: () => {} },
+      )
+      const running = yield* Effect.scoped(
+        McpClient.connect({ server: "fixture", target, directory: import.meta.dir }),
+      ).pipe(Effect.provideService(FetchHttpClient.Fetch, stub), Effect.exit, Effect.forkChild({ startImmediately: true }))
+      yield* advance(() => running.pollUnsafe() !== undefined)
+      const exit = yield* Fiber.join(running)
+      const error = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
+      return {
+        calls: state.calls,
+        refusal: error instanceof McpClient.ConnectError ? error.refusal : "not-connect-error",
+        message: error instanceof McpClient.ConnectError ? error.message : "",
+      }
+    })
+
+    const bunRefused = yield* dial(() =>
+      Promise.reject(
+        Object.assign(new Error("Unable to connect. Is the computer able to access the url?"), {
+          code: "ConnectionRefused",
+        }),
+      ),
+    )
+    expect(bunRefused.refusal).toBe(undefined)
+    expect(bunRefused.calls).toBe(3)
+    expect(bunRefused.message).toContain("(ConnectionRefused)")
+
+    const nodeHappyEyeballs = yield* dial(() =>
+      Promise.reject(
+        new TypeError("fetch failed", {
+          cause: new AggregateError([
+            Object.assign(new Error("connect ECONNREFUSED ::1:8080"), { code: "ECONNREFUSED" }),
+          ]),
+        }),
+      ),
+    )
+    expect(nodeHappyEyeballs.refusal).toBe(undefined)
+    expect(nodeHappyEyeballs.calls).toBe(3)
+    expect(nodeHappyEyeballs.message).toContain("(ECONNREFUSED)")
+
+    const expiredCert = yield* dial(() =>
+      Promise.reject(Object.assign(new Error("certificate has expired"), { code: "CERT_HAS_EXPIRED" })),
+    )
+    expect(expiredCert.refusal).toBe("answered")
+    expect(expiredCert.calls).toBe(1)
+    expect(expiredCert.message).toContain("(CERT_HAS_EXPIRED)")
+
+    const aborted = yield* dial(() =>
+      Promise.reject(Object.assign(new Error("Request aborted"), { code: "UND_ERR_ABORTED" })),
+    )
+    expect(aborted.refusal).toBe("answered")
+    expect(aborted.calls).toBe(1)
+
+    // In auto mode, HTTP 400 on server/discover falls back once to legacy initialize, then stops without retry.
+    const badRequest = yield* dial(() => Promise.resolve(new Response("bad request", { status: 400 })))
+    expect(badRequest.refusal).toBe("answered")
+    expect(badRequest.calls).toBe(2)
   }),
 )

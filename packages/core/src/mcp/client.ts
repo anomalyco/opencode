@@ -98,33 +98,53 @@ const canonicalize = (value: unknown, inLiteral = false): unknown => {
   )
 }
 
-// Fetch reports network failures as a TypeError carrying a system error code: Bun sets it on the TypeError
-// itself, Node's undici on its cause ("fetch failed" with cause ENOTFOUND, UND_ERR_CONNECT_TIMEOUT, ...).
-const networkCode = (error: TypeError) => {
-  const source = "code" in error ? error : error.cause
-  return source instanceof Object && "code" in source && typeof source.code === "string" ? source.code : undefined
+// Runtime fetch failures carry a system or undici error code: Bun sets it on a plain Error, Node's undici on
+// TypeError.cause ("fetch failed" with cause ENOTFOUND, UND_ERR_CONNECT_TIMEOUT, or Happy Eyeballs AggregateError).
+const NETWORK_CODES = new Set([
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "EPIPE",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ENETDOWN",
+  "ECONNABORTED",
+  "ConnectionRefused",
+  "ConnectionClosed",
+  "FailedToOpenSocket",
+  "UnableToConnect",
+  "UnexpectedEOF",
+  "DNSLookupFailed",
+  "SocketTimeout",
+])
+
+const errorCode = (error: unknown, depth = 0): string | undefined => {
+  if (depth >= 5 || !isRecord(error)) return undefined
+  if (!(error instanceof SdkError) && typeof error.code === "string" && error.code.length > 0) return error.code
+  return (
+    errorCode(error.cause, depth + 1) ??
+    (error instanceof AggregateError ? errorCode(error.errors[0], depth + 1) : undefined)
+  )
 }
 
 // HTTP statuses and network error codes live on error properties and are lost once flattened to a message.
 const describe = (error: unknown) => {
   if (!(error instanceof Error)) return String(error)
-  const detail =
-    error instanceof SdkHttpError
-      ? `HTTP ${error.status}`
-      : error instanceof TypeError
-        ? networkCode(error)
-        : !(error instanceof SdkError) && "code" in error && typeof error.code === "string"
-          ? error.code
-          : undefined
+  const detail = error instanceof SdkHttpError ? `HTTP ${error.status}` : errorCode(error)
   return detail && !error.message.includes(detail) ? `${error.message} (${detail})` : error.message
 }
+
+const isNetworkCode = (code: string | undefined) =>
+  code !== undefined && (NETWORK_CODES.has(code) || (code.startsWith("UND_ERR_") && code !== "UND_ERR_ABORTED"))
 
 // Overloaded or restarting servers and dropped connections usually recover within a second.
 // 501 means the server will never support the request.
 const isTransient = (error: unknown) =>
   error instanceof SdkHttpError
     ? error.status === 408 || error.status === 429 || (error.status >= 500 && error.status !== 501)
-    : error instanceof TypeError && ("code" in error || networkCode(error) !== undefined)
+    : isNetworkCode(errorCode(error))
 
 // MCP Events (SEP-3415), a beta extension on 2026-07-28. Every `notifications/events/*` names its stream by the
 // JSON-RPC id of the `events/stream` request that opened it.
