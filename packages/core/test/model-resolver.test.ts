@@ -146,6 +146,73 @@ describe("ModelResolver", () => {
     }),
   )
 
+  it.effect("keeps inline system roles out of CommandCode Claude requests", () =>
+    Effect.gen(function* () {
+      const updates = (providerID: string, packageName: string, baseURL: string) =>
+        Effect.gen(function* () {
+          const resolved = yield* ModelResolver.fromCatalogModel(
+            model(packageName, {
+              providerID: Provider.ID.make(providerID),
+              modelID: "claude-haiku-5-5",
+              settings: { baseURL, apiKey: "fixture", effort: "high" },
+              compatibility: {
+                supportsSystemUpdates: true,
+                supportsEffortUpdates: true,
+                supportsToolUpdates: ["add", "remove", "replace"],
+              },
+            }),
+          )
+          return yield* compileRequest(
+            ai.request({
+              model: resolved,
+              system: [{ type: "text", text: "Session instructions." }],
+              messages: [
+                Message.user("Hello"),
+                Message.assistant("Hi"),
+                Message.user("Continue"),
+                Message.system("The Code Mode catalog changed."),
+                Message.effort({ previous: "low", effort: "high" }),
+                Message.tools({ add: [{ name: "lookup", description: "Look up data", inputSchema: { type: "object" } }] }),
+              ],
+            }),
+          )
+        })
+
+      const commandcode = yield* updates(
+        "commandcode",
+        "@opencode/ai/providers/anthropic-compatible",
+        "https://api.commandcode.ai/provider/v1",
+      )
+      expect(commandcode.body).toMatchObject({
+        system: [{ type: "text", text: "Session instructions." }],
+        messages: [
+          { role: "user", content: [{ type: "text", text: "Hello" }] },
+          { role: "assistant", content: [{ type: "text", text: "Hi" }] },
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "Continue" },
+              { type: "text", text: "<system-update>\nThe Code Mode catalog changed.\n</system-update>" },
+            ],
+          },
+        ],
+        output_config: { effort: "high" },
+        tools: [{ name: "lookup" }],
+      })
+
+      const anthropic = yield* updates("anthropic", "@opencode/ai/providers/anthropic", "https://api.anthropic.com/v1")
+      expect(anthropic.body.messages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            role: "system",
+            content: [expect.objectContaining({ type: "text", text: "The Code Mode catalog changed." })],
+          }),
+          expect.objectContaining({ role: "system", output_config: { effort: "high" } }),
+        ]),
+      )
+    }),
+  )
+
   it.effect("constructs native Azure requests with deployment IDs and projected resource URLs", () =>
     Effect.gen(function* () {
       const responses = yield* ModelResolver.fromCatalogModel(
