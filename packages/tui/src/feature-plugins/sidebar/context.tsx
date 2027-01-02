@@ -24,7 +24,7 @@ export function SidebarContext(props: { context: Plugin.Context; sessionID: stri
 
   return (
     <Show when={state() || cost() > 0}>
-      <box>
+      <box flexShrink={0}>
         <text fg={theme.text.base}>
           <b>Context</b>
         </text>
