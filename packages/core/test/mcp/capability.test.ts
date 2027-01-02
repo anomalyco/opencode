@@ -37,8 +37,8 @@ const paths: ReadonlyArray<Path> = [
   { transport: "Http", era: "legacy", pool: undefined, shared: false, events: false },
   { transport: "Stdio", era: "modern", pool: false, shared: false, events: false },
   { transport: "Stdio", era: "modern", pool: true, shared: true, events: false },
-  // Local servers share only when they opt in.
-  { transport: "Stdio", era: "modern", pool: undefined, shared: false, events: false },
+  // Local servers with a fixed cwd share by default.
+  { transport: "Stdio", era: "modern", pool: undefined, shared: true, events: false },
   { transport: "Stdio", era: "legacy", pool: false, shared: false, events: false },
 ]
 
