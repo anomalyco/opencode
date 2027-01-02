@@ -30,7 +30,7 @@ export const layer = Layer.effect(
     const global = yield* Global.Service
     const file = path.join(global.config, "cli.json")
     const content = process.env.OPENCODE_CLI_CONFIG_CONTENT
-      ? Option.getOrUndefined(decode(parseRecord(process.env.OPENCODE_CLI_CONFIG_CONTENT)))
+      ? Option.getOrUndefined(decode(expandEnv(parseRecord(process.env.OPENCODE_CLI_CONFIG_CONTENT))))
       : undefined
 
     let last = merge(content)
@@ -61,10 +61,10 @@ export const layer = Layer.effect(
         ),
       )
     const load = Effect.fnUntraced(function* (migration?: Info) {
-      if (migration) return merge(migration, content)
+      if (migration) return merge(expandEnv(migration), content)
       const text = yield* read
       if (text === undefined) return merge(content)
-      const info = Option.getOrUndefined(decode(parseRecord(text)))
+      const info = Option.getOrUndefined(decode(expandEnv(parseRecord(text))))
       if (!info) return yield* Effect.fail(new Error("Invalid CLI config"))
       return merge(info, content)
     })
@@ -96,17 +96,19 @@ export const layer = Layer.effect(
           const edits = changes(current, next)
           if (!edits.length) return current
           const text = (yield* read) ?? JSON.stringify({ $schema: SchemaURL }, null, 2)
+          const source = parseRecord(text)
           const updated = edits.reduce(
             (text, edit) =>
               applyEdits(
                 text,
-                modify(text, edit.path, edit.value, { formattingOptions: { tabSize: 2, insertSpaces: true } }),
+                modify(text, edit.path, restoreEnv(edit.value, envReferences(valueAt(source, edit.path))), {
+                  formattingOptions: { tabSize: 2, insertSpaces: true },
+                }),
               ),
             text,
           )
-          const errors: ParseError[] = []
-          const config = Option.getOrUndefined(decode(parse(updated, errors, { allowTrailingComma: true })))
-          if (errors.length || config === undefined) return yield* Effect.fail(new Error("Invalid CLI config update"))
+          const config = Option.getOrUndefined(decode(expandEnv(parseRecord(updated))))
+          if (config === undefined) return yield* Effect.fail(new Error("Invalid CLI config update"))
           yield* write(updated.endsWith("\n") ? updated : updated + "\n")
           last = merge(config, content)
           return last
@@ -151,6 +153,35 @@ function parseRecord(text: string) {
   const value: unknown = parse(text, errors, { allowTrailingComma: true })
   if (errors.length) return undefined
   return Option.getOrUndefined(decodeRecord(value))
+}
+
+/** Expands {env:VAR} in string values, as opencode.json does. An unset variable becomes an empty string. */
+function expandEnv<T>(value: T): T
+function expandEnv(value: unknown): unknown {
+  if (typeof value === "string") return value.replace(/\{env:([^}]+)\}/g, (_, name: string) => process.env[name] ?? "")
+  if (Array.isArray(value)) return value.map((item) => expandEnv(item))
+  if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, expandEnv(item)]))
+  return value
+}
+
+/** Puts back the {env:VAR} references the edited setting had, so saving never writes their expansion to the file. */
+function restoreEnv(value: unknown, references: ReadonlyMap<string, string>): unknown {
+  if (typeof value === "string") return references.get(value) ?? value
+  if (Array.isArray(value)) return value.map((item) => restoreEnv(item, references))
+  if (isRecord(value))
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, restoreEnv(item, references)]))
+  return value
+}
+
+/** Maps each expanded string in a raw config value to the text it came from. */
+function envReferences(source: unknown): Map<string, string> {
+  if (typeof source === "string") return new Map(source.includes("{env:") ? [[expandEnv(source), source]] : [])
+  if (typeof source !== "object" || source === null) return new Map()
+  return new Map(Object.values(source).flatMap((item) => [...envReferences(item)]))
+}
+
+function valueAt(source: unknown, path: Edit["path"]) {
+  return path.reduce<unknown>((value, key) => (isRecord(value) ? value[key] : undefined), source)
 }
 
 function changes(before: any, after: any, path: (string | number)[] = []): Edit[] {
