@@ -427,10 +427,12 @@ export function nativeOptions(native: NativeOptions, typed: ReadonlyArray<string
           : option.wire(value)
     return Object.entries(mapped).filter(([name]) => typed.includes(name))
   }
-  // A key the table doesn't list, and a wire field the API has no typed option for, are sent as written.
+  // A key the table doesn't list, and a wire field the API has no typed option for, are sent as written — but only
+  // when the target API declares the key as a native option. Otherwise unknown keys would leak into the API body
+  // (e.g. Gemini's `generationConfig` via `nativeField`) and be rejected by the provider.
   const asWritten = entries.filter((entry) => {
     const option = OPTIONS[entry[0]]
-    return option === undefined || (isRecord(option) && typedOptions(entry).length === 0)
+    return typed.includes(entry[0]) && (option === undefined || (isRecord(option) && typedOptions(entry).length === 0))
   })
   // A name spelled as its typed option wins over one another name maps to.
   const direct = (entry: [string, unknown]) => typeof OPTIONS[entry[0]] === "string"
