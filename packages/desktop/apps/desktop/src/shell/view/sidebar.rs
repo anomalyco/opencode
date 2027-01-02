@@ -418,7 +418,7 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
             (!footers.is_empty()).then(|| {
                 let inner = col().key("content").w_full().gap(8.0).children(footers);
                 let scroll = session_view::scroller::scroller("plugin-sidebar-footer-scroll")
-                    .build::<App>(p, col().w_full().shrink().min_h(0.0), inner);
+                    .build::<App>(p, col().w_full().shrink().min_h(0.0).overscroll_behavior(rune::OverscrollBehavior::None), inner);
                 col().key("plugin-sidebar-footer").w_full().mt(10.0).max_h(240.0).shrink().min_h(0.0).child(scroll)
             })
         })
