@@ -278,7 +278,7 @@ export const make = Effect.fnUntraced(function* (
             result,
           ),
         })
-        const timeoutMs = Math.min(options?.timeout ?? CodeModeTool.DEFAULT_TIMEOUT_MS, CodeModeTool.MAX_TIMEOUT_MS)
+        const timeoutMs = Math.min(options?.timeout ?? Infinity, CodeModeTool.DEFAULT_TIMEOUT_MS)
         const timeout = Duration.millis(timeoutMs)
         const hasPending = () =>
           permission === undefined
