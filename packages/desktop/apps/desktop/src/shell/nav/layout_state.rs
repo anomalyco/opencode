@@ -409,6 +409,14 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let peek_changed = next_peek != prev_peek;
     if peek_changed {
         *s.kernel.slots.get_mut(&PEEK) = next_peek;
+        // Hover-peek transitions run on the poll clock (otherwise an unprompted commit that snaps);
+        // request an animated commit when opening or closing so `PEEK_IN` / `PEEK_OUT` run.
+        if next_peek.open() != prev_peek.open()
+            && !*s.appearance_state.reduced_motion
+            && !opencode_ui::style::settled_software()
+        {
+            tx.animated();
+        }
     }
 
     if let Some(at) = [s.layout.motion.due(), next_peek.due()]
