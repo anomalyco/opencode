@@ -489,6 +489,39 @@ describe("Permission", () => {
     expect(Wildcard.match(".OPENCODE/x", ".opencode/*")).toBe(process.platform === "win32")
   })
 
+  test("matches wildcard edges the way the earlier RegExp matcher did", () => {
+    const cases: [string, string, boolean][] = [
+      ["git", "git *", true],
+      ["git push", "git *", true],
+      ["gitk", "git *", false],
+      ["git", "git **", false],
+      ["git push", "*push *", true],
+      ["git push origin", "*push *", true],
+      ["git diff*--output=x", "git diff*--output*", true],
+      ["rm *", "rm * -rf*", false],
+      ["src/a.ts", "src/*.ts*", true],
+      ["a\nb", "a?b", true],
+      ["a+b", "a+*", true],
+    ]
+    for (const [input, pattern, expected] of cases) expect(Wildcard.match(input, pattern, false)).toBe(expected)
+  })
+
+  test("folds case per UTF-16 code unit", () => {
+    expect(Wildcard.match("C:/εργασιες/x", "C:/ΕΡΓΑΣ*", true)).toBe(true)
+    expect(Wildcard.match("İ", "?", true)).toBe(true)
+    expect(Wildcard.match("ss", "ß", true)).toBe(false)
+    expect(Wildcard.match("\u212a", "k", true)).toBe(false)
+    expect(Wildcard.match("\u{10428}", "\u{10400}", true)).toBe(false)
+    expect(Wildcard.match("\u{10428}", "??", true)).toBe(true)
+  })
+
+  test("stays bounded on patterns that made the RegExp matcher backtrack", () => {
+    expect(Wildcard.match("a".repeat(5000), "*a".repeat(20) + "*b*", false)).toBe(false)
+    const text = "a".repeat(5000)
+    expect(Wildcard.match(text + "b", `*${"a".repeat(100)}b*`, false)).toBe(true)
+    expect(Wildcard.match(text + "b", `*a${"?".repeat(100)}b*`, false)).toBe(true)
+    expect(Wildcard.match(text, `*a${"?".repeat(100)}b*`, false)).toBe(false)
+  })
   test("matches a Windows machine's file rules without case on any server", () => {
     const rules: Permission.Ruleset = [
       { action: "*", resource: "*", effect: "allow" },
