@@ -20,8 +20,8 @@ const defaults = {
   duration: Duration.minutes(30),
 }
 
-/** `ttl` is how long the provider keeps a cache entry after the request that last sent it. */
-type Settings = typeof defaults & { auto: boolean; interval: Duration.Duration; ttl: Duration.Duration }
+/** `ttl` is how long the provider keeps a cache entry after the request that last sent it, when that is known. */
+type Settings = typeof defaults & { interval: Duration.Duration; ttl: Duration.Duration | undefined }
 
 /** Whether a session is warmed after a request, and why not. */
 type Decision = Data.TaggedEnum<{
@@ -34,6 +34,8 @@ type Decision = Data.TaggedEnum<{
   CacheOutlivesWindow: {}
   /** An explicit interval that isn't positive and shorter than a finite `duration`. */
   InvalidInterval: { readonly interval: Duration.Duration; readonly duration: Duration.Duration }
+  /** An explicit interval no shorter than the model's known `cache.ttl`, so every ping would land after it expired. */
+  IntervalOutlivesCache: { readonly interval: Duration.Duration; readonly ttl: Duration.Duration }
 }>
 const Decision = Data.taggedEnum<Decision>()
 
@@ -86,10 +88,17 @@ export const Plugin = define({
         Duration.isFinite(duration) &&
         Duration.isGreaterThan(interval, Duration.zero) &&
         Duration.isLessThan(interval, duration)
-      // Without a cache.ttl, an explicit interval longer than five minutes implies a cache that lasts at least that long.
+      if (valid && ttl && Duration.isGreaterThanOrEqualTo(interval, ttl))
+        return Decision.IntervalOutlivesCache({ interval, ttl })
+      // Without a cache.ttl, an interval shorter than five minutes assumes the five minutes most explicit caches last,
+      // and a longer explicit one implies a cache that lasts at least that long, so it sets no earlier deadline.
       if (valid)
         return Decision.Warm({
-          settings: { ...settings, auto, interval, ttl: ttl ?? Duration.max(fallbackTTL, interval) },
+          settings: {
+            ...settings,
+            interval,
+            ttl: ttl ?? (Duration.isLessThan(interval, fallbackTTL) ? fallbackTTL : undefined),
+          },
         })
       return Decision.InvalidInterval({ interval, duration })
     })
@@ -109,18 +118,16 @@ export const Plugin = define({
       while (true) {
         const due = Math.min(sent + Duration.toMillis(settings.interval), expires)
         yield* Effect.sleep(Duration.millis(due - (yield* Clock.currentTimeMillis)))
-        const now = yield* Clock.currentTimeMillis
-        if (now >= expires) return
+        // A ping after the cache expired would only write a new one, and none is wanted after the window closes, so a
+        // late wake or a request that outlasts either deadline stops the loop until the next real request.
+        const deadline = settings.ttl ? Math.min(sent + Duration.toMillis(settings.ttl), expires) : expires
+        if ((yield* Clock.currentTimeMillis) >= deadline) return
         const request = running.get(sessionID)
-        if (settings.auto && !request && now >= sent + Duration.toMillis(settings.ttl)) return
         if (request) {
-          // Ping as soon as the request ends, unless it outlasted the cache: then a ping would only write a new one,
-          // so the next real request starts warming again.
-          const remaining = sent + Duration.toMillis(settings.ttl) - (yield* Clock.currentTimeMillis)
-          const ended = yield* Deferred.await(request).pipe(
-            Effect.timeoutOption(Duration.millis(Math.max(0, remaining))),
-          )
-          if (Option.isNone(ended)) return
+          // Ping as soon as the request ends, if it ends before the deadline.
+          const remaining = deadline - (yield* Clock.currentTimeMillis)
+          const ended = yield* Deferred.await(request).pipe(Effect.timeoutOption(Duration.millis(remaining)))
+          if (Option.isNone(ended) || (yield* Clock.currentTimeMillis) >= deadline) return
         }
 
         sent = yield* Clock.currentTimeMillis
@@ -190,6 +197,12 @@ export const Plugin = define({
             Effect.logWarning("warming interval must be positive and shorter than a finite duration", {
               interval: decision.interval,
               duration: decision.duration,
+            }).pipe(Effect.andThen(stop)),
+          IntervalOutlivesCache: (decision) =>
+            Effect.logWarning("warming interval must be shorter than the model's cache.ttl", {
+              model: event.model,
+              interval: decision.interval,
+              ttl: decision.ttl,
             }).pipe(Effect.andThen(stop)),
           CacheOutlivesWindow: () => skip("CacheOutlivesWindow"),
           NoExplicitCache: () => skip("NoExplicitCache"),

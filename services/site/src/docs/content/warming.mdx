@@ -106,8 +106,9 @@ warning and falls back to the top-level `warming`.
 ## Durations
 
 `interval` and `duration` accept duration strings. Both must resolve to finite
-values greater than zero, and `interval` must be shorter than `duration`;
-otherwise OpenCode skips warming and logs a warning.
+values greater than zero, and `interval` must be shorter than `duration` and,
+when the model has a `cache.ttl`, shorter than that too; otherwise OpenCode
+skips warming and logs a warning.
 
 ```jsonc title="opencode.jsonc"
 {
