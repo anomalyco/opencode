@@ -2,7 +2,7 @@
 
 ## GET /api/session/{sessionID}/context
 
-Retrieve the active context messages for a session (all messages after the last compaction).
+Retrieve the active context messages for a session (the last completed compaction and all messages after it).
 
 Returns: `{ data: Session.Message.Info[] }`
 
