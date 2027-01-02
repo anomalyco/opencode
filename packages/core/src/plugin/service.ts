@@ -30,6 +30,8 @@ export type Generation = PluginDefinition & {
    * reloads the GUI in the app without restarting the server entry.
    */
   readonly gui?: Plugin.GuiBundle
+  /** The plugin's options for its TUI entry, which loads from the server's inventory. */
+  readonly options?: Plugin.GuiBundle["options"]
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Plugin") {}

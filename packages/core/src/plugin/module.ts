@@ -97,8 +97,6 @@ function watchTarget(file: string, ignore?: readonly string[]): Promise<Watcher.
   )
 }
 
-const GuiOptions = GuiBundle.fields.options
-
 const Module = Schema.Struct({
   default: Schema.Union([
     Schema.Struct({
@@ -176,6 +174,15 @@ const load = Effect.fn("PluginModule.load")(function* (
         watch,
       )
     : undefined
+  // The TUI receives the same options as the server entry; they cross to a client, so they must be JSON.
+  const tuiOptions = entrypoints.tui
+    ? (gui?.options ??
+      (yield* Schema.decodeUnknownEffect(GuiBundle.fields.options)(operation.options).pipe(
+        Effect.mapError(
+          (cause) => new LoadError({ message: "Plugin options must be JSON to reach its TUI entry", cause }),
+        ),
+      )))
+    : undefined
   return {
     id: plugin.id,
     features: {
@@ -185,6 +192,7 @@ const load = Effect.fn("PluginModule.load")(function* (
       ...(gui ? { gui: true as const } : {}),
     },
     gui,
+    options: tuiOptions,
     revision,
     source: source(operation.target, installed?.version),
     effect: (host) => plugin.effect({ ...host, options: operation.options }),
@@ -243,7 +251,7 @@ const loadGui = Effect.fn("PluginModule.loadGui")(function* (
   }
   const guiFiles = local ? yield* Effect.promise(() => readGuiFiles(resolved.directory)) : undefined
   // The GUI receives the same options as the server entry; they cross to the app, so they must be JSON.
-  const guiOptions = yield* Schema.decodeUnknownEffect(GuiOptions)(options).pipe(
+  const guiOptions = yield* Schema.decodeUnknownEffect(GuiBundle.fields.options)(options).pipe(
     Effect.mapError(
       (cause) => new LoadError({ message: "Plugin options must be JSON to reach its ./gui-experimental", cause }),
     ),
