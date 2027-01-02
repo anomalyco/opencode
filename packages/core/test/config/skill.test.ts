@@ -1,7 +1,7 @@
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect, test } from "bun:test"
-import { Deferred, Effect, Fiber, Layer, PubSub, Schema, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, Logger, PubSub, Schema, Stream } from "effect"
 import { Config } from "@opencode/core/config"
 import { Directory, Document, type Entry, Event, Info } from "@opencode/schema/config"
 import { ConfigSkillPlugin } from "@opencode/core/config/plugin/skill"
@@ -939,6 +939,46 @@ describe("ConfigSkillPlugin.Plugin", () => {
               Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })),
             ),
           )
+        }),
+      ),
+    ),
+  )
+})
+
+describe("SkillScan.scan", () => {
+  it.effect("warns when a root SKILL.md shadows nested skill directories", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const warnings: unknown[] = []
+          // A SKILL.md at the scan root plus two nested skill directories.
+          yield* Effect.promise(async () => {
+            await fs.writeFile(
+              path.join(tmp.path, "SKILL.md"),
+              `---
+name: root
+description: Root
+---
+# root`,
+            )
+            await fs.mkdir(path.join(tmp.path, "alpha"), { recursive: true })
+            await fs.mkdir(path.join(tmp.path, "beta"), { recursive: true })
+            await write(tmp.path, "alpha", "Alpha")
+            await write(tmp.path, "beta", "Beta")
+          })
+
+          const files = yield* SkillScan.scan(tmp.path).pipe(
+            Effect.provide(Logger.layer([Logger.make((entry) => {
+              if (entry.logLevel === "Warn") warnings.push(entry.message)
+            })])),
+          )
+
+          // The root SKILL.md is registered; the nested directories are skipped.
+          expect(files).toEqual([path.join(tmp.path, "SKILL.md")])
+          expect(warnings.length).toBe(1)
+          expect(JSON.stringify(warnings[0])).toContain("SKILL.md shadows nested skill directories")
+          expect(JSON.stringify(warnings[0])).toContain(path.join(tmp.path, "alpha"))
+          expect(JSON.stringify(warnings[0])).toContain(path.join(tmp.path, "beta"))
         }),
       ),
     ),
