@@ -49,6 +49,20 @@ export function same(left: Info, right: Info) {
   return left.id === right.id && left.version === right.version && left.url === right.url && left.pid === right.pid
 }
 
+/**
+ * Whether the registration still belongs to a running process. A registration left behind by a
+ * crash or reboot names a PID that no longer exists, so `ensure()` need not wait for it to answer.
+ * Only ESRCH means gone: a process owned by another user (EPERM) is still running.
+ */
+export function registrationAlive(info: Info) {
+  try {
+    process.kill(info.pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH"
+  }
+}
+
 /** Ask a registered owner for its health and classify the answer. */
 export async function probeResult(info: Info, timeout = defaultEnsureTiming.requestTimeout) {
   const endpoint = {
