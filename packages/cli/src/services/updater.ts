@@ -214,10 +214,16 @@ const make = Effect.gen(function* () {
   const exec = Effect.fnUntraced(function* (command: string[], timeout: Duration.Input = "30 seconds") {
     // The prefix's npm and the package's postinstall run `node` from PATH, which may be missing or belong to another
     // Node install, so put the prefix's own node first.
-    const options =
-      command[0] === prefixNpm
-        ? { env: { PATH: [npmBin, process.env.PATH].filter(Boolean).join(path.delimiter) }, extendEnv: true }
-        : undefined
+    // Corepack's pnpm and yarn shims can add `packageManager` to the package.json of the project OpenCode runs in.
+    const options = {
+      env: {
+        COREPACK_ENABLE_AUTO_PIN: "0",
+        ...(command[0] === prefixNpm
+          ? { PATH: [npmBin, process.env.PATH].filter(Boolean).join(path.delimiter) }
+          : undefined),
+      },
+      extendEnv: true,
+    }
     return yield* appProcess
       .run(ChildProcess.make(command[0], command.slice(1), options), {
         timeout,
