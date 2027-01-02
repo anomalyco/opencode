@@ -173,6 +173,8 @@ test("preserves current navigation defaults", () => {
   expect(config.keybinds.get("open.menu")).toMatchObject([{ key: "ctrl+o" }])
   expect(config.keybinds.get("session.tab.next")).toMatchObject([{ key: "ctrl+tab,alt+down" }])
   expect(config.keybinds.get("session.tab.previous")).toMatchObject([{ key: "ctrl+shift+tab,alt+up" }])
+  expect(config.keybinds.get("session.tab.history.back")).toMatchObject([{ key: "<leader>[" }])
+  expect(config.keybinds.get("session.tab.history.forward")).toMatchObject([{ key: "<leader>],ctrl+i" }])
   expect(config.keybinds.get("session.tab.next_unread")).toMatchObject([{ key: "alt+shift+down" }])
   expect(config.keybinds.get("session.tab.previous_unread")).toMatchObject([{ key: "alt+shift+up" }])
   expect(config.keybinds.get("session.tab.reopen")).toMatchObject([{ key: "ctrl+shift+t" }])

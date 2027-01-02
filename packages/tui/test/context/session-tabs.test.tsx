@@ -1008,6 +1008,41 @@ test("tracks a temporary new session tab across close and creation", async () =>
   }
 })
 
+test("moves back and forward through visited sessions", async () => {
+  const setup = await renderSessionTabs("first", { persisted: ["first"] })
+
+  try {
+    await wait(() => setup.tabs.current() === "first" && setup.tabs.tabs().length === 1)
+    setup.route.navigate({ type: "session", sessionID: "second" })
+    await wait(() => setup.tabs.current() === "second" && setup.tabs.tabs().length === 2)
+    setup.route.navigate({ type: "session", sessionID: "third" })
+    await wait(() => setup.tabs.current() === "third" && setup.tabs.tabs().length === 3)
+
+    setup.tabs.history(-1)
+    await wait(() => setup.route.data.type === "session" && setup.route.data.sessionID === "second")
+    setup.tabs.history(-1)
+    await wait(() => setup.route.data.type === "session" && setup.route.data.sessionID === "first")
+    setup.tabs.history(1)
+    await wait(() => setup.route.data.type === "session" && setup.route.data.sessionID === "second")
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test("history does nothing without a previous or next entry", async () => {
+  const setup = await renderSessionTabs("first", { persisted: ["first"] })
+
+  try {
+    await wait(() => setup.tabs.current() === "first")
+    setup.tabs.history(-1)
+    expect(setup.route.data).toEqual({ type: "session", sessionID: "first" })
+    setup.tabs.history(1)
+    expect(setup.route.data).toEqual({ type: "session", sessionID: "first" })
+  } finally {
+    await setup.destroy()
+  }
+})
+
 test("add opens the new session tab in the resolved server launch directory", async () => {
   const launchDirectory = `${directory}/server`
   const setup = await renderSessionTabs("first", {
