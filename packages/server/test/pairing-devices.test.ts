@@ -261,13 +261,13 @@ describe("ServerPairing legacy compatibility and Devices token lifecycle", () =>
         expect(yield* pairing.reserveP2p(inv1.id)).toBeUndefined()
         expect(yield* pairing.consumeHttp(inv1.code)).toEqual({ ok: false })
         expect(yield* pairing.status(inv1.id)).toEqual({ state: "pending" })
-        expect(yield* pairing.consumeP2p(inv1.id, { id: "dev_1", role: "client" })).toBe(false)
-        expect(yield* pairing.consumeP2p(inv1.id, { id: "dev_1", role: "client" }, "claim_wrong")).toBe(false)
-        expect(yield* pairing.consumeP2p(inv1.id, { id: "dev_1", name: "Phone", role: "client" }, claim1)).toBe(true)
-        expect(yield* pairing.consumeP2p(inv1.id, { id: "dev_1", role: "client" }, claim1)).toBe(false)
+        expect(yield* pairing.consumeP2p(inv1.id, { id: "dev_1", capabilities: ["client"] })).toBe(false)
+        expect(yield* pairing.consumeP2p(inv1.id, { id: "dev_1", capabilities: ["client"] }, "claim_wrong")).toBe(false)
+        expect(yield* pairing.consumeP2p(inv1.id, { id: "dev_1", name: "Phone", capabilities: ["client"] }, claim1)).toBe(true)
+        expect(yield* pairing.consumeP2p(inv1.id, { id: "dev_1", capabilities: ["client"] }, claim1)).toBe(false)
         expect(yield* pairing.status(inv1.id)).toEqual({
           state: "paired",
-          device: { id: "dev_1", name: "Phone", role: "client" },
+          device: { id: "dev_1", name: "Phone", capabilities: ["client"] },
         })
 
         // 2. HTTP redemption first prevents P2P reservation.
@@ -280,14 +280,14 @@ describe("ServerPairing legacy compatibility and Devices token lifecycle", () =>
         const claim3 = yield* pairing.reserveP2p(inv3.id)
         expect(claim3).toBeDefined()
         expect(yield* pairing.cancel(inv3.id, "cancelled")).toBe(true)
-        expect(yield* pairing.consumeP2p(inv3.id, { id: "dev_3", role: "client" }, claim3)).toBe(false)
+        expect(yield* pairing.consumeP2p(inv3.id, { id: "dev_3", capabilities: ["client"] }, claim3)).toBe(false)
         expect(yield* pairing.status(inv3.id)).toEqual({ state: "cancelled" })
 
         const inv4 = yield* pairing.issueToken()
         const claim4 = yield* pairing.reserveP2p(inv4.id)
         expect(claim4).toBeDefined()
         expect(yield* pairing.cancelAll("policy")).toBe(1)
-        expect(yield* pairing.consumeP2p(inv4.id, { id: "dev_4", role: "client" }, claim4)).toBe(false)
+        expect(yield* pairing.consumeP2p(inv4.id, { id: "dev_4", capabilities: ["client"] }, claim4)).toBe(false)
         expect(yield* pairing.status(inv4.id)).toEqual({ state: "policy" })
 
         // 4. Expiry invalidates an in-flight reservation.
@@ -295,7 +295,7 @@ describe("ServerPairing legacy compatibility and Devices token lifecycle", () =>
         const claim5 = yield* pairing.reserveP2p(inv5.id)
         expect(claim5).toBeDefined()
         yield* TestClock.adjust(ServerPairing.TTL)
-        expect(yield* pairing.consumeP2p(inv5.id, { id: "dev_5", role: "client" }, claim5)).toBe(false)
+        expect(yield* pairing.consumeP2p(inv5.id, { id: "dev_5", capabilities: ["client"] }, claim5)).toBe(false)
         expect(yield* pairing.status(inv5.id)).toEqual({ state: "expired" })
       }),
     ))
