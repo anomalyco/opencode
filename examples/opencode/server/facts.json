@@ -1,0 +1,59 @@
+{
+  "$schema": "https://0xcopy.github.io/models-metadata/schemas/facts.v0.json",
+  "layer": "model",
+  "as_of": "2026-12-02",
+  "scope": {
+    "provider": "openai",
+    "model": "gpt-6.1-sol"
+  },
+  "identity": {
+    "knowledge_cutoff": "2026-04-30",
+    "snapshots": [
+      "gpt-6.1-sol"
+    ],
+    "source": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+    "basis": "published"
+  },
+  "limit": {
+    "context": 1050000,
+    "input": 922000,
+    "output": 128000,
+    "source": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+    "basis": "published"
+  },
+  "modalities": {
+    "input": [
+      "text",
+      "image"
+    ],
+    "output": [
+      "text"
+    ],
+    "source": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+    "basis": "published"
+  },
+  "capabilities": [
+    "streaming",
+    "structured_outputs",
+    "function_calling",
+    "file_search",
+    "image_input",
+    "web_search",
+    "prompt_caching"
+  ],
+  "reasoning": {
+    "param": "/reasoning/effort",
+    "levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "default": "medium",
+    "source": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+    "basis": "published",
+    "can_disable": false,
+    "note": "The documented levels do not include none."
+  }
+}
