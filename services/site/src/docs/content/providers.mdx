@@ -619,6 +619,54 @@ opencode --standalone
 Use the single `google-vertex` provider ID for Gemini, Anthropic, and OpenAI-compatible Vertex catalog models. The old
 `google-vertex-anthropic` provider ID is unavailable in V2.
 
+### Priority PayGo and Gemini
+
+To opt a Gemini model into [Priority PayGo](https://docs.cloud.google.com/gemini/platform/models/consumption-options/paygo/priority)
+(billed at a higher rate than Standard PayGo), set `settings.serviceTier` to `"priority"` on that model. Set it per model
+rather than on the whole `google-vertex` provider, because Anthropic, Mistral, and OpenAI-compatible Vertex models
+inherit provider-level `settings`.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "google-vertex": {
+      "settings": {
+        "project": "my-project",
+        "location": "global",
+      },
+      "models": {
+        "gemini-4-neon": {
+          "settings": { "serviceTier": "priority" },
+          // Optional: skip Provisioned Throughput and use shared PayGo only.
+          "headers": { "X-Vertex-AI-LLM-Request-Type": "shared" },
+        },
+      },
+    },
+  },
+}
+```
+
+On Vertex's default Gemini route (`generate-content`), OpenCode sends `serviceTier` (`"priority"` or `"flex"` on supported
+models) as the `x-vertex-ai-llm-shared-request-type` header and leaves it out of the request body. On the `interactions`
+route, it sends both that header and `service_tier` in the body. Vertex reports the tier that served a
+`generate-content` request in `usageMetadata.trafficType` (`ON_DEMAND_PRIORITY` for priority, `ON_DEMAND_FLEX` for flex,
+or `ON_DEMAND` when served or downgraded to Standard PayGo).
+
+For long Gemini agent sessions on Vertex:
+
+- **Use `location: "global"`.** It is the default, serves the most models, and supports Priority PayGo (`us` and `eu`
+  also support Priority PayGo for some models).
+- **Use `thinkingLevel` variants on Gemini 3 and later.** Prefer `low`, `medium`, `high` (and `xhigh` where supported).
+  Gemini 4 models reject `thinkingBudget`, so OpenCode skips `thinkingBudget` variants and omits `thinkingBudget` on
+  Gemini 4+ (and whenever `thinkingLevel` is also set). Gemini 4 Argon, Carbon, Hydrogen, and Neon also reject
+  `minimal`, and ignore custom `temperature`, `topP`, and `topK` values.
+- **Rely on implicit caching for Gemini 4.** Gemini 4 models support implicit context caching only (starting at 4,096
+  input tokens), not explicit `cachedContents`. Keep the system prompt and tool declarations identical at the start of
+  each request; per [Google's caching docs](https://aistudio.google.com/docs/caching), Gemini 4 caches the full previous
+  request only when a follow-up adds at least 2,050 tokens, and otherwise reprocesses the trailing 2,050 tokens at the
+  standard input rate.
+
 ### Vertex for organizations
 
 To set Vertex up for everyone, deliver the project and location in managed config (see [Deploy](/enterprise#deploy)).

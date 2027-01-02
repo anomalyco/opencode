@@ -46,6 +46,13 @@ const omitsFunctionCallIds = (modelID: string) => {
   return match !== null && Number(match[1]) < 3
 }
 
+// Gemini 4 and later reject `thinkingBudget` with HTTP 400 INVALID_ARGUMENT; use `thinkingLevel` instead.
+const rejectsThinkingBudget = (modelID: string) => {
+  const name = modelID.slice(modelID.lastIndexOf("/") + 1)
+  const match = /^gemini(?:-live)?-(\d+)(?:[.-]|$)/i.exec(name)
+  return match !== null && Number(match[1]) >= 4
+}
+
 /** Caller-facing provider options; unknown keys are accepted and ignored. */
 export type OptionsInput = NativeOptions & typeof Options.Encoded
 export type NativeOptionsInput = OptionsInput
@@ -424,7 +431,9 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
     presencePenalty: request.presencePenalty,
     seed: request.seed,
     stopSequences: request.stop,
-    // Gemini accepts a budget above `maxOutputTokens`, but thinking then leaves the answer empty.
+    // Gemini rejects `thinkingBudget` alongside `thinkingLevel`, and rejects `thinkingBudget`
+    // outright on Gemini 4+. It also accepts a budget above `maxOutputTokens`, which leaves the
+    // answer empty, so fit the budget when kept.
     thinkingConfig:
       options.thinkingConfig === undefined
         ? undefined
@@ -432,7 +441,9 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
             ...options.thinkingConfig,
             includeThoughts: options.thinkingConfig.includeThoughts ?? true,
             thinkingBudget:
-              options.thinkingConfig.thinkingBudget === undefined
+              options.thinkingConfig.thinkingBudget === undefined ||
+              options.thinkingConfig.thinkingLevel !== undefined ||
+              rejectsThinkingBudget(request.model.id)
                 ? undefined
                 : ProviderShared.fitThinkingBudget(
                     options.thinkingConfig.thinkingBudget,

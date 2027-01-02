@@ -262,15 +262,96 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
                         .thinking_config(
                             GeminiThinkingConfig::default()
                                 .budget(0)
-                                .include_thoughts(false)
-                                .level("high"),
+                                .include_thoughts(false),
                         ),
                 ),
         )
         .unwrap();
     assert_eq!(
         prepared.body["generationConfig"]["thinkingConfig"],
-        json!({ "thinkingBudget": 0, "includeThoughts": false, "thinkingLevel": "high" })
+        json!({ "thinkingBudget": 0, "includeThoughts": false })
+    );
+
+    let thinking_config = |id: &str, cfg: GeminiThinkingConfig| {
+        client
+            .compile_request(
+                &Request::prompt(gemini_model(id), "Hi")
+                    .max_tokens(32_000)
+                    .provider_options(GeminiOptions::default().thinking_config(cfg)),
+            )
+            .unwrap()
+            .body["generationConfig"]["thinkingConfig"]
+            .clone()
+    };
+    assert_eq!(
+        thinking_config(
+            "gemini-2.5-flash",
+            GeminiThinkingConfig::default()
+                .budget(0)
+                .include_thoughts(false)
+                .level("high"),
+        ),
+        json!({ "includeThoughts": false, "thinkingLevel": "high" })
+    );
+    assert_eq!(
+        thinking_config(
+            "gemini-3.5-flash",
+            GeminiThinkingConfig::default().budget(1_024).level("low"),
+        ),
+        json!({ "includeThoughts": true, "thinkingLevel": "low" })
+    );
+    assert_eq!(
+        thinking_config(
+            "gemini-4-neon",
+            GeminiThinkingConfig::default().budget(1_024).level("low"),
+        ),
+        json!({ "includeThoughts": true, "thinkingLevel": "low" })
+    );
+    assert_eq!(
+        thinking_config(
+            "gemini-4-neon",
+            GeminiThinkingConfig::default()
+                .budget(0)
+                .include_thoughts(false),
+        ),
+        json!({ "includeThoughts": false })
+    );
+    assert_eq!(
+        thinking_config(
+            "gemini-4-neon",
+            GeminiThinkingConfig::default()
+                .budget(-1)
+                .include_thoughts(true),
+        ),
+        json!({ "includeThoughts": true })
+    );
+    assert_eq!(
+        thinking_config(
+            "google/gemini-4-argon",
+            GeminiThinkingConfig::default().budget(4_096),
+        ),
+        json!({ "includeThoughts": true })
+    );
+    assert_eq!(
+        thinking_config(
+            "gemini-5-pro",
+            GeminiThinkingConfig::default().budget(4_096)
+        ),
+        json!({ "includeThoughts": true })
+    );
+    assert_eq!(
+        thinking_config(
+            "gemini-3-flash-preview",
+            GeminiThinkingConfig::default().budget(4_096),
+        ),
+        json!({ "thinkingBudget": 4_096, "includeThoughts": true })
+    );
+    assert_eq!(
+        thinking_config(
+            "gemma-4-31b-it",
+            GeminiThinkingConfig::default().budget(4_096),
+        ),
+        json!({ "thinkingBudget": 4_096, "includeThoughts": true })
     );
     assert_eq!(prepared.body["cachedContent"], "cachedContents/example");
     assert_eq!(prepared.body["serviceTier"], "priority");

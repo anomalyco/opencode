@@ -621,6 +621,55 @@ test("only adds Google Interactions thinking toggles for toggle-only models", ()
       Variant.supports({ supported: true, toggle: true, budget: { min: 0, max: 24_576 } }),
     ),
   ).toEqual([])
+  expect(resolve(model(packageName, "gemini-4-neon"), Variant.supports({ supported: true, toggle: true }))).toEqual([])
+  expect(
+    resolve(
+      model("@opencode/ai/providers/google-vertex/interactions", "gemini-4-neon"),
+      Variant.supports({ supported: true, toggle: true }),
+    ),
+  ).toEqual([])
+})
+
+test("skips Gemini thinkingBudget toggle and budget variants on Gemini 4+ models", () => {
+  for (const packageName of ["@opencode/ai/providers/google", "@opencode/ai/providers/google-vertex/gemini"]) {
+    expect(resolve(model(packageName, "gemini-4-neon"), Variant.supports({ supported: true, toggle: true }))).toEqual(
+      [],
+    )
+    expect(
+      resolve(
+        model(packageName, "google/gemini-4-argon", 65_536),
+        Variant.supports({ supported: true, budget: { min: 1_024, max: 8_192 } }),
+      ),
+    ).toEqual([])
+    expect(
+      resolve(
+        model(packageName, "gemini-4-neon"),
+        Variant.supports({ supported: true, toggle: true, effort: ["low", "high"] }),
+      ),
+    ).toEqual([
+      { id: "low", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "low" } } },
+      { id: "high", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "high" } } },
+    ])
+    expect(
+      resolve(
+        model(packageName, "google/gemini-4-helium"),
+        Variant.supports({ supported: true, effort: ["minimal", "low"] }),
+      ),
+    ).toEqual([
+      { id: "minimal", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "minimal" } } },
+      { id: "low", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "low" } } },
+    ])
+    expect(
+      resolve(model(packageName, "gemini-2.5-flash"), Variant.supports({ supported: true, toggle: true })),
+    ).toEqual([
+      { id: "none", settings: { thinkingConfig: { includeThoughts: false, thinkingBudget: 0 } } },
+      { id: "thinking", settings: { thinkingConfig: { includeThoughts: true, thinkingBudget: -1 } } },
+    ])
+    expect(resolve(model(packageName, "gemma-4-31b-it"), Variant.supports({ supported: true, toggle: true }))).toEqual([
+      { id: "none", settings: { thinkingConfig: { includeThoughts: false, thinkingBudget: 0 } } },
+      { id: "thinking", settings: { thinkingConfig: { includeThoughts: true, thinkingBudget: -1 } } },
+    ])
+  }
 })
 
 test("reads models.dev v2 reasoning as variant support", () => {

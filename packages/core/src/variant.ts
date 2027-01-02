@@ -135,9 +135,17 @@ const openResponses: Protocol = (_, support) => {
   return responseVariants(support.values ?? EFFORTS)
 }
 
-const googleInteractions: Protocol = (_, support, supports) => {
-  // Budget models such as Gemini 2.5 do not accept "minimal" as an off switch.
-  if (support.type === "toggle" && supports?.every((support) => support.type === "toggle"))
+// Gemini 4 and later reject `thinkingBudget` with HTTP 400 and use `thinkingLevel` instead.
+function isGemini4Plus(model: Model.Info) {
+  const id = modelID(model)
+  const name = id.slice(id.lastIndexOf("/") + 1)
+  const match = /^gemini(?:-live)?-(\d+)(?:[.-]|$)/i.exec(name)
+  return match !== null && Number(match[1]) >= 4
+}
+
+const googleInteractions: Protocol = (model, support, supports) => {
+  // Budget models such as Gemini 2.5 and Gemini 4+ models do not accept "minimal" as a toggle off switch.
+  if (support.type === "toggle" && !isGemini4Plus(model) && supports?.every((support) => support.type === "toggle"))
     return toggle(
       { settings: { thinkingLevel: "minimal" } },
       { settings: { thinkingLevel: "high", thinkingSummaries: "auto" } },
@@ -418,11 +426,13 @@ const gemini: Protocol = (model, support) => {
         settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: effort } },
       }))
     case "toggle":
+      if (isGemini4Plus(model)) return []
       return toggle(
         { settings: { thinkingConfig: { includeThoughts: false, thinkingBudget: 0 } } },
         { settings: { thinkingConfig: { includeThoughts: true, thinkingBudget: -1 } } },
       )
     case "budget_tokens":
+      if (isGemini4Plus(model)) return []
       return budgets(model, support, (tokens) => ({
         settings: { thinkingConfig: { includeThoughts: true, thinkingBudget: tokens } },
       }))

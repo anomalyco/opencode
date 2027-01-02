@@ -63,7 +63,7 @@ describe("Gemini route", () => {
           cachedContent: "cachedContents/example",
           safetySettings: [{ category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_ONLY_HIGH" }],
           serviceTier: "priority",
-          thinkingConfig: { thinkingBudget: 0, includeThoughts: false, thinkingLevel: "high" },
+          thinkingConfig: { thinkingBudget: 0, includeThoughts: false },
         },
       })
       const filtered = yield* compileRequest({
@@ -79,7 +79,6 @@ describe("Gemini route", () => {
       expect(prepared.body.generationConfig?.thinkingConfig).toEqual({
         thinkingBudget: 0,
         includeThoughts: false,
-        thinkingLevel: "high",
       })
       expect(prepared.body.cachedContent).toBe("cachedContents/example")
       expect(prepared.body.safetySettings).toEqual([
@@ -129,6 +128,57 @@ describe("Gemini route", () => {
       expect(yield* thinkingBudget(8_000)).toBe(8_000)
       expect(yield* thinkingBudget(-1)).toBe(-1)
       expect(yield* thinkingBudget(8_192, 1_000)).toBe(512)
+    }),
+  )
+
+  it.effect("omits thinkingBudget alongside thinkingLevel and on Gemini 4+ models", () =>
+    Effect.gen(function* () {
+      const thinkingConfig = (id: string, config: Record<string, unknown>) =>
+        compileRequest({
+          ...request,
+          model: geminiModel(id),
+          maxTokens: 32_000,
+          native: { thinkingConfig: config },
+        }).pipe(Effect.map((prepared) => prepared.body.generationConfig?.thinkingConfig))
+
+      expect(
+        yield* thinkingConfig("gemini-2.5-flash", { thinkingBudget: 0, includeThoughts: false, thinkingLevel: "high" }),
+      ).toEqual({
+        includeThoughts: false,
+        thinkingLevel: "high",
+      })
+      expect(yield* thinkingConfig("gemini-3.5-flash", { thinkingBudget: 1_024, thinkingLevel: "low" })).toEqual({
+        includeThoughts: true,
+        thinkingLevel: "low",
+      })
+      expect(yield* thinkingConfig("gemini-4-neon", { thinkingBudget: 1_024, thinkingLevel: "low" })).toEqual({
+        includeThoughts: true,
+        thinkingLevel: "low",
+      })
+      expect(yield* thinkingConfig("gemini-4-neon", { thinkingBudget: 0, includeThoughts: false })).toEqual({
+        includeThoughts: false,
+      })
+      expect(yield* thinkingConfig("gemini-4-neon", { thinkingBudget: -1, includeThoughts: true })).toEqual({
+        includeThoughts: true,
+      })
+      expect(yield* thinkingConfig("google/gemini-4-argon", { thinkingBudget: 4_096 })).toEqual({
+        includeThoughts: true,
+      })
+      expect(yield* thinkingConfig("gemini-5-pro", { thinkingBudget: 4_096 })).toEqual({
+        includeThoughts: true,
+      })
+      expect(yield* thinkingConfig("gemini-2.5-flash", { thinkingBudget: 1_024, thinkingLevel: 123 })).toEqual({
+        thinkingBudget: 1_024,
+        includeThoughts: true,
+      })
+      expect(yield* thinkingConfig("gemini-3-flash-preview", { thinkingBudget: 4_096 })).toEqual({
+        thinkingBudget: 4_096,
+        includeThoughts: true,
+      })
+      expect(yield* thinkingConfig("gemma-4-31b-it", { thinkingBudget: 4_096 })).toEqual({
+        thinkingBudget: 4_096,
+        includeThoughts: true,
+      })
     }),
   )
 
