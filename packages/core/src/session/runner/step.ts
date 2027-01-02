@@ -13,7 +13,7 @@ import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionSchema } from "../schema.js"
-import { legacyNames, toSessionError } from "../to-session-error.js"
+import { legacyNames, toSessionError, unknownFinishMessage } from "../to-session-error.js"
 import { SessionUsage } from "../usage.js"
 import { SessionRunnerModel } from "./model.js"
 import { createStreamEventPublisher } from "./publish-stream-event.js"
@@ -298,7 +298,7 @@ export const make = Effect.gen(function* () {
           Exit.isSuccess(stream) && recorded.finish?.finish === "unknown"
             ? new AIError({
                 reason: new AIError.Provider({
-                  message: "The provider response ended with an unknown finish reason.",
+                  message: unknownFinishMessage(recorded.finish.rawFinish),
                   problem: "incomplete-stream",
                 }),
               })
