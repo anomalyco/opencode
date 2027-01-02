@@ -388,8 +388,10 @@ fn connect_tcp(addrs: &[SocketAddr], deadline: Instant) -> Result<TcpStream, Wir
 }
 
 fn map_io_err(err: io::Error) -> WireKind {
+    if opencode_p2p::P2pAuthRejected::is_io(&err) {
+        return WireKind::Status { status: 401, tag: None, message: Some(err.to_string()) };
+    }
     match err.kind() {
-        ErrorKind::PermissionDenied => WireKind::Status { status: 401, tag: None, message: Some(err.to_string()) },
         ErrorKind::TimedOut | ErrorKind::WouldBlock => WireKind::TimedOut,
         ErrorKind::ConnectionRefused
         | ErrorKind::AddrNotAvailable
