@@ -65,12 +65,12 @@ function signalConfig(signal: Signal, suffix: string, options: Options | undefin
 
   const protocol = (env(`OTEL_EXPORTER_OTLP_${signal}_PROTOCOL`) ?? env("OTEL_EXPORTER_OTLP_PROTOCOL"))?.toLowerCase()
   const serialization =
-    !protocol || protocol === "http/json"
-      ? OtlpSerialization.layerJson
-      : protocol === "http/protobuf"
-        ? OtlpSerialization.layerProtobuf
+    !protocol || protocol === "http/protobuf"
+      ? OtlpSerialization.layerProtobuf
+      : protocol === "http/json"
+        ? OtlpSerialization.layerJson
         : undefined
-  // Skip unsupported protocols (such as grpc) instead of crashing or posting JSON to a non-HTTP endpoint.
+  // Skip unsupported protocols (such as grpc) instead of crashing or posting HTTP payloads to a non-HTTP endpoint.
   if (!serialization) return undefined
 
   const base = options?.endpoint?.trim().replace(/\/+$/, "")
