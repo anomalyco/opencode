@@ -523,9 +523,9 @@ function ModelMomentumSection(props: { data: StatsModelPageData | null }) {
                 value={formatInteger(data().totals.sessions)}
               />
               <MomentumMetric label={i18n.t("model.tokenShare")} value={formatPercent(data().tokenShare)} />
-              <MomentumMetric label="Weekly Retention" value={formatModelRetention(data())} />
+              <MomentumMetric label={i18n.t("share.title.retention")} value={formatModelRetention(data())} />
               <MomentumMetric
-                label="Rank"
+                label={i18n.t("table.rank")}
                 value={formatRankLabel(data().rank)}
                 watermark={formatRankLabel(data().rank)}
               />
