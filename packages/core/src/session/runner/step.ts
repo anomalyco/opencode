@@ -3,11 +3,13 @@ export * as SessionStep from "./step.js"
 import { AI, AIError, type TextRequest, type ToolCallEvent } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
+import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { SessionError } from "@opencode/schema/session-error"
 import { Bus } from "../../bus.js"
 import { Snapshot } from "../../snapshot.js"
 import { Tool } from "../../tool.js"
 import { ToolOutput } from "../../tool-output.js"
+import { Interaction } from "../interaction.js"
 import { StepFailedError } from "../error.js"
 import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
@@ -37,6 +39,7 @@ export type Outcome = Data.TaggedEnum<{
 export const Outcome = Data.taggedEnum<Outcome>()
 
 interface Input {
+  readonly isClosing?: () => boolean
   readonly isLocationClosed: () => boolean
   /** Why the execution is being interrupted, once it is: `"user"` when someone stopped it. */
   readonly interruption?: () => "user" | "shutdown" | undefined
@@ -48,6 +51,7 @@ interface Input {
   readonly assistantMessageID: SessionMessage.ID
   readonly agent: Agent.ID
   readonly model: SessionRunnerModel.Resolved
+  readonly placement?: Interaction.Placement
   readonly prepared: Omit<SessionModelRequest.Prepared, "event">
   /** Set when this attempt runs because an earlier one in the step scheduled a retry. */
   readonly retryAttempt?: number
@@ -113,10 +117,18 @@ export const make = Effect.gen(function* () {
       started,
     })
     let endsTurn = false
+    let suspending = false
+    const suspend = () =>
+      (suspending || input.isClosing?.() === true) &&
+      input.interruption?.() !== "user" &&
+      input.placement !== undefined &&
+      publisher.record().finish !== undefined &&
+      !publisher.providerFailed()
     const toolRuns: Array<{
       readonly call: ToolCallEvent
       readonly fiber: Fiber.Fiber<void, SessionModelRequest.InteractionError>
       readonly cancel: Cancel
+      readonly interaction: Interaction.Call
     }> = []
     const interruptTools = Effect.suspend(() => Fiber.interruptAll(toolRuns.map((run) => run.fiber)))
     // A user's stop asks each tool awaiting `cancel` to stop and settle its own call, and interrupts every other
@@ -133,7 +145,7 @@ export const make = Effect.gen(function* () {
     // A daemon ticket, or a planned Code Mode handoff that issued no ticket: either leaves the
     // interrupted step as a crash would for the next server to settle.
     const handingOff = () => input.handoffPrepared?.() === true
-    const executeTool = (call: ToolCallEvent, cancel: Cancel) => {
+    const executeTool = (call: ToolCallEvent, cancel: Cancel, interaction: Interaction.Call) => {
       if (input.lastStep && call.name !== input.endsTurnTool)
         return new Tool.Error({ message: "Tools are disabled on the last step." })
       return input.prepared.executeTool({
@@ -141,6 +153,7 @@ export const make = Effect.gen(function* () {
         agent: input.agent,
         messageID: input.assistantMessageID,
         call,
+        interaction: input.placement ? interaction : undefined,
         progress: (update) => publisher.progress(call.id, update),
         cancel: cancel.effect,
       })
@@ -162,11 +175,13 @@ export const make = Effect.gen(function* () {
           if (firstOutputAt === undefined && publisher.outputStarted()) firstOutputAt = yield* Clock.currentTimeMillis
           if (event.type !== "tool-call" || event.providerExecuted) return
           const cancel = makeCancel()
+          const interaction = { id: event.id, suspend }
           toolRuns.push({
+            interaction,
             call: event,
             cancel,
             fiber: yield* Effect.uninterruptibleMask((restore) =>
-              restore(executeTool(event, cancel)).pipe(
+              restore(executeTool(event, cancel, interaction)).pipe(
                 Effect.flatMap(toolOutput.truncate),
                 Effect.flatMap((outcome) => {
                   if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
@@ -231,10 +246,59 @@ export const make = Effect.gen(function* () {
                   ).pipe(Effect.andThen(stopTools), Effect.andThen(Fiber.awaitAll(fibers))),
                 ]),
               ).pipe(Effect.exit)
-        if (!streamInterrupted && Exit.isFailure(joined) && fibers.length > 0) yield* stopTools
+        const recorded = publisher.record()
+        if (!streamInterrupted && Exit.isFailure(joined) && fibers.length > 0) {
+          suspending = Exit.isSuccess(stream) && !input.isLocationClosed()
+          yield* stopTools
+        }
         // Read each tool's exit once all have ended, so what they raised while stopping (a decline, a defect) counts.
         const exits = fibers.length === 0 ? [] : Exit.isSuccess(joined) ? joined.value : yield* Fiber.awaitAll(fibers)
         const tools = classifyToolExits(exits, toolRuns, Exit.hasInterrupts(joined), input.isLocationClosed())
+        // A normal shutdown can leave a finished provider step open. Only calls that detached
+        // from an actual wait qualify. A user stop, a failed sibling or a partial stream never does.
+        if (
+          suspend() &&
+          input.placement &&
+          recorded.finish &&
+          !recorded.failure &&
+          recorded.finish.finish !== "unknown" &&
+          (Exit.isSuccess(stream) || Cause.hasInterruptsOnly(stream.cause)) &&
+          !tools.failure &&
+          !tools.interactions.length
+        ) {
+          const { usage, ...finish } = recorded.finish
+          const end = {
+            sessionID: input.sessionID,
+            assistantMessageID: input.assistantMessageID,
+            ...finish,
+            ...SessionUsage.record(usage, input.model.cost),
+          }
+          const placement = input.placement
+          const pending = toolRuns.flatMap(({ interaction: { id, waiting } }) =>
+            waiting
+              ? [
+                  [
+                    SessionEvent.Tool.Durable,
+                    {
+                      sessionID: input.sessionID,
+                      assistantMessageID: input.assistantMessageID,
+                      id,
+                      data: Interaction.encode({
+                        ...placement,
+                        type: "interaction@1",
+                        end,
+                        wait: waiting,
+                      }),
+                    },
+                  ] as const,
+                ]
+              : [],
+          )
+          if (isReadonlyArrayNonEmpty(pending)) {
+            yield* bus.publishAll(pending)
+            return yield* Effect.interrupt
+          }
+        }
         // A server handing its process daemon or Code Mode scripts over leaves the step as a crash would: unsettled
         // calls and no step end. The next server settles them when the Session resumes, and takes over the shell
         // commands still running for them. Any other interrupt settles the calls here.
@@ -246,7 +310,6 @@ export const make = Effect.gen(function* () {
         )
           return yield* Effect.interrupt
 
-        const recorded = publisher.record()
         if (
           !recorded.outputStarted &&
           streamFailure instanceof AIError &&
@@ -454,7 +517,7 @@ export const make = Effect.gen(function* () {
   return { attempt }
 })
 
-function classifyInteraction(error: SessionModelRequest.InteractionError, closed: boolean) {
+export function classifyInteraction(error: SessionModelRequest.InteractionError, closed: boolean) {
   if (error._tag === "Permission.DeclinedError") return { user: true, message: "The user declined this tool call" }
   if (error._tag === "Permission.CancelledError") return { user: false, message: error.message }
   // Questions use the same error for a dismissal and for a form closed by shutdown.

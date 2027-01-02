@@ -25,6 +25,7 @@ export type {
   Result,
 } from "@opencode/schema/tool"
 
+import { isDeepStrictEqual } from "node:util"
 import { ToolDefinition, type ToolCallEvent } from "@opencode/ai/effect"
 import { CodeMode } from "@opencode/codemode"
 import { RegistrationError, Tool } from "@opencode/schema/tool"
@@ -48,6 +49,8 @@ import { Flag } from "./flag.js"
 import { Image } from "./image.js"
 import { Mime } from "./mime.js"
 import { Permission } from "./permission.js"
+import { InteractiveTool } from "./interactive-tool.js"
+import { Interaction } from "./session/interaction.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PluginHooks } from "./plugin/hooks.js"
 import { SessionEvent } from "./session/event.js"
@@ -167,6 +170,9 @@ export interface Snapshot {
     readonly agent: Agent.ID
     readonly messageID: SessionMessage.ID
     readonly call: ToolCallEvent
+    readonly interaction?: Interaction.Call
+    /** Complete a saved question after its before hook, without starting the executor again. */
+    readonly resumeInteraction?: Effect.Effect<Tool.Result, Tool.Error>
     readonly progress?: (update: Tool.Metadata) => Effect.Effect<void>
     /** Completes when the user asks the call to stop; see `Tool.Context.cancel`. */
     readonly cancel?: Effect.Effect<void>
@@ -322,6 +328,7 @@ const layer = Layer.effect(
       input: unknown,
       context: Call,
       reachable: ReadonlyMap<string, Tool.Info>,
+      interaction?: Interaction.Call,
     ) {
       yield* annotateCall(name, context.id, context)
       const phases = Tool.durablePhases(tool.execute)
@@ -331,7 +338,10 @@ const layer = Layer.effect(
         phases === undefined || tool.name !== "execute" || context.codemode === true
           ? tool
           : { ...tool, execute: (decoded: unknown, call: Tool.Context) => runDurable(phases, decoded, call) }
-      const execution = yield* execute(runnable, input, { ...context, tool: calls(reachable, context) }).pipe(toResult)
+      const run = execute(runnable, input, { ...context, tool: calls(reachable, context) })
+      const execution = yield* toResult(
+        interaction ? run.pipe(Effect.provideService(Interaction.Current, interaction)) : run,
+      )
       return yield* complete(tool, name, input, context, execution)
     })
 
@@ -717,6 +727,24 @@ const layer = Layer.effect(
                   !input.definitions || Array.from(input.definitions.values()).some((item) => item.name === "execute"))
               const initialCodemode =
                 codemode !== undefined && initialName !== "execute" && !direct.has(initialName) && offersExecute()
+              const eligible = (tool: Tool.Info) =>
+                InteractiveTool.has(tool.execute) && tool.name === input.call.name && !initialCodemode
+              const interaction = input.interaction
+              if (input.resumeInteraction && interaction) {
+                if (!initial || !eligible(initial))
+                  return yield* new Tool.Error({ message: "The original tool is no longer available for resumption." })
+                const outcome = yield* input.resumeInteraction.pipe(
+                  Effect.flatMap((result) => settle(initial, result)),
+                  Effect.provideService(Interaction.Current, interaction),
+                  toResult,
+                )
+                return yield* complete(initial, initialName, input.call.input, context, outcome)
+              }
+              // Never persist hook-injected arguments or run a before hook twice.
+              const original =
+                interaction && initial && eligible(initial) && (yield* hooks.has("tool", "execute.before"))
+                  ? structuredClone(input.call.input)
+                  : input.call.input
               const event = yield* beforeExecute(
                 input.call.name,
                 initial,
@@ -775,7 +803,10 @@ const layer = Layer.effect(
                 return yield* background(context, run, call.value)
               }
               const tool = direct.get(name)
-              if (tool) return yield* executeTool(tool, name, event.input, context, reachable)
+              if (tool) {
+                const safe = interaction && eligible(tool) && isDeepStrictEqual(original, event.input)
+                return yield* executeTool(tool, name, event.input, context, reachable, safe ? interaction : undefined)
+              }
               return yield* new Tool.Error({
                 message: `No tool named "${name}" is currently available. Please use a tool from the available tool list.`,
               })
@@ -943,6 +974,7 @@ function wrapExecute(execute: Tool.Execute): Tool.Execute {
         : function (this: unknown, input, context) {
             return execute.call(this, input, context).pipe(Effect.mapError(toToolError))
           }
+  if (InteractiveTool.has(execute)) InteractiveTool.mark(wrapped)
   wrappedExecutes.add(wrapped)
   return wrapped
 }
