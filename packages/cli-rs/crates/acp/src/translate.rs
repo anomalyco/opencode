@@ -28,6 +28,7 @@ const RETRY_META: &str = "opencode/retry";
 pub enum StartKind {
     Input,
     Compaction,
+    Command,
 }
 
 /// The inbox item that starts the turn.
@@ -42,6 +43,17 @@ pub enum Terminal {
     Succeeded,
     Failed,
     Interrupted,
+}
+
+/// The enqueued item behind an inbox id, so a delivery can be told apart from the turn's own prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboxKind {
+    /// A user prompt; a command's expanded prompt runs as one under a server-generated id.
+    User,
+    Shell,
+    /// A subagent's report, naming the child it came from.
+    Report(String),
+    Other,
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +131,16 @@ pub struct TurnState {
     pub asks: HashSet<String>,
     /// Text and reasoning streamed so far per part, so the authoritative `.ended` snapshot only adds what deltas missed.
     pub streamed: IndexMap<(PartKind, String, i64), String>,
+    /// Reasoning held while its message's text part is open, keyed by session, message and part ordinal, so no
+    /// thought lands within the text's own stream; flush_thoughts owns when it releases.
+    pub thoughts: IndexMap<(SessionID, String, i64), String>,
+    /// The messages with a text part still open, by session; while listed, their reasoning is held rather than
+    /// streamed.
+    pub open_text: HashSet<(SessionID, String)>,
+    /// The enqueued item type behind each inbox id this turn has seen, so a delivery can be told apart.
+    pub inbox: HashMap<String, InboxKind>,
+    /// Children this command turn created, whose reports may start it.
+    pub command_children: HashSet<String>,
     pub finish: Option<SessionMessageAssistantFinish>,
     pub usage: Option<Usage>,
     pub step_error: Option<SessionStructuredError>,
@@ -252,16 +274,19 @@ pub fn fold<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnContext
     match event {
         V2Event::SessionInboxEnqueued(enqueued) => {
             shell_noticed(state, &enqueued.data);
+            classify_inbox(state, &enqueued.data);
             return Folded::default();
         }
         V2Event::SessionInboxDelivered(SessionInboxDelivered { data, .. })
         | V2Event::SessionInboxCancelled(SessionInboxCancelled { data, .. }) => {
             let inbox = data.inbox_id.as_str();
+            // A background shell's notice delivery wakes the session; it is not the turn's own prompt.
             state.shells.retain(|_, notice| notice.as_deref() != Some(inbox));
-            if session_id == ctx.session_id
+            let starts = session_id == ctx.session_id
                 && matches!(event, V2Event::SessionInboxDelivered(_))
-                && ctx.start.as_ref().is_none_or(|start| inbox == start.id)
-            {
+                && delivery_starts(state, ctx, inbox);
+            state.inbox.remove(inbox);
+            if starts {
                 state.started = true;
             }
             return Folded::default();
@@ -271,15 +296,78 @@ pub fn fold<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnContext
     if child.is_none() && !state.started {
         return Folded::default();
     }
-    match child {
+    // A root terminal ends the turn, so no text part will end after it: release the open parts here so the
+    // terminal's own flush emits what they held instead of stranding it in the state the background inherits.
+    if session_id == ctx.session_id
+        && matches!(
+            event,
+            V2Event::SessionExecutionSucceeded(_)
+                | V2Event::SessionExecutionInterrupted(_)
+                | V2Event::SessionExecutionFailed(_)
+        )
+    {
+        state.open_text.retain(|(id, _)| id.as_str() != session_id);
+    }
+    // Held reasoning flushes before the session's next update that is not part of the text's own stream, so a
+    // thought keeps its arrival order against tool calls and step boundaries. The text and reasoning lifecycle
+    // events own their ordering: their arms hold or release what they carry, and no thought lands between the
+    // chunks of a text part that is still open.
+    let mut flushed = if matches!(
+        event,
+        V2Event::SessionTextDelta(_)
+            | V2Event::SessionReasoningDelta(_)
+            | V2Event::SessionTextEnded(_)
+            | V2Event::SessionReasoningEnded(_)
+    ) {
+        Vec::new()
+    } else {
+        flush_thoughts(state, session_id, ctx, child.as_ref(), true)
+    };
+    let mut folded = match child {
         Some(child) => child_event(state, incoming, ctx, &child),
         None => root_event(state, incoming, ctx),
-    }
+    };
+    let rest = std::mem::take(&mut folded.outputs);
+    flushed.extend(rest);
+    folded.outputs = flushed;
+    folded
 }
 
 /// Whether work that outlives the turn, such as a background child or shell, can still wake the session.
 pub fn pending(state: &TurnState) -> bool {
     !state.open_children.is_empty() || !state.shells.is_empty()
+}
+
+/// Flushes the session's held reasoning as one chunk per part, in arrival order, ahead of the update that follows.
+/// `include_open` also releases reasoning whose message's text part is still open: updates outside that text's own
+/// stream keep arrival order, while the text's lifecycle events pass `false` so no thought lands between its chunks.
+fn flush_thoughts<'a>(
+    state: &mut TurnState,
+    session: &str,
+    ctx: &'a TurnContext,
+    child: Option<&Arc<child::Session>>,
+    include_open: bool,
+) -> Vec<Output<'a>> {
+    let held: Vec<(SessionID, String, i64)> = state
+        .thoughts
+        .keys()
+        .filter(|(id, message, _)| {
+            id.as_str() == session && (include_open || !state.open_text.contains(&(id.clone(), message.clone())))
+        })
+        .cloned()
+        .collect();
+    held.into_iter()
+        .flat_map(|key| {
+            let text = state.thoughts.shift_remove(&key).unwrap_or_default();
+            let (_, message, ordinal) = key;
+            let update = json!({
+                "sessionUpdate": "agent_thought_chunk",
+                "messageId": format!("{message}:reasoning:{ordinal}"),
+                "content": { "type": "text", "text": text },
+            });
+            route(ctx, child, Update { kind: Kind::Json(update), meta: Meta::default() })
+        })
+        .collect()
 }
 
 /// A background shell's notice wakes the session once delivered, so the shell stays pending until then. Only a
@@ -289,6 +377,44 @@ fn shell_noticed(state: &mut TurnState, data: &SessionInboxEnqueuedData) {
     let text = |key| item.payload.metadata.as_ref()?.get(key)?.as_str();
     let (Some(shell), Some(_)) = (text("shellID"), text("jobID")) else { return };
     state.shells.insert(shell.to_owned(), Some(data.inbox_id.0.clone()));
+}
+
+/// Records the item type behind an inbox id, so its delivery can be told apart from the turn's own prompt.
+/// Compaction, move and unknown items are not prompt admissions and stay unrecorded, so they fail closed.
+fn classify_inbox(state: &mut TurnState, data: &SessionInboxEnqueuedData) {
+    let kind = match &data.item {
+        SessionInboxItem::User(_) => InboxKind::User,
+        SessionInboxItem::Synthetic(item) => {
+            let text = |key: &str| item.payload.metadata.as_ref()?.get(key)?.as_str();
+            match (text("source"), text("childID"), text("shellID")) {
+                (Some("subagent"), Some(child), _) => InboxKind::Report(child.to_owned()),
+                (_, _, Some(_)) => InboxKind::Shell,
+                _ => InboxKind::Other,
+            }
+        }
+        _ => return,
+    };
+    state.inbox.insert(data.inbox_id.0.clone(), kind);
+}
+
+/// Whether a delivery to the session starts this turn. A plain prompt waits for its own inbox item; a command's
+/// expanded prompt arrives under a server-generated id, so the enqueued item's type decides: a user item or a
+/// synthetic admission (a `/goal` kickoff, a handoff) may start it — another client's prompt is indistinguishable
+/// from it — a shell notice or a subagent's report may not, except the report of a child this command created.
+/// Unrecorded items fail closed.
+pub fn delivery_starts(state: &TurnState, ctx: &TurnContext, inbox: &str) -> bool {
+    let Some(start) = ctx.start.as_ref() else { return true };
+    if inbox == start.id {
+        return true;
+    }
+    if start.kind != StartKind::Command {
+        return false;
+    }
+    match state.inbox.get(inbox) {
+        Some(InboxKind::User | InboxKind::Other) => true,
+        Some(InboxKind::Report(child)) => state.command_children.contains(child),
+        _ => false,
+    }
 }
 
 /// `projectChild`: without the child capability, only the prompt turn that started a child shows its work.
@@ -350,15 +476,22 @@ pub fn response(state: &TurnState, session_id: &str, terminal: Terminal) -> Valu
 
 // Child compactions are left to the background consumer.
 pub fn abandon<'a>(state: &mut TurnState, ctx: &'a TurnContext) -> Folded<'a> {
-    let mut outputs: Vec<Output> = std::mem::take(&mut state.tools)
+    let held: Vec<SessionID> = state.thoughts.keys().map(|(id, _, _)| id.clone()).collect();
+    // The turn is cut short: no text part will end, so nothing stays held back.
+    state.open_text.clear();
+    let mut outputs: Vec<Output> = held
         .into_iter()
-        .flat_map(|((session_id, id), tool)| {
-            let metadata = Some(Cow::Owned(tool.metadata));
-            let id = Cow::Owned(id);
-            let update = tools::error_tool_update(id, &tool.name, &tool.input, &[], metadata, "Cancelled", &ctx.cwd);
-            route(ctx, state.children.get(session_id.as_str()), Kind::ToolCallUpdate(update).into())
+        .flat_map(|session| {
+            let child = state.children.get(session.as_str()).cloned();
+            flush_thoughts(state, session.as_str(), ctx, child.as_ref(), true)
         })
         .collect();
+    outputs.extend(std::mem::take(&mut state.tools).into_iter().flat_map(|((session_id, id), tool)| {
+        let metadata = Some(Cow::Owned(tool.metadata));
+        let id = Cow::Owned(id);
+        let update = tools::error_tool_update(id, &tool.name, &tool.input, &[], metadata, "Cancelled", &ctx.cwd);
+        route(ctx, state.children.get(session_id.as_str()), Kind::ToolCallUpdate(update).into())
+    }));
     if let Some(started) = state.compactions.remove(&ctx.session_id)
         && let Some(update) =
             compaction::abandon(&started, compaction::uses_standard_updates(ctx.compaction, ctx.child_updates, false))
@@ -375,6 +508,10 @@ fn child_created<'a>(state: &mut TurnState, data: &SessionCreatedData, ctx: &'a 
     let parent = (parent_id != ctx.session_id).then(|| state.children.get(parent_id)).flatten();
     if parent.is_none() && parent_id != ctx.session_id {
         return Folded::default();
+    }
+    // A config command with `subagent: true` prompts only its child; the child's report is this turn's response.
+    if parent_id == ctx.session_id && ctx.start.as_ref().is_some_and(|start| start.kind == StartKind::Command) {
+        state.command_children.insert(data.session_id.0.clone());
     }
     let child = Arc::new(child::Session {
         id: data.session_id.0.clone(),
@@ -401,6 +538,10 @@ fn root_event<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnConte
         V2Event::SessionStepEnded(ended) => {
             record_step(state, &ended.data.tokens);
             state.finish = Some(ended.data.finish.clone());
+            // The step boundary closes the message's parts; reasoning held behind its text flushes from here on.
+            state
+                .open_text
+                .remove(&(ended.data.session_id.clone(), ended.data.assistant_message_id.as_str().to_owned()));
             Folded::default()
         }
         V2Event::SessionStepFailed(failed) => {
@@ -422,6 +563,10 @@ fn root_event<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnConte
 }
 
 fn terminal<'a>(state: &mut TurnState, ctx: &TurnContext, terminal: Terminal) -> Folded<'a> {
+    // A command turn waits for its own delivery; a background wake's completion is not its terminal.
+    if ctx.start.as_ref().is_some_and(|start| start.kind == StartKind::Command) && !state.started {
+        return Folded::default();
+    }
     state.started = ctx.start.is_some();
     Folded { outputs: Vec::new(), terminal: Some(terminal) }
 }
@@ -501,11 +646,33 @@ fn session_event<'a>(
                 data.ordinal,
                 &data.delta,
             );
+            state.open_text.insert((delta.data.session_id.clone(), data.assistant_message_id.as_str().to_owned()));
             Kind::AgentMessageChunk(chunk(Id::Text(data.assistant_message_id.as_str(), data.ordinal), &data.delta))
                 .into()
         }
         V2Event::SessionReasoningDelta(delta) => {
             let data = &delta.data;
+            // Only the turn's own response holds reasoning back; child and background sessions stream live.
+            if delta.data.session_id.as_str() == ctx.session_id
+                && state
+                    .open_text
+                    .contains(&(delta.data.session_id.clone(), data.assistant_message_id.as_str().to_owned()))
+            {
+                state
+                    .thoughts
+                    .entry((delta.data.session_id.clone(), data.assistant_message_id.as_str().to_owned(), data.ordinal))
+                    .or_default()
+                    .push_str(&data.delta);
+                // Held reasoning still counts as streamed, so the ended snapshot adds nothing beyond it.
+                push_streamed(
+                    &mut state.streamed,
+                    PartKind::Reasoning,
+                    data.assistant_message_id.as_str(),
+                    data.ordinal,
+                    &data.delta,
+                );
+                return Folded::default();
+            }
             push_streamed(
                 &mut state.streamed,
                 PartKind::Reasoning,
@@ -522,13 +689,19 @@ fn session_event<'a>(
             let data = &ended.data;
             let streamed =
                 state.streamed.swap_remove(&PartRef(PartKind::Text, data.assistant_message_id.as_str(), data.ordinal));
-            match data.text.strip_prefix(streamed.as_deref().unwrap_or("")) {
-                Some(missing) if !missing.is_empty() => {
+            // The text part closes here: its missing tail goes out first, then the reasoning held behind it.
+            state.open_text.remove(&(data.session_id.clone(), data.assistant_message_id.as_str().to_owned()));
+            let mut outputs = match data.text.strip_prefix(streamed.as_deref().unwrap_or("")) {
+                Some(missing) if !missing.is_empty() => route(
+                    ctx,
+                    child,
                     Kind::AgentMessageChunk(chunk(Id::Text(data.assistant_message_id.as_str(), data.ordinal), missing))
-                        .into()
-                }
-                _ => return Folded::default(),
-            }
+                        .into(),
+                ),
+                _ => Vec::new(),
+            };
+            outputs.extend(flush_thoughts(state, data.session_id.as_str(), ctx, child, false));
+            return Folded::new(outputs);
         }
         V2Event::SessionReasoningEnded(ended) => {
             let data = &ended.data;
@@ -537,7 +710,22 @@ fn session_event<'a>(
                 data.assistant_message_id.as_str(),
                 data.ordinal,
             ));
-            match data.text.strip_prefix(streamed.as_deref().unwrap_or("")) {
+            let missing = data.text.strip_prefix(streamed.as_deref().unwrap_or(""));
+            // Reasoning can end before the text's last batched delta arrives; while the message's text part is
+            // open the remainder waits with the held deltas, and the text's own end releases both in order.
+            if data.session_id.as_str() == ctx.session_id
+                && state.open_text.contains(&(data.session_id.clone(), data.assistant_message_id.as_str().to_owned()))
+            {
+                if let Some(missing) = missing.filter(|missing| !missing.is_empty()) {
+                    state
+                        .thoughts
+                        .entry((data.session_id.clone(), data.assistant_message_id.as_str().to_owned(), data.ordinal))
+                        .or_default()
+                        .push_str(missing);
+                }
+                return Folded::default();
+            }
+            match missing {
                 Some(missing) if !missing.is_empty() => Kind::AgentThoughtChunk(chunk(
                     Id::Reasoning(data.assistant_message_id.as_str(), data.ordinal),
                     missing,
@@ -549,7 +737,7 @@ fn session_event<'a>(
         V2Event::SessionToolInputStarted(started) => {
             let data = &started.data;
             let tool = new_tool(&data.name);
-            let update = tools::pending_tool_call(Cow::Borrowed(&data.id), &data.name, &tool.input, None, cwd);
+            let update = tools::pending_tool_call(Cow::Borrowed(&data.id), &data.name, &tool.input, None, None, cwd);
             state.tools.insert((data.session_id.clone(), data.id.clone()), tool);
             Kind::ToolCall(update).into()
         }
@@ -557,8 +745,8 @@ fn session_event<'a>(
             let data = &called.data;
             let tool = tool_mut(&mut state.tools, &data.session_id, &data.id);
             tool.input = Arc::new(data.input.clone());
-            Kind::ToolCallUpdate(tools::running_tool_update(Cow::Borrowed(&data.id), &tool.name, &tool.input, cwd))
-                .into()
+            let update = tools::running_tool_update(Cow::Borrowed(&data.id), &tool.name, &tool.input, None, cwd);
+            Kind::ToolCallUpdate(update).into()
         }
         V2Event::SessionToolProgress(progress) => {
             let data = &progress.data;
@@ -566,8 +754,9 @@ fn session_event<'a>(
                 return Folded::default();
             };
             tool.metadata = data.metadata.clone();
-            Kind::ToolCallUpdate(tools::running_tool_update(Cow::Borrowed(&data.id), &tool.name, &tool.input, cwd))
-                .into()
+            let id = Cow::Borrowed(data.id.as_str());
+            let update = tools::running_tool_update(id, &tool.name, &tool.input, Some(&tool.metadata), cwd);
+            Kind::ToolCallUpdate(update).into()
         }
         V2Event::SessionToolSuccess(success) => {
             let data = &success.data;
