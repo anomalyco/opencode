@@ -83,14 +83,7 @@ pub trait McpAppsHost: AppEnv {
     fn app_version(&self) -> String;
     fn open_external_url(&mut self, tx: &mut Tx, url: &str);
     fn can_send_to(&self, server: &ServerKey) -> bool;
-    fn is_active_session(&self, server: &ServerKey, session: &str) -> bool;
-    fn session_title(&self, server: &ServerKey, session: &str) -> Option<String>;
     fn toast(&mut self, title: String, body: String);
-    /// Whether the open session's composer is on screen and free to show a consent card.
-    fn consent_dock_available(&self) -> bool;
-    /// The consent card took the composer's place (`open`) or gave it back.
-    fn consent_dock_changed(&mut self, open: bool, tx: &mut Tx);
-    fn image_cache(&self) -> std::sync::Arc<rune::ImageCache>;
 
     // --- Side-panel integration ---
 

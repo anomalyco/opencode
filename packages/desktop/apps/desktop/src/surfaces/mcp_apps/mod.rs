@@ -7,7 +7,7 @@
 mod adapter;
 
 pub use adapter::{
-    MCP_APPS, McpAppsFeature, asking_message, context_stamp, composer_chips, focus_message_dock, message_dock, message_docked,
+    MCP_APPS, McpAppsFeature, context_stamp, composer_chips,
     has_pending_work, on_ime, on_rest, panel_version, restore_for_prompt, take_for_prompt,
 };
 pub use opencode_feature_mcp_apps::PLUGIN;

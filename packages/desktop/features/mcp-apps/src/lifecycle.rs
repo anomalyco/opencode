@@ -277,7 +277,6 @@ pub(super) fn remove_keys(
     keys: &[ViewKey],
     mut close_panel_tx: Option<&mut Tx>,
 ) {
-    super::chat::on_views_removed(host, keys);
     let mut removed = Vec::with_capacity(keys.len());
     let mut close_tabs: Vec<(String, String)> = Vec::new();
     let mut sessions: HashSet<(ServerKey, String)> = HashSet::new();
