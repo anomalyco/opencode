@@ -211,14 +211,21 @@ const toolCall = (tool: SessionMessage.AssistantTool, native: NativeMetadata | u
     native,
   })
 
+const emptyToolOutput = "(no output)"
+
 const completedResult = (content: SessionMessage.ToolStateCompleted["content"], jsonResult: boolean) => {
   const single = content.length === 1 ? content[0] : undefined
-  if (single?.type !== "text") return { type: "content" as const, value: content }
-  if (jsonResult) {
-    const parsed = decodeToolInput(single.text)
-    if (Option.isSome(parsed)) return { type: "json" as const, value: parsed.value }
+  if (single?.type === "text") {
+    if (jsonResult) {
+      const parsed = decodeToolInput(single.text)
+      if (Option.isSome(parsed)) return { type: "json" as const, value: parsed.value }
+    }
+    return { type: "text" as const, value: single.text.trim() === "" ? emptyToolOutput : single.text }
   }
-  return { type: "text" as const, value: single.text }
+  const kept = content.filter((part) => part.type !== "text" || part.text.trim() !== "")
+  if (kept.length === 0) return { type: "text" as const, value: emptyToolOutput }
+  if (kept.length !== content.length) return { type: "content" as const, value: kept }
+  return { type: "content" as const, value: content }
 }
 
 const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata | undefined, jsonResult = false) => {
