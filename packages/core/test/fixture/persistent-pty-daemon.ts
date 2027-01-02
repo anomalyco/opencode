@@ -142,6 +142,9 @@ export const fakeDaemon = Effect.fn(function* () {
   const handoffTTL = { ms: 60_000 }
   // While set, `create_pipe` answers only once it resolves, like a daemon slow to start a command.
   const holdCreate: { until?: Promise<void> } = {}
+  // While set, `create_pipe` starts the command at once and answers only once it resolves, like a reply that arrives
+  // after the caller's request timed out.
+  const holdCreateReply: { until?: Promise<void> } = {}
   // While set, `list` answers only once it resolves, like a busy daemon.
   const holdList: { until?: Promise<void> } = {}
   const ops: string[] = []
@@ -207,7 +210,9 @@ export const fakeDaemon = Effect.fn(function* () {
         processes.push(created)
         return { type: "created", process: created }
       }
-      return holdCreate.until ? holdCreate.until.then(create) : create()
+      if (holdCreate.until) return holdCreate.until.then(create)
+      const created = create()
+      return holdCreateReply.until ? holdCreateReply.until.then(() => created) : created
     }
     if (request.op === "control") return { type: "ok" }
     if (request.op === "input" || request.op === "resize") {
@@ -273,6 +278,7 @@ export const fakeDaemon = Effect.fn(function* () {
     failTerminate,
     failCreate,
     holdCreate,
+    holdCreateReply,
     holdList,
     handoffTTL,
     trap,
