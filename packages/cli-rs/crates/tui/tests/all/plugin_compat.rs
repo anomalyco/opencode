@@ -844,7 +844,7 @@ fn a_session_panel_stays_open_across_a_reload() {
     pipe.harness.tui.keymap.dispatch("v2probe.panel", None);
     assert_eq!(logged(&pipe, &log, 1), [json!({ "opened": true })]);
     pipe.retired();
-    let shows = || pipe.harness.app.text().contains("probe panel probe.panel");
+    let shows = || pipe.harness.app.text().contains("probe panel probe.panel ses_a");
     pipe.until("the panel shows", shows);
     assert!(pipe.harness.tui.panels.current().is_some(), "the panel closed");
     assert_eq!(pipe.status(PROBE), Some(Status::Active));
@@ -863,7 +863,7 @@ fn a_session_panel_toggles_focuses_and_closes_itself() {
     pipe.settle();
     pipe.harness.tui.keymap.dispatch("v2probe.panel", None);
     assert_eq!(logged(&pipe, &log, 1), [json!({ "opened": true })]);
-    pipe.until("the panel shows", || pipe.harness.app.text().contains("probe panel probe.panel"));
+    pipe.until("the panel shows", || pipe.harness.app.text().contains("probe panel probe.panel ses_a"));
     pipe.settle();
     let run = |command: &str| {
         pipe.harness.tui.keymap.dispatch(command, None);

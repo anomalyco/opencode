@@ -376,7 +376,8 @@ impl Claimed for View {
 }
 
 type RouteRender = Rc<dyn Fn(&dyn Host) -> Box<dyn Claimed>>;
-type PanelRender = Rc<dyn Fn(&dyn Host, &View) -> Box<dyn Claimed>>;
+/// Mounts a panel surface into the panel the host shows beside session `&str`.
+type PanelRender = Rc<dyn Fn(&dyn Host, &View, &str) -> Box<dyn Claimed>>;
 /// Mounts a dialog surface into the dialog's body under a key.
 type DialogRender = Rc<dyn Fn(&dyn Host, &View, &str) -> Box<dyn Claimed>>;
 pub(crate) type SearchCall = Rc<dyn Fn(&dyn Host, &str, &[abi::SelectOption]) -> Option<Vec<String>>>;
@@ -2353,9 +2354,11 @@ impl Setup<'_> {
             }
             abi::v2::Place::Panel(name) => {
                 let key = name.clone();
-                let panel: PanelRender = Rc::new(move |host: &dyn Host, parent: &View| {
+                let panel: PanelRender = Rc::new(move |host: &dyn Host, parent: &View, session: &str| {
                     let hold = |holder: &interact::Owner| holder.hold_in(parent.clone());
-                    let mounted = mount(host, (&key, ""), (&SlotInput::default(), None), Rc::new(()), &hold);
+                    // A panel is the `session.panel` slot: its input names the session it shows beside.
+                    let input = SlotInput { session_id: Some(session.to_owned()), ..SlotInput::default() };
+                    let mounted = mount(host, (&key, ""), (&input, None), Rc::new(()), &hold);
                     parent.add(&mounted.root());
                     Box::new(mounted) as Box<dyn Claimed>
                 });
@@ -3108,14 +3111,14 @@ impl Registry {
         .unwrap_or(false)
     }
 
-    /// Mounts the panel surface plugin `id` registers as `name` into `parent`, the panel the host shows: what it returns
-    /// is the mount, which ends when it drops.
-    pub fn panel(&self, host: &dyn Host, id: &str, name: &str, parent: &View) -> Option<PanelMount> {
+    /// Mounts the panel surface plugin `id` registers as `name` into `parent`, the panel the host shows beside
+    /// `session`: what it returns is the mount, which ends when it drops.
+    pub fn panel(&self, host: &dyn Host, id: &str, name: &str, session: &str, parent: &View) -> Option<PanelMount> {
         let render = self.with_plugin(id, |plugin| {
             let (_, registration) = plugin.active.as_ref().filter(|_| plugin.running())?;
             registration.panels.iter().find(|(panel, _)| panel == name).map(|(_, render)| render.clone())
         })??;
-        Some(PanelMount(render(host, parent)))
+        Some(PanelMount(render(host, parent, session)))
     }
 
     /// Whether active plugin `id` registered the dialog surface `name`.
