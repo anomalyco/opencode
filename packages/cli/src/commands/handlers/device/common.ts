@@ -56,7 +56,7 @@ export interface DeviceAddResult {
   readonly code: string
   readonly id?: string
   readonly name?: string
-  readonly expiresIn?: number
+  readonly expires?: number
 }
 
 export interface DeviceUpdateInputPayload {
@@ -141,7 +141,7 @@ export function createDeviceClient(endpoint: Endpoint, fetcher: typeof fetch = f
     list: async (options) => decodeDeviceList(await request("GET", "/api/experimental/device", options)),
     add: async (input, options) =>
       decodeDeviceAdd(
-        await request("POST", "/api/experimental/device/add", { body: { name: input.name }, ...options }),
+        await request("POST", "/api/experimental/pair", { body: { name: input.name, workerOnly: true }, ...options }),
       ),
     remove: async (input, options) => {
       await request("DELETE", `/api/experimental/device/${encodeURIComponent(input.id)}`, options)
@@ -540,12 +540,12 @@ export function decodeDeviceAdd(payload: unknown): DeviceAddResult {
   if (!code) throw new Error("Server response did not include a pairing code")
   const id = stringField(container, "id")
   const name = stringField(container, "name")
-  const expiresIn = numberField(container, "expires_in", "expiresIn")
+  const expires = numberField(container, "expires")
   return {
     code,
     ...(id !== undefined ? { id } : {}),
     ...(name !== undefined ? { name } : {}),
-    ...(expiresIn !== undefined ? { expiresIn } : {}),
+    ...(expires !== undefined ? { expires } : {}),
   }
 }
 

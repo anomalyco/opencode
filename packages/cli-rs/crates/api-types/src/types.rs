@@ -12941,22 +12941,6 @@ pub struct ExperimentalDeviceRemoveInput {
     pub id: String,
 }
 
-/// Input of `Client::experimental_device_add`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ExperimentalDeviceAddInput {
-    pub name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct DeviceAddResult {
-    pub id: String,
-    pub code: String,
-    pub expires_in: i64,
-}
-
-/// Output of `Client::experimental_device_add`.
-pub type ExperimentalDeviceAddOutput = DeviceAddResult;
-
 /// Input of `Client::experimental_device_self_worker_register`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalDeviceSelfWorkerRegisterInput {
@@ -13022,6 +13006,23 @@ pub struct DeviceUpdateResult {
 
 /// Output of `Client::experimental_device_update`.
 pub type ExperimentalDeviceUpdateOutput = DeviceUpdateResult;
+
+/// Input of `Client::experimental_pair_create`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalPairCreateInput {
+    pub name: Option<String>,
+    pub worker_only: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct DevicePairResult {
+    pub id: String,
+    pub code: String,
+    pub expires: i64,
+}
+
+/// Output of `Client::experimental_pair_create`.
+pub type ExperimentalPairCreateOutput = DevicePairResult;
 
 /// Input of `Client::experimental_pair_cancel`.
 #[derive(Debug, Clone, PartialEq, Default)]

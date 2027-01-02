@@ -12,7 +12,7 @@ use opencode_api::client::Client;
 use opencode_api::error::Error as ApiError;
 use opencode_api::generated::{
     ConflictError, DeviceCapability, DeviceInfo, DeviceKind, DeviceNotFoundError, DeviceStatus, DeviceTransport,
-    DeviceUpdateResult, ExperimentalDeviceAddInput, ExperimentalDeviceRemoveInput, ExperimentalDeviceUpdateInput,
+    DeviceUpdateResult, ExperimentalDeviceRemoveInput, ExperimentalDeviceUpdateInput, ExperimentalPairCreateInput,
     ForbiddenError, InvalidRequestError, MachineRefusal, MachineUpdateMode, MachineUpdateState,
     ServiceUnavailableError,
 };
@@ -39,8 +39,8 @@ const WAIT_ATTEMPTS: usize = 45;
 pub fn add(context: &Context, name: &str) -> error::Result<()> {
     let result = block_on(async {
         let connected = client(context).await?;
-        let input = ExperimentalDeviceAddInput { name: name.to_owned() };
-        let added = connected.client.experimental_device_add(&input).await?;
+        let input = ExperimentalPairCreateInput { name: Some(name.to_owned()), worker_only: Some(true) };
+        let added = connected.client.experimental_pair_create(&input).await?;
         print(&format!("{}\n", added.code))
     })
     .and_then(|result| result);

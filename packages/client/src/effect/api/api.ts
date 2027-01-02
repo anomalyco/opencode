@@ -2865,12 +2865,6 @@ export type ExperimentalDeviceRemoveOperation<E = never> = (
   input: ExperimentalDeviceRemoveInput,
 ) => Effect.Effect<ExperimentalDeviceRemoveOutput, E>
 
-export type ExperimentalDeviceAddInput = { readonly name: string }
-export type ExperimentalDeviceAddOutput = { readonly id: string; readonly code: string; readonly expires_in: number }
-export type ExperimentalDeviceAddOperation<E = never> = (
-  input: ExperimentalDeviceAddInput,
-) => Effect.Effect<ExperimentalDeviceAddOutput, E>
-
 export type ExperimentalDeviceSelfWorkerRegisterInput = {
   readonly key: string
   readonly name?: string | undefined
@@ -2908,6 +2902,15 @@ export type ExperimentalDeviceUpdateOutput = {
 export type ExperimentalDeviceUpdateOperation<E = never> = (
   input: ExperimentalDeviceUpdateInput,
 ) => Effect.Effect<ExperimentalDeviceUpdateOutput, E>
+
+export type ExperimentalPairCreateInput = {
+  readonly name?: string | undefined
+  readonly workerOnly?: boolean | undefined
+}
+export type ExperimentalPairCreateOutput = { readonly id: string; readonly code: string; readonly expires: number }
+export type ExperimentalPairCreateOperation<E = never> = (
+  input?: ExperimentalPairCreateInput,
+) => Effect.Effect<ExperimentalPairCreateOutput, E>
 
 export type ExperimentalPairCancelInput = { readonly id: string }
 export type ExperimentalPairCancelOutput = void
@@ -3152,7 +3155,6 @@ export interface ExperimentalApi<E = never> {
   readonly device: {
     readonly list: ExperimentalDeviceListOperation<E>
     readonly remove: ExperimentalDeviceRemoveOperation<E>
-    readonly add: ExperimentalDeviceAddOperation<E>
     readonly self: {
       readonly worker: {
         readonly register: ExperimentalDeviceSelfWorkerRegisterOperation<E>
@@ -3167,6 +3169,7 @@ export interface ExperimentalApi<E = never> {
     }
   }
   readonly pair: {
+    readonly create: ExperimentalPairCreateOperation<E>
     readonly cancel: ExperimentalPairCancelOperation<E>
     readonly status: ExperimentalPairStatusOperation<E>
   }

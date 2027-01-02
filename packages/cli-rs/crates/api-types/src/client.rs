@@ -2083,15 +2083,6 @@ pub fn experimental_device_remove(input: &ExperimentalDeviceRemoveInput) -> Call
     call
 }
 
-/// `POST /api/experimental/device/add` (`device.add`)
-pub fn experimental_device_add(input: &ExperimentalDeviceAddInput) -> Call<ExperimentalDeviceAddOutput> {
-    let mut call =
-        Call::new("POST", "/api/experimental/device/add".to_owned(), Reply::Data, 200, &[400, 401, 403, 409, 503]);
-    call.object();
-    call.field("name", &input.name);
-    call
-}
-
 /// `POST /api/experimental/device/self/worker` (`device.self.worker.register`)
 pub fn experimental_device_self_worker_register(
     input: &ExperimentalDeviceSelfWorkerRegisterInput,
@@ -2129,6 +2120,19 @@ pub fn experimental_device_update(input: &ExperimentalDeviceUpdateInput) -> Call
     }
     if let Some(value) = &input.mode {
         call.field("mode", value);
+    }
+    call
+}
+
+/// `POST /api/experimental/pair` (`pair.create`)
+pub fn experimental_pair_create(input: &ExperimentalPairCreateInput) -> Call<ExperimentalPairCreateOutput> {
+    let mut call = Call::new("POST", "/api/experimental/pair".to_owned(), Reply::Data, 200, &[400, 401, 403, 409, 503]);
+    call.object();
+    if let Some(value) = &input.name {
+        call.field("name", value);
+    }
+    if let Some(value) = &input.worker_only {
+        call.field("workerOnly", value);
     }
     call
 }
@@ -3732,9 +3736,6 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 ),
             )
         }
-        "experimental.device.add" => {
-            Some((|| Ok(experimental_device_add(&ExperimentalDeviceAddInput { name: field(input, "name")? }).cast()))())
-        }
         "experimental.device.self.worker.register" => Some((|| {
             Ok(experimental_device_self_worker_register(&ExperimentalDeviceSelfWorkerRegisterInput {
                 key: field(input, "key")?,
@@ -3749,6 +3750,13 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 id: field(input, "id")?,
                 version: field(input, "version")?,
                 mode: field(input, "mode")?,
+            })
+            .cast())
+        })()),
+        "experimental.pair.create" => Some((|| {
+            Ok(experimental_pair_create(&ExperimentalPairCreateInput {
+                name: field(input, "name")?,
+                worker_only: field(input, "workerOnly")?,
             })
             .cast())
         })()),

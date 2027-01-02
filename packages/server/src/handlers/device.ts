@@ -14,12 +14,7 @@ import { Identity } from "@opencode/core/machine/identity"
 import { Join } from "@opencode/core/machine/join"
 import { Machines } from "@opencode/core/machine/machines"
 import { CloseReason, type CloseReasonCode, P2p } from "@opencode/core/machine/p2p"
-import {
-  DEFAULT_RELAY_URL,
-  type TokenLookupKey,
-  type TokenPairId,
-  type TokenPairTable,
-} from "@opencode/core/machine/p2p-binding"
+import { DEFAULT_RELAY_URL, type TokenPairTable } from "@opencode/core/machine/p2p-binding"
 import { PushList } from "@opencode/core/push/list"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Workspace } from "@opencode/core/workspace"
@@ -226,18 +221,7 @@ function deduplicateWorkerName(base: string, existing: ReadonlySet<string>): str
   return `${base.slice(0, 50)}-${crypto.randomUUID().slice(0, 8)}`
 }
 
-interface ActiveP2pPairing {
-  readonly pairId: TokenPairId
-  readonly invitationId: string
-  readonly lookupKey: TokenLookupKey
-  seq: number
-  readonly workerOnly: boolean
-  readonly workerName?: string
-}
-
-function pairIdKey(id: TokenPairId) {
-  return `${id.slot}:${id.gen}`
-}
+const PAIR_PUBLISH_TIMEOUT_MS = 2_500
 
 /**
  * Coordinates the server's optional `blood-p2p` listener (`P2p.listen`) with `Devices`, `Machines`,
@@ -258,13 +242,7 @@ export namespace DeviceP2p {
     readonly activeConnections: (deviceId: string) => number
     readonly ensureBound: () => Effect.Effect<void>
     readonly revokeDevice: (deviceId: string) => Effect.Effect<void>
-    readonly registerPairing: (input: {
-      readonly id: string
-      readonly code: string
-      readonly workerOnly: boolean
-      readonly workerName?: string
-      readonly waitForPublish?: boolean
-    }) => Effect.Effect<ServerPairing.PublishHook>
+    readonly registerPairing: (input: { readonly id: string; readonly code: string }) => Effect.Effect<void>
     readonly attach: (options: AttachOptions) => Effect.Effect<void, never, Scope.Scope>
     readonly shutdown: () => Effect.Effect<void>
   }
@@ -294,27 +272,18 @@ export namespace DeviceP2p {
         let canBind = false
         let ensureBound: Effect.Effect<void> | undefined
         const bindLock = Semaphore.makeUnsafe(1)
-        const byPairId = new Map<string, ActiveP2pPairing>()
-        const byInvitationId = new Map<string, ActiveP2pPairing>()
-
         const clearPairingEntries = () => {
-          for (const entry of byPairId.values()) {
+          for (const entry of pairing.clearP2p()) {
             try {
               entry.lookupKey.wipe()
             } catch {
               // Ignore wipe failures during cleanup.
             }
           }
-          byPairId.clear()
-          byInvitationId.clear()
         }
 
-        const finishPairing = (invitationId: string, status: "used" | "closed") =>
+        const finishPairing = (active: ServerPairing.P2pPairing, status: "used" | "closed") =>
           Effect.sync(() => {
-            const active = byInvitationId.get(invitationId)
-            if (!active) return
-            byInvitationId.delete(invitationId)
-            byPairId.delete(pairIdKey(active.pairId))
             if (pairTable) {
               try {
                 pairTable.cancel(active.pairId)
@@ -470,13 +439,11 @@ export namespace DeviceP2p {
                 return undefined
               },
               onEnroll: async ({ pairId, req }) => {
-                const key = pairIdKey(pairId)
-                const entry = byPairId.get(key)
+                const entry = await runPromise(pairing.findByPairId(pairId))
                 if (!entry) return { ok: false, reason: CloseReason.Aborted }
 
                 const closeInvitation = async (reason: ServerPairing.CloseReason) => {
-                  await runPromise(pairing.cancel(entry.invitationId, reason))
-                  await runPromise(finishPairing(entry.invitationId, "closed"))
+                  await runPromise(pairing.cancel(entry.id, reason))
                 }
 
                 if (entry.workerOnly && req.role !== "worker") {
@@ -491,7 +458,7 @@ export namespace DeviceP2p {
                   return undefined
                 }
 
-                const claimId = await runPromise(pairing.reserveP2p(entry.invitationId))
+                const claimId = await runPromise(pairing.reserveP2p(entry.id))
                 if (!claimId) {
                   return { ok: false, reason: CloseReason.Aborted }
                 }
@@ -589,9 +556,8 @@ export namespace DeviceP2p {
                   return { ok: false, reason: postDenied ?? CloseReason.Aborted }
                 }
 
-                if (!(await runPromise(pairing.get(entry.invitationId)))) {
+                if (!(await runPromise(pairing.get(entry.id)))) {
                   await rollbackEnrollment()
-                  await runPromise(finishPairing(entry.invitationId, "closed"))
                   return { ok: false, reason: CloseReason.Aborted }
                 }
 
@@ -612,7 +578,7 @@ export namespace DeviceP2p {
                     }
                     const consumed = await runPromise(
                       pairing.consumeP2p(
-                        entry.invitationId,
+                        entry.id,
                         {
                           id: res.id,
                           name: res.assignedName,
@@ -623,10 +589,8 @@ export namespace DeviceP2p {
                     )
                     if (!consumed) {
                       await rollbackEnrollment()
-                      await runPromise(finishPairing(entry.invitationId, "closed"))
                       return false
                     }
-                    await runPromise(finishPairing(entry.invitationId, "used"))
                     return true
                   },
                   rollback: async () => {
@@ -748,51 +712,47 @@ export namespace DeviceP2p {
         const registerPairing = Effect.fn("DeviceP2p.registerPairing")(function* (input: {
           readonly id: string
           readonly code: string
-          readonly workerOnly: boolean
-          readonly workerName?: string
-          readonly waitForPublish?: boolean
-        }): Effect.fn.Return<ServerPairing.PublishHook> {
+        }) {
           if (!handle && ensureBound) {
             yield* ensureBound
           }
           const current = handle
           const table = pairTable
-          if (!current || !table) return {}
+          if (!current || !table) return
 
           const lookupKey = yield* Effect.promise(() => current.binding.pair.deriveTokenLookupKey(input.code))
           const inserted = yield* Effect.promise(() => table.insert(lookupKey))
           const pairId = inserted.id
 
-          const entry: ActiveP2pPairing = {
-            pairId,
-            invitationId: input.id,
-            lookupKey,
-            seq: 1,
-            workerOnly: input.workerOnly,
-            ...(input.workerName !== undefined ? { workerName: input.workerName } : {}),
+          const attached =
+            handle === current &&
+            pairTable === table &&
+            (yield* pairing.attachP2p(input.id, {
+              pairId,
+              lookupKey,
+              seq: 1,
+              onSettle: (status, p2p) => finishPairing(p2p, status),
+            }))
+          if (!attached) {
+            try {
+              table.cancel(pairId)
+            } catch {
+              // Ignore already-claimed/cancelled slots.
+            }
+            try {
+              lookupKey.wipe()
+            } catch {
+              // Ignore wipe errors.
+            }
+            return
           }
-          byPairId.set(pairIdKey(pairId), entry)
-          byInvitationId.set(input.id, entry)
 
           const openSeed = new Uint8Array(lookupKey.lookupSeed)
-          if (input.waitForPublish) {
-            yield* current.pairPublish(openSeed, entry.seq, "open", 300, { timeoutMs: 2_500 }).pipe(
-              Effect.ensuring(Effect.sync(() => openSeed.fill(0))),
-              Effect.ignore,
-            )
-          } else {
-            Effect.runFork(
-              current.pairPublish(openSeed, entry.seq, "open", 300).pipe(
-                Effect.ensuring(Effect.sync(() => openSeed.fill(0))),
-                Effect.ignore,
-              ),
-            )
-          }
-
-          return {
-            onUsed: () => finishPairing(input.id, "used"),
-            onClose: () => finishPairing(input.id, "closed"),
-          }
+          yield* current.pairPublish(openSeed, 1, "open", 300, { timeoutMs: PAIR_PUBLISH_TIMEOUT_MS }).pipe(
+            Effect.timeout(`${PAIR_PUBLISH_TIMEOUT_MS} millis`),
+            Effect.ensuring(Effect.sync(() => openSeed.fill(0))),
+            Effect.ignore,
+          )
         })
 
         return Service.of({
@@ -823,6 +783,19 @@ export namespace DeviceP2p {
     ],
   })
 }
+
+/** Issues a pairing invitation and, when P2P is available, registers it in `TokenPairTable` and waits (bounded) for relay publish. */
+export const issuePairing = Effect.fn("DeviceHandler.issuePairing")(function* (
+  pairing: ServerPairing.Interface,
+  p2p: DeviceP2p.Interface,
+  options?: { readonly workerOnly?: boolean; readonly workerName?: string },
+) {
+  const issued = yield* pairing.issueToken(options)
+  if (p2p.isAvailable()) {
+    yield* p2p.registerPairing({ id: issued.id, code: issued.code })
+  }
+  return issued
+})
 
 /**
  * `device.*` and `pair.*` HTTP routes in the `server.experimental` group.
@@ -1056,43 +1029,31 @@ export const makeDevice = Effect.gen(function* () {
       return HttpApiSchema.NoContent.make()
     }),
 
-    add: Effect.fn("DeviceHandler.add")(function* (payload: Device.AddPayload) {
+    pairCreate: Effect.fn("DeviceHandler.pairCreate")(function* (payload: Device.PairPayload) {
       yield* requireEnabled
       yield* requireAllowed
-      if (!Schema.is(Machines.Name)(payload.name)) {
-        return yield* new InvalidRequestError({
-          message: new Machines.InvalidName({ name: payload.name }).message,
-          kind: "invalid_name",
-          field: "name",
-        })
-      }
-      const existing = yield* machines.list()
-      if (existing.some((m) => m.id === payload.name)) {
-        return yield* new ConflictError({
-          message: `Device ${JSON.stringify(payload.name)} already exists. Remove it first to pair it again.`,
-          resource: payload.name,
-        })
+      if (payload.name !== undefined) {
+        if (!Schema.is(Machines.Name)(payload.name)) {
+          return yield* new InvalidRequestError({
+            message: new Machines.InvalidName({ name: payload.name }).message,
+            kind: "invalid_name",
+            field: "name",
+          })
+        }
+        const existing = yield* machines.list()
+        if (existing.some((m) => m.id === payload.name)) {
+          return yield* new ConflictError({
+            message: `Device ${JSON.stringify(payload.name)} already exists. Remove it first to pair it again.`,
+            resource: payload.name,
+          })
+        }
       }
 
-      // Issue the worker-only pairing token invitation; if P2P is bound, register in TokenPairTable & publish rendezvous record.
-      let hook: ServerPairing.PublishHook = {}
-      const issued = yield* pairing.issueToken({
-        workerName: payload.name,
-        publishHook: {
-          onUsed: (dev, ctx) => hook.onUsed?.(dev, ctx),
-          onClose: (reason, ctx) => hook.onClose?.(reason, ctx),
-        },
+      const issued = yield* issuePairing(pairing, p2p, {
+        ...(payload.name !== undefined ? { workerName: payload.name } : {}),
+        ...(payload.workerOnly !== undefined ? { workerOnly: payload.workerOnly } : {}),
       })
-      if (p2p.isAvailable()) {
-        hook = yield* p2p.registerPairing({
-          id: issued.id,
-          code: issued.code,
-          workerOnly: true,
-          workerName: payload.name,
-          waitForPublish: true,
-        })
-      }
-      return { data: { id: issued.id, code: issued.code, expires_in: issued.expires_in } }
+      return { data: { id: issued.id, code: issued.code, expires: issued.expires } }
     }),
 
     registerSelfWorker: Effect.fn("DeviceHandler.registerSelfWorker")(function* (

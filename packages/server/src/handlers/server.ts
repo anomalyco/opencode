@@ -10,7 +10,7 @@ import { ServerAuth } from "../auth"
 import { ServerPairing } from "../pairing"
 import { RemoteAccess } from "../remote-access"
 import { ServerInfo } from "../server-info"
-import { DeviceP2p, devicesEnabled } from "./device"
+import { DeviceP2p, devicesEnabled, issuePairing } from "./device"
 
 export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handlers) =>
   Effect.gen(function* () {
@@ -65,21 +65,7 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
           if (!(yield* devicesFlag)) {
             return yield* pairing.issue()
           }
-          let hook: ServerPairing.PublishHook = {}
-          const issued = yield* pairing.issueToken({
-            publishHook: {
-              onUsed: (dev, ctx) => hook.onUsed?.(dev, ctx),
-              onClose: (reason, ctx) => hook.onClose?.(reason, ctx),
-            },
-          })
-          if (deviceP2p.isAvailable()) {
-            hook = yield* deviceP2p.registerPairing({
-              id: issued.id,
-              code: issued.code,
-              workerOnly: false,
-              waitForPublish: false,
-            })
-          }
+          const issued = yield* issuePairing(pairing, deviceP2p)
           return {
             id: issued.id,
             code: issued.code,

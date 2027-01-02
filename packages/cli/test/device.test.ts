@@ -116,8 +116,8 @@ describe("device client", () => {
           ],
         })
       }
-      if (method === "POST" && url.endsWith("/api/experimental/device/add")) {
-        return Response.json({ data: { id: "pair_1", code: "ABEiM0RVZneImaq7zN3u_w", expires_in: 300 } })
+      if (method === "POST" && url.endsWith("/api/experimental/pair")) {
+        return Response.json({ data: { id: "pair_1", code: "ABEiM0RVZneImaq7zN3u_w", expires: 1_700_000_300_000 } })
       }
       if (method === "DELETE" && url.endsWith("/api/experimental/device/dev_abc")) {
         return new Response(null, { status: 204 })
@@ -152,7 +152,7 @@ describe("device client", () => {
 
     expect(calls).toEqual([
       { method: "GET", url: "http://127.0.0.1:4096/api/experimental/device", body: undefined },
-      { method: "POST", url: "http://127.0.0.1:4096/api/experimental/device/add", body: { name: "gpu" } },
+      { method: "POST", url: "http://127.0.0.1:4096/api/experimental/pair", body: { name: "gpu", workerOnly: true } },
       { method: "DELETE", url: "http://127.0.0.1:4096/api/experimental/device/dev_abc", body: undefined },
       {
         method: "POST",

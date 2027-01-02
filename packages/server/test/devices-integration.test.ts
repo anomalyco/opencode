@@ -402,31 +402,37 @@ describe("Devices Phase 1 real Effect server integration", () => {
   )
 
   it.live(
-    "3. POST /api/experimental/device/add issues worker-only code refused at GET /auth/connect/:code (401) without consuming it",
+    "3. POST /api/experimental/pair issues worker-only and normal codes with ms-epoch expires",
     () =>
       Effect.gen(function* () {
         const srv = yield* bootRealEffectServer({ devicesFlag: true })
 
         // Issue a normal client-redeemable code alongside the worker-only code.
-        const normalRes = yield* srv.req("/api/pair", {
-          method: "POST",
-          headers: { authorization: PASSWORD_AUTH },
-        })
-        const normal = (yield* Effect.promise(() => normalRes.json())) as { id: string; code: string }
-
-        // Issue a pre-named worker-only code.
-        const addRes = yield* srv.req("/api/experimental/device/add", {
+        const normalRes = yield* srv.req("/api/experimental/pair", {
           method: "POST",
           headers: { authorization: PASSWORD_AUTH, "content-type": "application/json" },
-          body: JSON.stringify({ name: "gpu-box" }),
+          body: JSON.stringify({}),
         })
+        expect(normalRes.status).toBe(200)
+        const normal = ((yield* Effect.promise(() => normalRes.json())) as { data: { id: string; code: string; expires: number } }).data
+
+        // Issue a pre-named worker-only code.
+        const before = Date.now()
+        const addRes = yield* srv.req("/api/experimental/pair", {
+          method: "POST",
+          headers: { authorization: PASSWORD_AUTH, "content-type": "application/json" },
+          body: JSON.stringify({ name: "gpu-box", workerOnly: true }),
+        })
+        const after = Date.now()
         expect(addRes.status).toBe(200)
         const added = (yield* Effect.promise(() => addRes.json())) as {
-          data: { id: string; code: string; expires_in: number }
+          data: { id: string; code: string; expires: number }
         }
         expect(added.data.id).toMatch(/^pair_/)
         expect(added.data.code).toMatch(/^[A-Za-z0-9_-]{21}[AQgw]$/)
-        expect(added.data.expires_in).toBe(300)
+        expect(Number.isInteger(added.data.expires)).toBe(true)
+        expect(added.data.expires).toBeGreaterThanOrEqual(before + 300_000)
+        expect(added.data.expires).toBeLessThanOrEqual(after + 300_000)
 
         // Repeated /auth/connect attempts with the worker-only token return 401 without consuming
         // either the worker invitation or the normal invitation.

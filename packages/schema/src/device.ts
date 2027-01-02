@@ -98,19 +98,22 @@ export const Summary = Schema.Struct({
 }).annotate({ identifier: "Device.Summary" })
 export type Summary = typeof Summary.Type
 
-/** Request body for `POST /api/experimental/device/add`: create a worker-only pre-named pairing code. */
-export const AddPayload = Schema.Struct({
-  name: Schema.String,
-}).annotate({ identifier: "Device.AddPayload" })
-export type AddPayload = typeof AddPayload.Type
+/** Request body for `POST /api/experimental/pair`: create a pairing code, optionally worker-only or pre-named. */
+export const PairPayload = Schema.Struct({
+  /** Optional pre-assigned worker machine name (must be a valid, unused machine name). */
+  name: optional(Schema.String),
+  /** Restrict the pairing code to worker enrollment over P2P (refused at `GET /auth/connect/:code`). Defaults to `true` when `name` is set. */
+  workerOnly: optional(Schema.Boolean),
+}).annotate({ identifier: "Device.PairPayload" })
+export type PairPayload = typeof PairPayload.Type
 
-/** Response body for `POST /api/experimental/device/add`. */
-export const AddResult = Schema.Struct({
+/** Response body for `POST /api/experimental/pair`. */
+export const PairResult = Schema.Struct({
   id: Schema.String,
   code: Schema.String,
-  expires_in: Schema.Int,
-}).annotate({ identifier: "Device.AddResult" })
-export type AddResult = typeof AddResult.Type
+  expires: Schema.Int.annotate({ description: "When the pairing code expires, in milliseconds since the Unix epoch." }),
+}).annotate({ identifier: "Device.PairResult" })
+export type PairResult = typeof PairResult.Type
 
 /** Request body for `POST /api/experimental/device/self/worker`. */
 export const RegisterSelfWorkerPayload = Schema.Struct({
