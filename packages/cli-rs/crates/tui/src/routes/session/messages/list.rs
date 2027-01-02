@@ -1338,7 +1338,8 @@ impl Model {
             .collect();
         let mut specs = if groups.quiet() {
             let working = !self.detached && quiet::working(state, visible.session, around);
-            quiet::project(rows, lookup, &blocked, working, !self.detached, groups.revealed.get())
+            let media = self.settings.rich_media && self.settings.image_preview;
+            quiet::project(rows, lookup, &blocked, working, !self.detached, groups.revealed.get(), media)
         } else {
             let mut specs = grouping::project(rows, lookup, groups.folds());
             grouping::partition_pending(&mut specs, &blocked, lookup);
@@ -3358,7 +3359,7 @@ impl Row {
             Body::Tool(view) => view.restyle(cx),
             Body::Footer(view) => view.restyle(cx),
             Body::Usage(view) => view.restyle(),
-            Body::Notice(view) => view.restyle(),
+            Body::Notice(view) => view.restyle(cx),
             Body::Shell(view) => view.restyle(),
             Body::Compaction(view) => view.restyle(cx),
             Body::Queued(view) => view.restyle(cx),

@@ -131,7 +131,7 @@ impl TextPart {
         self.show_media(cx, message, ordinal);
     }
 
-    /// The existing videos this text names, once the reply has finished (`SessionMedia` under `TextPart`).
+    /// The existing videos this text names and the images its Markdown shows, once the reply has finished (`SessionMedia` under `TextPart`).
     fn show_media(&self, cx: &Context<'_>, message: &SessionMessageAssistant, ordinal: usize) {
         self.key.set(cx.lookup.key(&message.id.0));
         let items = match cx.directory.filter(|_| cx.rich_media && message.time.completed.is_some()) {

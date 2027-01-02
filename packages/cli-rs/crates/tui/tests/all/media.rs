@@ -10,6 +10,7 @@ use std::time::Duration;
 use base64::Engine;
 use opencode_api::generated::{LocationRef, SessionMessageInfo};
 use opencode_local::cli_config::Info;
+use opencode_tui::features::startup::Args;
 use opencode_tui::media::model::{self as media, MediaItem, MediaKind};
 use opencode_tui::media::seek::{Throttle, head, time_at};
 use opencode_tui::media::tile::strip_tiles;
@@ -356,6 +357,33 @@ fn reply_media_matches_typescript() {
             .collect();
         assert_eq!(Value::Array(actual), expected, "{}", case["messages"][0]);
     }
+}
+
+/// A reply's Markdown shows local images: relative, absolute, `file://`, `~/` and Windows paths, with titles, spaces and
+/// parens, but none in code, escaped, on the network or of another type.
+#[test]
+fn a_replys_markdown_names_its_local_images() {
+    let posix: &[(&str, &[&str])] = &[
+        ("![Preview](./screenshot.png)", &["/work/screenshot.png"]),
+        ("a ![x](a.png)![y](/abs/b.JPG) ![z](a.png)", &["/work/a.png", "/abs/b.JPG"]),
+        ("![x](file:///abs/s%20t.png) ![y](~/c.webp)", &["/abs/s t.png", "/home/me/c.webp"]),
+        (
+            "![x](<my shot.png>) ![y](my%20cat.png \"Cat\") ![z](z.png 'Z')",
+            &["/work/my shot.png", "/work/my cat.png", "/work/z.png"],
+        ),
+        ("| ![x](demo(1).png) |", &["/work/demo(1).png"]),
+        ("`![x](a.png)` ``![x](`b.png)`` \\![x](c.png) [x](d.png)", &[]),
+        ("```md\n![x](a.png)\n```\n![x](b.png)\n~~~\n![x](c.png)", &["/work/b.png"]),
+        ("a ` b ![x](a.png)", &["/work/a.png"]),
+        ("![x](https://example.com/a.png) ![x](data:image/png;base64,AA) ![x](//host/a.png) ![x](a.txt) ![x]()", &[]),
+    ];
+    for (text, expected) in posix {
+        let files: Vec<String> =
+            media::markdown_images(text, "/work", Some("/home/me")).into_iter().map(|(file, _)| file).collect();
+        assert_eq!(files, *expected, "{text:?}");
+    }
+    let windows = media::markdown_images("![x](out\\a.png) ![y](D:/b.png)", "C:\\work", None);
+    assert_eq!(windows, [("C:\\work\\out\\a.png".to_owned(), "image/png"), ("D:\\b.png".to_owned(), "image/png")]);
 }
 
 /// Durations and poster times are TypeScript's, from zero to past an hour.
@@ -869,6 +897,89 @@ fn a_reply_shows_the_videos_it_names_and_the_viewer_lists_them() {
     assert!(screen.contains("image.png"), "{screen}");
 }
 
+/// A finished image generation shows its picture under its notice, and a click on it opens the viewer; without rich
+/// media, or once it failed, the notice stands alone.
+#[test]
+fn a_generated_image_shows_under_its_notice() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let path = dir.path().join("sunburst.png");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tui/test/fixture/media/image.png"), &path).unwrap();
+    let show = |state: &str, info: Info| {
+        let notice = json!({
+            "id": "msg_2", "type": "synthetic", "time": { "created": 2000 }, "description": "Image generation",
+            "text": format!("Saved image: {} (1 KB).", path.display()),
+            "metadata": { "source": "generate_image", "jobID": "job_1", "state": state },
+        });
+        let messages = json!([notice, user("msg_1", 1000, "Draw a sunburst")]);
+        // The image lies outside the session's directory, which only a local server's files may.
+        let args = Args { local: true, ..Args::default() };
+        let (h, home, _) = mount_as(100, 30, info, args, move |seen| {
+            seen.path.ends_with("/message").then(|| json!({ "data": messages, "cursor": {} }))
+        });
+        h.wait_for("Image generation");
+        (h, home)
+    };
+    // Quiet too keeps the notice, for its picture.
+    let quiet = support::decode(r#"{ "experimental": { "rich_media": true }, "session": { "verbosity": "low" } }"#);
+    for info in [rich(), quiet] {
+        let (h, _home) = show("completed", info);
+        let (x, y) = h.find("Image generation");
+        h.wait("no picture under the notice", || {
+            h.app.click(x, y + 3);
+            h.app.render();
+            h.tui.media.viewer_open()
+        });
+        let screen = h.wait_for("1 of 1");
+        assert!(screen.contains("sunburst.png"), "{screen}");
+    }
+    let plain =
+        || support::decode(r#"{ "experimental": { "rich_media": false }, "session": { "verbosity": "high" } }"#);
+    for (state, info) in [("error", rich()), ("completed", plain())] {
+        let (h, _home) = show(state, info);
+        let (x, y) = h.find("Image generation");
+        h.app.click(x, y + 3);
+        h.app.render();
+        assert!(!h.tui.media.viewer_open(), "{state}: {}", h.app.text());
+    }
+}
+
+/// A finished reply shows the image its Markdown names, at every verbosity, and a click opens the viewer on it.
+#[test]
+fn a_reply_shows_the_images_in_its_markdown() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let path = dir.path().join("screenshot.png");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tui/test/fixture/media/image.png"), &path).unwrap();
+    for verbosity in ["low", "high"] {
+        let reply = json!({
+            "id": "msg_2", "type": "assistant", "agent": "build", "model": { "id": "m", "providerID": "p" },
+            "time": { "created": 2000, "completed": 3000 }, "finish": "stop",
+            "tokens": { "input": 1, "output": 1, "reasoning": 0, "cache": { "read": 0, "write": 0 } }, "cost": 0,
+            "content": [{ "type": "text", "id": "t",
+                "text": format!("Rendered.\n\n![Preview](<{}>)\n\n![Gone](./missing.png)", path.display()) }],
+        });
+        let messages = json!([reply, user("msg_1", 1000, "Render it")]);
+        let info: Info = support::decode(&format!(
+            r#"{{ "animations": false, "experimental": {{ "rich_media": true }}, "session": {{ "verbosity": "{verbosity}" }} }}"#
+        ));
+        let args = Args { local: true, ..Args::default() };
+        let (h, _home, _) = mount_as(100, 40, info, args, move |seen| {
+            seen.path.ends_with("/message").then(|| json!({ "data": messages, "cursor": {} }))
+        });
+        h.wait_for("Rendered.");
+        let (x, y) = h.find("Rendered.");
+        // The picture has no text to find: it is the first thing below the reply that opens the viewer.
+        h.wait("no picture under the reply", || {
+            (y + 2..y + 9).any(|row| {
+                h.app.click(x + 2, row);
+                h.app.render();
+                h.tui.media.viewer_open()
+            })
+        });
+        let screen = h.wait_for("1 of 1");
+        assert!(screen.contains("screenshot.png"), "{verbosity}: {screen}");
+    }
+}
+
 /// The PiP is a third of the width within 24 to 48 cells and at least two video rows, and wherever it is dragged, it
 /// stays on a screen it fits on.
 #[test]
@@ -1225,6 +1336,16 @@ fn mount(
     info: Info,
     read: impl Fn(&support::Seen) -> Option<Value> + Send + Sync + 'static,
 ) -> (Harness, TempDir, support::Log) {
+    mount_as(width, height, info, Args::default(), read)
+}
+
+fn mount_as(
+    width: u16,
+    height: u16,
+    info: Info,
+    args: Args,
+    read: impl Fn(&support::Seen) -> Option<Value> + Send + Sync + 'static,
+) -> (Harness, TempDir, support::Log) {
     let fake = Fake::new(move |seen| match seen.path.as_str() {
         "/api/session" => (200, json!({ "data": [], "cursor": {} })),
         path if path == format!("/api/session/{ID}") => (200, json!({ "data": support::session(ID, "Media") })),
@@ -1240,7 +1361,7 @@ fn mount(
         roots: support::roots(support::paths(home.path()), "test"),
         ..support::deps(Arc::new(fake))
     };
-    (support::mount(width, height, deps), home, log)
+    (support::mount_on(TestApp::new(width, height), deps, args), home, log)
 }
 
 fn rich() -> Info {
