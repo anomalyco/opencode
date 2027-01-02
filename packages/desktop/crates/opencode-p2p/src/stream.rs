@@ -15,7 +15,7 @@ use crate::error::{CloseReason, MAX_FRAME_BYTES, P2pError};
 /// Maximum buffered outbound bytes per stream before writers backpressure.
 const MAX_TX_QUEUE_BYTES: usize = 2 * 1024 * 1024;
 
-/// Batch threshold for reporting consumed RX bytes back to `bp_conn_stream_rx_consumed`.
+/// Batch threshold for reporting consumed RX bytes back to `bp_ep_stream_credit`.
 const RX_CREDIT_BATCH_BYTES: u64 = 32 * 1024;
 
 /// Callback invoked when new RX bytes, EOF, or an error becomes readable on a [`P2pStream`].
@@ -29,20 +29,7 @@ enum StreamFailure {
 
 impl StreamFailure {
     fn to_io_error(&self) -> io::Error {
-        match *self {
-            Self::Reset { stream_id, code } => io::Error::new(
-                ErrorKind::ConnectionReset,
-                format!("p2p stream {stream_id} reset (code {code})"),
-            ),
-            Self::ConnClosed { reason, .. } => {
-                let kind = match reason {
-                    CloseReason::Revoked | CloseReason::PolicyDenied => ErrorKind::PermissionDenied,
-                    CloseReason::IdentityMismatch => ErrorKind::InvalidData,
-                    _ => ErrorKind::ConnectionReset,
-                };
-                io::Error::new(kind, format!("p2p connection closed ({reason})"))
-            }
-        }
+        self.to_p2p_error().to_io_error()
     }
 
     fn to_p2p_error(&self) -> P2pError {
@@ -386,7 +373,7 @@ impl P2pStream {
         self.poller.notify().ok();
     }
 
-    /// Reads one discrete carrier frame (preserving frame boundaries for `opencode-pair-token/1`).
+    /// Reads one discrete carrier frame (preserving frame boundaries for `opencode-pair-token/2`).
     /// Returns `Ok(None)` on clean remote EOF.
     pub fn read_frame(&self, timeout: Option<Duration>) -> Result<Option<Vec<u8>>, P2pError> {
         let deadline = timeout.map(|d| Instant::now() + d);

@@ -114,7 +114,6 @@ function render(v, ctrl) {
     const { I18n, Dialog, System, Qr, rev, addressEditor } = ctrl;
     const uiState = ctrl.ui;
     const machine = ctrl.getMachine();
-    const devicesMode = s.devices === true;
 
     function close() {
         uiState.editing = false;
@@ -236,7 +235,7 @@ function render(v, ctrl) {
     const copyView = ctrl.copyView(url);
     const wordsCopyView = ctrl.wordsCopyView(code);
     if (d.status === "ready") {
-        if (devicesMode) {
+        if (d.p2p === true) {
             // CLI layout: links (tunnel first, LAN, then loopback), QR code (reachable URLs if any,
             // else loopback), pairing code prominently below the QR with copy button, and inline note
             // when only loopback URLs exist.

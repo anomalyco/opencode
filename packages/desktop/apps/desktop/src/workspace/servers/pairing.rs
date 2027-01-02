@@ -373,7 +373,7 @@ async fn try_pair_p2p(attempt: u64, link: &Link) -> P2pPairOutcome {
     };
 
     let p2p_srv = opencode_kit::client::Server::p2p(opencode_kit::client::P2pServerConfig::new(
-        enrolled.server_pub,
+        enrolled.server_peer_id,
         enrolled.relay_urls.clone(),
         seed,
     ));
@@ -399,7 +399,7 @@ async fn try_pair_p2p(attempt: u64, link: &Link) -> P2pPairOutcome {
     P2pPairOutcome::Done(Event::SubmitSucceeded {
         attempt,
         http: Http {
-            url: format!("p2p://{}", enrolled.server_pub_hex),
+            url: format!("p2p://{}", enrolled.server_peer_id_hex),
             username: None,
             password: None,
             relays: Some(enrolled.relay_urls),

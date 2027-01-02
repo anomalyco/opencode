@@ -339,8 +339,8 @@ fn run_enable(server: Server, server_pub_hex: Option<String>) -> Result<EnableOu
         return Err(err);
     }
 
-    let server_pub = parse_p2p_url(&server.base)
-        .map(|b| opencode_p2p::hex_encode(&b))
+    let server_pub = decode_server_pub_hex(data.get("serverPub").and_then(Value::as_str))
+        .or_else(|| parse_p2p_url(&server.base).map(|b| opencode_p2p::hex_encode(&b)))
         .or_else(|| decode_server_pub_hex(server_pub_hex.as_deref()));
     Ok(EnableOutcome::Joined { server_pub })
 }

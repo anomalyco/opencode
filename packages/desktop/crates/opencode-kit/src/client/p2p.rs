@@ -9,7 +9,7 @@ use std::fmt;
 /// Remote server identity and client seed for a direct `blood-p2p` (`opencode-http/1`) server.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct P2pServerConfig {
-    /// Pinned 32-byte Ed25519 public key of the remote OpenCode server.
+    /// Hashed v2 32-byte `peer_id` of the remote OpenCode server (from `p2p://<64-hex>`).
     pub server_pub: [u8; 32],
     /// Signaling / relay WebSocket URLs (defaults to `wss://p2p.anoma.ly/ws` when empty).
     pub relays: Vec<String>,
@@ -61,7 +61,7 @@ pub enum ServerTransport {
 }
 
 /// Parses a `p2p://<64-hex-chars>` URL (ignoring any trailing slash, path, query, or fragment)
-/// into its raw 32-byte server Ed25519 public key.
+/// into its 32-byte hashed v2 `peer_id`.
 pub fn parse_p2p_url(url: &str) -> Option<[u8; 32]> {
     let trimmed = url.trim();
     let (scheme, rest) = trimmed.split_once("://")?;
