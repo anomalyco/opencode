@@ -6,11 +6,9 @@
 //! upward as each step, tool call, or response sentence replaces the previous one, and gliding
 //! smoothly to match its text width (strictly capped at the composer's width).
 
-use std::cell::Cell;
-
 use opencode_kit::model::{CollapsedCallStatus, CollapsedCallSummary, Message, Part, ToolPart, ToolStatus};
 use opencode_ui::drum;
-use rune::{Tracked, Tx, WakeKey};
+use rune::{Tracked, Tx};
 use session_view::TimelineHost as _;
 use session_view::run_state::{LiveActivity, SessionRunState};
 
@@ -18,11 +16,8 @@ use super::FOCUS_MODE;
 use super::stream::truncate_chars;
 use crate::{App, Route};
 
-const REEL_WAKE_KEY: WakeKey = WakeKey::new(0x6f63_5f66_6f63_7230);
 pub(super) const DRUM_VERB_KEY: &str = "focus/reel/verb";
 pub(super) const DRUM_DETAIL_KEY: &str = "focus/reel/detail";
-const HOLD_DONE_SECS: f64 = 4.5;
-const HOLD_ERROR_SECS: f64 = 7.0;
 
 /// Tone of the single rolling line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -61,11 +56,7 @@ enum ReelPhase {
     #[default]
     Hidden,
     Live(ReelCue),
-    Holding {
-        cue: ReelCue,
-        due: f64,
-        paused_left: Option<f64>,
-    },
+    Resting(ReelCue),
 }
 
 /// Explicit transcript baseline so historical turns do not replay on Focus Mode entry.
@@ -86,9 +77,6 @@ enum FeedBaseline {
 pub struct StreamReel {
     feed: FeedBaseline,
     phase: ReelPhase,
-    hovered: bool,
-    expanded: bool,
-    armed_due: Cell<Option<f64>>,
     seeded_scene: bool,
 }
 
@@ -96,16 +84,13 @@ impl StreamReel {
     pub fn current_cue(&self) -> Option<&ReelCue> {
         match &self.phase {
             ReelPhase::Hidden => None,
-            ReelPhase::Live(c) | ReelPhase::Holding { cue: c, .. } => {
-                (!c.is_empty()).then_some(c)
-            }
+            ReelPhase::Live(c) | ReelPhase::Resting(c) => (!c.is_empty()).then_some(c),
         }
     }
 
     pub fn clear(&mut self) {
         self.feed = FeedBaseline::Idle;
         self.phase = ReelPhase::Hidden;
-        self.hovered = false;
         self.seeded_scene = false;
         forget_drums();
     }
@@ -116,35 +101,6 @@ impl StreamReel {
         self.seeded_scene = true;
         self.phase = ReelPhase::Live(cue);
     }
-
-    fn next_due(&self) -> Option<f64> {
-        match self.phase {
-            ReelPhase::Holding { due, paused_left: None, .. } => Some(due),
-            _ => None,
-        }
-    }
-
-    /// Pauses the post-turn hold while the pill is hovered or the reply card is open.
-    fn sync_pause(&mut self, now: f64) {
-        let held = self.hovered || self.expanded;
-        if let ReelPhase::Holding { due, paused_left, .. } = &mut self.phase {
-            if held && paused_left.is_none() {
-                *paused_left = Some((*due - now).max(0.0));
-            } else if !held && let Some(left) = paused_left.take() {
-                *due = now + left;
-            }
-        }
-    }
-
-    fn sync_wake(&self, tx: &mut Tx) {
-        let due = self.next_due();
-        if self.armed_due.get() == due { return; }
-        self.armed_due.set(due);
-        match due {
-            Some(at) if at.is_finite() => tx.wake_at_key(REEL_WAKE_KEY, at),
-            _ => tx.cancel_wake(REEL_WAKE_KEY),
-        }
-    }
 }
 
 fn forget_drums() {
@@ -153,7 +109,7 @@ fn forget_drums() {
 }
 
 /// Captures the message baseline when entering Focus Mode (shows nothing if already idle).
-pub(super) fn on_enter(s: &mut App, now: f64, tx: Option<&mut Tx>) {
+pub(super) fn on_enter(s: &mut App, tx: Option<&mut Tx>) {
     let Some(sid) = routed_session_id(s) else { return };
     let busy = s.session_busy(&sid);
     let ver = s.own_transcript_version(&sid);
@@ -169,23 +125,17 @@ pub(super) fn on_enter(s: &mut App, now: f64, tx: Option<&mut Tx>) {
         seen_busy: busy,
     };
     if let Some(tx) = tx {
-        let _ = poll_inner(s, &sid, now, tx);
+        let _ = poll_inner(s, &sid, tx);
     }
 }
 
 /// Clears the reel and forgets its drum memory when leaving Focus Mode.
-pub(super) fn on_exit(s: &mut App, tx: Option<&mut Tx>) {
-    let reel = &mut s.kernel.slots.get_mut(&FOCUS_MODE).reel;
-    reel.clear();
-    if let Some(tx) = tx {
-        reel.sync_wake(tx);
-    } else {
-        reel.armed_due.set(None);
-    }
+pub(super) fn on_exit(s: &mut App) {
+    s.kernel.slots.get_mut(&FOCUS_MODE).reel.clear();
 }
 
 /// Starts tracking the newly submitted prompt and rolls in `"Thinking"` immediately.
-pub(super) fn on_prompt_sent(s: &mut App, tx: &mut Tx) {
+pub(super) fn on_prompt_sent(s: &mut App) {
     let Some(sid) = routed_session_id(s) else { return };
     let ver = s.own_transcript_version(&sid);
     let from_msg = Tracked::untracked(&s.transcripts).get(&sid).map_or(0, |t| {
@@ -208,60 +158,32 @@ pub(super) fn on_prompt_sent(s: &mut App, tx: &mut Tx) {
         verb: opencode_i18n::t!("ui.sessionTurn.status.thinking").to_owned(),
         ..ReelCue::default()
     });
-    reel.sync_wake(tx);
 }
 
-/// Pauses the post-turn hold timer while the pointer rests on the pill.
-pub(super) fn set_hover(s: &mut App, inside: bool, tx: &mut Tx) {
-    if s.kernel.slots.try_untracked(&FOCUS_MODE).is_some_and(|st| st.reel.hovered == inside) {
-        tx.live_only();
-        return;
-    }
-    let now = *s.clock;
-    let reel = &mut s.kernel.slots.get_mut(&FOCUS_MODE).reel;
-    reel.hovered = inside;
-    reel.sync_pause(now);
-    reel.sync_wake(tx);
-}
-
-pub(super) fn set_expanded(s: &mut App, open: bool, tx: Option<&mut Tx>) {
-    if s.kernel.slots.try_untracked(&FOCUS_MODE).is_none_or(|st| st.reel.expanded == open) {
-        return;
-    }
-    let now = *s.clock;
-    let reel = &mut s.kernel.slots.get_mut(&FOCUS_MODE).reel;
-    reel.expanded = open;
-    if open { reel.hovered = false; }
-    reel.sync_pause(now);
-    if let Some(tx) = tx { reel.sync_wake(tx) }
-}
-
-/// Advances hold expiry and updates the rolling cue when the active session transcript changes.
-pub(super) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+/// Updates the rolling cue when the active session transcript changes.
+pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let Some(sid) = routed_session_id(s) else { return false };
     if s.kernel.slots.try_untracked(&FOCUS_MODE).is_some_and(|st| st.reel.seeded_scene) {
         return false;
     }
-    poll_inner(s, &sid, now, tx)
+    poll_inner(s, &sid, tx)
 }
 
-fn poll_inner(s: &mut App, sid: &str, now: f64, tx: &mut Tx) -> bool {
+fn poll_inner(s: &mut App, sid: &str, tx: &mut Tx) -> bool {
     let ver = s.own_transcript_version(sid);
     let busy = s.session_busy(sid);
-    let (expired, needs_sync, session_changed, was_hidden) = {
+    let (needs_sync, session_changed, was_hidden) = {
         let Some(st) = s.kernel.slots.try_untracked(&FOCUS_MODE) else { return false };
-        let due_hit = st.reel.next_due().is_some_and(|d| now + 1e-4 >= d);
         let hidden = matches!(st.reel.phase, ReelPhase::Hidden);
         match &st.reel.feed {
-            FeedBaseline::Idle => (due_hit, true, true, hidden),
+            FeedBaseline::Idle => (true, true, hidden),
             FeedBaseline::Tracking { session_id, seen_version, seen_busy, .. } => {
                 let swapped = session_id != sid;
-                (due_hit, swapped || *seen_version != ver || *seen_busy != busy, swapped, hidden)
+                (swapped || *seen_version != ver || *seen_busy != busy, swapped, hidden)
             }
         }
     };
-    if !expired && !needs_sync {
-        if let Some(st) = s.kernel.slots.try_untracked(&FOCUS_MODE) { st.reel.sync_wake(tx); }
+    if !needs_sync {
         return false;
     }
     let mut changed = false;
@@ -283,54 +205,32 @@ fn poll_inner(s: &mut App, sid: &str, now: f64, tx: &mut Tx) -> bool {
         FeedBaseline::Tracking { from_msg, .. } => *from_msg,
         FeedBaseline::Idle => 0,
     };
-    let latest_cue = if needs_sync { extract_latest_cue(s, sid, from_msg, busy) } else { None };
+    let latest_cue = extract_latest_cue(s, sid, from_msg, busy);
     let quiet = s.reduced_motion() || s.software_decorative_reduced();
     let reel = &mut s.kernel.slots.get_mut(&FOCUS_MODE).reel;
-    if needs_sync {
-        let next_phase = match latest_cue {
-            Some(cue) if cue.tone == ReelTone::Active => ReelPhase::Live(cue),
-            Some(cue) => {
-                let hold = if cue.tone == ReelTone::Error { HOLD_ERROR_SECS } else { HOLD_DONE_SECS };
-                match &reel.phase {
-                    ReelPhase::Holding { cue: prev, .. } if *prev == cue => reel.phase.clone(),
-                    _ => ReelPhase::Holding {
-                        cue,
-                        due: now + hold,
-                        paused_left: (reel.hovered || reel.expanded).then_some(hold),
-                    },
-                }
-            }
-            None if busy => match &reel.phase {
-                ReelPhase::Live(c) => ReelPhase::Live(c.clone()),
-                _ => ReelPhase::Live(ReelCue {
-                    tone: ReelTone::Active,
-                    verb: opencode_i18n::t!("ui.sessionTurn.status.thinking").to_owned(),
-                    ..ReelCue::default()
-                }),
-            },
-            None => match &reel.phase {
-                ReelPhase::Live(_) => ReelPhase::Hidden,
-                other => other.clone(),
-            },
-        };
-        if reel.phase != next_phase {
-            if matches!(next_phase, ReelPhase::Hidden) { reel.hovered = false; forget_drums(); }
-            reel.phase = next_phase;
-            changed = true;
-        }
-        if let FeedBaseline::Tracking { seen_version, seen_busy, .. } = &mut reel.feed {
-            *seen_version = ver;
-            *seen_busy = busy;
-        }
-    }
-    if reel.next_due().is_some_and(|d| now + 1e-4 >= d) {
-        reel.phase = ReelPhase::Hidden;
-        reel.hovered = false;
-        forget_drums();
+    let next_phase = match latest_cue {
+        Some(cue) if cue.tone == ReelTone::Active => ReelPhase::Live(cue),
+        Some(cue) => ReelPhase::Resting(cue),
+        None if busy => match &reel.phase {
+            ReelPhase::Live(c) => ReelPhase::Live(c.clone()),
+            _ => ReelPhase::Live(ReelCue {
+                tone: ReelTone::Active,
+                verb: opencode_i18n::t!("ui.sessionTurn.status.thinking").to_owned(),
+                ..ReelCue::default()
+            }),
+        },
+        None => ReelPhase::Hidden,
+    };
+    if reel.phase != next_phase {
+        if matches!(next_phase, ReelPhase::Hidden) { forget_drums(); }
+        reel.phase = next_phase;
         changed = true;
     }
+    if let FeedBaseline::Tracking { seen_version, seen_busy, .. } = &mut reel.feed {
+        *seen_version = ver;
+        *seen_busy = busy;
+    }
     let now_hidden = matches!(reel.phase, ReelPhase::Hidden);
-    reel.sync_wake(tx);
     if was_hidden != now_hidden && !quiet {
         tx.animated();
     }
@@ -371,11 +271,15 @@ fn extract_latest_cue(s: &App, sid: &str, from_msg: usize, busy: bool) -> Option
     let transcripts = Tracked::untracked(&s.transcripts);
     let t = transcripts.get(sid)?;
     let slice = t.messages.get(from_msg..)?;
-    let last_assistant = slice.iter().rev().find_map(|m| match m {
-        Message::Assistant(a) => Some(a),
+    let (last_msg, last_assistant) = slice.iter().rev().find_map(|m| match m {
+        Message::Assistant(a) => Some((m, a)),
         _ => None,
     })?;
-    if let Some(err) = last_assistant.error() {
+    let aborted = session_view::run_state::aborted(last_msg);
+    if aborted && last_assistant.parts.is_empty() {
+        return None;
+    }
+    if !aborted && let Some(err) = last_assistant.error() {
         return Some(ReelCue {
             tone: ReelTone::Error,
             verb: "Error".to_owned(),
@@ -436,8 +340,15 @@ fn extract_latest_cue(s: &App, sid: &str, from_msg: usize, busy: bool) -> Option
             verb: opencode_i18n::t!("session.timeline.status.working").to_owned(),
             ..ReelCue::default()
         })
-    } else {
+    } else if last_assistant.parts.is_empty() {
         None
+    } else {
+        Some(ReelCue {
+            tone: ReelTone::Done,
+            verb: "Done".to_owned(),
+            badge,
+            ..ReelCue::default()
+        })
     }
 }
 

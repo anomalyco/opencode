@@ -465,6 +465,7 @@ impl App {
                 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
                 if !saved_context.is_empty() { crate::queue::split::attach_pending_context(self, &local, saved_context); }
                 crate::plugin_host::composer_submitted(self, Some(id.clone()), sub_dir.clone(), sub_mode);
+                if !queue { crate::shell::focus_mode::on_prompt_sent(self, tx); }
             } else {
                 if !saved_context.is_empty() { self.composer_ext.attach.context.extend(saved_context); }
                 crate::surfaces::mcp_apps::restore_for_prompt(self, app_ctx);
@@ -614,6 +615,7 @@ impl App {
             // As the server's copy will read, so a session mention's badge stays put when it lands.
             t.messages.push(Message::User { id: local.clone(), text: wire.text.into() });
         }
+        crate::shell::focus_mode::on_prompt_sent(self, tx);
         if stay_in_place {
             session_view::composer::land_in_place(self, &id, &local, &from, tx);
         } else {
