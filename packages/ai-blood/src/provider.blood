@@ -499,6 +499,7 @@ pub fn Provider.default_base_url(id: str, protocol: Option<TextProtocol> = .None
     if protocol is .Some(tp) {
         if canon == "cohere" && tp == .Cohere { return .Some(COHERE_DEFAULT_BASE_URL) }
         if canon == "google" && tp == .GoogleInteractions { return .Some(GOOGLE_INTERACTIONS_DEFAULT_BASE_URL) }
+        if tp == .MistralChat && canon != "mistral" { return .None }
         let .Some(core) = aipr_to_core_protocol(tp) else { return .None }
         let .Some(preset) = provider_preset_for(canon, core) else { return .None }
         return .Some(preset.base_url)

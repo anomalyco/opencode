@@ -891,6 +891,39 @@ test "Model.with_compatibility overrides OpenAI Chat preset defaults in ai.codec
     assert cf_ov.contains("\"max_completion_tokens\":64")
     assert !cf_ov.contains("\"max_tokens\"")
 
+    // Explicit reasoning_field override wins over a replayed part's observed field, while preset
+    // defaults continue to preserve the observed field.
+    let replay_msgs: Vec<Message> = [
+        Message.user("hi"),
+        Message { role: .Assistant, parts: [.Reasoning { text: "plan", field: "reasoning" }, .Text { text: "ok" }] },
+        Message.user("next"),
+    ]
+    let replay_def = aict_encode_body(
+        openai(auth: .Keyless, protocol: .Some(.OpenAiChat)).model("test-model"),
+        replay_msgs,
+        opts,
+    )?
+    assert replay_def.contains("\"reasoning\":\"plan\"")
+    assert !replay_def.contains("\"reasoning_content\"")
+    let replay_rc = aict_encode_body(
+        openai(auth: .Keyless, protocol: .Some(.OpenAiChat))
+            .model("test-model")
+            .with_compatibility(Compatibility { reasoning_field: .Some("reasoning_content") }),
+        replay_msgs,
+        opts,
+    )?
+    assert replay_rc.contains("\"reasoning_content\":\"plan\"")
+    assert !replay_rc.contains("\"reasoning\":\"plan\"")
+    let replay_custom = aict_encode_body(
+        openai(auth: .Keyless, protocol: .Some(.OpenAiChat))
+            .model("test-model")
+            .with_compatibility(Compatibility { reasoning_field: .Some("thought") }),
+        replay_msgs,
+        opts,
+    )?
+    assert replay_custom.contains("\"thought\":\"plan\"")
+    assert !replay_custom.contains("\"reasoning\":\"plan\"")
+
     // Reserved OpenAI Chat assistant-message fields fail with InvalidRequest.
     let reserved: [str; 4] = ["role", "content", "refusal", "tool_calls"]
     for name in reserved {
@@ -912,6 +945,8 @@ test "Provider.default_base_url and Provider.default_env_key return static prese
     assert Provider.default_base_url("cohere", .Some(.Cohere)) == .Some("https://api.cohere.com/v2")
     assert Provider.default_base_url("cohere", .Some(.OpenAiChat)) == .Some("https://api.cohere.ai/compatibility/v1")
     assert Provider.default_base_url("google", .Some(.GoogleInteractions)) == .Some("https://generativelanguage.googleapis.com/v1beta")
+    assert Provider.default_base_url("mistral", .Some(.MistralChat)) == .Some("https://api.mistral.ai/v1")
+    assert Provider.default_base_url("openai", .Some(.MistralChat)) is .None
     assert Provider.default_base_url("opencode", .Some(.Anthropic)) == .Some("https://opencode.ai/inference/anthropic/v1")
     assert Provider.default_base_url("moonshot") == .Some("https://api.moonshot.ai/v1")
     assert Provider.default_base_url("deepgram") == .Some("https://api.deepgram.com")

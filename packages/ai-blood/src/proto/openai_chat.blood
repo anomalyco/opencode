@@ -802,6 +802,10 @@ priv fn openai_chat_encode_request(req: Request, config: ProviderConfig) -> str 
     }
     let has_history_tools: bool = false
     let is_venice: bool = config.id == "venice"
+    let rf_override: str = match req.compatibility.reasoning_field {
+        .Some(ov) => ov.clone(),
+        .None => "",
+    }
     let pending_media = std.bytes.Bytes.new()
     let pending_system: Vec<str> = []
     let in_tool_run: bool = false
@@ -957,9 +961,13 @@ priv fn openai_chat_encode_request(req: Request, config: ProviderConfig) -> str 
                         ais_push_kv_str(mut ab, "content", text_s)
                     }
                     if reason_s.len() > 0 {
-                        match rfield_opt {
-                            .Some(rf) => ais_push_kv_str(mut ab, rf, reason_s),
-                            .None => ais_push_kv_str(mut ab, config.reasoning_field, reason_s),
+                        if rf_override.len() > 0u64 {
+                            ais_push_kv_str(mut ab, rf_override, reason_s)
+                        } else {
+                            match rfield_opt {
+                                .Some(rf) => ais_push_kv_str(mut ab, rf, reason_s),
+                                .None => ais_push_kv_str(mut ab, config.reasoning_field, reason_s),
+                            }
                         }
                     }
                     if ropaque_opt is .Some(op) {
