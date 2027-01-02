@@ -38,6 +38,7 @@ pub(super) trait DockOps: 'static {
     fn composer_edit(&self) -> &TextEdit;
     fn composer_edit_mut(&mut self) -> &mut TextEdit;
     fn knobs(&self) -> &Knobs;
+    fn open_external(&mut self, url: &str, tx: &mut Tx);
     fn clock(&self) -> f64;
     fn reduced_motion(&self) -> bool;
     fn active_session_id(&self) -> Option<&str>;
@@ -100,6 +101,7 @@ impl<S: DockHost> DockOps for S {
     fn knobs(&self) -> &Knobs {
         <S as TimelineHost>::knobs(self)
     }
+    fn open_external(&mut self, url: &str, tx: &mut Tx) { <S as TimelineHost>::open_external(self, url, tx); }
     fn clock(&self) -> f64 {
         <S as TimelineHost>::clock(self)
     }
@@ -673,6 +675,7 @@ pub(super) fn question_confirm_single(
     value: String,
     tx: &mut Tx,
 ) {
+    if question::open_external_field(s, f, tab, tx) { return; }
     if s.reduced_motion() {
         question_next(s, f, tx);
         return;

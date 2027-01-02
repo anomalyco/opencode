@@ -248,7 +248,7 @@ impl Dock {
                     all.extend(typed);
                     (!all.is_empty()).then(|| Value::from(all))
                 }
-                FieldKind::Boolean => picks.first().map(|v| Value::Bool(v == "true")),
+                FieldKind::Boolean | FieldKind::External => picks.first().map(|v| Value::Bool(v == "true")),
                 FieldKind::Number => typed.and_then(|t| t.parse::<f64>().ok()).map(Value::from),
                 FieldKind::Text => typed.or_else(|| picks.first().cloned()).map(Value::from),
             };
@@ -326,6 +326,10 @@ pub fn rows(f: &Field) -> Vec<(String, String, String)> {
             ("false".into(), opencode_i18n::t!("provider.connect.form.no").into(), String::new()),
         ];
     }
+    if f.kind == FieldKind::External {
+        let open = opencode_i18n::t!("provider.connect.form.open");
+        return f.options.iter().map(|o| (o.value.clone(), open.into(), o.description.clone())).collect();
+    }
     f.options.iter().map(|o| (o.value.clone(), if o.label.is_empty() { o.value.clone() } else { o.label.clone() }, o.description.clone())).collect()
 }
 
@@ -338,7 +342,7 @@ pub(super) fn row_count(f: &Field) -> usize {
 }
 
 pub fn has_custom(f: &Field) -> bool {
-    f.kind != FieldKind::Boolean && (f.custom || f.options.is_empty())
+    !matches!(f.kind, FieldKind::Boolean | FieldKind::External) && (f.custom || f.options.is_empty())
 }
 
 pub(super) fn field_prompt(f: &Field) -> &str {
@@ -659,6 +663,15 @@ pub(super) fn select<S: DockHost>(s: &mut S, f: &Form, tab: usize, i: usize) { o
 /// Switches questions on `docks.morph` (`session-question-dock-classic.tsx`, `opencode#68559`).
 #[inline]
 pub(super) fn jump<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) { ops::question_jump(s, f, tab, tx); }
+
+/// Opens an external field's link. Opening is not the answer: the person confirms once they are done.
+#[inline(never)]
+pub(super) fn open_external_field(s: &mut dyn ops::DockOps, f: &Form, tab: usize, tx: &mut Tx) -> bool {
+    let field = &f.fields[tab];
+    if field.kind != FieldKind::External { return false; }
+    if let Some(link) = field.options.first() { s.open_external(&link.description, tx); }
+    true
+}
 
 pub(super) enum NextStep {
     Done { instant: bool },
