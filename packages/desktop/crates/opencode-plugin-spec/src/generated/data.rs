@@ -877,6 +877,28 @@ pub struct TerminalSpec {
 }
 impl_record!(TerminalSpec, ["directory", "cwd", "title", "command", "args"], [], []);
 
+/// A plugin-owned terminal stream to open.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalStreamSpec {
+    /// Its initial title.
+    pub title: Option<String>,
+    /// The session the stream belongs to. Defaults to the routed session.
+    pub session_id: Option<String>,
+}
+impl_record!(TerminalStreamSpec, ["title", "sessionId"], [], []);
+
+/// A terminal stream's grid size.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalStreamSize {
+    /// The grid's columns.
+    pub cols: i64,
+    /// The grid's rows.
+    pub rows: i64,
+}
+impl_record!(TerminalStreamSize, ["cols", "rows"], [], []);
+
 /// One terminal of a session, as its tab lists it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1115,16 +1137,3 @@ pub struct VideoState {
     pub error: Option<String>,
 }
 impl_record!(VideoState, ["status", "playing", "muted", "loop", "volume", "rate", "time", "duration", "width", "height", "error"], [], []);
-
-/// A snapshot of the current clip from `Audio.Position`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AudioPosition {
-    /// Playback position in seconds.
-    pub time: f64,
-    /// Clip length in seconds, or 0 until known.
-    pub duration: f64,
-    /// Playback speed multiplier, including while paused.
-    pub rate: f64,
-}
-impl_record!(AudioPosition, ["time", "duration", "rate"], [], []);

@@ -90,7 +90,9 @@ pub fn surface<H: TerminalSurfaceHost + 'static>(
 ) -> El {
     s.terminal().painted_dark.set(Some(p.dark));
     let ws_key = ops::terminal_workspace_key_for_session(s, sid);
-    let shown = s.side_tab_visible(&panel_key(id));
+    // A plugin's stream workspace is not a side-panel tab: it is shown wherever its surface is.
+    let shown = s.side_tab_visible(&panel_key(id))
+        || s.terminal_untracked().workspaces.get(&ws_key).is_some_and(|ws| ws.plugin_stream);
     grid::render_terminal_pane(s, p, &ws_key, Some(id), size, scale, focused && !s.is_composer_focused(), shown)
 }
 
@@ -412,11 +414,30 @@ pub fn paste_focused_terminal(
     content: &rune::ClipboardContent,
     tx: &mut Tx,
 ) -> bool {
-    let Some((wk, id)) = terminal_focus(host) else { return false };
     let text = content.text();
     if text.is_empty() {
         return false;
     }
+    // A plugin stream's surface is not a side-strip key, so `terminal_focus` cannot resolve it;
+    // while the terminal's screen holds the keyboard, the last plugin viewport that took focus
+    // (a key or a press there) is the paste's target.
+    let focused = terminal_focus(host).or_else(|| {
+        if tx.focused() != Some(grid::SCREEN_KEY) {
+            return None;
+        }
+        let target = host.terminal_untracked().plugin_focus.borrow().clone();
+        // The record can outlive the stream (exit, reap, hot reload): paste only where the tab
+        // still is, else the paste falls through as it did before.
+        target.filter(|(wk, id)| {
+            host.terminal_untracked()
+                .workspaces
+                .get(wk)
+                .is_some_and(|ws| ws.tabs.iter().any(|t| t.id == *id))
+        })
+    });
+    let Some((wk, id)) = focused else {
+        return false;
+    };
     paste::paste_into_terminal(host, &wk, &id, text.to_owned(), tx);
     true
 }
@@ -762,6 +783,8 @@ pub(crate) fn remove_exited_pty_in(host: &mut dyn TerminalSurfaceHost, wk: Optio
             let _ = touch_keys::reset_ctrl_latch(host);
         }
         crate::grid::evict_tab_rows(pty_id);
+        // A plugin stream's exit leaves its workspace empty; nothing else would remove it.
+        ops::prune_empty_plugin_workspaces(host);
         if wk.is_none_or(|k| wk_matches_server(k, ops::server_id_str(host))) {
             persist::queue_terminal_save(host);
         }

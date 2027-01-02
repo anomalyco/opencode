@@ -20,6 +20,8 @@ pub mod open_in;
 pub mod perf;
 pub mod sidebar;
 pub mod terminal;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod terminal_streams;
 pub(crate) mod thread;
 pub mod tree;
 

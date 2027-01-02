@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use opencode_kit::client::Server;
 use opencode_kit::persistent_pty::{PersistentPtyInfo, TerminalCreate};
 use rune::{Tx, Waker};
-use terminal::{RestoreState, TerminalConfig, TerminalSession};
+use terminal::{RestoreState, StreamHandle, TerminalConfig, TerminalSession};
 
 use crate::{
     FocusClaimEvent, HoverLink, StoryStageEvent, TabBackend, TabSession, TerminalJob, TerminalReply,
@@ -276,6 +276,8 @@ pub fn close_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_
 
     let _ = crate::touch_keys::reset_ctrl_latch(host);
     grid::evict_tab_rows(tab_id);
+    // A plugin stream's tab closing leaves its workspace empty; nothing else would remove it.
+    prune_empty_plugin_workspaces(host);
     tx.instant();
     persist::queue_terminal_save(host);
 }
@@ -510,6 +512,39 @@ pub fn insert_stream_terminal(
     insert_stream_with(host, ws_key, id, title, title_number, config, restore, initial_bytes, TabBackend::Stream)
 }
 
+/// A tab fed by a byte-stream backend: the shared shape of both stream inserts (session
+/// terminals and plugin streams), so the two tabs cannot drift apart.
+fn stream_tab(
+    id: &str,
+    title: &str,
+    title_number: usize,
+    session: TerminalSession,
+    backend: TabBackend,
+    connection: u32,
+    directory: String,
+) -> TerminalTab {
+    TerminalTab {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        title_number,
+        custom_title: false,
+        session: TabSession::attached(session),
+        backend,
+        scroll_px_accum: Cell::new(0.0),
+        drag: Cell::new(mount::TextDrag::Idle),
+        edge_scroll: Cell::new(None),
+        mount: mount::Mount::Live { connection },
+        fit: Cell::new(mount::Fit::Unmeasured),
+        preedit: None,
+        cwd: directory,
+        find: None,
+        focused: Cell::new(false),
+        hover: Cell::new(HoverLink::None),
+        quote_source: Cell::new(None),
+        retained: crate::retained::TabRetained::default(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn insert_stream_with(
     host: &mut dyn TerminalSurfaceHost,
@@ -535,32 +570,83 @@ fn insert_stream_with(
         .workspaces
         .entry(ws_key.to_owned())
         .or_insert_with(|| TerminalWorkspace { directory: directory.clone(), ..TerminalWorkspace::default() });
-    ws.tabs.push(TerminalTab {
-        id: id.to_owned(),
-        title: title.to_owned(),
-        title_number,
-        custom_title: false,
-        session: TabSession::attached(session),
-        backend: wrap(handle),
-        scroll_px_accum: Cell::new(0.0),
-        drag: Cell::new(mount::TextDrag::Idle),
-        edge_scroll: Cell::new(None),
-        mount: mount::Mount::Live { connection },
-        fit: Cell::new(mount::Fit::Unmeasured),
-        preedit: None,
-        cwd: directory,
-        find: None,
-        focused: Cell::new(false),
-        hover: Cell::new(HoverLink::None),
-        quote_source: Cell::new(None),
-        retained: crate::retained::TabRetained::default(),
-    });
+    ws.tabs.push(stream_tab(id, title, title_number, session, wrap(handle), connection, directory));
     #[cfg(target_arch = "wasm32")]
     if ws.active.as_deref() != Some(id) {
         crate::split_bridge::cancel_on_tab_change(ws_key);
     }
     ws.active = Some(id.to_owned());
     Some(id.to_owned())
+}
+
+/// Places a plugin's own stream as a workspace's tab under the stream's namespaced id, not a
+/// session's: `ui.terminalSurface` draws it on demand, `plugin_stream` keeps it out of the
+/// listings and persistence, and the plugin half's reap removes it. The worker and its session
+/// are spawned by the caller ([`TerminalSession::spawn_stream_with_events`]) so the surface's
+/// events — encoded input and resizes — reach whoever listens.
+pub fn insert_plugin_stream_tab(
+    host: &mut dyn TerminalSurfaceHost,
+    session: TerminalSession,
+    handle: StreamHandle,
+    id: &str,
+    title: &str,
+) -> Option<String> {
+    let ws_key = terminal_workspace_key_for_session(host, id);
+    let (_, directory) = terminal_session_dir(host, &ws_key);
+    let connection = host.terminal().connections;
+    host.terminal_mut().touch_lru(&ws_key);
+    let ws = host
+        .terminal_mut()
+        .workspaces
+        .entry(ws_key.to_owned())
+        .or_insert_with(|| {
+            TerminalWorkspace { directory: directory.clone(), plugin_stream: true, ..TerminalWorkspace::default() }
+        });
+    ws.plugin_stream = true;
+    if ws.tabs.iter().any(|t| t.id == id) {
+        return Some(id.to_owned());
+    }
+    ws.tabs.push(stream_tab(id, title, 0, session, TabBackend::Stream(handle), connection, directory));
+    ws.active = Some(id.to_owned());
+    Some(id.to_owned())
+}
+
+/// Removes the workspace holding plugin stream `id`, if it is still there: the half's reap.
+/// The key is the stream's own (`workspace_key(server, id)`), so an empty leftover workspace —
+/// its tab died by an exit or a label menu's Close before the reap — is removed too. Dropping
+/// the workspace drops the tab's [`TerminalSession`], whose `Drop` shuts the worker.
+pub fn remove_plugin_stream(host: &mut dyn TerminalSurfaceHost, id: &str) {
+    let ws_key = workspace_key(server_id_str(host), id);
+    let pane = host.terminal_mut();
+    if !pane.workspaces.get(&ws_key).is_some_and(|ws| ws.plugin_stream) {
+        return;
+    }
+    pane.workspaces.remove(&ws_key);
+    pane.lru_order.retain(|key| *key != ws_key);
+    grid::evict_tab_rows(id);
+}
+
+/// Removes plugin-stream workspaces left empty by a tab removal (a stream's exit, a label
+/// menu's Close): nothing else would ever remove them, and the LRU never evicts them.
+pub fn prune_empty_plugin_workspaces(host: &mut dyn TerminalSurfaceHost) {
+    let empty: Vec<String> = host
+        .terminal_untracked()
+        .workspaces
+        .iter()
+        .filter(|(_, ws)| ws.plugin_stream && ws.tabs.is_empty())
+        .map(|(k, _)| k.clone())
+        .collect();
+    if empty.is_empty() {
+        return;
+    }
+    let pane = host.terminal_mut();
+    for k in empty {
+        if let Some((_, id)) = k.split_once('\0') {
+            grid::evict_tab_rows(id);
+        }
+        pane.workspaces.remove(&k);
+        pane.lru_order.retain(|key| *key != k);
+    }
 }
 
 /// Runs a [`TerminalJob`] off-thread against the live OpenCode [`Server`].

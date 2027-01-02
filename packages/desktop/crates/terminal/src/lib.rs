@@ -32,6 +32,7 @@ mod pty_worker;
 mod render_extract;
 #[cfg(not(target_arch = "wasm32"))]
 mod selection;
+pub mod stream;
 pub mod theme;
 pub mod types;
 #[cfg(target_arch = "wasm32")]
@@ -53,6 +54,7 @@ pub use pty::{
     DEFAULT_SCROLLBACK_LINES, MAX_PERSIST_SCROLLBACK, PersistedTerminal, RestoreState,
     SessionPersistHandle, SessionStatus, StreamHandle, TerminalConfig, TerminalSession,
 };
+pub use stream::{StreamEvent, spawn_stream_with_events};
 pub use theme::{Rgb, TerminalTheme};
 pub use types::{
     BgSpan, CellFlags, CursorShape, CursorSnapshot, FindHit, FindView, GridPoint, HyperlinkSpan, HyperlinkView, KeyAction, KeyInput, MouseBtn,

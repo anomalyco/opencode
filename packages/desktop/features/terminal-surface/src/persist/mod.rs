@@ -581,6 +581,10 @@ fn queue_terminal_save_with(host: &mut dyn TerminalSurfaceHost, urgency: SaveUrg
     let (mut live, mut empty) = (Vec::new(), Vec::new());
     for (k, ws) in &pane.workspaces {
         let Some(dir) = k.strip_prefix(&prefix) else { continue };
+        // Plugin streams die with their plugin half; a saved row would restore a dead stream.
+        if ws.plugin_stream {
+            continue;
+        }
         if ws.tabs.is_empty() {
             empty.push(dir.to_owned());
             continue;

@@ -10,7 +10,7 @@
 pub(super) mod adapter;
 pub(super) mod host;
 pub(super) mod reap;
-mod signals;
+pub(crate) mod signals;
 pub(super) mod start;
 #[path = "sync.rs"]
 pub(super) mod sync;

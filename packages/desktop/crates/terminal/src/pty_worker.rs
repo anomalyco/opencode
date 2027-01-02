@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
@@ -15,6 +15,8 @@ use rune_core::Waker;
 use rune_core::time::Instant;
 
 use crate::pty::{MAX_PERSIST_SCROLLBACK, PersistedTerminal, Screen, SessionStatus, SharedState, WorkerCmd};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::stream::StreamEvent;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::pty::{COALESCE_BUDGET, COALESCE_MAX_BYTES, RestoreState, TerminalConfig, build_core};
 
@@ -157,6 +159,7 @@ pub(crate) fn run_stream_worker(
     config: TerminalConfig,
     restore: Option<RestoreState>,
     rx: Receiver<WorkerCmd>,
+    events: Option<Sender<StreamEvent>>,
     shared: Arc<SharedState>,
     waker: Waker,
 ) {
@@ -201,6 +204,9 @@ pub(crate) fn run_stream_worker(
                         }
                     }
                     screen.core.resize(cols, rows, cell_w_px, cell_h_px);
+                    if let Some(tx) = &events {
+                        tx.send(StreamEvent::Resized { cols, rows }).ok();
+                    }
                     dirty.mark_immediate();
                 }
                 WorkerCmd::Output(mut chunk) => {
@@ -222,6 +228,16 @@ pub(crate) fn run_stream_worker(
                     drop(screen.core.take_pty_writes());
                     dirty.mark_output();
                 }
+                WorkerCmd::Exit(code) => {
+                    // The stream's end reaches whoever listens through the events channel; the
+                    // worker itself keeps running until its tab is removed.
+                    if let Some(tx) = &events {
+                        tx.send(StreamEvent::Exited { code }).ok();
+                    }
+                    if !apply_worker_cmd(WorkerCmd::Exit(code), &mut screen, &shared, &mut sink, &mut dirty) {
+                        return;
+                    }
+                }
                 cmd => {
                     if !apply_worker_cmd(cmd, &mut screen, &shared, &mut sink, &mut dirty) {
                         return;
@@ -241,6 +257,10 @@ pub(crate) fn run_stream_worker(
                     Err(TryRecvError::Disconnected) => return,
                 }
             };
+        }
+        // The turn's encoded input goes to the event receiver instead of being dropped.
+        if !sink.is_empty() && let Some(tx) = &events {
+            tx.send(StreamEvent::Input(std::mem::take(&mut sink))).ok();
         }
         match dirty {
             DirtyKind::Immediate => screen.changed(&shared, &waker),

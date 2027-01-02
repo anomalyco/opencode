@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.23: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.24: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -9027,6 +9027,38 @@ interface PtySession {
     readonly TitleChanged: Signal<[string]>;
 }
 
+/** A plugin-owned terminal stream to open. */
+interface TerminalStreamSpec {
+    /** Its initial title. */
+    title?: string;
+    /** The session the stream belongs to. Defaults to the routed session. */
+    sessionId?: string;
+}
+
+/** A terminal stream's grid size. */
+interface TerminalStreamSize {
+    /** The grid's columns. */
+    cols: number;
+    /** The grid's rows. */
+    rows: number;
+}
+
+/** A terminal stream a plugin feeds and `ui.terminalSurface` shows through its `Session`. No process runs behind it: the plugin owns the bytes, and the stream dies with its plugin. */
+interface TerminalStream {
+    /** The stream as a `ui.terminalSurface` session: `Write` feeds output, `Close` ends the stream, `Id` is its namespaced id. */
+    readonly Session: PtySession;
+    /** Writes output into the stream's terminal emulator. */
+    Feed(data: string): void;
+    /** Sets the stream's title; `Session.TitleChanged` follows. */
+    SetTitle(title: string): void;
+    /** Ends the stream; `Session.Exited` follows. */
+    Exit(code?: number): void;
+    /** Fires with the terminal input its focused surface encoded — keys, paste and mouse, as a PTY would receive them. */
+    readonly Input: Signal<[string]>;
+    /** Fires when the surface's grid resizes. */
+    readonly Resized: Signal<[TerminalStreamSize]>;
+}
+
 /** One terminal of a session, as its tab lists it. */
 interface TerminalInfo {
     /** The server's id for it. */
@@ -12940,6 +12972,11 @@ interface DiffService {
 interface TerminalService {
     /** Starts a terminal session. */
     Create(spec: TerminalSpec): PtySession;
+    /**
+     * Opens a plugin-owned terminal stream for `ui.terminalSurface`, without a server terminal or a PTY.
+     * @since 1.24
+     */
+    OpenStream(spec: TerminalStreamSpec): TerminalStream;
     /** Reattaches to a running session by id. */
     Attach(id: string): PtySession | null;
     /** Session `sessionId`'s terminals in strip order. Until the server lists them, the stored tabs `open` names, hidden; after a list that failed, those tabs shown. */

@@ -110,6 +110,9 @@ pub struct Half {
     pub procs: Rc<opencode_plugin_runtime::process::service::Procs>,
     /// Live client WebSockets (`WebSocket.Connect`) owned by this half.
     pub sockets: Rc<opencode_plugin_runtime::websocket::WebSockets>,
+    /// Plugin-owned terminal streams (`Terminal.OpenStream`) owned by this half.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub streams: Rc<crate::plugin_host::native::terminal_streams::PluginStreams>,
     /// Workspace-confined filesystem watchers (`Workspace.WatchPath`) owned by this half.
     pub watchers: Rc<opencode_plugin_runtime::watcher::Watchers>,
     /// Last seen process-wide `App.HostWindowClosed` sequence watermark.
@@ -345,6 +348,8 @@ impl Half {
             #[cfg(not(target_arch = "wasm32"))]
             procs: Rc::default(),
             sockets: Rc::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            streams: Rc::default(),
             watchers: Rc::default(),
             host_window_closed_seq: Cell::new(crate::plugin_host::services::app_meta::host_window_closed_seq()),
             workspace_removed_seq: Cell::new(crate::plugin_host::services::app_meta::workspace_removed_seq()),

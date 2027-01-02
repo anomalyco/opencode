@@ -394,6 +394,7 @@ pub static TERMINAL_SERVICE: ServiceSpec = ServiceSpec {
     fields: &[],
     methods: &[
         MethodSpec { name: "Create", yields: false, halves: &[], params: &[ParamSpec { name: "spec", ty: "TerminalSpec", optional: false }], ret: "PtySession" },
+        MethodSpec { name: "OpenStream", yields: false, halves: &[], params: &[ParamSpec { name: "spec", ty: "TerminalStreamSpec", optional: false }], ret: "TerminalStream" },
         MethodSpec { name: "Attach", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "PtySession?" },
         MethodSpec { name: "List", yields: false, halves: &[], params: &[ParamSpec { name: "sessionId", ty: "string", optional: false }, ParamSpec { name: "open", ty: "{ string }", optional: true }], ret: "{ TerminalInfo }" },
         MethodSpec { name: "Available", yields: false, halves: &[], params: &[], ret: "boolean" },
