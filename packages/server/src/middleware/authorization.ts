@@ -84,7 +84,11 @@ export function p2pPrincipalFromRequest(
 /** Whether a principal ID encoded into a ticket has been revoked or removed from the device registry. */
 export function isPrincipalRevoked(principalId: string, devices?: Devices.Interface): Effect.Effect<boolean> {
   if (principalId === ServerAuth.PASSWORD_PRINCIPAL_ID || !devices) return Effect.succeed(false)
-  if (principalId.startsWith("dev_")) return Effect.map(devices.getClient(principalId), (client) => client === undefined)
+  // Upgraded legacy devices keep their `old_*` row ID when authenticating as `p2p_client`;
+  // legacy HTTP sessions use their 64-char hex `tokenHash` instead.
+  if (principalId.startsWith("dev_") || principalId.startsWith("old_")) {
+    return Effect.map(devices.getClient(principalId), (client) => client === undefined)
+  }
   return devices.isLegacyTokenRevoked(principalId)
 }
 

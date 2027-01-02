@@ -248,7 +248,11 @@ function safeHexEqual(a: string, b: string): boolean {
 type DeviceRow = typeof DeviceTable.$inferSelect
 
 function isClientRow(row: DeviceRow): boolean {
-  return !row.legacy && row.capability === "client"
+  return !row.legacy && row.capability === "client" && row.time_revoked === null
+}
+
+function hasLegacyToken(row: DeviceRow): boolean {
+  return row.legacy || row.id.startsWith(LEGACY_ID_PREFIX)
 }
 
 function rowToClient(row: DeviceRow): ClientDevice {
@@ -332,18 +336,21 @@ const layer = Layer.effect(
           const row = yield* db
             .select()
             .from(DeviceTable)
-            .where(and(eq(DeviceTable.id, id), eq(DeviceTable.legacy, true)))
+            .where(eq(DeviceTable.id, id))
             .get()
             .pipe(Effect.orDie)
-          if (!row || row.time_revoked !== null) return undefined
+          if (!row || !hasLegacyToken(row) || row.time_revoked !== null) return undefined
           const now = yield* Clock.currentTimeMillis
+          // Keep a revoked tombstone with key cleared so stateless HMAC legacy tokens stay rejected
+          // while freeing the Ed25519 key for future re-pairing.
           yield* db
             .update(DeviceTable)
-            .set({ time_revoked: now })
+            .set({ key: null, legacy: true, time_revoked: now })
             .where(eq(DeviceTable.id, id))
             .run()
             .pipe(Effect.orDie)
-          return rowToLegacy({ ...row, time_revoked: now })
+          lastSeenPersisted.delete(row.id)
+          return row
         }).pipe(Effect.uninterruptible),
       )
 
@@ -605,19 +612,21 @@ const layer = Layer.effect(
               .where(eq(DeviceTable.id, input.deviceId))
               .get()
               .pipe(Effect.orDie)
-            if (!row || !isClientRow(row)) return yield* new ClientNotFound({ id: input.deviceId })
+            if (!row || row.capability !== "client" || row.time_revoked !== null) {
+              return yield* new ClientNotFound({ id: input.deviceId })
+            }
             const client = rowToClient(row)
 
             const nextName = client.name ?? normalizeOptionalString(input.name)
             const nextPlatform = normalizeOptionalString(input.platform) ?? client.platform
 
             if (client.key === keyBase64Url) {
-              if (nextName === client.name && nextPlatform === client.platform) {
+              if (!row.legacy && nextName === client.name && nextPlatform === client.platform) {
                 return { id: client.id, device: client, alreadyBound: true, replacedKey: null } satisfies BindClientKeyResult
               }
               const updatedRow = yield* db
                 .update(DeviceTable)
-                .set({ name: nextName, platform: nextPlatform })
+                .set({ legacy: false, name: nextName, platform: nextPlatform })
                 .where(eq(DeviceTable.id, client.id))
                 .returning()
                 .get()
@@ -645,7 +654,7 @@ const layer = Layer.effect(
 
             const updatedRow = yield* db
               .update(DeviceTable)
-              .set({ key: keyBase64Url, name: nextName, platform: nextPlatform })
+              .set({ key: keyBase64Url, legacy: false, name: nextName, platform: nextPlatform })
               .where(eq(DeviceTable.id, client.id))
               .returning()
               .get()
@@ -726,13 +735,16 @@ const layer = Layer.effect(
 
         return yield* lock.withPermits(1)(
           Effect.gen(function* () {
+            // Match by token_hash regardless of `legacy` so an upgraded `old_*` row is reused
+            // on HTTP fallback without creating a duplicate or flipping `legacy` back to true.
             const existing = yield* db
               .select()
               .from(DeviceTable)
-              .where(and(eq(DeviceTable.token_hash, tokenHash), eq(DeviceTable.legacy, true)))
+              .where(eq(DeviceTable.token_hash, tokenHash))
               .get()
               .pipe(Effect.orDie)
             if (existing) {
+              if (existing.time_revoked !== null) return rowToLegacy(existing)
               const nextUa = existing.platform ?? normalizedUa
               const lastWritten = lastSeenPersisted.get(existing.id) ?? existing.time_last_seen ?? existing.time_created
               if (now - lastWritten >= LAST_SEEN_THROTTLE_MS || nextUa !== existing.platform) {
@@ -766,7 +778,7 @@ const layer = Layer.effect(
             const persisted = yield* db
               .select()
               .from(DeviceTable)
-              .where(and(eq(DeviceTable.token_hash, tokenHash), eq(DeviceTable.legacy, true)))
+              .where(eq(DeviceTable.token_hash, tokenHash))
               .get()
               .pipe(Effect.orDie)
 
@@ -783,7 +795,7 @@ const layer = Layer.effect(
         const row = yield* db
           .select({ time_revoked: DeviceTable.time_revoked })
           .from(DeviceTable)
-          .where(and(eq(DeviceTable.token_hash, tokenHash), eq(DeviceTable.legacy, true)))
+          .where(eq(DeviceTable.token_hash, tokenHash))
           .get()
           .pipe(Effect.orDie)
         return row !== undefined && row.time_revoked !== null
@@ -792,7 +804,11 @@ const layer = Layer.effect(
       revokeLegacyToken: Effect.fn("Devices.revokeLegacyToken")(function* (id) {
         const revoked = yield* revokeLegacyInternal(id)
         if (!revoked) return false
-        yield* fireRevocationHooks({ id: revoked.id, kind: "legacy", tokenHash: revoked.tokenHash })
+        yield* fireRevocationHooks(
+          revoked.legacy
+            ? { id: revoked.id, kind: "legacy", tokenHash: revoked.token_hash ?? "" }
+            : { id: revoked.id, kind: "client", key: revoked.key, tokenHash: revoked.token_hash },
+        )
         return true
       }),
 
@@ -828,6 +844,7 @@ const layer = Layer.effect(
               name: row.name,
               capability: "client",
               ...(row.key !== null ? { hasClientKey: true } : {}),
+              ...(row.token_hash !== null ? { tokenHash: row.token_hash } : {}),
               platform: row.platform,
               pairedAt: row.time_created,
               lastSeen: row.time_last_seen ?? row.time_created,
@@ -865,16 +882,22 @@ const layer = Layer.effect(
               .get()
               .pipe(Effect.orDie)
             if (byId) {
-              if (byId.legacy) {
+              if (hasLegacyToken(byId)) {
                 if (byId.time_revoked !== null) return undefined
                 const now = yield* Clock.currentTimeMillis
+                // Keep a revoked tombstone with key cleared so stateless HMAC legacy tokens stay rejected
+                // (including after an `old_*` row was upgraded to P2P) and the key can be re-paired later.
                 yield* db
                   .update(DeviceTable)
-                  .set({ time_revoked: now })
+                  .set({ key: null, legacy: true, time_revoked: now })
                   .where(eq(DeviceTable.id, byId.id))
                   .run()
                   .pipe(Effect.orDie)
-                return { id: byId.id, kind: "legacy", tokenHash: byId.token_hash }
+                lastSeenPersisted.delete(byId.id)
+                if (byId.legacy) {
+                  return { id: byId.id, kind: "legacy", tokenHash: byId.token_hash }
+                }
+                return { id: byId.id, kind: "client", key: byId.key, tokenHash: byId.token_hash }
               }
               yield* db.delete(DeviceTable).where(eq(DeviceTable.id, byId.id)).run().pipe(Effect.orDie)
               lastSeenPersisted.delete(byId.id)

@@ -35,6 +35,7 @@ import { HttpRouter, HttpServer } from "effect/http"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { DeviceP2p, DevicesFlag } from "../src/handlers/device"
+import { isPrincipalRevoked } from "../src/middleware/authorization"
 import { ServerProcess } from "../src/process"
 
 const PASSWORD = "integration-secret-password"
@@ -1573,12 +1574,130 @@ describe("Devices Phase 1 real Effect server integration", () => {
       expect(pwRetry.status).toBe(200)
       expect(((yield* Effect.promise(() => pwRetry.json())) as { data: { id: string } }).data.id).toBe(pwId)
 
-      // legacy_session: creates new dev_* row and does NOT revoke the legacy session token.
-      const legacyToken = ServerAuth.issueSession({ password: Option.some(PASSWORD), username: "opencode" })!
-      const legacyKeyHex = randomBytes(32).toString("hex")
-      const legacyRes = yield* put(srv, basicAuth(legacyToken), { key: legacyKeyHex, platform: "android" })
+      // legacy_session (existing old_* row): upgrades in place, keeps HTTP fallback on the same row,
+      // supports idempotent retry + rotation + 409 on conflict, and DELETE tombstones the HMAC token.
+      const legacyToken = ServerAuth.issueSession(
+        { password: Option.some(PASSWORD), username: "opencode" },
+        1_700_000_000_000,
+      )!
+      const legacyHash = ServerAuth.hashToken(legacyToken)
+      const beforeLegacyList = (yield* Effect.promise(() =>
+        Effect.runPromise(
+          srv.req("/api/experimental/device", {
+            headers: { authorization: basicAuth(legacyToken), "user-agent": "OpenCode-Android/1.0" },
+          }),
+        ).then((r) => r.json()),
+      )) as { data: Array<{ id: string; legacy?: boolean; current: boolean }> }
+      const existingOld = beforeLegacyList.data.find((d) => d.current)
+      expect(existingOld?.id).toMatch(/^old_/)
+      expect(existingOld?.legacy).toBe(true)
+      const countBeforeUpgrade = beforeLegacyList.data.length
+
+      // 409 on another device's key.
+      expect((yield* put(srv, basicAuth(legacyToken), { key: rotatedPhoneKeyHex })).status).toBe(409)
+
+      const legacyKey = new Uint8Array(randomBytes(32))
+      const legacyKeyHex = Buffer.from(legacyKey).toString("hex")
+      const legacyRes = yield* put(srv, basicAuth(legacyToken), {
+        key: legacyKeyHex,
+        name: "Pixel",
+        platform: "android",
+      })
       expect(legacyRes.status).toBe(200)
+      const legacyId = ((yield* Effect.promise(() => legacyRes.json())) as { data: { id: string } }).data.id
+      expect(legacyId).toBe(existingOld!.id)
+      expect((yield* srv.devices.lookupByKey(legacyKey))?.id).toBe(legacyId)
+      expect(yield* isPrincipalRevoked(legacyId, srv.devices)).toBe(false)
+
+      // HTTP fallback still works without creating a 2nd row or flipping legacy back to true.
       expect((yield* srv.req("/api/info", { headers: { authorization: basicAuth(legacyToken) } })).status).toBe(200)
+      const afterLegacyList = (yield* Effect.promise(() =>
+        Effect.runPromise(
+          srv.req("/api/experimental/device", {
+            headers: { authorization: basicAuth(legacyToken), "user-agent": "OpenCode-Android/2.0" },
+          }),
+        ).then((r) => r.json()),
+      )) as {
+        data: Array<{ id: string; name: string | null; platform: string | null; legacy?: boolean; current: boolean }>
+      }
+      expect(afterLegacyList.data.length).toBe(countBeforeUpgrade)
+      const upgradedEntry = afterLegacyList.data.find((d) => d.id === legacyId)
+      expect(upgradedEntry?.legacy).toBeUndefined()
+      expect(upgradedEntry?.name).toBe("Pixel")
+      expect(upgradedEntry?.platform).toBe("android")
+      expect(upgradedEntry?.current).toBe(true)
+
+      // Idempotent retry, key rotation, and 409 when password tries to claim the upgraded key.
+      const legacyRetry = yield* put(srv, basicAuth(legacyToken), { key: legacyKeyHex })
+      expect(legacyRetry.status).toBe(200)
+      expect(((yield* Effect.promise(() => legacyRetry.json())) as { data: { id: string } }).data.id).toBe(legacyId)
+      const rotatedLegacyKey = new Uint8Array(randomBytes(32))
+      const rotatedLegacyKeyHex = Buffer.from(rotatedLegacyKey).toString("hex")
+      expect((yield* put(srv, basicAuth(legacyToken), { key: rotatedLegacyKeyHex })).status).toBe(200)
+      expect(yield* srv.devices.lookupByKey(legacyKey)).toBeUndefined()
+      expect((yield* srv.devices.lookupByKey(rotatedLegacyKey))?.id).toBe(legacyId)
+      expect((yield* put(srv, PASSWORD_AUTH, { key: rotatedLegacyKeyHex })).status).toBe(409)
+
+      // DELETE closes both P2P (id) and HTTP (tokenHash) streams and revokes both key and stateless HMAC token.
+      let legacyP2pClosed = false
+      let legacyHttpClosed = false
+      srv.streamTracker.register(legacyId, { close: () => (legacyP2pClosed = true) })
+      srv.streamTracker.register(legacyHash, { close: () => (legacyHttpClosed = true) })
+      expect(
+        (
+          yield* srv.req(`/api/experimental/device/${legacyId}`, {
+            method: "DELETE",
+            headers: { authorization: PASSWORD_AUTH },
+          })
+        ).status,
+      ).toBe(204)
+      expect(legacyP2pClosed).toBe(true)
+      expect(legacyHttpClosed).toBe(true)
+      expect(yield* srv.devices.lookupByKey(rotatedLegacyKey)).toBeUndefined()
+      expect(yield* srv.devices.isLegacyTokenRevoked(legacyHash)).toBe(true)
+      expect(yield* isPrincipalRevoked(legacyId, srv.devices)).toBe(true)
+      expect((yield* srv.devices.list()).some((d) => d.id === legacyId)).toBe(false)
+      expect((yield* srv.req("/api/info", { headers: { authorization: basicAuth(legacyToken) } })).status).toBe(401)
+      expect(
+        (
+          yield* srv.req(`/api/experimental/device/${legacyId}`, {
+            method: "DELETE",
+            headers: { authorization: PASSWORD_AUTH },
+          })
+        ).status,
+      ).toBe(404)
+
+      // legacy_session (first-ever request is PUT self/key, no prior old_* row): creates one row and tombstones on DELETE.
+      const freshLegacyToken = ServerAuth.issueSession(
+        { password: Option.some(PASSWORD), username: "opencode" },
+        1_700_000_010_000,
+      )!
+      const freshLegacyHash = ServerAuth.hashToken(freshLegacyToken)
+      const freshLegacyKey = new Uint8Array(randomBytes(32))
+      const countBeforeFresh = (yield* srv.devices.list()).length
+      const freshRes = yield* put(srv, basicAuth(freshLegacyToken), {
+        key: Buffer.from(freshLegacyKey).toString("hex"),
+        name: "iPhone",
+        platform: "ios",
+      })
+      expect(freshRes.status).toBe(200)
+      const freshId = ((yield* Effect.promise(() => freshRes.json())) as { data: { id: string } }).data.id
+      expect(freshId).toMatch(/^old_/)
+      const listAfterFresh = yield* srv.devices.list()
+      expect(listAfterFresh.length).toBe(countBeforeFresh + 1)
+      expect(listAfterFresh.find((d) => d.id === freshId)?.legacy).toBeUndefined()
+      expect(
+        (
+          yield* srv.req(`/api/experimental/device/${freshId}`, {
+            method: "DELETE",
+            headers: { authorization: PASSWORD_AUTH },
+          })
+        ).status,
+      ).toBe(204)
+      expect(yield* srv.devices.isLegacyTokenRevoked(freshLegacyHash)).toBe(true)
+      expect(yield* srv.devices.lookupByKey(freshLegacyKey)).toBeUndefined()
+      expect((yield* srv.devices.list()).some((d) => d.id === freshId)).toBe(false)
+      expect((yield* srv.req("/api/info", { headers: { authorization: basicAuth(freshLegacyToken) } })).status).toBe(401)
 
       // HTTP fallback still works for tokenClient, and deleting the single dev_* row revokes both HTTP and P2P.
       expect((yield* srv.req("/api/info", { headers: { authorization: basicAuth(tokenClient.token) } })).status).toBe(

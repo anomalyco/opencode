@@ -1012,7 +1012,9 @@ export const makeDevice = Effect.gen(function* () {
             : { type: "offline" }
           : p2p.activeConnections(item.id) > 0
             ? { type: "online", connection: { type: "p2p" } }
-            : streamTracker.activeCount(item.id) > 0 || current
+            : streamTracker.activeCount(item.id) > 0 ||
+                (item.tokenHash !== undefined && streamTracker.activeCount(item.tokenHash) > 0) ||
+                current
               ? { type: "online", connection: { type: "http" } }
               : { type: "offline" }
 
@@ -1130,14 +1132,22 @@ export const makeDevice = Effect.gen(function* () {
       const keyBytes = new Uint8Array(Buffer.from(payload.key, "hex"))
 
       let id: string
-      if (principal?.kind === "client_token" || principal?.kind === "p2p_client") {
+      if (
+        principal?.kind === "client_token" ||
+        principal?.kind === "p2p_client" ||
+        principal?.kind === "legacy_session"
+      ) {
+        const deviceId =
+          principal.kind === "legacy_session"
+            ? (yield* devices.recordLegacyToken(principal.tokenHash, request.headers["user-agent"])).id
+            : principal.deviceId
         const bound = yield* devices
           .bindClientKey({
-            deviceId: principal.deviceId,
+            deviceId,
             key: keyBytes,
             name: payload.name,
             platform: payload.platform,
-            allowRotate: principal.kind === "client_token",
+            allowRotate: principal.kind !== "p2p_client",
           })
           .pipe(
             Effect.catchTags({

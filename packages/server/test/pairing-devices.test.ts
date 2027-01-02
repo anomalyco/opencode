@@ -518,13 +518,13 @@ describe("DeviceStreamTracker", () => {
     expect(tracker.activeCount()).toBe(0)
   })
 
-  test("revokeMatching(isDevicePrincipal) closes device and worker handles (including worker:password) without closing password or legacy sessions", () => {
+  test("revokeMatching(isDevicePrincipal) closes device, upgraded old_* P2P, and worker handles without closing password or legacy HTTP sessions", () => {
     const tracker = DeviceStreamTracker.make()
     const closed: string[] = []
     const legacyHash = "a".repeat(64)
     for (const id of [
       DeviceStreamTracker.PASSWORD_PRINCIPAL_ID,
-      "old_legacy1",
+      "old_upgraded1",
       legacyHash,
       "dev_client1",
       "gpu-1",
@@ -534,14 +534,13 @@ describe("DeviceStreamTracker", () => {
       tracker.register(id, { close: () => closed.push(id) })
     }
 
-    expect(tracker.revokeMatching(DeviceStreamTracker.isDevicePrincipal)).toBe(4)
-    expect(closed.sort()).toEqual(["dev_client1", "gpu-1", "worker::handshake", "worker:password"])
+    expect(tracker.revokeMatching(DeviceStreamTracker.isDevicePrincipal)).toBe(5)
+    expect(closed.sort()).toEqual(["dev_client1", "gpu-1", "old_upgraded1", "worker::handshake", "worker:password"])
     expect(tracker.activeCount(DeviceStreamTracker.PASSWORD_PRINCIPAL_ID)).toBe(1)
-    expect(tracker.activeCount("old_legacy1")).toBe(1)
     expect(tracker.activeCount(legacyHash)).toBe(1)
 
-    // Policy deny (revokeAllPaired) also closes legacy sessions while still leaving password open.
-    expect(tracker.revokeAllPaired()).toBe(2)
+    // Policy deny (revokeAllPaired) also closes legacy HTTP sessions while still leaving password open.
+    expect(tracker.revokeAllPaired()).toBe(1)
     expect(tracker.activeCount(DeviceStreamTracker.PASSWORD_PRINCIPAL_ID)).toBe(1)
   })
 
