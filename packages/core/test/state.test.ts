@@ -677,3 +677,64 @@ describe("State notification boundaries", () => {
     }),
   )
 })
+
+describe("State stage", () => {
+  it.effect("keeps the previous complete value visible to concurrent readers until the stage ends", () =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      let notifications = 0
+      const state = State.create({
+        initial: () => ({ values: [] as string[] }),
+        editor: (editor) => ({ add: (item: string) => editor.values.push(item) }),
+        notify: () => Effect.sync(() => notifications++),
+      })
+      const scope = yield* Scope.make()
+      yield* state.transform((editor) => editor.add("first")).pipe(Scope.provide(scope))
+      yield* state.transform((editor) => editor.add("second")).pipe(Scope.provide(scope))
+      notifications = 0
+      const before = state.revision()
+
+      const staging = yield* State.stage(
+        Effect.gen(function* () {
+          yield* Scope.close(scope, Exit.void)
+          expect(state.get().values).toEqual([])
+          expect(state.revision()).not.toBe(before)
+          yield* Deferred.succeed(entered, undefined)
+          yield* Deferred.await(release)
+          yield* state.transform((editor) => editor.add("third"))
+          expect(state.get().values).toEqual(["third"])
+          expect(notifications).toBe(0)
+        }),
+      ).pipe(Effect.forkChild({ startImmediately: true }))
+
+      yield* Deferred.await(entered)
+      expect(state.get().values).toEqual(["first", "second"])
+      expect(state.revision()).toBe(before)
+      expect(notifications).toBe(0)
+
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(staging)
+      expect(state.get().values).toEqual(["third"])
+      expect(state.revision()).not.toBe(before)
+      expect(notifications).toBe(1)
+    }),
+  )
+
+  it.effect("still rebuilds live state for readers inside a batch", () =>
+    Effect.gen(function* () {
+      const state = State.create({
+        initial: () => ({ values: [] as string[] }),
+        editor: (editor) => ({ add: (item: string) => editor.values.push(item) }),
+      })
+      yield* state.transform((editor) => editor.add("first"))
+      yield* State.batch(
+        Effect.gen(function* () {
+          yield* state.transform((editor) => editor.add("second"))
+          expect(state.get().values).toEqual(["first", "second"])
+        }),
+      )
+      expect(state.get().values).toEqual(["first", "second"])
+    }),
+  )
+})
