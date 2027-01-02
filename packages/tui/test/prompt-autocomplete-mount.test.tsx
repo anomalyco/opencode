@@ -3,8 +3,7 @@ import { TextBufferRenderable, type Renderable } from "@opentui/core"
 import { createAppFixture } from "./fixture/app"
 import { directory, json } from "./fixture/tui-client"
 
-const session = {
-  id: "ses_autocomplete_mount",
+const base = {
   title: "Autocomplete",
   projectID: "proj_test",
   location: { directory },
@@ -13,13 +12,36 @@ const session = {
   time: { created: 0, updated: 0 },
 }
 
-async function mount() {
+const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
+const model = (providerID: string, id: string, name: string, variants: string[] = [], status = "active") => ({
+  id,
+  providerID,
+  name,
+  variants: variants.map((variant) => ({ id: variant })),
+  status,
+  time: { released: 0 },
+})
+
+async function mount(experimental?: Record<string, boolean>, files: string[] = []) {
+  // A draft is stored per session, so a shared ID would leak one test's text into the next.
+  const session = { ...base, id: `ses_autocomplete_mount_${crypto.randomUUID()}` }
   const setup = await createAppFixture({
     width: 100,
     height: 30,
-    config: { animations: false, tabs: { mode: "off" } },
+    config: { animations: false, tabs: { mode: "off" }, experimental },
     args: { sessionID: session.id },
     fetch: (url) => {
+      if (url.pathname === "/api/model")
+        return json({
+          location,
+          data: [
+            model("acme", "swift-1", "Swift One", ["low", "high"]),
+            model("acme", "swift-0", "Swift Zero", [], "deprecated"),
+            model("other", "slow-1", "Slow One"),
+          ],
+        })
+      if (url.pathname === "/api/fs/find")
+        return json({ location, data: files.map((path) => ({ path, type: "file" })) })
       if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
       if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
       if (url.pathname === `/api/session/${session.id}/message`) return json({ data: [], cursor: {} })
@@ -69,4 +91,41 @@ test("slash autocomplete lists a command once and shows the alias the search nam
 
   setup.mockInput.pressEnter()
   await setup.waitForFrame((frame) => frame.includes("Sessions"))
+})
+
+test("@ lists no models unless the experiment is on", async () => {
+  await using setup = await mount(undefined, ["swift.md"])
+  await setup.mockInput.typeText("@swift")
+  await setup.waitForFrame((frame) => frame.includes("swift.md"))
+  expect(setup.captureCharFrame()).not.toContain("@acme/swift-1")
+})
+
+test("@ lists models after files, and first once the query names their provider", async () => {
+  await using setup = await mount(
+    { "model-mentions": true },
+    Array.from({ length: 12 }, (_, index) => `swift-${index}.md`),
+  )
+  await setup.mockInput.typeText("@swift")
+  const byName = await setup.waitForFrame((frame) => frame.includes("swift-0.md") && frame.includes("@acme/swift-1"))
+  const frame = byName ?? setup.captureCharFrame()
+  expect(frame.indexOf("swift-0.md")).toBeLessThan(frame.indexOf("@acme/swift-1"))
+  expect(frame).not.toContain("@acme/swift-0")
+
+  for (const _ of "swift") setup.mockInput.pressBackspace()
+  await setup.mockInput.typeText("acme/sw")
+  await setup.waitForFrame((frame) => {
+    const at = frame.indexOf("@acme/swift-1")
+    return at !== -1 && at < frame.indexOf("swift-0.md")
+  })
+  setup.mockInput.pressEnter()
+  await setup.waitForFrame((frame) => frame.includes("@acme/swift-1") && !frame.includes("swift-0.md"))
+})
+
+test("@ lists a model's variants after #", async () => {
+  await using setup = await mount({ "model-mentions": true })
+  await setup.mockInput.typeText("@acme/swift-1#hi")
+  await setup.waitForFrame((frame) => frame.includes("@acme/swift-1#high") && !frame.includes("#low"))
+  setup.mockInput.pressEnter()
+  await setup.mockInput.typeText("review this")
+  await setup.waitForFrame((frame) => frame.includes("@acme/swift-1#high review this"))
 })

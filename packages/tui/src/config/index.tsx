@@ -456,6 +456,12 @@ export function useSessionFindExperiment() {
   return () => config.data.experimental?.["session-find"] === true
 }
 
+/** Reactive accessor for the temporary "model-mentions" experiment. */
+export function useModelMentionsExperiment() {
+  const config = useConfig()
+  return () => config.data.experimental?.["model-mentions"] === true
+}
+
 /** Reactive accessor for the temporary "compaction_fold" experiment. */
 export function useCompactionFoldExperiment() {
   const config = useConfig()
