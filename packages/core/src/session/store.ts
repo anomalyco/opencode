@@ -13,7 +13,7 @@ import { SessionHistory } from "./history.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import { Session } from "@opencode/schema/session"
-import { SessionMessageTable, SessionTable } from "./sql.js"
+import { SessionMessageTable, SessionPartTable, SessionTable } from "./sql.js"
 import { JobTable } from "../job/sql.js"
 import { fromRow } from "./info.js"
 import { SessionSide } from "./side.js"
@@ -75,10 +75,8 @@ export interface Interface {
     readonly afterSeq?: number
   }) => Effect.Effect<SessionMessage.Assistant | undefined, MessageDecodeError>
   /**
-   * The final completed, error-free assistant message of each turn (idle-delimited)
-   * above the sequence bound, oldest first. Intermediate tool-calling narration in a
-   * turn is skipped. Switching to every assistant message is a one-line change in the
-   * reducer below.
+   * The final completed, error-free assistant message of each turn above the
+   * sequence bound, oldest first. Several turns can share one idle marker.
    */
   readonly turnFinalAssistantsAfter: (input: {
     readonly sessionID: Session.ID
@@ -131,6 +129,25 @@ export interface Interface {
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionStore") {}
+
+export function turnFinalAssistants(messages: ReadonlyArray<SessionMessage.Info>) {
+  const finals: SessionMessage.Assistant[] = []
+  let last: SessionMessage.Assistant | undefined
+  const flush = () => {
+    if (last?.time.completed !== undefined && last.error === undefined) finals.push(last)
+    last = undefined
+  }
+  for (const message of messages) {
+    if (message.type === "idle") flush()
+    if (message.type !== "assistant") continue
+    last = message
+    // A queued shell result can start another turn before idle. A stop with a
+    // local tool call still needs a continuation, so keep its narration pending.
+    if (message.finish === "stop" && !message.content.some((part) => part.type === "tool" && !part.executed)) flush()
+  }
+  flush()
+  return finals
+}
 
 const decodeModelRef = Schema.decodeUnknownOption(Schema.fromJsonString(Model.Ref))
 
@@ -318,9 +335,23 @@ const layer = Layer.effect(
         return message?.type === "assistant" ? message : undefined
       }),
       turnFinalAssistantsAfter: Effect.fn("SessionStore.turnFinalAssistantsAfter")(function* (input) {
-        // Read only (id, type) first so intermediate assistant rows never pull data, parts, or blobs.
+        // Match turnFinalAssistants without hydrating intermediate steps. Local
+        // tool calls can live in session_part or in legacy inline content.
         const headers = yield* db
-          .select({ id: SessionMessageTable.id, type: SessionMessageTable.type })
+          .select({
+            id: SessionMessageTable.id,
+            type: SessionMessageTable.type,
+            stop: sql<number>`CASE WHEN json_extract(${SessionMessageTable.data}, '$.finish') = 'stop' THEN
+              NOT EXISTS (
+                SELECT 1 FROM ${SessionPartTable} AS p
+                WHERE p.message_id = ${SessionMessageTable.id} AND p.type = 'tool'
+                  AND json_extract(p.data, '$.executed') IS NOT 1
+              ) AND NOT EXISTS (
+                SELECT 1 FROM json_each(${SessionMessageTable.data}, '$.content') AS c
+                WHERE json_extract(c.value, '$.type') = 'tool' AND json_extract(c.value, '$.executed') IS NOT 1
+              )
+            ELSE 0 END`,
+          })
           .from(SessionMessageTable)
           .where(
             and(
@@ -333,7 +364,7 @@ const layer = Layer.effect(
           .all()
           .pipe(Effect.orDie)
         const ids = headers.flatMap((row, index) =>
-          row.type === "assistant" && headers[index + 1]?.type !== "assistant" ? [row.id] : [],
+          row.type === "assistant" && (row.stop || headers[index + 1]?.type !== "assistant") ? [row.id] : [],
         )
         if (ids.length === 0) return []
         const rows = yield* db

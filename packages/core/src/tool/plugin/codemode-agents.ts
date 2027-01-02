@@ -151,21 +151,7 @@ export const Plugin = {
               const index =
                 cursor?.afterID === undefined ? -1 : messages.findIndex((message) => message.id === cursor.afterID)
               if (cursor?.afterID !== undefined && index === -1) return SubagentCompletion.NO_TEXT
-              const finals: SessionMessage.Info[] = []
-              let last: SessionMessage.Info | undefined
-              for (const message of messages.slice(index + 1)) {
-                if (message.type === "assistant") {
-                  last = message
-                  continue
-                }
-                if (message.type !== "idle") continue
-                if (last?.type === "assistant" && last.time.completed !== undefined && last.error === undefined)
-                  finals.push(last)
-                last = undefined
-              }
-              if (last?.type === "assistant" && last.time.completed !== undefined && last.error === undefined)
-                finals.push(last)
-              return SubagentCompletion.texts(finals)
+              return SubagentCompletion.texts(SessionStore.turnFinalAssistants(messages.slice(index + 1)))
             }),
           )
 
