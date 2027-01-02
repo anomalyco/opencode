@@ -402,9 +402,13 @@ export const layer = (options?: Options) =>
         // Integration documents load right after managed policies: every remote, user, and project layer overrides
         // their settings, and since policies evaluate earliest-loaded first, only managed policies outrank theirs.
         // Global entries sit below explicit and direct files; project directories rank above them.
-        const globalSupplementary = sources.global
-          ? yield* loadDirectory(sources.global, references).pipe(Effect.orDie)
-          : []
+        const globalSupplementary = yield* Effect.forEach(
+          [...(sources.global ? [sources.global] : []), ...(sources.globalExtra ?? [])],
+          (root) => loadDirectory(root, references),
+        ).pipe(
+          Effect.orDie,
+          Effect.map((entries) => entries.flat()),
+        )
         const projectSupplementary = yield* Effect.forEach(
           sources.project.filter((root) => root.present),
           (root) => loadDirectory(root.path, references),

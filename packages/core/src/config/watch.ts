@@ -26,6 +26,7 @@ export function inputs(sources: ConfigDiscovery.Sources, references: Set<string>
   const roots = [
     ...(sources.system ? [sources.system.path] : []),
     ...(sources.global ? [sources.global] : []),
+    ...(sources.globalExtra ?? []),
     ...sources.project.map((root) => root.path),
   ]
   const paths = new Set(
@@ -47,6 +48,7 @@ export function plan(sources: ConfigDiscovery.Sources, targets: readonly string[
   const directories = [
     ...(sources.system?.present ? [sources.system.path] : []),
     ...(sources.global ? [sources.global] : []),
+    ...(sources.globalExtra ?? []),
     ...sources.project.filter((root) => root.present).map((root) => root.path),
   ]
   const files = [

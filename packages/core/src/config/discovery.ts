@@ -20,6 +20,7 @@ export interface Sources {
   /** Read the Windows Group Policy registry key (`HKLM\SOFTWARE\Policies\opencode`). */
   readonly registry?: boolean
   readonly global?: AbsolutePath
+  readonly globalExtra?: readonly AbsolutePath[]
   readonly explicit?: AbsolutePath
   readonly direct: readonly AbsolutePath[]
   readonly project: readonly { readonly path: AbsolutePath; readonly present: boolean }[]
@@ -88,9 +89,14 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     return systemDirectory()
   })()
   const globalDirectory = AbsolutePath.make(global.config)
+  const extraDirectory =
+    global.config === Global.Path.config && process.env.OPENCODE_CONFIG_DIR
+      ? AbsolutePath.make(path.resolve(process.env.OPENCODE_CONFIG_DIR))
+      : undefined
+  const globalExtra = extraDirectory && extraDirectory !== globalDirectory ? [extraDirectory] : []
   const globalAgentsDirectory = AbsolutePath.make(path.join(global.home, ".agents"))
   const globalClaudeDirectory = AbsolutePath.make(path.join(global.home, ".claude"))
-  const configDirectories = [...(system ? [system] : []), globalDirectory]
+  const configDirectories = [...(system ? [system] : []), globalDirectory, ...globalExtra]
   const globalRoots = yield* Effect.forEach(
     [...configDirectories, globalClaudeDirectory, globalAgentsDirectory],
     (item) => fs.resolve(item),
@@ -164,6 +170,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     preferences,
     registry: platformManaged && process.platform === "win32",
     global: globalEnabled ? globalDirectory : undefined,
+    globalExtra: globalEnabled && globalExtra.length > 0 ? globalExtra : undefined,
     explicit: options?.file ? AbsolutePath.make(path.resolve(options.file)) : undefined,
     direct: visible.filter((item) => ![".agents", ".claude", ".opencode"].includes(path.basename(item))).toReversed(),
     project: yield* Effect.forEach(
