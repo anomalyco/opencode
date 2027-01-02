@@ -3,9 +3,10 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::wire::{
-    Reply, Server, Wire, WireOptions, assert_matches, background_shell, child_created, delivered, durable_event,
-    ephemeral_event, events, lock, permission_asked, reasoning_delta, shell_notice, start_session, step_ended,
-    succeeded, text_delta, tokens, tool_called, tool_started, tool_succeeded, turn,
+    Reply, Server, Wire, WireOptions, assert_matches, background_shell, child_created, child_created_with, delivered,
+    durable_event, ephemeral_event, events, lock, permission_asked, reasoning_delta, shell_notice, start_session,
+    step_ended, step_started, succeeded, text_delta, tokens, tool_called, tool_started, tool_succeeded, turn,
+    usage_updated,
 };
 
 fn child_work() -> WireOptions {
@@ -13,7 +14,14 @@ fn child_work() -> WireOptions {
         on_prompt: Some(events(|call| {
             let session = call.session_id.as_str();
             if call.count > 1 {
-                return turn(session, &call.id, Vec::new());
+                return turn(
+                    session,
+                    &call.id,
+                    vec![
+                        step_started("ses_background", json!({ "id": "large", "providerID": "test" })),
+                        usage_updated("ses_background", tokens(12)),
+                    ],
+                );
             }
             turn(
                 session,
@@ -31,8 +39,14 @@ fn child_work() -> WireOptions {
                     ),
                     tool_succeeded("ses_grandchild", "call_read", json!({}), "source"),
                     succeeded("ses_grandchild"),
-                    child_created("ses_background", session, "Research"),
+                    child_created_with(
+                        "ses_background",
+                        session,
+                        "Research",
+                        json!({ "id": "small", "providerID": "test", "variant": "high" }),
+                    ),
                     succeeded("ses_child"),
+                    usage_updated("ses_child", tokens(7)),
                 ],
             )
         })),
@@ -59,6 +73,7 @@ async fn child_sessions(child_session_updates: bool, parent: Value, child: Value
         ),
         text_delta("ses_background", "msg_background", "late", 0),
         succeeded("ses_background"),
+        usage_updated("ses_background", tokens(9)),
         permission_asked("ses_background", "perm_after_end", json!({ "action": "read" })),
     ]);
     acp.until("child permission replies", || (acp.server.state().replies.len() == 2).then_some(())).await;
@@ -121,10 +136,15 @@ async fn sends_nested_and_background_child_work_through_the_extension() {
             { "childSessionId": "ses_grandchild", "update": { "sessionUpdate": "tool_call_update", "status": "completed" } },
             { "childSessionId": "ses_grandchild", "type": "status", "status": "completed" },
             { "childSessionId": "ses_background", "type": "status", "status": "created" },
+            { "childSessionId": "ses_background", "type": "model", "model": { "id": "small", "providerID": "test", "variant": "high" } },
             { "childSessionId": "ses_child", "type": "status", "status": "completed" },
+            { "childSessionId": "ses_child", "type": "usage", "tokens": tokens(7) },
             { "childSessionId": "ses_background", "type": "status", "status": "running" },
             { "childSessionId": "ses_background", "type": "update", "update": { "sessionUpdate": "agent_message_chunk" } },
             { "childSessionId": "ses_background", "type": "status", "status": "completed" },
+            { "childSessionId": "ses_background", "type": "usage", "tokens": tokens(9) },
+            { "childSessionId": "ses_background", "type": "model", "model": { "id": "large", "providerID": "test" } },
+            { "childSessionId": "ses_background", "type": "usage", "tokens": tokens(12) },
         ]),
     )
     .await;
