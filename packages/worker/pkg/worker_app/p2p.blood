@@ -63,26 +63,36 @@ priv fn deadline_after_ms(ms: u64) -> u64 needs { std.sys.Clock } {
     now_mono_ns() + ms * 1000000u64
 }
 
-priv fn random_32() -> [u8; 32] needs { std.sys.Random } {
-    let out: [u8; 32] = [0u8; 32]
-    let v = std.sys.Random.bytes(32u64) catch {
-        std.os.Errno { .. } => return out
-    }
-    if v.len() == 32u64 {
-        for i: u64 in 0u64..32u64 { out[i] = v[i] }
-    }
-    out
+priv fn wipe_vec(mut v: Vec<u8>) {
+    for i: u64 in 0u64..v.len() { v[i] = 0u8 }
 }
 
-priv fn random_64() -> [u8; 64] needs { std.sys.Random } {
-    let out: [u8; 64] = [0u8; 64]
+priv fn random_32() -> Option<[u8; 32]> needs { std.sys.Random } {
+    let v = std.sys.Random.bytes(32u64) catch {
+        std.os.Errno { .. } => return .None
+    }
+    if v.len() != 32u64 {
+        wipe_vec(mut v)
+        return .None
+    }
+    let out: [u8; 32] = [0u8; 32]
+    for i: u64 in 0u64..32u64 { out[i] = v[i] }
+    wipe_vec(mut v)
+    .Some(out)
+}
+
+priv fn random_64() -> Option<[u8; 64]> needs { std.sys.Random } {
     let v = std.sys.Random.bytes(64u64) catch {
-        std.os.Errno { .. } => return out
+        std.os.Errno { .. } => return .None
     }
-    if v.len() == 64u64 {
-        for i: u64 in 0u64..64u64 { out[i] = v[i] }
+    if v.len() != 64u64 {
+        wipe_vec(mut v)
+        return .None
     }
-    out
+    let out: [u8; 64] = [0u8; 64]
+    for i: u64 in 0u64..64u64 { out[i] = v[i] }
+    wipe_vec(mut v)
+    .Some(out)
 }
 
 priv fn ws_dial_config_for(url: str, connect_timeout_ms: u64) -> http.WsDialConfig {
@@ -439,17 +449,24 @@ priv fn init_udp_and_candidates(
     }
 }
 
-priv fn make_p2p_conn(identity_seed: [u8; 32], expected_peer: [u8; 32], protocol: str) -> (p2p_conn.P2pConn, str) needs { std.sys.Clock, std.sys.Random } {
+priv fn make_p2p_conn(identity_seed: [u8; 32], expected_peer: [u8; 32], protocol: str) -> Option<(p2p_conn.P2pConn, str)> needs { std.sys.Clock, std.sys.Random } {
     let cid = p2p_core.ConnId { slot: 1u32, gen: 1u64 }
-    let r1 = random_32()
+    let .Some(r1) = random_32() else { return .None }
+    let .Some(r2) = random_32() else {
+        for i: u64 in 0u64..32u64 { r1[i] = 0u8 }
+        return .None
+    }
     let ufrag = std.enc.hex_str(r1[0..4])
     let pwd = std.enc.hex_str(r1[4..16])
     let tie: u64 = (r1[16].to_u64() << 56) | (r1[17].to_u64() << 48) | (r1[18].to_u64() << 40) | (r1[19].to_u64() << 32)
         | (r1[20].to_u64() << 24) | (r1[21].to_u64() << 16) | (r1[22].to_u64() << 8) | r1[23].to_u64()
+    for i: u64 in 0u64..32u64 { r1[i] = 0u8 }
     let cfg = p2p_conn.mn_config(cid, identity_seed, true, ufrag, pwd, tie)
     cfg.expected_peer_key = .Some(expected_peer)
     cfg.protocol = protocol.clone()
-    (p2p_conn.mn_new(cfg, random_32(), now_unix_secs(), now_mono_ns()), ufrag)
+    let conn = p2p_conn.mn_new(cfg, r2, now_unix_secs(), now_mono_ns())
+    for i: u64 in 0u64..32u64 { r2[i] = 0u8 }
+    .Some((conn, ufrag))
 }
 
 priv fn signal_from_matches(doc: view std.json.Value, peer_pub: [u8; 32], required: bool) -> bool {
@@ -588,7 +605,10 @@ pub fn p2p_pair_join(
         }
     }
     std.sys.Stdio.eprintln("Verifying code...")
-    let (conn, offer_ufrag) = make_p2p_conn(identity_seed, hit.host_pub, PROTOCOL_PAIR)
+    let .Some((conn, offer_ufrag)) = make_p2p_conn(identity_seed, hit.host_pub, PROTOCOL_PAIR) else {
+        ws.abort()
+        fail P2pWorkerError.PairingFailed { message: "OS RNG failed" }
+    }
     let udp_opt = init_udp_and_candidates(mut conn, P2pRunOptions.default(), WorkerLogger.stderr())
     defer close_worker_udp_opt(move udp_opt)
 
@@ -611,6 +631,10 @@ pub fn p2p_pair_join(
     let worker_pub = try { crypto.Crypto.ed25519_public_key(identity_seed)? } catch {
         _ => { ws.abort(); fail P2pWorkerError.PairingFailed { message: "ed25519 pubkey error" } }
     }
+    let .Some(pair_rand) = random_64() else {
+        ws.abort()
+        fail P2pWorkerError.PairingFailed { message: "OS RNG failed" }
+    }
     let joiner_start = try {
         p2p_pair.mp_token_joiner_start_keys(
             keys,
@@ -621,11 +645,16 @@ pub fn p2p_pair_join(
                 name: proposed_name.clone(),
                 platform: platform_name(),
             },
-            random_64(),
+            pair_rand,
         )?
     } catch {
-        _ => { ws.abort(); fail P2pWorkerError.PairingFailed { message: "failed to initialize token pairing" } }
+        _ => {
+            for i: u64 in 0u64..64u64 { pair_rand[i] = 0u8 }
+            ws.abort()
+            fail P2pWorkerError.PairingFailed { message: "failed to initialize token pairing" }
+        }
     }
+    for i: u64 in 0u64..64u64 { pair_rand[i] = 0u8 }
     keys.wipe()
     let (joiner, req_frame) = joiner_start
     defer joiner.wipe()
@@ -832,7 +861,11 @@ priv fn ServerLink.from_ws(
     opts: P2pRunOptions,
     logger: WorkerLogger,
 ) -> Option<ServerLink> needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, tls.Tls, crypto.Crypto } {
-    let (conn, offer_ufrag) = make_p2p_conn(identity_seed, saved.home_pub, PROTOCOL_LINK)
+    let .Some((conn, offer_ufrag)) = make_p2p_conn(identity_seed, saved.home_pub, PROTOCOL_LINK) else {
+        logger.log("OS RNG failed while creating P2P connection for ${saved.machine}")
+        ws.abort()
+        return Option.None
+    }
     let udp_opt = init_udp_and_candidates(mut conn, opts, logger)
     let drv = MuxDriver.new(true)
     let evs = Vec.new<p2p_conn.ConnEvent>()
@@ -900,18 +933,31 @@ priv fn step_server_link(
                 if link.stage == 0u8 {
                     if p2p_conn.mn_open_stream(mut link.conn) is .Ok(sid) {
                         link.stream_id = .Some(sid)
+                        let .Some(noise_s) = random_32() else {
+                            logger.log("OS RNG failed while starting link handshake for ${saved.machine}")
+                            return .Disconnected
+                        }
+                        let .Some(noise_e) = random_32() else {
+                            for i: u64 in 0u64..32u64 { noise_s[i] = 0u8 }
+                            logger.log("OS RNG failed while starting link handshake for ${saved.machine}")
+                            return .Disconnected
+                        }
                         let started: Result<(worker_proto.DialState, Vec<u8>), worker_proto.HandshakeError> = try {
                             .Ok(worker_proto.link_dial_start(
                                 saved.home_pub,
                                 identity_seed,
                                 .None,
-                                random_32(),
-                                random_32(),
+                                noise_s,
+                                noise_e,
                                 worker_proto.FRAME_REKEY_INTERVAL,
                                 worker_proto.FRAME_MAX_PIECE_P2P,
                             )?)
                         } catch {
                             e => .Err(e)
+                        }
+                        for i: u64 in 0u64..32u64 {
+                            noise_s[i] = 0u8
+                            noise_e[i] = 0u8
                         }
                         if started is .Ok((ds, msg1)) {
                             link.dial_st = .Some(ds)
@@ -1226,7 +1272,11 @@ priv fn ServerLink.from_ws_and_udp(
     saved: worker_engine.SavedHome,
     identity_seed: [u8; 32],
 ) -> Option<ServerLink> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } {
-    let (conn, offer_ufrag) = make_p2p_conn(identity_seed, saved.home_pub, PROTOCOL_LINK)
+    let .Some((conn, offer_ufrag)) = make_p2p_conn(identity_seed, saved.home_pub, PROTOCOL_LINK) else {
+        ws.abort()
+        close_worker_udp_opt(move udp_opt)
+        return Option.None
+    }
     if cands.len > 0u64 {
         register_local_candidates(mut conn, cands, now_mono_ns())
     }
@@ -1285,15 +1335,19 @@ priv struct ServerSlot {
     backoff_ms: u64,
 }
 
+priv fn make_server_pm(server_pub: [u8; 32], out_dir_opt: Option<str>) -> worker_engine.ProcessManager {
+    match out_dir_opt {
+        .Some(od) => worker_engine.ProcessManager.with_output_dir(std.path.join(od, std.enc.hex_32(server_pub))),
+        .None => worker_engine.ProcessManager.new(),
+    }
+}
+
 priv fn make_server_slot(
     server: worker_engine.SavedHome,
     out_dir_opt: Option<str>,
 ) -> ServerSlot {
     let relay_url = primary_relay_url(server.relays.view_of())
-    let pm = match out_dir_opt {
-        .Some(od) => worker_engine.ProcessManager.with_output_dir(od),
-        .None => worker_engine.ProcessManager.new(),
-    }
+    let pm = make_server_pm(server.home_pub, out_dir_opt)
     ServerSlot {
         server: server.clone(),
         relay_url,
@@ -1702,10 +1756,7 @@ pub fn p2p_run_daemon(
                                 ServerLink.close_abort(move link)
                                 last_revoked_reason = reason.clone()
                                 worker_engine.ProcessManager.shutdown_all(move pm)
-                                let fresh_pm = match out_dir_opt {
-                                    .Some(od) => worker_engine.ProcessManager.with_output_dir(od),
-                                    .None => worker_engine.ProcessManager.new(),
-                                }
+                                let fresh_pm = make_server_pm(server.home_pub, out_dir_opt)
                                 logger.log("Server ${server.machine} removed this worker.")
                                 stepped.push(ServerSlot { server, relay_url, pm: move fresh_pm, phase: SlotPhase.Revoked { reason }, backoff_ms })
                             }

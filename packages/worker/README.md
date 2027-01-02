@@ -27,6 +27,11 @@ LaunchAgent on macOS); pass `--no-install` to pair without installing a service.
 If you are upgrading from an earlier dev build of `opencode-worker`, run `opencode-worker uninstall`
 before installing `opencode-link` and pair again, since the service name and state directory changed.
 
+## Trust model
+
+Every paired server runs commands and filesystem operations under the `opencode-link` daemon's OS
+user with full account-level access. Multiple paired servers are not isolated from each other.
+
 ## Commands
 
 ```sh
