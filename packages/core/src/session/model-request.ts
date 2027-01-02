@@ -135,19 +135,27 @@ interface History {
 export const replay = (input: History) => {
   const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
   const added = input.added
+  const translate = (message: SessionMessage.Info) => {
+    // Replaying a thinking toggle as an effort can pin the next request to an invalid "none" effort.
+    if (
+      input.model.noneDisablesThinking &&
+      message.type === "model-switched" &&
+      (message.model.variant === "none" || message.previous?.variant === "none")
+    )
+      return []
+    return toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID)
+  }
   return {
     metadataKey,
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
     messages: input.messages.flatMap((message, index): SessionHookMessage.RequestMessage[] => [
       ...(added && index === added.at ? [Message.make(Message.tools({ add: added.tools }))] : []),
-      ...toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
-        (item): SessionHookMessage.RequestMessage => {
-          const next =
-            message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata }
-          if (message.type === "user" && message.files?.length) SessionProjectFallback.attachFiles(next, message.files)
-          return next
-        },
-      ),
+      ...translate(message).map((item): SessionHookMessage.RequestMessage => {
+        const next =
+          message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata }
+        if (message.type === "user" && message.files?.length) SessionProjectFallback.attachFiles(next, message.files)
+        return next
+      }),
     ]),
   }
 }
