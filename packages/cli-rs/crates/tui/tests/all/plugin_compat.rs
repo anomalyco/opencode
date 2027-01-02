@@ -689,6 +689,36 @@ fn a_dialog_of_its_own_shows_its_jsx_and_closes() {
     assert_eq!(logged(&pipe, &log, 3), [json!({ "closed": true }), json!({ "base": true }), json!({ "closed": true })]);
 }
 
+/// A dialog's component with a layer in the mode the dialog pushes, as TS's dialog host pushes `modal`. It reads the
+/// input mode as it renders, so the mode is the JS host's by the time its command runs.
+const MODAL: &str = r#"export default { id: "example.modal", setup(api) {
+  api.keymap.layer(() => ({ mode: "global", commands: [{ id: "modal.open", title: "Open", run: () => api.ui.dialog.show(() => {
+    api.keymap.layer(() => ({ mode: "modal", commands: [
+      { id: "modal.ping", title: "Ping", bind: "d", run: () => api.ui.toast.show({ variant: "info", message: "pong " + api.keymap.mode.current() }) },
+    ] }))
+    api.keymap.mode.current()
+    return null
+  }) }] }))
+} }
+"#;
+
+#[test]
+fn a_dialogs_layer_in_the_modal_mode_runs_while_the_dialog_is_open() {
+    let Some(config) = config() else { return };
+    let pipe = raw(config, "modal", MODAL);
+    let tui = &pipe.harness.tui;
+    pipe.settle();
+    tui.keymap.dispatch("modal.open", None);
+    pipe.until("the dialog opened with its layer", || {
+        tui.dialogs.is_open() && tui.keymap.commands().iter().any(|command| command.id == "modal.ping")
+    });
+    pipe.settle();
+    // The command declines unless the input mode is its layer's.
+    tui.keymap.dispatch("modal.ping", None);
+    pipe.until("the layer ran", || pipe.harness.tui.toasts.current().is_some());
+    assert_eq!(toasts(&pipe), ["pong modal"]);
+}
+
 #[test]
 fn a_components_command_lives_with_its_mount_across_a_reload() {
     let Some(config) = config() else { return };

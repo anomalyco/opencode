@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use opencode_plugin_abi::{self as abi, HostRequest, Manifest, Request, v2};
+use opencode_tui_ui::dialog::MODAL_MODE;
 
 use crate::activation::Activation;
 use crate::node::theme_color;
@@ -367,7 +368,13 @@ pub(crate) fn handle(ctx: &mut Ctx, request: HostRequest) -> Result<serde_json::
         HostRequest::ReleaseKeys => ctx.effects.push(Effect::Input(owners(ctx)?.release_keys())),
         HostRequest::Rect { node } => return Ok(serde_json::to_value(owners(ctx)?.rect(&node)).unwrap_or_default()),
         HostRequest::Focused => return Ok(serde_json::to_value(owners(ctx)?.focused()).unwrap_or_default()),
-        HostRequest::InputMode => return Ok(serde_json::to_value(owners(ctx)?.mode()).unwrap_or_default()),
+        // As in TS, an open dialog's mode is over every other: a host dialog, or a plugin's dialog surface, reads
+        // `modal`. A plugin's own mode does not hold under it.
+        HostRequest::InputMode => {
+            let modal = ctx.host.upgrade().is_some_and(|host| host.modal_open());
+            let mode = if modal { Some(MODAL_MODE.to_owned()) } else { owners(ctx)?.mode() };
+            return Ok(serde_json::to_value(mode).unwrap_or_default());
+        }
     }
     Ok(serde_json::Value::Null)
 }
