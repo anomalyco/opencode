@@ -3,6 +3,7 @@ export * as Ripgrep from "./ripgrep.js"
 import { Context, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 import { Entry, Match } from "@opencode/schema/filesystem"
+import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { collectStream, waitForAbort } from "@opencode/util/process"
 import { TextBoundary } from "@opencode/util/text-boundary"
@@ -191,9 +192,12 @@ const layer = Layer.effect(
               : yield* input.environment.rg.pipe(
                   Effect.mapError((cause) => failure(`Unable to resolve ripgrep on ${input.environment.id}`, cause)),
                 )
-          const handle = yield* input.environment.spawner.spawn(
+          const spawn = input.environment.spawner.spawn(
             ChildProcess.make(command, input.args, { cwd: input.cwd, extendEnv: true, stdin: "ignore" }),
           )
+          // These --no-config searches don't run preprocessors or decompressors.
+          const leaf = input.environment.local && input.environment.path.basename(command).toLowerCase() === "rg.exe"
+          const handle = yield* leaf ? Effect.provideService(spawn, CrossSpawnSpawner.WindowsLeaf, true) : spawn
           const stderrFiber = yield* collectStream(handle.stderr, ERROR_BYTES).pipe(
             Effect.map((output) => output.buffer.toString("utf8")),
             Effect.forkScoped,
