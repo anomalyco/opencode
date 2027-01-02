@@ -6,7 +6,7 @@ import { onCleanup } from "solid-js"
 import { resolveThemeDocument } from "@opencode/theme/tui"
 import { ConfigProvider, useConfig, type Info } from "../../src/config"
 import { ThemeProvider, useTheme, useThemes } from "../../src/context/theme"
-import { getOpenCodeTheme, getOpenCodeClassicTheme } from "../../src/theme"
+import { getOpenCodeTheme, getOpenCodeClassicTheme, setCustomThemes } from "../../src/theme"
 import { emptyThemeSource, tmpdir } from "../fixture/fixture"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
@@ -242,5 +242,93 @@ test("mounting a second ThemeProvider does not unmount or overwrite the first", 
     pending.resolve({})
     second?.renderer.destroy()
     first.renderer.destroy()
+  }
+})
+
+test("falls back to the built-in opencode theme when a custom opencode theme is invalid", async () => {
+  await using temporary = await tmpdir()
+  const settings: Info = { theme: { name: "opencode", mode: "dark" } }
+  const errors: string[] = []
+  let themes!: ReturnType<typeof useThemes>
+  let theme!: ReturnType<typeof useTheme>
+  function Probe() {
+    themes = useThemes()
+    theme = useTheme()
+    const unsubscribe = themes.onError((event) => {
+      errors.push(event.name)
+    })
+    onCleanup(unsubscribe)
+    return null
+  }
+  setCustomThemes({ opencode: { base: {} } })
+  let app: Awaited<ReturnType<typeof testRender>> | undefined
+  try {
+    app = await testRender(
+      () => (
+        <TestTuiContexts paths={{ state: temporary.path }}>
+          <ConfigProvider
+            config={createTuiResolvedConfig(settings)}
+            service={{ get: async () => settings, update: async () => settings }}
+          >
+            <ThemeProvider mode="dark" source={emptyThemeSource}>
+              <Probe />
+            </ThemeProvider>
+          </ConfigProvider>
+        </TestTuiContexts>
+      ),
+      { width: 20, height: 2 },
+    )
+    await app.renderOnce()
+    const builtInDark = resolveThemeDocument(getOpenCodeTheme(), "dark").background.base
+    expect(themes.selected).toBe("opencode")
+    expect(theme.background.base.equals(builtInDark)).toBeTrue()
+    expect(errors).toEqual(["opencode"])
+  } finally {
+    app?.renderer.destroy()
+    setCustomThemes({})
+  }
+})
+
+test("falls back to the built-in opencode theme when both the selected custom theme and custom opencode are invalid", async () => {
+  await using temporary = await tmpdir()
+  const settings: Info = { theme: { name: "broken-custom", mode: "dark" } }
+  const errors: string[] = []
+  let themes!: ReturnType<typeof useThemes>
+  let theme!: ReturnType<typeof useTheme>
+  function Probe() {
+    themes = useThemes()
+    theme = useTheme()
+    const unsubscribe = themes.onError((event) => {
+      errors.push(event.name)
+    })
+    onCleanup(unsubscribe)
+    return null
+  }
+  setCustomThemes({ "broken-custom": { base: {} }, opencode: { base: {} } })
+  let app: Awaited<ReturnType<typeof testRender>> | undefined
+  try {
+    app = await testRender(
+      () => (
+        <TestTuiContexts paths={{ state: temporary.path }}>
+          <ConfigProvider
+            config={createTuiResolvedConfig(settings)}
+            service={{ get: async () => settings, update: async () => settings }}
+          >
+            <ThemeProvider mode="dark" source={emptyThemeSource}>
+              <Probe />
+            </ThemeProvider>
+          </ConfigProvider>
+        </TestTuiContexts>
+      ),
+      { width: 20, height: 2 },
+    )
+    await app.renderOnce()
+    const builtInDark = resolveThemeDocument(getOpenCodeTheme(), "dark").background.base
+    expect(themes.selected).toBe("opencode")
+    expect(theme.background.base.equals(builtInDark)).toBeTrue()
+    expect(errors).toEqual(["broken-custom"])
+  } finally {
+    app?.renderer.destroy()
+    setCustomThemes({})
   }
 })

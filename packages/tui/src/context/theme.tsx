@@ -9,6 +9,7 @@ import {
 } from "@opencode/theme/tui"
 import {
   allThemes,
+  getOpenCodeTheme,
   hasTheme,
   parseTheme,
   setCustomThemes,
@@ -305,17 +306,30 @@ const themeContext = createSimpleContext({
     const has = (name: string) => Boolean(name) && available()[alias(name)] !== undefined
 
     const initStarted = performance.now()
+    // Track a broken custom opencode source so fallback and mode switches do not overwrite the original error.
+    let failedOpenCode: ThemeDocumentSource | undefined
     const selected = createMemo(() => {
       const sources = available()
       const active = alias(store.active)
       const name = sources[active] ? active : "opencode"
+      const builtIn = getOpenCodeTheme()
+      if (name === "opencode" && failedOpenCode !== undefined && sources.opencode === failedOpenCode)
+        return loadTheme(builtIn, "opencode", store.mode, newDesigns())
       try {
-        return loadTheme(sources[name], name, store.mode, newDesigns())
+        const result = loadTheme(sources[name], name, store.mode, newDesigns())
+        if (name === "opencode") failedOpenCode = undefined
+        return result
       } catch (error) {
-        if (name === "opencode") throw error
+        if (sources[name] === builtIn) throw error
         themeErrors.emit(name, error)
+        if (name === "opencode") {
+          failedOpenCode = sources.opencode
+          return loadTheme(builtIn, "opencode", store.mode, newDesigns())
+        }
+        const fallback = loadFallbackTheme(sources.opencode, builtIn, store.mode, newDesigns())
+        failedOpenCode = fallback.failed
         setStore("active", "opencode")
-        return loadTheme(sources.opencode, "opencode", store.mode, newDesigns())
+        return fallback.loaded
       }
     })
     const modes = () => selected().modes
@@ -410,6 +424,22 @@ function loadTheme(source: ThemeDocumentSource, name: string, requested: "dark" 
   const modes = themeModes(document)
   const mode = modes.includes(requested) ? requested : (modes[0] ?? requested)
   return { modes, mode, theme: resolveThemeDocument(document, mode) }
+}
+
+function loadFallbackTheme(
+  candidate: ThemeDocumentSource,
+  builtIn: ThemeDocumentSource,
+  requested: "dark" | "light",
+  newDesigns: boolean,
+) {
+  if (candidate !== builtIn) {
+    try {
+      return { loaded: loadTheme(candidate, "opencode", requested, newDesigns), failed: undefined }
+    } catch {
+      return { loaded: loadTheme(builtIn, "opencode", requested, newDesigns), failed: candidate }
+    }
+  }
+  return { loaded: loadTheme(builtIn, "opencode", requested, newDesigns), failed: undefined }
 }
 
 export function createSyntaxStyleMemo(factory: () => SyntaxStyle) {
