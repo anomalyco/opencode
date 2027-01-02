@@ -13,10 +13,12 @@ use opentui::widget::Markdown;
 
 use opencode_store::MessageKey;
 
+use super::messages::images::{Images, tool_images};
 use super::messages::list::{Context, Events, Messages, Part, Row, RowEvent, RowKey, Spec};
 use super::messages::reasoning;
 use opencode_tui_ui::locale::duration;
 
+use crate::media::model::tool_media;
 use crate::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -28,6 +30,8 @@ pub enum Kind {
     /// Consecutive delegations at Low verbosity, one `→ Launched N agents` / `→ Script: …` line
     /// instead of a count inside `+ N tools`.
     Agents,
+    /// Work Quiet hides, whose images and videos alone show.
+    Media,
 }
 
 impl Kind {
@@ -38,6 +42,7 @@ impl Kind {
             Self::Exploration => "exploration",
             Self::Instructions => "instructions",
             Self::Agents => "agents",
+            Self::Media => "media",
         }
     }
 }
@@ -659,6 +664,8 @@ struct Inner {
     root: View,
     header: View,
     body: View,
+    /// The media of the group's tools, while their own rows do not show it (`ToolImages`).
+    images: Images,
     /// The root group's permission-blocked rows, below it even when it is closed (`PendingEntries`).
     outside: View,
     level: usize,
@@ -724,8 +731,10 @@ impl GroupView {
     pub fn new(cx: &Context<'_>, level: usize) -> Self {
         let header = View::new(cx.app).padding_edge(Edge::Left, INDENT);
         let body = View::new(cx.app).column().shrink(0.0);
+        let images = Images::new(cx, INDENT);
         let outside = View::new(cx.app).column().shrink(0.0);
-        let root = View::new(cx.app).column().shrink(0.0).child(&header).child(&body).child(&outside);
+        let root =
+            View::new(cx.app).column().shrink(0.0).child(&header).child(&body).child(images.root()).child(&outside);
         let inner = Rc::new(Inner {
             app: cx.app.clone(),
             theme: cx.tui.live_theme(),
@@ -734,6 +743,7 @@ impl GroupView {
             root,
             header,
             body,
+            images,
             outside,
             level,
             id: RefCell::default(),
@@ -787,6 +797,7 @@ impl GroupView {
     pub fn restyle(&self, cx: &Context<'_>) {
         let inner = &self.0;
         inner.paint_color();
+        inner.images.restyle(cx.theme);
         let (children, outside) = (inner.children.borrow(), inner.outside_children.borrow());
         for (_, child) in children.iter().chain(outside.iter()) {
             match child {
@@ -818,17 +829,36 @@ impl GroupView {
             Kind::Activity => self.activity(cx, group, completed, expanded, pending),
             Kind::Instructions => self.instructions(cx, group, expanded),
             Kind::Agents => self.agents(cx, group, expanded, pending),
+            Kind::Media => (None, None),
         };
         inner.open.set(header.is_some() && mode.is_some());
+        // With `folded_media`, an exploration group shows its tools' media itself, open or closed; the others do while
+        // they are closed, and only with rich media.
+        let explores = cx.folded_media && group.kind == Kind::Exploration && grouped;
+        let folded = cx.folded_media && cx.rich_media && header.is_some() && mode.is_none();
+        let shows = explores || folded || group.kind == Kind::Media;
+        self.show_media(cx, if shows { tools(cx, group, pending) } else { Vec::new() });
         inner.paint(header);
         let children = mode.map_or(&[][..], |_| &group.children[..]);
         inner.body.margin_edge(Edge::Top, if group.kind == Kind::Activity && mode.is_some() { 1 } else { 0 });
         inner.body.gap(if group.kind == Kind::Activity { 1 } else { 0 });
         inner.body.padding_edge(Edge::Left, if mode == Some(Mode::Thought) { 3 } else { 0 });
-        inner.children(&inner.body, &inner.children, cx, children, mode.unwrap_or(Mode::Normal), completed, pending);
+        let bare = Context { events: cx.events.clone(), image_preview: false, ..*cx };
+        let rows = if explores { &bare } else { cx };
+        inner.children(&inner.body, &inner.children, rows, children, mode.unwrap_or(Mode::Normal), completed, pending);
         let waiting: Vec<Node> =
             if outside { pending.iter().map(|spec| Node::Entry(spec.clone())).collect() } else { Vec::new() };
         inner.children(&inner.outside, &inner.outside_children, cx, &waiting, Mode::Normal, completed, &[]);
+    }
+
+    fn show_media(&self, cx: &Context<'_>, tools: Vec<(&SessionMessageAssistant, &SessionMessageAssistantTool)>) {
+        let images = &self.0.images;
+        if cx.rich_media {
+            let items = tools.iter().flat_map(|(message, tool)| tool_media(&message.id.0, tool)).collect();
+            images.update_media(cx, items);
+        } else {
+            images.update(cx, tools.iter().flat_map(|(_, tool)| tool_images(tool)).collect());
+        }
     }
 
     fn reasoning(
@@ -909,18 +939,7 @@ impl GroupView {
         if !grouped {
             return (None, Some(Mode::Normal));
         }
-        let tools: Vec<_> = group
-            .entries()
-            .into_iter()
-            .filter(|spec| !pending.contains(spec))
-            .filter_map(|spec| match spec {
-                Spec::Part { message, part } => match part.resolve(cx.assistant(*message)?)? {
-                    SessionMessageAssistantContentItem::Tool(tool) => Some(tool),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect();
+        let tools: Vec<_> = tools(cx, group, pending).into_iter().map(|(_, tool)| tool).collect();
         if tools.is_empty() {
             return (None, None);
         }
@@ -980,18 +999,7 @@ impl GroupView {
         expanded: bool,
         pending: &[Spec],
     ) -> (Option<Header>, Option<Mode>) {
-        let tools: Vec<&SessionMessageAssistantTool> = group
-            .entries()
-            .into_iter()
-            .filter(|spec| !pending.contains(spec))
-            .filter_map(|spec| match spec {
-                Spec::Part { message, part } => match part.resolve(cx.assistant(*message)?)? {
-                    SessionMessageAssistantContentItem::Tool(tool) => Some(tool),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect();
+        let tools: Vec<_> = tools(cx, group, pending).into_iter().map(|(_, tool)| tool).collect();
         if tools.is_empty() {
             return (None, None);
         }
@@ -1065,6 +1073,27 @@ impl GroupView {
             }
         }
     }
+}
+
+/// The group's tool calls with their messages, without the rows in `pending` (`toolRefs`).
+fn tools<'a>(
+    cx: &'a Context<'_>,
+    group: &Group,
+    pending: &[Spec],
+) -> Vec<(&'a SessionMessageAssistant, &'a SessionMessageAssistantTool)> {
+    group
+        .entries()
+        .into_iter()
+        .filter(|spec| !pending.contains(spec))
+        .filter_map(|spec| {
+            let Spec::Part { message, part } = spec else { return None };
+            let assistant = cx.assistant(*message)?;
+            match part.resolve(assistant)? {
+                SessionMessageAssistantContentItem::Tool(tool) => Some((assistant, tool)),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 fn thought<'a>(

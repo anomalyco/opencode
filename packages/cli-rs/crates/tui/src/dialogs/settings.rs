@@ -245,6 +245,14 @@ pub const SETTINGS: &[Setting] = &[
         Lit::Bool(true),
     ),
     toggle(
+        "Folded tool media",
+        "Session",
+        &["session", "folded_media"],
+        "Whether media from folded or hidden tool calls is shown in the chat",
+        false,
+        &["image", "video", "tool output"],
+    ),
+    toggle(
         "TPS",
         "Session",
         &["session", "tps"],

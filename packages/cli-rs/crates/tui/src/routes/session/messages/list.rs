@@ -65,6 +65,7 @@ struct RowSettings {
     image_preview: bool,
     /// The `rich_media` flag.
     rich_media: bool,
+    folded_media: bool,
     hide_thinking: bool,
 }
 
@@ -82,6 +83,7 @@ impl RowSettings {
                 .filter(|tokens| *tokens != TurnTokens::Enabled(false)),
             image_preview: crate::media::transcript_media(&config.info, rich_media),
             rich_media,
+            folded_media: session.folded_media.unwrap_or(false),
             hide_thinking: session.thinking.unwrap_or(Visibility::Hide) == Visibility::Hide,
         }
     }
@@ -1338,7 +1340,8 @@ impl Model {
             .collect();
         let mut specs = if groups.quiet() {
             let working = !self.detached && quiet::working(state, visible.session, around);
-            quiet::project(rows, lookup, &blocked, working, !self.detached, groups.revealed.get())
+            let media = self.settings.rich_media && self.settings.image_preview && self.settings.folded_media;
+            quiet::project(rows, lookup, &blocked, working, !self.detached, groups.revealed.get(), media)
         } else {
             let mut specs = grouping::project(rows, lookup, groups.folds());
             grouping::partition_pending(&mut specs, &blocked, lookup);
@@ -2315,6 +2318,7 @@ impl Inner {
             directory: info.map(|info| info.location.directory.as_str()),
             image_preview: view.image_preview,
             rich_media: view.rich_media,
+            folded_media: view.folded_media,
             session: visible.session,
             agents: catalogs.and_then(|data| data.agent.as_deref()).unwrap_or_default(),
             models: catalogs.and_then(|data| data.model.as_deref()).unwrap_or_default(),
@@ -2940,7 +2944,9 @@ fn shape(message: &SessionMessageInfo) -> u64 {
                     }
                     // A script that starts its first agent moves from Activity to its own line at Low verbosity.
                     SessionMessageAssistantContentItem::Tool(tool) => {
-                        (2u8, &tool.id, &tool.name, grouping::delegation(tool)).hash(&mut hasher)
+                        // Quiet shows a call once it returns media.
+                        let media = crate::media::model::has_media(tool);
+                        (2u8, &tool.id, &tool.name, grouping::delegation(tool), media).hash(&mut hasher)
                     }
                     SessionMessageAssistantContentItem::Unknown(_) => {}
                 }
@@ -3001,6 +3007,8 @@ pub struct Context<'a> {
     pub image_preview: bool,
     /// The `rich_media` flag: images and videos show as media tiles.
     pub rich_media: bool,
+    /// `session.folded_media`: folded groups and hidden calls still show their tools' media.
+    pub folded_media: bool,
     pub directory: Option<&'a str>,
     pub mode: ThemeMode,
     pub width: u16,

@@ -236,6 +236,7 @@ section!(Session {
     grouping: Grouping,
     verbosity: Verbosity,
     image_preview: bool,
+    folded_media: bool,
     tps: bool,
     markdown: Markdown,
     new_location: NewLocation,
