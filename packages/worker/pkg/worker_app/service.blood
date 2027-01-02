@@ -315,11 +315,7 @@ priv fn current_uid_str() -> Option<str> needs { std.sys.Process } {
 /// Loads/restarts the macOS LaunchAgent using modern `launchctl bootstrap gui/<uid> <plist>`
 /// + `launchctl kickstart -k gui/<uid>/ai.opencode.link`, cleanly unloading any prior agent
 /// first, with fallback to `user/<uid>` if `gui/<uid>` is unavailable (e.g. headless SSH).
-priv fn launchctl_install_and_start(plist_path: str) needs { std.sys.Process, std.sys.Stdio } {
-    let .Some(uid) = current_uid_str() else {
-        std.sys.Stdio.eprintln("warning: could not determine uid for launchctl bootstrap")
-        return ()
-    }
+priv fn launchctl_install_and_start(uid: str, plist_path: str) -> Result<(), str> needs { std.sys.Process, std.sys.Stdio } {
     let gui_domain = "gui/${uid}"
     let gui_target = "${gui_domain}/${LAUNCHD_LABEL}"
     // Unload any prior registration cleanly so `bootstrap` does not fail with EEXIST/5.
@@ -330,7 +326,7 @@ priv fn launchctl_install_and_start(plist_path: str) needs { std.sys.Process, st
         if run_cmd_checked("launchctl", ["kickstart", "-k", gui_target]) is .Err(msg) {
             std.sys.Stdio.eprintln("warning: ${msg}")
         }
-        return ()
+        return .Ok(())
     }
 
     // Fallback for non-GUI / SSH macOS sessions: try `user/<uid>` domain before legacy `load`.
@@ -341,13 +337,14 @@ priv fn launchctl_install_and_start(plist_path: str) needs { std.sys.Process, st
         if run_cmd_checked("launchctl", ["kickstart", "-k", user_target]) is .Err(msg) {
             std.sys.Stdio.eprintln("warning: ${msg}")
         }
-        return ()
+        return .Ok(())
     }
 
     let _ = run_cmd_quiet("launchctl", ["unload", plist_path.clone()])
     if run_cmd_checked("launchctl", ["load", "-w", plist_path.clone()]) is .Err(msg) {
-        std.sys.Stdio.eprintln("warning: launchctl bootstrap failed and fallback load failed: ${msg}")
+        return .Err("launchctl bootstrap failed and fallback load failed: ${msg}")
     }
+    .Ok(())
 }
 
 priv fn launchctl_unload(plist_path: str) needs { std.sys.Process } {
@@ -643,19 +640,20 @@ pub fn install_service(state_dir: str, exe_path: str) -> Result<(), str> needs {
         if wr_unit is .Err(_) {
             return .Err("failed to write ${unit_path}")
         }
+        // Verify the systemd user session is usable before stopping any running daemon.
+        if run_cmd_checked("systemctl", ["--user", "daemon-reload"]) is .Err(msg) {
+            return .Err("failed to reload systemd user daemon: ${msg}")
+        }
+        if run_cmd_checked("systemctl", ["--user", "enable", "opencode-link.service"]) is .Err(msg) {
+            return .Err("failed to enable systemd user service: ${msg}")
+        }
         // Stop any existing `opencode-link start`/foreground worker holding `worker.lock` so the
         // installed login service takes ownership cleanly without lock contention.
         if is_worker_locked(state_dir) {
             let _ = stop_background(state_dir)
         }
-        if run_cmd_checked("systemctl", ["--user", "daemon-reload"]) is .Err(msg) {
-            std.sys.Stdio.eprintln("warning: ${msg}")
-        }
-        if run_cmd_checked("systemctl", ["--user", "enable", "opencode-link.service"]) is .Err(msg) {
-            std.sys.Stdio.eprintln("warning: ${msg}")
-        }
         if run_cmd_checked("systemctl", ["--user", "restart", "opencode-link.service"]) is .Err(msg) {
-            std.sys.Stdio.eprintln("warning: ${msg}")
+            return .Err("failed to start systemd user service: ${msg}")
         }
         std.sys.Stdio.eprintln("Installed systemd user service: ${unit_path}")
     } else if std.os.target() is .MacOs {
@@ -682,10 +680,15 @@ pub fn install_service(state_dir: str, exe_path: str) -> Result<(), str> needs {
         if wr_pl is .Err(_) {
             return .Err("failed to write ${plist_path}")
         }
+        let .Some(uid) = current_uid_str() else {
+            return .Err("could not determine uid for launchctl bootstrap")
+        }
         if is_worker_locked(state_dir) {
             let _ = stop_background(state_dir)
         }
-        launchctl_install_and_start(plist_path)
+        if launchctl_install_and_start(uid, plist_path) is .Err(msg) {
+            return .Err(msg)
+        }
         std.sys.Stdio.eprintln("Installed LaunchAgent: ${plist_path}")
     } else if std.os.target() is .Windows {
         let sys_root = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
