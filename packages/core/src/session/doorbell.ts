@@ -79,8 +79,8 @@ export const take = Effect.fnUntraced(function* (db: DatabaseService, sessionID:
 })
 
 /**
- * Moves the doorbell into a claim: sets `time_suspended` when unclaimed and takes the doorbell,
- * atomically with `Execution.Started`. An unforced start that takes nothing claims nothing: it
+ * Moves the doorbell into a claim owned by this process: sets `time_suspended` when unclaimed and
+ * takes the doorbell, atomically with `Execution.Started`. An unforced start that takes nothing claims nothing: it
  * was silenced and rolls back.
  */
 export const claimAndTake = Effect.fnUntraced(function* (
@@ -90,7 +90,12 @@ export const claimAndTake = Effect.fnUntraced(function* (
 ) {
   const taken = yield* db
     .update(SessionTable)
-    .set({ time_suspended: sql`coalesce(${SessionTable.time_suspended}, ${time})`, doorbell: false, ...pinned })
+    .set({
+      time_suspended: sql`coalesce(${SessionTable.time_suspended}, ${time})`,
+      suspended_pid: process.pid,
+      doorbell: false,
+      ...pinned,
+    })
     .where(ringing(sessionID))
     .returning({ id: SessionTable.id })
     .get()
@@ -111,7 +116,7 @@ export const silence = (db: DatabaseService, sessionID: SessionSchema.ID) =>
 export const abandon = (db: DatabaseService, sessionID: SessionSchema.ID) =>
   db
     .update(SessionTable)
-    .set({ time_suspended: null, resume_attempts: 0, doorbell: false, ...pinned })
+    .set({ time_suspended: null, suspended_pid: null, resume_attempts: 0, doorbell: false, ...pinned })
     .where(eq(SessionTable.id, sessionID))
     .run()
     .pipe(Effect.orDie, Effect.asVoid)
