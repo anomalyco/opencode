@@ -7,6 +7,14 @@ export function isHome(directory: string) {
   return path.resolve(directory) === path.resolve(home)
 }
 
+/** Whether `directory` is home or holds it, so working that directory's tree means working home's. */
+export function containsHome(directory: string) {
+  const relative = path.relative(path.resolve(directory), home)
+  // Windows returns an absolute path for two directories on different drives.
+  if (relative === "" || path.isAbsolute(relative)) return relative === ""
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`)
+}
+
 const DARWIN_HOME = [
   "Music",
   "Pictures",
