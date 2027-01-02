@@ -1311,6 +1311,7 @@ const layer = Layer.effect(
             : []
           const objectIds = [...new Set([...loose.map((item) => item.oid), ...combined.flatMap((item) => item.oids)])]
           if (!objectIds.length) return
+          const names = yield* objectNames(repository, objectIds)
           const newPacks = (yield* repositoryOperation(
             "pack",
             repository,
@@ -1324,7 +1325,7 @@ const layer = Layer.effect(
               "--non-empty",
               path.join(packDirectory, "pack"),
             ],
-            { stdin: objectIds.join("\n") + "\n" },
+            { stdin: objectIds.map((oid) => `${oid} ${names.get(oid) ?? ""}\n`).join("") },
           )).text
             .split("\n")
             .map((line) => line.trim())
@@ -1368,6 +1369,37 @@ const layer = Layer.effect(
         }),
       )
     })
+
+    /**
+     * Paths of the objects in the trees among `objectIds`. pack-objects uses them to find versions of the same
+     * file to store as deltas. They are only hints, so a failed or truncated lookup gives fewer names, not an error.
+     */
+    const objectNames = Effect.fnUntraced(
+      function* (repository: Repository, objectIds: readonly string[]) {
+        const types = yield* repositoryOperation(
+          "pack",
+          repository,
+          ["cat-file", "--buffer", "--batch-check=%(objecttype) %(objectname)"],
+          { stdin: objectIds.join("\n") + "\n" },
+        )
+        const trees = types.text.split("\n").flatMap((line) => (line.startsWith("tree ") ? [line.slice(5)] : []))
+        if (!trees.length) return new Map<string, string>()
+        const list = (roots: readonly string[], args: string[] = []) =>
+          repositoryOperation(
+            "pack",
+            repository,
+            // Objects borrowed through alternates may be gone from the source repository.
+            ["rev-list", "--objects", "--missing=allow-any", ...args, "--stdin"],
+            { stdin: roots.join("\n") + "\n", maxOutputBytes: 64 * 1024 * 1024 },
+          ).pipe(Effect.map((result) => parseObjectNames(result.text)))
+        // rev-list names an object relative to the first listed tree that holds it, so a folder listed before its
+        // root would give its files a different path than in other snapshots. The first pass finds folders listed
+        // after a tree that holds them. Dropping those and reversing the rest puts every root before its folders.
+        const nested = yield* list(trees, ["--filter=blob:none"])
+        return yield* list(trees.filter((oid) => !nested.has(oid)).toReversed())
+      },
+      Effect.orElseSucceed(() => new Map<string, string>()),
+    )
 
     const looseObjects = Effect.fnUntraced(function* (objects: string) {
       const fanout = (yield* fs.readDirectory(objects).pipe(Effect.orElseSucceed(() => []))).filter((entry) =>
@@ -1648,6 +1680,17 @@ function canBatchRestore(files: readonly string[]) {
     const parts = file.toLowerCase().split("/")
     return parts.slice(1).every((_, index) => !folded.has(parts.slice(0, index + 1).join("/")))
   })
+}
+
+/** Paths by object ID from `rev-list --objects` lines, leaving out the listed trees themselves, which have none. */
+function parseObjectNames(text: string) {
+  return new Map(
+    text.split("\n").flatMap((line): [string, string][] => {
+      const separator = line.indexOf(" ")
+      const name = line.slice(separator + 1)
+      return separator > 0 && name ? [[line.slice(0, separator), name]] : []
+    }),
+  )
 }
 
 /**

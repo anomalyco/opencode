@@ -535,6 +535,53 @@ describe("Git objects", () => {
       }),
     { timeout: 60_000 },
   )
+
+  it.live("packs versions of the same file as deltas", () =>
+    Effect.gen(function* () {
+      const root = yield* tmpdirScoped()
+      const project = path.join(root.path, "project")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(project)
+        await initRepo(project)
+      })
+      const git = yield* Git.Service
+      const source = yield* git.repo.discover(AbsolutePath.make(project))
+      if (!source) throw new Error("Repository not found")
+      const repository = yield* git.repo.create({
+        worktree: source.worktree,
+        gitDirectory: AbsolutePath.make(path.join(root.path, "storage")),
+        seed: source,
+      })
+      // More files than pack-objects' delta window of 10, so object size alone does not bring versions together.
+      const files = Array.from({ length: 30 }, (_, file) =>
+        Array.from({ length: 64 }, (_, line) => new Bun.CryptoHasher("sha256").update(`${file}:${line}`).digest("hex")),
+      )
+      const versions = 4
+      for (let version = 0; version < versions; version++) {
+        yield* Effect.promise(() =>
+          Promise.all(
+            files.map((lines, file) =>
+              Bun.write(path.join(project, `src/${file}.txt`), [...lines, `version ${version}`].join("\n")),
+            ),
+          ),
+        )
+        yield* git.tree.capture({ repository, scopes: [RelativePath.make(".")], ignores: source })
+      }
+
+      yield* git.objects.pack(repository, { looseObjectLimit: 1 })
+
+      const packs = path.join(repository.gitDirectory, "objects", "pack")
+      const listed = yield* Effect.promise(async () => {
+        const index = (await fs.readdir(packs)).find((file) => file.endsWith(".idx"))
+        if (!index) throw new Error("Pack not found")
+        return await $`git verify-pack -v ${path.join(packs, index)}`.text()
+      })
+      const blobs = listed.split("\n").filter((line) => / blob /.test(line))
+      expect(blobs.length).toBe(files.length * versions)
+      // Only a delta has a seventh column, its base; each file needs one version stored whole.
+      expect(blobs.filter((line) => line.trim().split(/\s+/).length < 7).length).toBe(files.length)
+    }),
+  )
 })
 
 describe("Git capture", () => {
