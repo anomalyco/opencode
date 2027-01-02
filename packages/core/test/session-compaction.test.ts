@@ -1215,7 +1215,6 @@ const summaryInput = summaryCeiling * 0.9 // Past precompute's trigger, below th
 const tokenText = (tokens: number) => "text".repeat(Math.ceil(tokens / Token.estimate("text")))
 const oldReasoning = (input = summaryInput) => ({
   ...measured("Earlier answer", input),
-  finish: "stop" as const,
   content: [{ type: "reasoning" as const, text: tokenText(summaryWindow * 3) }],
 })
 const summaryFixture = Effect.fnUntraced(function* (messages: readonly SessionMessage.Info[]) {
@@ -1305,8 +1304,8 @@ it.effect("summary measured recovery shrinks from the rejected measured size", (
       }),
     )
     expect(yield* fixture.run()).toEqual({ status: "completed" })
-    // The retained exchange fits 85% of the measured input; the next retry aims below the rejected flattened text.
-    expect(requests).toHaveLength(3)
+    // The retained exchange fits the 85% and 70% targets; 50% of the measured input forces truncation.
+    expect(requests).toHaveLength(4)
     expect(JSON.stringify(requests.at(-1)?.messages)).toContain("characters omitted")
   }),
 )
