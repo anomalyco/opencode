@@ -195,8 +195,8 @@ export type BackgroundAllInput = {
 
 export interface Interface {
   readonly get: (id: string) => Effect.Effect<Info | undefined>
-  /** Record generic live progress for a running job and publish its updated listing when changed. */
-  readonly progress: (id: string, progress: Progress) => Effect.Effect<Info | undefined>
+  /** Record or clear generic live progress for a running job and publish its updated listing when changed. */
+  readonly progress: (id: string, progress: Progress | undefined) => Effect.Effect<Info | undefined>
   readonly start: (input: StartInput) => Effect.Effect<Info>
   readonly wait: (input: WaitInput) => Effect.Effect<WaitResult>
   readonly block: (input: BlockInput) => Effect.Effect<BlockResult | undefined>
@@ -215,6 +215,8 @@ export interface Interface {
   readonly acknowledged: (id: string) => Effect.Effect<Deferred.Deferred<void> | undefined>
   /** Marks a live running job held across an idle period, keeping its status running until acknowledged/cancelled. */
   readonly hold: (id: string, afterSeq?: number) => Effect.Effect<void>
+  /** Whether a live running job is currently held across an idle period. */
+  readonly isHeld: (id: string) => Effect.Effect<boolean>
   /** The saved report cursor of a live subagent job, preserved across restart resume. */
   readonly subagentAfterSeq: (id: string) => Effect.Effect<number | undefined>
   /** Waits while a live job is held. Returns immediately when the job is not held. */
@@ -483,7 +485,7 @@ export const make = Effect.gen(function* () {
   })
 
   const progress: Interface["progress"] = Effect.fnUntraced(function* (id, nextProgress) {
-    const clean = cloneProgress(nextProgress)
+    const clean = nextProgress === undefined ? undefined : cloneProgress(nextProgress)
     const result = yield* SynchronizedRef.modify(
       state.jobs,
       (
@@ -492,7 +494,8 @@ export const make = Effect.gen(function* () {
         const job = jobs.get(id)
         if (!job || job.info.status !== "running") return [undefined, jobs]
         if (progressEqual(job.info.progress, clean)) return [{ info: snapshot(job), changed: false }, jobs]
-        const next = { ...job, info: { ...job.info, progress: clean } }
+        const { progress: _, ...rest } = job.info
+        const next = { ...job, info: clean === undefined ? rest : { ...rest, progress: clean } }
         return [{ info: snapshot(next), recovery: job.recovery, changed: true }, new Map(jobs).set(id, next)]
       },
     )
@@ -572,10 +575,22 @@ export const make = Effect.gen(function* () {
     return result.info
   })
 
+  const storedStartedAt = Effect.fnUntraced(function* (notificationID: SessionMessage.ID | undefined) {
+    if (notificationID === undefined) return yield* Clock.currentTimeMillis
+    const row = yield* db
+      .select({ time_created: JobTable.time_created })
+      .from(JobTable)
+      .where(eq(JobTable.notification_id, notificationID))
+      .get()
+      .pipe(Effect.orDie)
+    return row?.time_created ?? (yield* Clock.currentTimeMillis)
+  })
+
   const start: Interface["start"] = Effect.fnUntraced(function* (input) {
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        const started_at = yield* Clock.currentTimeMillis
+        // Preserve the original durable start time when restart recovery resumes an existing notification row.
+        const started_at = yield* storedStartedAt(input.notificationID)
         return yield* create({ ...input, started_at, persist: true, run: restore(input.run) })
       }),
     )
@@ -864,6 +879,12 @@ export const make = Effect.gen(function* () {
     )
   })
 
+  const isHeld: Interface["isHeld"] = Effect.fnUntraced(function* (id) {
+    const job = (yield* SynchronizedRef.get(state.jobs)).get(id)
+    if (job?.info.status !== "running" || !job.held) return false
+    return !(yield* Deferred.isDone(job.held))
+  })
+
   const subagentAfterSeq: Interface["subagentAfterSeq"] = Effect.fnUntraced(function* (id) {
     const job = (yield* SynchronizedRef.get(state.jobs)).get(id)
     return job?.recovery?.kind === "subagent" ? job.recovery.afterSeq : undefined
@@ -887,13 +908,7 @@ export const make = Effect.gen(function* () {
   const rehydrate: Interface["rehydrate"] = Effect.fn("Job.rehydrate")(function* (input) {
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        const row = yield* db
-          .select({ time_created: JobTable.time_created })
-          .from(JobTable)
-          .where(eq(JobTable.notification_id, input.notificationID))
-          .get()
-          .pipe(Effect.orDie)
-        const started_at = row?.time_created ?? (yield* Clock.currentTimeMillis)
+        const started_at = yield* storedStartedAt(input.notificationID)
         return yield* create({
           id: input.id,
           type: input.type,
@@ -1017,6 +1032,7 @@ export const make = Effect.gen(function* () {
     backgroundJobs: JobList.read(db, state.jobs),
     acknowledged,
     hold,
+    isHeld,
     subagentAfterSeq,
     awaitHeld,
     unhold,
