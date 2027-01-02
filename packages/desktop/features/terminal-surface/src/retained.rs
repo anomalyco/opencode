@@ -223,6 +223,8 @@ pub(crate) struct TabRetained {
     pub(crate) scrollbar: RetainedRegion,
     /// Fixed-footprint island for OSC 133 finished-command margin marks.
     pub(crate) marks: RetainedRegion,
+    /// Fixed-footprint island extending full-screen (`alt_screen`) outer cell backgrounds into padding.
+    pub(crate) edge: RetainedRegion,
     /// Reactive equality-cutoff selector for [`OuterShellStamp`].
     pub(crate) outer_selector: Selector<OuterShellStamp>,
     /// Last outer structural stamp rendered into the host tree.
@@ -233,6 +235,8 @@ pub(crate) struct TabRetained {
     pub(crate) last_scrollbar: Cell<ScrollbarSnapshot>,
     /// Last OSC 133 marks hash observed by `poll_terminal` / outer render.
     pub(crate) last_marks_hash: Cell<u64>,
+    /// Last edge-fill background hash painted into `terminal-edge-region`.
+    pub(crate) last_edge_hash: Cell<u64>,
     /// Explicit resting-cursor sync machine for out-of-region `terminal-ime`.
     pub(crate) ime_sync: Cell<ImeSyncState>,
     /// Whether the last outer render bypassed `RetainedRegion` for AccessKit screen-reader mode.
@@ -242,6 +246,8 @@ pub(crate) struct TabRetained {
     pub(crate) last_mouse_cell: Cell<Option<(u16, u16, u8)>>,
     /// Last visible whole-row count measured for this tab (`0` before the first layout pass).
     pub(crate) vis_rows: Cell<u16>,
+    /// Last fitted whole-column count measured for this tab (`0` before the first layout pass).
+    pub(crate) fit_cols: Cell<u16>,
     /// Last top-row offset applied when windowing a snapshot taller than `vis_rows`.
     pub(crate) row_offset: Cell<u16>,
     /// Owned keys currently held while Kitty `report_event_types` is active (zero-heap inline).
@@ -251,7 +257,10 @@ pub(crate) struct TabRetained {
 impl TabRetained {
     #[inline]
     pub(crate) fn all_mounted(&self) -> bool {
-        self.screen.is_mounted() && self.scrollbar.is_mounted() && self.marks.is_mounted()
+        self.screen.is_mounted()
+            && self.scrollbar.is_mounted()
+            && self.marks.is_mounted()
+            && self.edge.is_mounted()
     }
 
     #[inline]
@@ -287,10 +296,12 @@ impl TabRetained {
         self.last_outer.set(None);
         self.last_scrollbar.set(ScrollbarSnapshot::default());
         self.last_marks_hash.set(0);
+        self.last_edge_hash.set(0);
         self.ime_sync.set(ImeSyncState::Unsynced);
         self.a11y_active.set(false);
         self.last_mouse_cell.set(None);
         self.vis_rows.set(0);
+        self.fit_cols.set(0);
         self.row_offset.set(0);
         self.clear_held_keys();
     }
@@ -327,6 +338,9 @@ impl TabRetained {
         self.last_scrollbar.set(snap.scrollbar);
         if a11y_active || !self.marks.is_mounted() {
             self.last_marks_hash.set(0);
+        }
+        if a11y_active || !self.edge.is_mounted() {
+            self.last_edge_hash.set(0);
         }
         self.last_gen.set(snap_gen);
     }
@@ -367,6 +381,14 @@ pub(crate) fn visible_row_offset(snap: &TerminalSnapshot, vis_rows: u16) -> u16 
 #[inline]
 pub(crate) fn tab_row_offset(tab: &TerminalTab, snap: &TerminalSnapshot) -> u16 {
     visible_row_offset(snap, effective_vis_rows(snap, tab.retained.vis_rows.get()))
+}
+
+#[inline]
+pub(crate) fn tab_edge_hash(tab: &TerminalTab, snap: &TerminalSnapshot, row_offset: u16) -> u64 {
+    let vis_rows = effective_vis_rows(snap, tab.retained.vis_rows.get());
+    let fit_cols = tab.retained.fit_cols.get();
+    let fit_cols = if fit_cols == 0 { snap.cols } else { fit_cols };
+    crate::grid::hash_edges(snap, row_offset, vis_rows, fit_cols)
 }
 
 #[inline]

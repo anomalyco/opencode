@@ -223,6 +223,61 @@ describe("acp session lifecycle over the wire", () => {
     ])
   })
 
+  test("removes MCP servers a session load or resume no longer supplies", async () => {
+    const tools: McpServer = { name: "tools", command: "bun", args: ["server.ts"], env: [] }
+    const docs: McpServer = { name: "docs", command: "bun", args: ["docs.ts"], env: [] }
+    await using acp = await startWire()
+    acp.server.sessions.set("ses_saved", makeSession("ses_saved"))
+    await acp.initialize()
+
+    const first = await acp.newSession("/workspace", [tools, docs])
+    await acp.newSession("/workspace", [docs])
+
+    await acp.request("session/resume", { cwd: "/workspace", sessionId: first.sessionId, mcpServers: [tools] })
+    expect(acp.server.mcpRemoved).toEqual([])
+
+    await acp.request("session/resume", { cwd: "/workspace", sessionId: first.sessionId, mcpServers: [docs] })
+    expect(acp.server.mcpRemoved).toEqual([{ name: "tools", directory: "/workspace" }])
+
+    await acp.request("session/load", { cwd: "/workspace", sessionId: "ses_saved", mcpServers: [tools] })
+    await acp.request("session/resume", { cwd: "/workspace", sessionId: "ses_saved" })
+    expect(acp.server.mcpRemoved).toEqual([
+      { name: "tools", directory: "/workspace" },
+      { name: "tools", directory: "/workspace" },
+    ])
+
+    await acp.request("session/load", { cwd: "/workspace", sessionId: "ses_saved", mcpServers: [tools] })
+    await acp.request("session/load", { cwd: "/workspace", sessionId: "ses_saved", mcpServers: [] })
+    expect(acp.server.mcpRemoved).toEqual([
+      { name: "tools", directory: "/workspace" },
+      { name: "tools", directory: "/workspace" },
+      { name: "tools", directory: "/workspace" },
+    ])
+  })
+
+  test("does not add a dropped MCP server again after its Location shuts down", async () => {
+    const tools: McpServer = { name: "tools", command: "bun", args: ["server.ts"], env: [] }
+    const docs: McpServer = { name: "docs", command: "bun", args: ["docs.ts"], env: [] }
+    await using acp = await startWire()
+    await acp.initialize()
+
+    const session = await acp.newSession("/workspace", [tools, docs])
+    await acp.request("session/resume", {
+      cwd: "/workspace",
+      sessionId: session.sessionId,
+      mcpServers: [docs],
+    })
+    expect(acp.server.mcpRemoved).toEqual([{ name: "tools", directory: "/workspace" }])
+
+    acp.server.send(ephemeralEvent("location.shutdown", {}, { directory: "/workspace" }))
+    acp.server.send(durableEvent("session.renamed", { sessionID: session.sessionId, title: "after" }))
+    await acp.waitForUpdate((item) => item.update.sessionUpdate === "session_info_update")
+    await acp.prompt(session.sessionId, "after")
+
+    expect(acp.server.mcp.filter((item) => item.name === "tools")).toHaveLength(1)
+    expect(acp.server.mcp.filter((item) => item.name === "docs")).toHaveLength(2)
+  })
+
   test("removes a deleted session's MCP servers", async () => {
     const tools: McpServer = { name: "tools", command: "bun", args: ["server.ts"], env: [] }
     await using acp = await startWire()
@@ -318,6 +373,87 @@ describe("acp session lifecycle over the wire", () => {
     await Promise.all([closing, opening])
     expect(during).toEqual(["PUT"])
     expect(order).toEqual(["PUT", "DELETE", "PUT"])
+  })
+
+  test("does not add a replacement MCP server when the session closes during its removal", async () => {
+    const tools: McpServer = { name: "tools", command: "bun", args: ["server.ts"], env: [] }
+    const docs: McpServer = { name: "docs", command: "bun", args: ["docs.ts"], env: [] }
+    const deleteStarted = Promise.withResolvers<void>()
+    const releaseDelete = Promise.withResolvers<void>()
+    await using acp = await startWire({
+      fetch: async (request) => {
+        if (request.method === "DELETE" && request.path === "/api/experimental/mcp/tools") {
+          deleteStarted.resolve()
+          await releaseDelete.promise
+        }
+      },
+    })
+    await acp.initialize()
+
+    const session = await acp.newSession("/workspace", [tools])
+    const resuming = acp.request("session/resume", {
+      cwd: "/workspace",
+      sessionId: session.sessionId,
+      mcpServers: [docs],
+    })
+    await deleteStarted.promise
+
+    const closing = acp.request("session/close", { sessionId: session.sessionId })
+    while (
+      !(await acp.request("session/set_mode", { sessionId: session.sessionId, modeId: "plan" }).then(
+        () => false,
+        () => true,
+      ))
+    ) {}
+    await acp.request("session/list", { cwd: "/workspace" })
+    releaseDelete.resolve()
+    await closing
+    await resuming.catch(() => {})
+
+    expect(acp.server.mcp.map((item) => item.name)).toEqual(["tools"])
+    expect(acp.server.mcpRemoved).toEqual([{ name: "tools", directory: "/workspace" }])
+  })
+
+  test("removes the original MCP server when re-adding it with a changed config fails while the session closes", async () => {
+    const original: McpServer = { name: "tools", command: "bun", args: ["server.ts"], env: [] }
+    const changed: McpServer = { ...original, args: ["changed.ts"] }
+    const putStarted = Promise.withResolvers<void>()
+    const releasePut = Promise.withResolvers<void>()
+    let puts = 0
+    await using acp = await startWire({
+      fetch: async (request) => {
+        if (request.method === "PUT" && request.path === "/api/experimental/mcp/tools") {
+          puts += 1
+          if (puts === 2) {
+            putStarted.resolve()
+            await releasePut.promise
+            return new Response("boom", { status: 500 })
+          }
+        }
+      },
+    })
+    await acp.initialize()
+
+    const session = await acp.newSession("/workspace", [original])
+    const resuming = acp.request("session/resume", {
+      cwd: "/workspace",
+      sessionId: session.sessionId,
+      mcpServers: [changed],
+    })
+    await putStarted.promise
+
+    const closing = acp.request("session/close", { sessionId: session.sessionId })
+    while (
+      !(await acp.request("session/set_mode", { sessionId: session.sessionId, modeId: "plan" }).then(
+        () => false,
+        () => true,
+      ))
+    ) {}
+    await acp.request("session/list", { cwd: "/workspace" })
+    releasePut.resolve()
+    await Promise.allSettled([resuming, closing])
+
+    expect(acp.server.mcpRemoved).toEqual([{ name: "tools", directory: "/workspace" }])
   })
 
   test("rejects relative cwds, MCP-over-ACP, and SSE servers before creating or loading a session", async () => {

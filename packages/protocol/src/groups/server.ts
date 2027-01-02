@@ -35,7 +35,12 @@ export type ServerInfo = typeof ServerInfo.Type
 export const PairingCode = Schema.Struct({
   code: Schema.String,
   expires_in: Schema.Int,
-  experimental: Schema.optional(Schema.Struct({ id: Schema.optional(Schema.String) })),
+  experimental: Schema.optional(
+    Schema.Struct({
+      id: Schema.optional(Schema.String),
+      p2pPublished: Schema.optional(Schema.Boolean),
+    }),
+  ),
 }).annotate({ identifier: "PairingCode" })
 export type PairingCode = typeof PairingCode.Type
 

@@ -42,8 +42,14 @@ const MAX_WS_PAYLOAD = 1024 * 1024
 const MAX_FRAME_BYTES = 65_497
 const BULK_HIGH_WATER = 512 * 1024
 const BULK_LOW_WATER = 256 * 1024
+const CONTROL_HIGH_WATER = 512 * 1024
+const CONTROL_LOW_WATER = 256 * 1024
+const CONTROL_MAX_QUEUED_BYTES = 4 * 1024 * 1024
+const MAX_UNAUTHED_UPGRADES = 64
 const AUTH_TIMEOUT_MS = 10_000
 const BULK_ATTACH_TIMEOUT_MS = 10_000
+const PING_INTERVAL_MS = 20_000
+const PONG_TIMEOUT_MS = 20_000
 const CLOSE_GRACE_MS = 200
 const STOPPING = "1 second"
 const CLOSING = "5 seconds"
@@ -134,6 +140,47 @@ function sendText(ws: WebSocket, text: string): Promise<void> {
       resolve()
     })
   })
+}
+
+function startKeepalive(ws: WebSocket): () => void {
+  let pongTimer: ReturnType<typeof setTimeout> | undefined
+  let stopped = false
+
+  const clearPong = () => {
+    if (pongTimer !== undefined) {
+      clearTimeout(pongTimer)
+      pongTimer = undefined
+    }
+  }
+
+  const onPong = () => clearPong()
+  ws.on("pong", onPong)
+
+  const pingTimer = setInterval(() => {
+    if (stopped || ws.readyState !== ws.OPEN || pongTimer !== undefined) return
+    pongTimer = setTimeout(() => {
+      pongTimer = undefined
+      if (!stopped && ws.readyState !== ws.CLOSED) ws.terminate()
+    }, PONG_TIMEOUT_MS)
+    pongTimer.unref()
+    try {
+      ws.ping()
+    } catch {
+      clearPong()
+      ws.terminate()
+    }
+  }, PING_INTERVAL_MS)
+  pingTimer.unref()
+
+  const stop = () => {
+    if (stopped) return
+    stopped = true
+    clearInterval(pingTimer)
+    clearPong()
+    ws.off("pong", onPong)
+  }
+  ws.once("close", stop)
+  return stop
 }
 
 function waitForClose(ws: WebSocket): Effect.Effect<void> {
@@ -453,6 +500,7 @@ export const makeDeviceDirect = Effect.gen(function* () {
   const scope = yield* Effect.scope
 
   const pendingBulks = new Map<string, PendingBulk>()
+  let unauthedUpgrades = 0
 
   const server = yield* Effect.cached(
     Effect.acquireRelease(
@@ -655,7 +703,20 @@ export const makeDeviceDirect = Effect.gen(function* () {
     }
     const serverPub = serverPubOpt.value
 
+    if (unauthedUpgrades >= MAX_UNAUTHED_UPGRADES) {
+      return HttpServerResponse.empty({ status: 503 })
+    }
+
     return yield* Effect.gen(function* () {
+      let unauthedHeld = true
+      unauthedUpgrades += 1
+      const releaseUnauthed = () => {
+        if (!unauthedHeld) return
+        unauthedHeld = false
+        unauthedUpgrades = Math.max(0, unauthedUpgrades - 1)
+      }
+      yield* Effect.addFinalizer(() => Effect.sync(releaseUnauthed))
+
       if (Option.isNone(yield* Effect.option(request.upgrade))) {
         return HttpServerResponse.empty({ status: 400 })
       }
@@ -710,6 +771,7 @@ export const makeDeviceDirect = Effect.gen(function* () {
         }
         return HttpServerResponse.empty()
       }
+      releaseUnauthed()
       const machineId = machineIdOpt.value
       const principalId = DeviceStreamTracker.workerPrincipalId(machineId)
 
@@ -721,9 +783,12 @@ export const makeDeviceDirect = Effect.gen(function* () {
       }
 
       const inbox = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+      let inboxBytes = 0
+      let inboxPaused = false
       const closed = yield* Deferred.make<void>()
       const sessionPendingTokens = new Set<string>()
       const sessionBulkSockets = new Set<WebSocket>()
+      const stopKeepalive = startKeepalive(ws)
       let ended = false
 
       const closeAllBulks = () => {
@@ -744,6 +809,7 @@ export const makeDeviceDirect = Effect.gen(function* () {
       const endControl = () => {
         if (ended) return
         ended = true
+        stopKeepalive()
         Queue.endUnsafe(inbox)
         Deferred.doneUnsafe(closed, Exit.void)
       }
@@ -790,7 +856,19 @@ export const makeDeviceDirect = Effect.gen(function* () {
       ws.on("message", (raw: unknown, isBinary: boolean) => {
         if (ended || !isBinary) return
         const chunk = toUint8Array(raw)
-        if (chunk.byteLength > 0) Queue.offerUnsafe(inbox, chunk)
+        if (chunk.byteLength === 0) return
+        if (inboxBytes + chunk.byteLength > CONTROL_MAX_QUEUED_BYTES) {
+          closeWithFallback(ws, 1009, "control rx overflow")
+          endControl()
+          closeAllBulks()
+          return
+        }
+        inboxBytes += chunk.byteLength
+        Queue.offerUnsafe(inbox, chunk)
+        if (!inboxPaused && inboxBytes >= CONTROL_HIGH_WATER) {
+          inboxPaused = true
+          ws.pause()
+        }
       })
       ws.on("close", () => {
         endControl()
@@ -836,7 +914,18 @@ export const makeDeviceDirect = Effect.gen(function* () {
               }),
             ),
           ),
-        receive: Queue.take(inbox).pipe(Effect.mapError(() => new Link.Closed())),
+        receive: Queue.take(inbox).pipe(
+          Effect.tap((chunk) =>
+            Effect.sync(() => {
+              inboxBytes = Math.max(0, inboxBytes - chunk.byteLength)
+              if (inboxPaused && !ended && inboxBytes <= CONTROL_LOW_WATER) {
+                inboxPaused = false
+                ws.resume()
+              }
+            }),
+          ),
+          Effect.mapError(() => new Link.Closed()),
+        ),
       }
 
       const openStream = (): Link.ByteStream => {

@@ -135,14 +135,17 @@ pub fn model_tool_summary<'a>(
         (ToolKind::Classify, false) => "Classify",
         _ => return None,
     };
+    let files_label = (kind == ToolKind::Classify).then(|| get("files").and_then(files_summary)).flatten();
     let subject = match kind {
-        ToolKind::Classify => get("input").and_then(|v| match v {
-            Value::String(s) => first_non_empty_line(s),
-            Value::Array(parts) => parts.iter().find_map(|p| {
-                p.as_str().or_else(|| p.get("text").and_then(Value::as_str)).and_then(first_non_empty_line)
-            }),
-            _ => None,
-        }),
+        ToolKind::Classify => get("input")
+            .and_then(|v| match v {
+                Value::String(s) => first_non_empty_line(s),
+                Value::Array(parts) => parts.iter().find_map(|p| {
+                    p.as_str().or_else(|| p.get("text").and_then(Value::as_str)).and_then(first_non_empty_line)
+                }),
+                _ => None,
+            })
+            .or(files_label.as_deref()),
         _ => get("prompt").and_then(Value::as_str).and_then(first_non_empty_line),
     };
     let mut out = title.to_owned();
@@ -198,6 +201,23 @@ pub fn model_tool_chrome(kind: ToolKind) -> Option<(&'static str, &'static str)>
         ToolKind::Classify => Some(("◇", "Classifying…")),
         _ => None,
     }
+}
+
+fn files_summary(value: &Value) -> Option<String> {
+    let names: Vec<&str> = value
+        .as_array()?
+        .iter()
+        .filter_map(|item| {
+            let raw = item.as_str()?.trim();
+            if raw.is_empty() {
+                return None;
+            }
+            let clean = raw.split(['?', '#']).next().unwrap_or(raw);
+            Some(clean.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(raw))
+        })
+        .collect();
+    let first = *names.first()?;
+    Some(if names.len() == 1 { first.to_owned() } else { format!("{first}, +{}", names.len() - 1) })
 }
 
 fn first_non_empty_line(s: &str) -> Option<&str> {

@@ -51,6 +51,16 @@ pub struct Pairing {
     pub devices: bool,
 }
 
+const DEFAULT_RELAY_URL: &str = "wss://p2p.anoma.ly/ws";
+
+fn custom_relays(relays: &[String]) -> Option<Vec<&str>> {
+    let cleaned: Vec<&str> = relays.iter().map(|r| r.trim()).filter(|r| !r.is_empty()).collect();
+    if cleaned.is_empty() || (cleaned.len() == 1 && cleaned[0].trim_end_matches('/') == DEFAULT_RELAY_URL) {
+        return None;
+    }
+    Some(cleaned)
+}
+
 fn is_loopback(hostname: &str) -> bool {
     let normalized = hostname.strip_suffix('.').unwrap_or(hostname);
     matches!(normalized, "localhost" | "::1" | "[::1]")
@@ -59,8 +69,9 @@ fn is_loopback(hostname: &str) -> bool {
 }
 
 pub fn pairing(server: &ServerInfo, pairing: &PairingCode) -> Pairing {
-    let devices =
-        server.experimental.as_ref().and_then(|exp| exp.devices.as_ref()).and_then(|d| d.p2p_pairing) == Some(true);
+    let devices_info = server.experimental.as_ref().and_then(|exp| exp.devices.as_ref());
+    let devices = devices_info.and_then(|d| d.p2p_pairing) == Some(true);
+    let relays = if devices { devices_info.and_then(|d| d.relays.as_deref()).and_then(custom_relays) } else { None };
     let link = |base: &url::Url| {
         opencode_api::js::join_url(base, &format!("/auth/connect/{}", pairing.code))
             .map(String::from)
@@ -81,9 +92,17 @@ pub fn pairing(server: &ServerInfo, pairing: &PairingCode) -> Pairing {
             .filter(|url| !opencode_api::js::parse_url(url).is_ok_and(|url| is_loopback(url.host_str().unwrap_or(""))))
             .collect();
         let qr_urls: Vec<&String> = if remote.is_empty() { server.urls.iter().collect() } else { remote };
-        (!qr_urls.is_empty()).then(|| serde_json::json!({ "code": pairing.code, "urls": qr_urls }).to_string())
+        let mut map = serde_json::Map::new();
+        map.insert("code".into(), serde_json::json!(pairing.code));
+        if !qr_urls.is_empty() {
+            map.insert("urls".into(), serde_json::json!(qr_urls));
+        }
+        if let Some(relays) = relays {
+            map.insert("relays".into(), serde_json::json!(relays));
+        }
+        Some(serde_json::Value::Object(map).to_string())
     } else {
-        links.first().cloned()
+        urls.iter().find(|url| !is_loopback(url.host_str().unwrap_or(""))).map(link)
     };
     Pairing {
         code: pairing.code.clone(),
@@ -256,6 +275,62 @@ mod tests {
         .unwrap();
         let legacy = pairing(&no_p2p, &code);
         assert!(!legacy.devices);
-        assert_eq!(legacy.qr_payload.as_deref(), Some("http://127.0.0.1:4096/auth/connect/ABEiM0RVZneImaq7zN3u_w"));
+        assert_eq!(legacy.qr_payload, None);
+
+        let no_p2p_mixed = serde_json::from_value(serde_json::json!({
+            "version": "1",
+            "pid": 1,
+            "urls": ["http://127.0.0.1:4096", "http://192.168.1.20:4096"],
+            "paths": { "tmp": "/tmp" },
+            "experimental": { "devices": { "p2pPairing": false, "relays": ["wss://relay.example.com/ws"] } },
+        }))
+        .unwrap();
+        assert_eq!(
+            pairing(&no_p2p_mixed, &code).qr_payload.as_deref(),
+            Some("http://192.168.1.20:4096/auth/connect/ABEiM0RVZneImaq7zN3u_w")
+        );
+
+        let empty_p2p = serde_json::from_value(serde_json::json!({
+            "version": "1",
+            "pid": 1,
+            "urls": [],
+            "paths": { "tmp": "/tmp" },
+            "experimental": { "devices": { "p2pPairing": true } },
+        }))
+        .unwrap();
+        assert_eq!(pairing(&empty_p2p, &code).qr_payload.as_deref(), Some(r#"{"code":"ABEiM0RVZneImaq7zN3u_w"}"#));
+
+        let default_relay = serde_json::from_value(serde_json::json!({
+            "version": "1",
+            "pid": 1,
+            "urls": ["http://127.0.0.1:4096"],
+            "paths": { "tmp": "/tmp" },
+            "experimental": { "devices": { "p2pPairing": true, "relays": ["wss://p2p.anoma.ly/ws/"] } },
+        }))
+        .unwrap();
+        assert_eq!(
+            pairing(&default_relay, &code).qr_payload.as_deref(),
+            Some(r#"{"code":"ABEiM0RVZneImaq7zN3u_w","urls":["http://127.0.0.1:4096"]}"#)
+        );
+
+        let custom_relay = serde_json::from_value(serde_json::json!({
+            "version": "1",
+            "pid": 1,
+            "urls": ["http://127.0.0.1:4096"],
+            "paths": { "tmp": "/tmp" },
+            "experimental": { "devices": { "p2pPairing": true, "relays": ["wss://relay.example.com/ws"] } },
+        }))
+        .unwrap();
+        assert_eq!(
+            pairing(&custom_relay, &code).qr_payload,
+            Some(
+                serde_json::json!({
+                    "code": "ABEiM0RVZneImaq7zN3u_w",
+                    "urls": ["http://127.0.0.1:4096"],
+                    "relays": ["wss://relay.example.com/ws"],
+                })
+                .to_string()
+            )
+        );
     }
 }

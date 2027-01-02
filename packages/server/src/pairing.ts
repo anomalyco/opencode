@@ -32,11 +32,6 @@ export type PairingStatus =
   | { readonly state: "paired"; readonly device?: DeviceSummary }
   | { readonly state: CloseReason }
 
-export interface HookContext {
-  readonly id: string
-  readonly codeHash: string
-}
-
 export interface P2pPairing {
   readonly pairId: TokenPairId
   readonly lookupKey: TokenLookupKey
@@ -47,8 +42,6 @@ export interface P2pPairing {
 export interface IssueTokenOptions {
   readonly workerOnly?: boolean
   readonly workerName?: string
-  readonly onUsed?: (device: DeviceSummary | undefined, ctx: HookContext) => Effect.Effect<void> | void
-  readonly onClose?: (reason: CloseReason, ctx: HookContext) => Effect.Effect<void> | void
 }
 
 export interface IssuedTokenInvitation {
@@ -136,7 +129,7 @@ export interface Interface {
    */
   readonly reserveByCode: (rawCode: string) => Effect.Effect<ReservedInvitation | undefined>
   /**
-   * Marks an active invitation redeemed by P2P (`opencode-pair-token/1`) so HTTP `/auth/connect`
+   * Marks an active invitation redeemed by P2P (`opencode-pair-token/2`) so HTTP `/auth/connect`
    * cannot redeem it afterwards. When `claimId` is given, succeeds only if still held by that reservation.
    */
   readonly consumeP2p: (id: string, device: DeviceSummary, claimId?: string) => Effect.Effect<boolean>
@@ -181,8 +174,6 @@ interface Invitation {
   claimId?: string
   device?: DeviceSummary
   p2p?: P2pPairing
-  onUsed?: IssueTokenOptions["onUsed"]
-  onClose?: IssueTokenOptions["onClose"]
 }
 
 function isActive(inv: Invitation): boolean {
@@ -229,24 +220,10 @@ export const layer = Layer.sync(Service, () => {
     inv.claimId = undefined
     if (state === "paired" && device !== undefined) inv.device = device
     const p2p = inv.p2p
-    const onUsed = inv.onUsed
-    const onClose = inv.onClose
     inv.p2p = undefined
-    inv.onUsed = undefined
-    inv.onClose = undefined
-    const ctx: HookContext = { id: inv.id, codeHash: inv.codeHash }
-    return Effect.gen(function* () {
-      if (p2p?.onSettle) {
-        const onSettle = p2p.onSettle
-        yield* runHook(() => onSettle(state === "paired" ? "used" : "closed", p2p))
-      }
-      if (state === "paired" && onUsed) {
-        yield* runHook(() => onUsed(device, ctx))
-      }
-      if (state !== "paired" && onClose) {
-        yield* runHook(() => onClose(state, ctx))
-      }
-    })
+    if (!p2p?.onSettle) return Effect.void
+    const onSettle = p2p.onSettle
+    return runHook(() => onSettle(state === "paired" ? "used" : "closed", p2p))
   }
 
   const prune = (now: number): Effect.Effect<void> =>
@@ -302,8 +279,6 @@ export const layer = Layer.sync(Service, () => {
       expiresAt: expires,
       workerOnly,
       workerName,
-      onUsed: options?.onUsed,
-      onClose: options?.onClose,
     })
 
     for (const hook of hooks) {

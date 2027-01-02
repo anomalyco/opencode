@@ -306,10 +306,31 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
     // or ephemeral standalone/ACP servers). `attach` finishes the initial availability probe before `serverReady`
     // flips true while running the actual network bind in the background.
     if (options.p2p !== false) {
+      // Parse P2P streams on a dedicated non-listening server with `httpAllowHalfOpen` so clients (such as iOS)
+      // that half-close right after sending a request still get their response, while normal TCP connections on
+      // `bound.server` still cancel in-flight requests when the client disconnects with FIN.
+      const p2pServer = createServer()
+      // `httpAllowHalfOpen` is supported by Node and Bun's `http.Server` but omitted from `@types/node`.
+      Object.assign(p2pServer, { httpAllowHalfOpen: true })
+      p2pServer.keepAliveTimeout = bound.server.keepAliveTimeout
+      p2pServer.headersTimeout = bound.server.headersTimeout
+      p2pServer.on("request", (req, res) => {
+        bound.server.emit("request", req, res)
+      })
+      p2pServer.on("upgrade", (req, socket, head) => {
+        if (!bound.server.emit("upgrade", req, socket, head)) socket.destroy()
+      })
+      yield* Scope.addFinalizer(
+        applicationScope,
+        Effect.sync(() => {
+          p2pServer.closeAllConnections()
+          p2pServer.close()
+        }),
+      )
       yield* deviceP2p
         .attach({
           emitConnection: (socket) => {
-            bound.server.emit("connection", socket)
+            p2pServer.emit("connection", socket)
           },
           isServerReady: () => serverReady,
         })

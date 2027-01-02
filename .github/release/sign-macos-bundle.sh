@@ -62,6 +62,8 @@ if [ "${1:-}" = --sign-desktop ]; then
     app_name="OpenCode" bundle_id="ai.opencode.desktop"
     desktop_macho_allowlist=$(printf '%s\n' \
       "Contents/MacOS/$app_name" \
+      'Contents/MacOS/libblood_p2p.dylib' \
+      'Contents/MacOS/opencode-link' \
       'Contents/Resources/opencode-cli' \
       'Contents/Frameworks/Squirrel.framework/Versions/A/Squirrel' \
       'Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt')
@@ -70,6 +72,8 @@ if [ "${1:-}" = --sign-desktop ]; then
     desktop_macho_allowlist=$(printf '%s\n' \
       "Contents/MacOS/$app_name" \
       'Contents/MacOS/opencode-desktop' \
+      'Contents/MacOS/libblood_p2p.dylib' \
+      'Contents/MacOS/opencode-link' \
       'Contents/Resources/opencode-cli' \
       'Contents/Frameworks/Squirrel.framework/Versions/A/Squirrel' \
       'Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt')
@@ -174,9 +178,6 @@ check_macho() {
     if file -b "$f" | grep -q 'Mach-O'; then printf '%s\n' "${f#./}"; fi
   done | LC_ALL=C sort)
   if [ -n "$allow" ]; then
-    if [ -f "$root_dir/Contents/MacOS/libblood_p2p.dylib" ]; then
-      allow=$(printf '%s\n%s\n' "$allow" 'Contents/MacOS/libblood_p2p.dylib')
-    fi
     expected=$(printf '%s\n' "$allow" | sed '/^[[:space:]]*$/d' | LC_ALL=C sort)
     [ "$found" = "$expected" ] || die "Mach-O allowlist mismatch in $(basename "$root_dir"): expected=[$expected] found=[$found]"
   fi

@@ -140,17 +140,6 @@ export function decodePrincipalFileTicket(
   return { principalId: decoded, expires }
 }
 
-export function verifyPrincipalFileTicket(
-  ticket: string,
-  path: string,
-  config: Info,
-  isRevoked: (principalId: string) => boolean,
-  now = Date.now(),
-): boolean {
-  const decoded = decodePrincipalFileTicket(ticket, path, config, now)
-  return decoded !== undefined && !isRevoked(decoded.principalId)
-}
-
 /** Redacts `/auth/connect/<anything>` path segments to `/auth/connect/<redacted>` for request logging and tracing. */
 export function redactPairingUrl(url: string): string {
   const queryOrHash = url.search(/[?#]/)

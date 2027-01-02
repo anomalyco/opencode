@@ -456,6 +456,10 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
 
     /// Shows a failure status toast (`status_toast::fail`).
     fn toast_fail(&mut self, _title: &str, _description: &str) {}
+    /// Shows a persistent failure status toast and returns its stack id (`status_toast::fail_id`).
+    fn toast_fail_id(&mut self, title: &str, description: &str) -> u64 { self.toast_fail(title, description); 0 }
+    /// Dismisses a status toast by stack id if still showing (`status_toast::dismiss_id`).
+    fn toast_dismiss_id(&mut self, _id: u64) {}
     /// Shows a success status toast (`status_toast::succeed`).
     fn toast_succeed(&mut self, _title: &str, _description: &str) {}
 }

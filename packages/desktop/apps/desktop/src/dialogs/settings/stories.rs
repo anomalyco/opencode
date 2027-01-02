@@ -149,11 +149,12 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
     sp.devices.pair_server = matches!(scene, LinkScene::Pair).then(|| server.clone());
     sp.devices.pair = if matches!(scene, LinkScene::Pair) {
         let code = "k9Xm2pQ7vR4nL8wT3yB6cA".to_owned();
-        let payload = qr_payload(&code, &["https://romulus.example.com".to_owned()], Some("romulus"));
+        let payload = qr_payload(&code, &["https://romulus.example.com".to_owned()], Some("romulus"), &[]);
         PairPhase::PairCode(Box::new(PairCodeData {
             id: Some("pair_demo123".into()),
             code,
             version: Some("0.0.0-dev-1650".into()),
+            join_target: None,
             qr: build_qr_icon(&payload),
             copied: None,
             poll: crate::settings::pages::devices::machine::PollState::Unarmed,

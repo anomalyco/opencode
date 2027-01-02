@@ -87,15 +87,19 @@ export const PairPayload = Schema.Struct({
 }).annotate({ identifier: "Device.PairPayload" })
 export type PairPayload = typeof PairPayload.Type
 
+const PublicKeyHex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))
+
 /** Response body for `POST /api/experimental/pair`. */
 export const PairResult = Schema.Struct({
   id: Schema.String,
   code: Schema.String,
   expires: Schema.Int.annotate({ description: "When the pairing code expires, in milliseconds since the Unix epoch." }),
+  /** Server's 32-byte Ed25519 public key encoded as 64-character lowercase hex, when available. */
+  serverPub: Schema.optional(PublicKeyHex),
+  /** Whether the pairing invitation was published to the P2P relay. */
+  p2pPublished: Schema.optional(Schema.Boolean),
 }).annotate({ identifier: "Device.PairResult" })
 export type PairResult = typeof PairResult.Type
-
-const PublicKeyHex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))
 const SignatureHex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{128}$/))
 
 /** Request body for `POST /api/experimental/pair/join`: enroll a worker directly using a pairing code. */
@@ -141,6 +145,8 @@ export const SelfKeyResult = Schema.Struct({
   id: Schema.String,
   /** Server's 32-byte Ed25519 public key encoded as 64-character lowercase hex. */
   serverPub: PublicKeyHex,
+  /** Server's 32-byte hashed blood-p2p v2 peer ID encoded as 64-character lowercase hex. */
+  serverPeerId: PublicKeyHex,
   /** Active P2P relay WebSocket URLs this server listens on. */
   relays: Schema.Array(Schema.String),
 }).annotate({ identifier: "Device.SelfKeyResult" })

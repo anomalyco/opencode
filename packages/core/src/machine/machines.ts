@@ -116,11 +116,13 @@ const layer = Layer.effect(
     }
 
     const requireWorker = (id: Environment.ID) =>
-      Effect.gen(function* () {
-        const row = yield* findWorker(id)
-        if (!row) return yield* new NotFound({ machine: id })
-        return { row, machine: instanceFor(id) }
-      })
+      locks.withLock(id)(
+        Effect.gen(function* () {
+          const row = yield* findWorker(id)
+          if (!row) return yield* new NotFound({ machine: id })
+          return { row, machine: instanceFor(id) }
+        }),
+      )
 
     const isRelayed = (id: Environment.ID) => {
       const current = instances.get(id)?.status()
@@ -202,12 +204,19 @@ const layer = Layer.effect(
         // The handshake proved a worker key. A key replaced since then proves a worker that is no longer this machine,
         // even when it got past the handshake before the replacement.
         if (connection.key !== undefined && found.row.key !== connection.key) return yield* new UnknownKey()
-        yield* found.machine.connect(connection)
+        yield* devices.touchWorkerLastSeen(id).pipe(Effect.ignore)
+        yield* found.machine.connect(connection).pipe(
+          Effect.ensuring(devices.touchWorkerLastSeen(id).pipe(Effect.ignore)),
+        )
       }),
       refuse: Effect.fn("Machines.refuse")(function* (id, reason) {
-        const row = yield* findWorker(id)
-        if (!row) return
-        instanceFor(id).refuse(reason)
+        yield* locks.withLock(id)(
+          Effect.gen(function* () {
+            const row = yield* findWorker(id)
+            if (!row) return
+            instanceFor(id).refuse(reason)
+          }),
+        )
       }),
       ready: Effect.fn("Machines.ready")(function* (id) {
         const found = yield* requireWorker(id)

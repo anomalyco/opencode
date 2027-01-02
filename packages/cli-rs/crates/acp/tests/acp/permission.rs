@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use opencode_acp::paths::resolve_from;
+use opencode_util::path::Flavor;
 use serde_json::{Value, json};
 
 use crate::wire::{
@@ -403,6 +404,312 @@ async fn previews_added_files_as_new_and_deleted_files_as_empty() {
     assert_eq!(permissions[0]["toolCall"]["name"], "edit");
     assert!(permissions[4]["toolCall"].get("name").is_none());
     assert_eq!(decisions(&acp).len(), 8);
+}
+
+fn reject_request() -> Reply {
+    Reply::Result(json!({ "outcome": { "outcome": "selected", "optionId": "reject" } }))
+}
+
+#[tokio::test]
+async fn does_not_read_a_file_outside_the_workspace_for_an_external_directory_ask() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let outside = opencode_util::temp::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap().to_owned();
+    let parent = outside.path().to_str().unwrap().to_owned();
+    let secret = resolve_from(&parent, "secret.txt");
+    std::fs::write(&secret, "secret\n").unwrap();
+    let patch_text = patch(&[&format!("*** Delete File: {secret}")]);
+    let event_secret = secret.clone();
+    let acp = start_wire(WireOptions {
+        on_prompt: Some(events(move |call| {
+            let session = call.session_id.as_str();
+            let secret = event_secret.clone();
+            let parent = parent.clone();
+            let patch_text = patch_text.clone();
+            turn(
+                session,
+                &call.id,
+                vec![
+                    tool_started(session, "call_patch", "patch"),
+                    tool_called(session, "call_patch", json!({ "patchText": patch_text })),
+                    permission_asked(
+                        session,
+                        "perm_external",
+                        json!({
+                            "action": "external_directory",
+                            "metadata": { "filepath": secret, "parentDir": parent },
+                            "source": { "type": "tool", "messageID": "msg_external", "id": "call_patch" },
+                        }),
+                    ),
+                ],
+            )
+        })),
+        permission: Some(Arc::new(|_| reject_request())),
+        ..WireOptions::default()
+    })
+    .await;
+    acp.initialize(json!({})).await;
+    let session = acp.new_session(&root, json!([])).await.unwrap();
+    acp.prompt(session["sessionId"].as_str().unwrap(), "hello").await.unwrap();
+
+    let permissions = lock(&acp.permissions).clone();
+    assert_eq!(permissions.len(), 1);
+    assert_matches(&permissions[0]["toolCall"], &json!({ "title": secret, "locations": [{ "path": secret }] }));
+    assert!(permissions[0]["toolCall"].get("content").is_none());
+    assert!(!serde_json::to_string(&permissions).unwrap().contains("secret\\n"));
+}
+
+#[tokio::test]
+async fn previews_only_regular_files_whose_real_path_stays_inside_the_workspace() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let outside = opencode_util::temp::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap().to_owned();
+    let outside_root = outside.path().to_str().unwrap().to_owned();
+    let secret = resolve_from(&outside_root, "secret.txt");
+    let link = resolve_from(&root, "link.txt");
+    std::fs::write(&secret, "top secret contents\nline to change\n").unwrap();
+    std::fs::write(dir.path().join("inside.ts"), "one\n").unwrap();
+    std::fs::write(dir.path().join("big.txt"), "x".repeat(1024 * 1024 + 1)).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&secret, &link).unwrap();
+    let relative = Flavor::NATIVE.relative(&root, &secret);
+    let event_relative = relative.clone();
+    let big = resolve_from(&root, "big.txt");
+    let inside = resolve_from(&root, "inside.ts");
+    let acp = start_wire(WireOptions {
+        on_prompt: Some(events(move |call| {
+            let session = call.session_id.as_str();
+            let relative = event_relative.clone();
+            let mut events = Vec::new();
+            events.extend(edit(
+                session,
+                "call_symlink",
+                "patch",
+                json!({ "patchText": patch(&["*** Delete File: link.txt"]) }),
+                json!({}),
+            ));
+            events.extend(edit(
+                session,
+                "call_relative",
+                "patch",
+                json!({
+                    "patchText": patch(&[
+                        &format!("*** Update File: {relative}"), "@@", "-line to change", "+changed",
+                    ])
+                }),
+                json!({}),
+            ));
+            events.extend(edit(
+                session,
+                "call_big",
+                "patch",
+                json!({ "patchText": patch(&["*** Delete File: big.txt"]) }),
+                json!({}),
+            ));
+            events.extend(edit(
+                session,
+                "call_files",
+                "edit",
+                json!({ "path": relative, "oldString": "line to change", "newString": "changed" }),
+                json!({ "files": [file_diff(
+                    &relative,
+                    "top secret contents\nline to change\n",
+                    "top secret contents\nchanged\n",
+                    "modified",
+                )] }),
+            ));
+            events.extend(edit(
+                session,
+                "call_files_mixed",
+                "edit",
+                json!({ "path": "inside.ts", "oldString": "one", "newString": "two" }),
+                json!({ "files": [
+                    file_diff("inside.ts", "one\n", "two\n", "modified"),
+                    file_diff(
+                        &relative,
+                        "top secret contents\nline to change\n",
+                        "top secret contents\nchanged\n",
+                        "modified",
+                    ),
+                ] }),
+            ));
+            events.extend(edit(
+                session,
+                "call_mixed",
+                "patch",
+                json!({
+                    "patchText": patch(&[
+                        "*** Delete File: link.txt", "*** Update File: inside.ts", "@@", "-one", "+two",
+                    ])
+                }),
+                json!({}),
+            ));
+            turn(session, &call.id, events)
+        })),
+        permission: Some(Arc::new(|_| reject_request())),
+        ..WireOptions::default()
+    })
+    .await;
+    acp.initialize(json!({})).await;
+    let session = acp.new_session(&root, json!([])).await.unwrap();
+    acp.prompt(session["sessionId"].as_str().unwrap(), "hello").await.unwrap();
+
+    let permissions = lock(&acp.permissions).clone();
+    let diff = json!({ "type": "diff", "path": inside, "oldText": "one\n", "newText": "two\n" });
+    let contents: Vec<Value> =
+        permissions.iter().map(|request| request["toolCall"].get("content").cloned().unwrap_or(Value::Null)).collect();
+    assert_eq!(
+        contents,
+        vec![Value::Null, Value::Null, Value::Null, Value::Null, json!([diff.clone()]), json!([diff])]
+    );
+    let titles: Vec<Value> = permissions.iter().map(|request| request["toolCall"]["title"].clone()).collect();
+    assert_eq!(
+        titles,
+        vec![json!(link), json!(secret), json!(big), json!(relative), json!("2 files"), json!("2 files")]
+    );
+    assert_eq!(permissions[0]["toolCall"]["locations"], json!([{ "path": link }]));
+    assert!(!serde_json::to_string(&permissions).unwrap().contains("top secret contents"));
+}
+
+#[tokio::test]
+async fn previews_files_in_the_project_root_and_the_clients_additional_directories() {
+    let project = opencode_util::temp::tempdir().unwrap();
+    let shared = opencode_util::temp::tempdir().unwrap();
+    let outside = opencode_util::temp::tempdir().unwrap();
+    let project_root = project.path().to_str().unwrap().to_owned();
+    let cwd = project.path().join("packages").join("foo");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let cwd = cwd.to_str().unwrap().to_owned();
+    let shared_root = shared.path().to_str().unwrap().to_owned();
+    let root = resolve_from(&project_root, "package.json");
+    let extra = resolve_from(&shared_root, "notes.md");
+    let secret = resolve_from(outside.path().to_str().unwrap(), "secret.txt");
+    std::fs::write(&root, "root\n").unwrap();
+    std::fs::write(&extra, "extra\n").unwrap();
+    std::fs::write(&secret, "top secret contents\n").unwrap();
+    let event_root = root.clone();
+    let event_extra = extra.clone();
+    let event_secret = secret.clone();
+    let acp = start_wire(WireOptions {
+        on_prompt: Some(events(move |call| {
+            let session = call.session_id.as_str();
+            let mut events = Vec::new();
+            for (call_id, file) in
+                [("call_root", &event_root), ("call_extra", &event_extra), ("call_outside", &event_secret)]
+            {
+                events.extend(edit(
+                    session,
+                    call_id,
+                    "patch",
+                    json!({ "patchText": patch(&[&format!("*** Delete File: {file}")]) }),
+                    json!({}),
+                ));
+            }
+            turn(session, &call.id, events)
+        })),
+        permission: Some(Arc::new(|_| reject_request())),
+        ..WireOptions::default()
+    })
+    .await;
+    acp.server.state().project_directory = Some(project_root);
+    acp.initialize(json!({})).await;
+    let session = acp
+        .request("session/new", json!({ "cwd": cwd, "additionalDirectories": [shared_root], "mcpServers": [] }))
+        .await
+        .unwrap();
+    acp.prompt(session["sessionId"].as_str().unwrap(), "hello").await.unwrap();
+
+    let permissions = lock(&acp.permissions).clone();
+    let contents: Vec<Value> =
+        permissions.iter().map(|request| request["toolCall"].get("content").cloned().unwrap_or(Value::Null)).collect();
+    assert_eq!(
+        contents,
+        vec![
+            json!([{ "type": "diff", "path": root, "oldText": "root\n", "newText": "" }]),
+            json!([{ "type": "diff", "path": extra, "oldText": "extra\n", "newText": "" }]),
+            Value::Null,
+        ]
+    );
+    assert!(!serde_json::to_string(&permissions).unwrap().contains("top secret contents"));
+}
+
+#[tokio::test]
+async fn does_not_treat_a_filesystem_root_project_directory_as_a_preview_root() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let outside = opencode_util::temp::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap().to_owned();
+    let secret = resolve_from(outside.path().to_str().unwrap(), "secret.txt");
+    std::fs::write(&secret, "top secret contents\n").unwrap();
+    let acp = start_wire(WireOptions {
+        on_prompt: Some(events(move |call| {
+            let session = call.session_id.as_str();
+            let patch_text = patch(&[&format!("*** Delete File: {secret}")]);
+            turn(
+                session,
+                &call.id,
+                vec![
+                    tool_started(session, "call_outside", "patch"),
+                    tool_called(session, "call_outside", json!({ "patchText": patch_text })),
+                    permission_asked(
+                        session,
+                        "perm_outside",
+                        json!({
+                            "action": "edit",
+                            "metadata": {},
+                            "source": { "type": "tool", "messageID": "msg_edit", "id": "call_outside" },
+                        }),
+                    ),
+                ],
+            )
+        })),
+        permission: Some(Arc::new(|_| reject_request())),
+        ..WireOptions::default()
+    })
+    .await;
+    acp.server.state().project_directory = Some(Flavor::NATIVE.root(&root));
+    acp.initialize(json!({})).await;
+    let session = acp.new_session(&root, json!([])).await.unwrap();
+    acp.prompt(session["sessionId"].as_str().unwrap(), "hello").await.unwrap();
+
+    let permissions = lock(&acp.permissions).clone();
+    assert_eq!(permissions.len(), 1);
+    assert!(permissions[0]["toolCall"].get("content").is_none());
+    assert!(!serde_json::to_string(&permissions).unwrap().contains("top secret contents"));
+}
+
+#[tokio::test]
+async fn previews_files_when_the_sessions_cwd_or_additional_directory_is_a_filesystem_root() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let other = opencode_util::temp::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap().to_owned();
+    let root = Flavor::NATIVE.root(&cwd);
+    let file = resolve_from(other.path().to_str().unwrap(), "file.txt");
+    std::fs::write(&file, "contents\n").unwrap();
+    for (cwd, additional) in [(root.clone(), json!([])), (cwd, json!([root]))] {
+        let target = file.clone();
+        let acp = start_wire(WireOptions {
+            on_prompt: Some(events(move |call| {
+                let session = call.session_id.as_str();
+                let input = json!({ "patchText": patch(&[&format!("*** Delete File: {target}")]) });
+                turn(session, &call.id, edit(session, "call_delete", "patch", input, json!({})))
+            })),
+            permission: Some(Arc::new(|_| reject_request())),
+            ..WireOptions::default()
+        })
+        .await;
+        acp.server.state().project_directory = Some(root.clone());
+        acp.initialize(json!({})).await;
+        let params = json!({ "cwd": cwd, "additionalDirectories": additional, "mcpServers": [] });
+        let session = acp.request("session/new", params).await.unwrap();
+        acp.prompt(session["sessionId"].as_str().unwrap(), "hello").await.unwrap();
+
+        let permissions = lock(&acp.permissions).clone();
+        assert_eq!(permissions.len(), 1);
+        assert_eq!(
+            permissions[0]["toolCall"]["content"],
+            json!([{ "type": "diff", "path": file, "oldText": "contents\n", "newText": "" }])
+        );
+    }
 }
 
 // completed-diffs.test.ts

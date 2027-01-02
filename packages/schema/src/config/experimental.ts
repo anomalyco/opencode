@@ -77,7 +77,7 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
       description:
         'How long a location can go without session activity before its services are unloaded. Running sessions and background jobs keep a location loaded. Set to false to never unload (default: "60 minutes")',
     }),
-  device_relays: Schema.Array(Machine.RelayUrl).pipe(optional).annotate({
+  device_relays: Schema.Array(Machine.RelayUrl).check(Schema.isMaxLength(16)).pipe(optional).annotate({
     description:
       "Custom blood-p2p relay server URLs (`wss://` or `ws://`) for device P2P connections. Omit to use the default relay, set to `[]` to disable P2P relay signaling and pairing, or provide one or more custom relay URLs.",
   }),

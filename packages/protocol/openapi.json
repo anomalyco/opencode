@@ -10823,6 +10823,16 @@
               }
             }
           },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
           "404": {
             "description": "FileNotFoundError | LocationNotFoundError",
             "content": {
@@ -10940,6 +10950,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
                 }
               }
             }
@@ -11272,6 +11292,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
                 }
               }
             }
@@ -16312,7 +16342,7 @@
             }
           }
         },
-        "description": "Bind or enroll a 32-byte Ed25519 client public key (64-character lowercase hex) for the calling client to upgrade to P2P, returning the device ID, server public key, and active relay URLs. Behind the devices flag. Experimental: may change without compatibility guarantees.",
+        "description": "Bind or enroll a 32-byte Ed25519 client public key (64-character lowercase hex) for the calling client to upgrade to P2P, returning the device ID, server public key, server v2 peer ID, and active relay URLs. Behind the devices flag. Experimental: may change without compatibility guarantees.",
         "summary": "Register caller's P2P client key",
         "requestBody": {
           "content": {
@@ -22634,7 +22664,8 @@
                 "type": "array",
                 "items": {
                   "type": "string"
-                }
+                },
+                "maxItems": 16
               },
               "policies": {
                 "type": "array",
@@ -23748,6 +23779,26 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991,
             "description": "When the pairing code expires, in milliseconds since the Unix epoch."
+          },
+          "serverPub": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "p2pPublished": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": ["id", "code", "expires"],
@@ -23805,6 +23856,9 @@
           "serverPub": {
             "type": "string"
           },
+          "serverPeerId": {
+            "type": "string"
+          },
           "relays": {
             "type": "array",
             "items": {
@@ -23812,7 +23866,7 @@
             }
           }
         },
-        "required": ["id", "serverPub", "relays"],
+        "required": ["id", "serverPub", "serverPeerId", "relays"],
         "additionalProperties": false
       },
       "Device.Status": {
@@ -27959,6 +28013,16 @@
                     "anyOf": [
                       {
                         "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "p2pPublished": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
                       },
                       {
                         "type": "null"

@@ -849,6 +849,12 @@ function create(deps) {
                         infoAfter.experimental.devices &&
                         infoAfter.experimental.devices.p2pPairing === true
                 );
+                const relays =
+                    infoAfter.experimental &&
+                    infoAfter.experimental.devices &&
+                    Array.isArray(infoAfter.experimental.devices.relays)
+                        ? infoAfter.experimental.devices.relays.filter((r) => typeof r === "string")
+                        : [];
                 dispatch({
                     type: "code.loaded",
                     attempt,
@@ -856,6 +862,7 @@ function create(deps) {
                     p2p: p2pPairing,
                     code: pairing.code,
                     urls: Array.isArray(infoAfter.urls) ? infoAfter.urls : [],
+                    relays,
                     hostname: typeof infoAfter.hostname === "string" ? infoAfter.hostname : null,
                     expiresIn: typeof pairing.expires_in === "number" ? pairing.expires_in : 300,
                     now: System.Now(),

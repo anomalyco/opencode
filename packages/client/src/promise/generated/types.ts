@@ -16,7 +16,11 @@ export type ServerInfo = {
     | undefined
 }
 
-export type PairingCode = { code: string; expires_in: number; experimental?: { id?: string | undefined } | undefined }
+export type PairingCode = {
+  code: string
+  expires_in: number
+  experimental?: { id?: string | undefined; p2pPublished?: boolean | undefined } | undefined
+}
 
 export type PairingSession = { token: string }
 
@@ -492,9 +496,15 @@ export type DeviceTransport = { type: "p2p"; route?: { path: "direct" | "relayed
 
 export type MachineRefusal = { type: "protocol-mismatch"; worker: number; server: number } | { type: "protocol-error" }
 
-export type DeviceSelfKeyResult = { id: string; serverPub: string; relays: Array<string> }
+export type DeviceSelfKeyResult = { id: string; serverPub: string; serverPeerId: string; relays: Array<string> }
 
-export type DevicePairResult = { id: string; code: string; expires: number }
+export type DevicePairResult = {
+  id: string
+  code: string
+  expires: number
+  serverPub?: string | undefined
+  p2pPublished?: boolean | undefined
+}
 
 export type DevicePairJoinResult = { id: string; name: string; serverPub: string }
 
