@@ -456,10 +456,19 @@ const hasLocalReference = (value: unknown): boolean => {
   return Object.values(value).some(hasLocalReference)
 }
 
+// Some providers reject raw NUL bytes in prompts. Replace with U+2400 so delimited fields stay distinct,
+// NUL-only output stays non-empty, and UTF-16 length is preserved; structured `output` stays untouched.
+export const replaceNul = (text: string) => (text.includes("\0") ? text.replaceAll("\0", "␀") : text)
+
 export const normalizeContent = (value: string | ReadonlyArray<Tool.Content> | undefined, output?: unknown) => {
-  if (typeof value === "string") return [{ type: "text" as const, text: value }]
-  if (value !== undefined && value.length > 0) return [...value]
-  return [{ type: "text" as const, text: stringify(output) }]
+  if (typeof value === "string") return [{ type: "text" as const, text: replaceNul(value) }]
+  if (value !== undefined && value.length > 0)
+    return value.map((item) => {
+      if (item.type !== "text") return item
+      const text = replaceNul(item.text)
+      return text === item.text ? item : { ...item, text }
+    })
+  return [{ type: "text" as const, text: replaceNul(stringify(output)) }]
 }
 
 export const stringify = (value: unknown) => {

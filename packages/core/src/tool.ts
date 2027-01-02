@@ -62,6 +62,7 @@ import {
   execute,
   normalizedName,
   normalizeContent,
+  replaceNul,
   settle,
   settleError,
   toToolError,
@@ -885,15 +886,23 @@ const layer = Layer.effect(
 
 // Hooks can replace event.error with a plain Error or object spread, which is not a yieldable Tool.Error.
 function normalizeToolError(error: unknown): Tool.Error {
-  if (error instanceof Tool.Error) return error
+  if (error instanceof Tool.Error) {
+    const message = replaceNul(error.message)
+    if (message === error.message) return error
+    return new Tool.Error({
+      message,
+      ...(error.error === undefined ? {} : { error: error.error }),
+      ...(error.metadata === undefined ? {} : { metadata: error.metadata }),
+    })
+  }
   if (isRecord(error) && typeof error.message === "string") {
     return new Tool.Error({
-      message: error.message,
+      message: replaceNul(error.message),
       ...(error.error === undefined ? {} : { error: error.error }),
       ...(isRecord(error.metadata) ? { metadata: error.metadata } : {}),
     })
   }
-  return new Tool.Error({ message: error instanceof globalThis.Error ? error.message : String(error) })
+  return new Tool.Error({ message: replaceNul(error instanceof globalThis.Error ? error.message : String(error)) })
 }
 
 const cloneOptions = (options: Tool.Options | undefined): Tool.Options | undefined =>
