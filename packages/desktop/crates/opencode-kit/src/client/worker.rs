@@ -381,8 +381,14 @@ async fn handle_request(r: Request, server: Server, inbox_tx: Sender<Incoming>, 
     let send_res = |res: Result<Incoming, WireError>| send(res.unwrap_or_else(Incoming::Failed));
     let ok = match r {
         Request::Session(id) => send_res(server.read_message_page(&format!("/api/session/{id}/message?limit=80&order=desc"), true, false).await.map(|(page, _)| Incoming::Messages { session: id, messages: page.messages })),
-        Request::Sessions { epoch } => send_res(server.fetch_sessions(SESSION_INDEX_PATH).await.map(|sessions| Incoming::Sessions { sessions, epoch })),
-        Request::Projects { epoch } => send_res(server.projects().await.map(|projects| Incoming::Projects { projects, epoch })),
+        Request::Sessions { epoch } => send(match server.fetch_sessions(SESSION_INDEX_PATH).await {
+            Ok(sessions) => Incoming::Sessions { sessions, epoch },
+            Err(error) => Incoming::SessionsFailed { error, epoch },
+        }),
+        Request::Projects { epoch } => send(match server.projects().await {
+            Ok(projects) => Incoming::Projects { projects, epoch },
+            Err(error) => Incoming::ProjectsFailed { error, epoch },
+        }),
         Request::DefaultDirectory(seq) => send(Incoming::DefaultDirectory(seq, server.get_json_with("/api/location", crate::project::parse_location_bytes).await.ok().flatten().map_or_else(String::new, |loc| loc.directory))),
         Request::Flags { directory, req } => { let outcome = server.flags(directory.as_deref()).await; send(Incoming::Flags { directory, req, outcome }) }
         Request::Info(id) => match server.listed_session(&id).await {
@@ -398,7 +404,7 @@ async fn handle_request(r: Request, server: Server, inbox_tx: Sender<Incoming>, 
         },
         Request::Active { epoch } => send(match server.active_sessions().await {
             Ok(ids) => Incoming::Active { ids, epoch },
-            Err(e) => Incoming::ActiveFailed(e),
+            Err(error) => Incoming::ActiveFailed { error, epoch },
         }),
         Request::Pending { session, directory, epoch } => {
             let (permissions, forms) = if session == "global" {

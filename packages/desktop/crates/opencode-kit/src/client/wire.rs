@@ -108,9 +108,13 @@ pub enum Incoming {
     /// The sessions running right now (the reply to `Request::Active`).
     Active { ids: Vec<String>, epoch: u64 },
     /// `Request::Active` failed; the app keeps its unsettled-turn fallback and retries with backoff.
-    ActiveFailed(WireError),
+    ActiveFailed { error: WireError, epoch: u64 },
+    /// `Request::Sessions` failed, carrying the request's dispatch generation.
+    SessionsFailed { error: WireError, epoch: u64 },
     /// The server's project list (`/api/project`), carrying the request's dispatch generation.
     Projects { projects: Vec<model::Project>, epoch: u64 },
+    /// `Request::Projects` failed, carrying the request's dispatch generation.
+    ProjectsFailed { error: WireError, epoch: u64 },
     /// The folder the server was started in, its default location (the reply to
     /// `Request::DefaultDirectory`, carrying its request sequence number).
     DefaultDirectory(u64, String),
