@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test"
 import type { Claim, Degraded, PlacementKind, Slotted, Suppressed } from "../src/plugin/structure"
 
-function claim(kind: PlacementKind, target: string, id: string): Claim<string> {
-  return { key: `p/${id}`, plugin: "p", placement: { kind, target }, render: id }
+function claim(kind: PlacementKind, target: unknown, id: string): Claim<string> {
+  return {
+    key: `p/${id}`,
+    plugin: "p",
+    placement: { kind, target: target as string },
+    render: id,
+  }
 }
 
 type SerializedResolution = {
@@ -57,6 +62,11 @@ test("suppresses slot claims targeting paths with empty segments without hanging
     claim("append", "side..child", "double-dot"),
     claim("replace", "side..child", "replace-double-dot"),
     claim("replace", ".x", "replace-leading"),
+    claim("append", 42, "number"),
+    claim("after", { path: "side" }, "object"),
+    claim("prepend", null, "null"),
+    claim("replace", 42, "replace-number"),
+    claim("replace", null, "replace-null"),
   ]
   const direct = claim("append", "side", "direct")
   const degraded = claim("after", "side.missing", "degraded")
@@ -75,5 +85,7 @@ test("suppresses slot claims targeting paths with empty segments without hanging
     ],
   ])
   expect(result.degraded).toEqual([{ claim: degraded, to: "side" }])
-  expect(result.suppressed).toEqual([...invalid.slice(6), ...invalid.slice(0, 6)].map((item) => ({ claim: item })))
+  const replacements = invalid.filter((item) => item.placement.kind === "replace")
+  const additions = invalid.filter((item) => item.placement.kind !== "replace")
+  expect(result.suppressed).toEqual([...replacements, ...additions].map((item) => ({ claim: item })))
 })
