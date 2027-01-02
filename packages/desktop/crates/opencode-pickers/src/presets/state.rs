@@ -459,6 +459,7 @@ fn format_row_id(prefix: &str, kind: &str, tail: &str) -> String {
 fn model_row_with_prefix<'a>(
     pk: &Pickers,
     agent: &str,
+    carried: &str,
     model: &'a Model,
     speed: Option<String>,
     prefix: &str,
@@ -470,11 +471,21 @@ fn model_row_with_prefix<'a>(
         pk.preset_menu.tweak.get(&id[prefix.len()..]).cloned()
     }
     .unwrap_or_else(|| {
+        let target = speed
+            .as_deref()
+            .and_then(|sp| pk.speed_model_key(&model.key, Some(sp)))
+            .and_then(|k| pk.catalog.models.find_key(&k))
+            .unwrap_or(model);
         let eff = pk.inherited_effort(agent, &model.key);
+        let variant = if !eff.is_empty() && target.supports_effort(&eff) {
+            Some(eff)
+        } else {
+            target.fallback_effort(carried).map(str::to_owned)
+        };
         Preset {
             provider_id: model.provider().to_owned(),
             model_id: model.id().to_owned(),
-            variant: model.resolve_effort(Some(&eff)).map(str::to_owned),
+            variant,
             speed,
         }
     });
@@ -486,15 +497,16 @@ fn model_row_with_prefix<'a>(
     }
 }
 
-/// A model's own row: the changes made to it while the menu is open, else the effort last used
-/// with it.
+/// A model's own row: the changes made to it while the menu is open, else the carried effort
+/// (when supported), else the effort last used with it.
 pub(super) fn model_row<'a>(
     pk: &Pickers,
     agent: &str,
+    carried: &str,
     model: &'a Model,
     speed: Option<String>,
 ) -> Row<'a> {
-    model_row_with_prefix(pk, agent, model, speed, "")
+    model_row_with_prefix(pk, agent, carried, model, speed, "")
 }
 
 /// A model's row in a list of models: its preset when it has one (at the speed asked for), else
@@ -502,6 +514,7 @@ pub(super) fn model_row<'a>(
 pub(super) fn catalog_row_with_prefix<'a>(
     pk: &Pickers,
     agent: &str,
+    carried: &str,
     valid: &[ValidPreset<'a>],
     model: &'a Model,
     speed: Option<String>,
@@ -529,7 +542,7 @@ pub(super) fn catalog_row_with_prefix<'a>(
             model: entry.model,
         };
     }
-    model_row_with_prefix(pk, agent, model, speed, prefix)
+    model_row_with_prefix(pk, agent, carried, model, speed, prefix)
 }
 
 /// A model's row in a list of models: its preset when it has one (at the speed asked for), else
@@ -537,11 +550,12 @@ pub(super) fn catalog_row_with_prefix<'a>(
 pub(super) fn catalog_row<'a>(
     pk: &Pickers,
     agent: &str,
+    carried: &str,
     valid: &[ValidPreset<'a>],
     model: &'a Model,
     speed: Option<String>,
 ) -> Row<'a> {
-    catalog_row_with_prefix(pk, agent, valid, model, speed, "")
+    catalog_row_with_prefix(pk, agent, carried, valid, model, speed, "")
 }
 
 pub(super) fn entries_inner<'a>(
@@ -551,8 +565,9 @@ pub(super) fn entries_inner<'a>(
     valid: Vec<ValidPreset<'a>>,
 ) -> Vec<Entry<'a>> {
     let query = pk.search.text.trim();
+    let carried = crate::normalized_variant(&sel.variant);
     let catalog_row =
-        |model: &'a Model, speed: Option<String>| catalog_row(pk, agent, &valid, model, speed);
+        |model: &'a Model, speed: Option<String>| catalog_row(pk, agent, carried, &valid, model, speed);
 
     if !query.is_empty() {
         let (asked_offer, offer_text) = offer_query(query);
@@ -568,7 +583,7 @@ pub(super) fn entries_inner<'a>(
             };
             let offer_row = |model: &'a Model, speed: Option<String>| {
                 if filter == OfferFilter::Free {
-                    free_row(pk, agent, &valid, model, speed)
+                    free_row(pk, agent, carried, &valid, model, speed)
                 } else {
                     catalog_row(model, speed)
                 }
@@ -701,7 +716,7 @@ pub(super) fn entries_inner<'a>(
         return rows;
     }
 
-    super::list::entries(pk, agent, current_preset_inner(pk, sel), &valid)
+    super::list::entries(pk, agent, carried, current_preset_inner(pk, sel), &valid)
 }
 
 /// Complete ordered list of entries (notes, headings, rows) shown in the preset menu.

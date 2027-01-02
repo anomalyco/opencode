@@ -47,11 +47,12 @@ fn speed_is_free(pk: &Pickers, model: &Model, speed: &str) -> bool {
 pub(super) fn free_row<'a>(
     pk: &Pickers,
     agent: &str,
+    carried: &str,
     valid: &[ValidPreset<'a>],
     model: &'a Model,
     speed: Option<String>,
 ) -> Row<'a> {
-    let row = catalog_row(pk, agent, valid, model, speed.clone());
+    let row = catalog_row(pk, agent, carried, valid, model, speed.clone());
     if row.preset.speed == speed
         || row
             .preset
@@ -72,7 +73,7 @@ pub(super) fn free_row<'a>(
             model: entry.model,
         };
     }
-    let mut fallback = model_row(pk, agent, model, None);
+    let mut fallback = model_row(pk, agent, carried, model, None);
     fallback.preset.speed = speed;
     fallback
 }

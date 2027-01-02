@@ -49,7 +49,7 @@ impl Pickers {
         });
         saved
             .or(configured)
-            .filter(|v| *v != "default" && m.variants.iter().any(|x| x.as_str() == *v))
+            .filter(|v| m.supports_effort(v))
             .unwrap_or_default()
     }
 
