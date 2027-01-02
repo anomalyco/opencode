@@ -109,12 +109,10 @@ pub fn face<S: DockHost>(s: &S, p: &crate::palette::Pal) -> Option<Vec<rune::El>
     Some(composer::face(s, p, &f, bound))
 }
 
-/// Active question UI [`State`], tab/highlight cursor, answers by `form/key`, and permission queue.
+/// Per-form question UI [`State`], answers by `form/key`, and permission queue.
 #[derive(Default)]
 pub struct Dock {
     pub state: State,
-    pub tab: usize,
-    pub focus: usize,
     pub picks: HashMap<String, Vec<String>>,
     pub typed: HashMap<String, TextEdit>,
     custom: HashSet<String>,
@@ -206,7 +204,16 @@ impl Dock {
         self.picks.retain(|k, _| !k.starts_with(&prefix));
         self.typed.retain(|k, _| !k.starts_with(&prefix));
         self.custom.retain(|k| !k.starts_with(&prefix));
-        step(&mut self.state, Event::Forget(form));
+        if self.picks.is_empty() {
+            self.picks.shrink_to_fit();
+        }
+        if self.typed.is_empty() {
+            self.typed.shrink_to_fit();
+        }
+        if self.custom.is_empty() {
+            self.custom.shrink_to_fit();
+        }
+        step(&mut self.state, form, Event::Forget);
         confirm::step(&mut self.confirm, confirm::ConfirmEvent::Forget(form));
         self.arrival_guard.get_mut().step(ArrivalEvent::Forget(form));
         if self.rendered.get_mut().as_ref().is_some_and(|r| r.bound.id == form) {
@@ -226,7 +233,7 @@ impl Dock {
         if active.fold == FoldPhase::Minimized {
             return None;
         }
-        let field = fields.get(self.tab)?.key.as_str();
+        let field = fields.get(active.tab)?.key.as_str();
         self.typed.iter().any(|(key, edit)| {
             edit.focused && key.strip_prefix(form).and_then(|k| k.strip_prefix('/')) == Some(field)
         }).then_some(field)
@@ -511,7 +518,8 @@ pub fn takes_text<S: DockHost>(s: &S) -> bool { takes_text_ops(s) }
 fn active_input_ops(s: &dyn ops::DockOps) -> Option<(Form, usize)> {
     let f = asking_ops(s)?;
     s.dock().focused_field(&f.id, &f.fields)?;
-    (!s.dock_busy(&f.id)).then_some((f, s.dock().tab))
+    let tab = s.dock().state.for_form(&f.id)?.tab.min(f.fields.len() - 1);
+    (!s.dock_busy(&f.id)).then_some((f, tab))
 }
 
 #[inline(never)]
@@ -556,12 +564,12 @@ fn prepare_input_in<'a>(d: &'a mut Dock, f: &Form, tab: usize) -> &'a mut TextEd
         *e = TextEdit::new("");
         e.focused = focused;
     }
-    if focused { mark_custom_active(d, &k, f.multi(tab)); } else { mark_custom(d, &k, f.multi(tab)); }
+    if focused { mark_custom_active(d, &f.id, &k, f.multi(tab)); } else { mark_custom(d, &k, f.multi(tab)); }
     d.typed_mut(&f.id, &f.fields[tab].key)
 }
 
-pub(super) fn mark_custom_active(d: &mut Dock, k: &str, multi: bool) {
-    step(&mut d.state, Event::ActiveOption(None));
+pub(super) fn mark_custom_active(d: &mut Dock, form: &str, k: &str, multi: bool) {
+    step(&mut d.state, form, Event::ActiveOption(None));
     mark_custom(d, k, multi);
 }
 
@@ -614,7 +622,7 @@ pub(super) fn answered<S: DockHost>(s: &S, f: &Form, tab: usize) -> bool { answe
 fn commit_typing_in(d: &mut Dock, f: &Form, tab: usize) {
     let k = f.key(tab);
     if d.typed.get_mut(&k).is_some_and(|t| t.finish_composition() && !t.text.is_empty()) {
-        mark_custom_active(ensure_dock(d, f), &k, f.multi(tab));
+        mark_custom_active(ensure_dock(d, f), &f.id, &k, f.multi(tab));
     }
 }
 
@@ -671,18 +679,18 @@ pub(super) fn decide_next_in(d: &mut Dock, f: &Form) -> NextStep {
     let (tab, _) = place_in(d, f);
     commit_typing_in(d, f, tab);
     if problem_in(d, f, tab).is_some() {
-        step(&mut ensure_dock(d, f).state, Event::Checked(Some(tab)));
+        step(&mut ensure_dock(d, f).state, &f.id, Event::Checked(Some(tab)));
         return NextStep::Done { instant: true };
     }
     if !f.last(tab) {
-        step(&mut ensure_dock(d, f).state, Event::Checked(None));
+        step(&mut ensure_dock(d, f).state, &f.id, Event::Checked(None));
         return NextStep::Jump { target: tab + 1, instant: false };
     }
     if let Some(bad) = (0..f.fields.len()).find(|&t| problem_in(d, f, t).is_some()) {
-        step(&mut ensure_dock(d, f).state, Event::Checked(Some(bad)));
+        step(&mut ensure_dock(d, f).state, &f.id, Event::Checked(Some(bad)));
         return if bad != tab { NextStep::Jump { target: bad, instant: true } } else { NextStep::Done { instant: true } };
     }
-    step(&mut ensure_dock(d, f).state, Event::Checked(None));
+    step(&mut ensure_dock(d, f).state, &f.id, Event::Checked(None));
     stop_typing_in(d, f, tab);
     NextStep::Submit
 }
@@ -708,5 +716,5 @@ pub(super) fn insert_typed_newline_in(d: &mut Dock, f: &Form, tab: usize) {
     let (k, multi) = (f.key(tab), f.multi(tab));
     let d = ensure_dock(d, f);
     d.typed.entry(k.clone()).or_insert_with(|| TextEdit::new("")).insert("\n");
-    mark_custom_active(d, &k, multi);
+    mark_custom_active(d, &f.id, &k, multi);
 }

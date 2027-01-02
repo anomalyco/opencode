@@ -81,7 +81,7 @@ pub(super) fn wrap_body_card<S: DockHost>(
 }
 
 pub(super) fn set_modality<S: DockHost>(s: &mut S, f: &Form, m: InputModality) {
-    step(&mut dock(s, f).state, Event::Modality(m));
+    step(&mut dock(s, f).state, &f.id, Event::Modality(m));
 }
 
 pub(super) fn hover_option<S: DockHost>(s: &mut S, bound: &BoundRequest, option: usize) {
@@ -103,10 +103,9 @@ pub(super) fn hover_option<S: DockHost>(s: &mut S, bound: &BoundRequest, option:
     let Some((needs_ensure, focus)) = pending else { return };
     let d = s.dock_mut();
     if needs_ensure {
-        (d.tab, d.focus) = (0, focus);
-        step(&mut d.state, Event::Ensure { form: &bound.id, focus });
+        step(&mut d.state, &bound.id, Event::Ensure { focus });
     }
-    step(&mut d.state, Event::Highlight { option, modality: InputModality::Pointer });
+    step(&mut d.state, &bound.id, Event::Highlight { option, modality: InputModality::Pointer });
 }
 
 fn option_value_at(field: &Field, i: usize) -> Option<&str> {
@@ -162,7 +161,7 @@ pub(super) fn pick_focus_in(d: &Dock, f: &Form, tab: usize) -> usize {
 #[inline(never)]
 pub(super) fn place_for(d: &Dock, form_id: &str, fields: &[Field]) -> (usize, usize) {
     match d.state.for_form(form_id) {
-        Some(_) => (d.tab.min(fields.len() - 1), d.focus),
+        Some(a) => (a.tab.min(fields.len() - 1), a.focus),
         None => (0, pick_focus_for(d, form_id, &fields[0])),
     }
 }
@@ -176,8 +175,7 @@ pub(super) fn place_in(d: &Dock, f: &Form) -> (usize, usize) {
 pub(super) fn ensure_dock<'a>(d: &'a mut Dock, f: &Form) -> &'a mut Dock {
     if d.state.for_form(&f.id).is_none() {
         let focus = pick_focus_in(d, f, 0);
-        (d.tab, d.focus) = (0, focus);
-        step(&mut d.state, Event::Ensure { form: &f.id, focus });
+        step(&mut d.state, &f.id, Event::Ensure { focus });
     }
     d
 }
@@ -252,9 +250,9 @@ pub(super) fn press_option<S: DockHost>(s: &mut S, bound: &std::rc::Rc<BoundRequ
     s.dock().note_interacted(&f.id);
     select(s, &f, tab, i);
     let d = dock(s, &f);
-    d.focus = i;
     let modality = InputModality::from_visible(tx.focus_visible());
-    step(&mut d.state, Event::Highlight { option: i, modality });
+    step(&mut d.state, &f.id, Event::Focus(i));
+    step(&mut d.state, &f.id, Event::Highlight { option: i, modality });
     if !f.multi(tab) {
         ops::question_confirm_single(s, &f, std::rc::Rc::clone(bound), tab, value, tx);
     }

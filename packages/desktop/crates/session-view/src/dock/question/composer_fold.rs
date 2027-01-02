@@ -7,6 +7,7 @@ use std::f32::consts::PI;
 use rune::machine::Effects;
 use rune::{Anim, Curve, Easing, El, Spring, Tx, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
+use rustc_hash::FxHashMap;
 
 use super::shared::{
     COMPOSER_HEADER_CHROME, FOLD, MIN_PROMPT_W, ProgressMode, dock_narrower_than, header_icon_btn,
@@ -51,7 +52,8 @@ impl Default for FoldPhase {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveForm {
-    pub form: String,
+    pub tab: usize,
+    pub focus: usize,
     pub fold: FoldPhase,
     pub modality: InputModality,
     pub active_option: Option<usize>,
@@ -59,27 +61,28 @@ pub struct ActiveForm {
     pub checked: Option<usize>,
 }
 
-/// Explicit UI state machine for the active question form in [`Dock`].
+/// Per-form UI state machine for pending question forms in [`Dock`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum State {
-    #[default]
-    Idle,
-    Active(ActiveForm),
+pub struct State {
+    forms: FxHashMap<String, ActiveForm>,
 }
 
 impl State {
     pub fn for_form(&self, id: &str) -> Option<&ActiveForm> {
-        match self {
-            Self::Active(a) if a.form == id => Some(a),
-            _ => None,
-        }
+        self.forms.get(id)
+    }
+
+    pub(super) fn forms(&self) -> &FxHashMap<String, ActiveForm> {
+        &self.forms
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Event<'a> {
-    Ensure { form: &'a str, focus: usize },
-    Forget(&'a str),
+pub enum Event {
+    Ensure { focus: usize },
+    Forget,
+    Place { tab: usize, focus: usize },
+    Focus(usize),
     Modality(InputModality),
     ActiveOption(Option<usize>),
     Highlight { option: usize, modality: InputModality },
@@ -98,54 +101,74 @@ pub enum Effect {
     LandOpen,
 }
 
-/// Pure transition function for [`Dock`]'s active UI state machine.
-pub fn step(state: &mut State, event: Event<'_>) -> Effects<Effect> {
+/// Pure transition function for a form's entry in [`State`].
+pub fn step(state: &mut State, form: &str, event: Event) -> Effects<Effect> {
     match event {
-        Event::Ensure { form, focus } => {
-            if state.for_form(form).is_none() {
-                *state = State::Active(ActiveForm {
-                    form: form.to_owned(),
-                    fold: FoldPhase::default(),
-                    modality: InputModality::Pointer,
-                    active_option: Some(focus),
-                    header_pointer: HeaderPointer::Outside,
-                    checked: None,
-                });
+        Event::Ensure { focus } => {
+            if !state.forms.contains_key(form) {
+                state.forms.insert(
+                    form.to_owned(),
+                    ActiveForm {
+                        tab: 0,
+                        focus,
+                        fold: FoldPhase::default(),
+                        modality: InputModality::Pointer,
+                        active_option: Some(focus),
+                        header_pointer: HeaderPointer::Outside,
+                        checked: None,
+                    },
+                );
             }
             Effects::none()
         }
-        Event::Forget(form) => {
-            if state.for_form(form).is_some() {
-                *state = State::Idle;
+        Event::Forget => {
+            if state.forms.remove(form).is_some() {
+                if state.forms.is_empty() {
+                    state.forms.shrink_to_fit();
+                } else if state.forms.capacity() > state.forms.len().saturating_mul(2).saturating_add(4) {
+                    state.forms.shrink_to(state.forms.len());
+                }
+            }
+            Effects::none()
+        }
+        Event::Place { tab, focus } => {
+            if let Some(a) = state.forms.get_mut(form) {
+                (a.tab, a.focus) = (tab, focus);
+            }
+            Effects::none()
+        }
+        Event::Focus(focus) => {
+            if let Some(a) = state.forms.get_mut(form) {
+                a.focus = focus;
             }
             Effects::none()
         }
         Event::Modality(m) => {
-            if let State::Active(a) = state {
+            if let Some(a) = state.forms.get_mut(form) {
                 a.modality = m;
             }
             Effects::none()
         }
         Event::ActiveOption(opt) => {
-            if let State::Active(a) = state {
+            if let Some(a) = state.forms.get_mut(form) {
                 a.active_option = opt;
             }
             Effects::none()
         }
         Event::Highlight { option, modality } => {
-            if let State::Active(a) = state {
+            if let Some(a) = state.forms.get_mut(form) {
                 (a.active_option, a.modality) = (Some(option), modality);
             }
             Effects::none()
         }
         Event::Checked(tab) => {
-            if let State::Active(a) = state {
+            if let Some(a) = state.forms.get_mut(form) {
                 a.checked = tab;
             }
             Effects::none()
         }
         Event::Fold { minimized } => {
-            let State::Active(a) = state else { return Effects::none() };
+            let Some(a) = state.forms.get_mut(form) else { return Effects::none() };
             match (a.fold, minimized) {
                 (FoldPhase::Open { .. }, true) => {
                     let vis = a.modality == InputModality::Keyboard;
@@ -160,7 +183,7 @@ pub fn step(state: &mut State, event: Event<'_>) -> Effects<Effect> {
             }
         }
         Event::HeaderHovered(inside) => {
-            if let State::Active(a) = state {
+            if let Some(a) = state.forms.get_mut(form) {
                 a.header_pointer = match (a.header_pointer, inside) {
                     (_, false) => HeaderPointer::Outside,
                     (HeaderPointer::Actions { .. }, true) => HeaderPointer::Actions { in_header: true },
@@ -170,7 +193,7 @@ pub fn step(state: &mut State, event: Event<'_>) -> Effects<Effect> {
             Effects::one(Effect::Instant)
         }
         Event::ActionsHovered(inside) => {
-            if let State::Active(a) = state {
+            if let Some(a) = state.forms.get_mut(form) {
                 let in_hdr = matches!(a.header_pointer, HeaderPointer::Header | HeaderPointer::Actions { in_header: true });
                 a.header_pointer = match (in_hdr, inside) {
                     (in_header, true) => HeaderPointer::Actions { in_header },
@@ -181,7 +204,7 @@ pub fn step(state: &mut State, event: Event<'_>) -> Effects<Effect> {
             Effects::one(Effect::Instant)
         }
         Event::FoldKeyFocus(focused) => {
-            if let State::Active(ActiveForm { fold: FoldPhase::Open { fold_key_focused }, .. }) = state {
+            if let Some(ActiveForm { fold: FoldPhase::Open { fold_key_focused }, .. }) = state.forms.get_mut(form) {
                 *fold_key_focused = focused;
             }
             Effects::one(Effect::Instant)
@@ -189,8 +212,8 @@ pub fn step(state: &mut State, event: Event<'_>) -> Effects<Effect> {
     }
 }
 
-pub(super) fn run_dock_event<S: DockHost>(s: &mut S, f: &Form, tab: usize, event: Event<'_>, tx: &mut Tx) {
-    for effect in step(&mut dock(s, f).state, event) {
+pub(super) fn run_dock_event<S: DockHost>(s: &mut S, f: &Form, tab: usize, event: Event, tx: &mut Tx) {
+    for effect in step(&mut dock(s, f).state, &f.id, event) {
         match effect {
             Effect::Instant => {
                 tx.instant();
@@ -245,7 +268,7 @@ fn fold_from_header<S: DockHost>(s: &mut S, bound: &BoundRequest, tx: &mut Tx) {
     if tx.text_selection().is_none()
         && let Some(f) = asking_for(s, bound)
     {
-        step(&mut dock(s, &f).state, Event::Modality(InputModality::Pointer));
+        step(&mut dock(s, &f).state, &f.id, Event::Modality(InputModality::Pointer));
         let next_min = !s.dock().is_minimized(&f.id);
         set_fold(s, &f, next_min, tx);
     }
@@ -301,7 +324,7 @@ fn open_fold_button<S: DockHost>(p: &Pal, bound: &std::rc::Rc<BoundRequest>, liv
         })
         .on_press(move |s: &mut S, tx: &mut Tx| {
             if let Some(f) = asking_for(s, &b_press) {
-                step(&mut dock(s, &f).state, Event::Modality(InputModality::from_visible(tx.focus_visible())));
+                step(&mut dock(s, &f).state, &f.id, Event::Modality(InputModality::from_visible(tx.focus_visible())));
                 set_fold(s, &f, true, tx);
             }
         })
@@ -320,7 +343,7 @@ fn restore_button<S: DockHost>(p: &Pal, bound: &std::rc::Rc<BoundRequest>, live:
     let b_press = std::rc::Rc::clone(bound);
     b.on_press(move |s: &mut S, tx: &mut Tx| {
         if let Some(f) = asking_for(s, &b_press) {
-            step(&mut dock(s, &f).state, Event::Modality(InputModality::from_visible(tx.focus_visible())));
+            step(&mut dock(s, &f).state, &f.id, Event::Modality(InputModality::from_visible(tx.focus_visible())));
             set_fold(s, &f, false, tx);
         }
     })

@@ -2,7 +2,7 @@
 
 use rune::TextEdit;
 
-use super::{ArrivalGuard, Dock, State};
+use super::{ActiveForm, ArrivalGuard, Dock};
 use crate::dock::permission;
 
 #[inline]
@@ -45,11 +45,13 @@ impl Dock {
     /// Approximate heap bytes owned by the active question/permission dock answers and
     /// synchronization guards.
     pub fn estimated_bytes(&self) -> usize {
+        let forms = self.state.forms();
         let mut total = hash_table_bytes::<String, Vec<String>>(self.picks.capacity())
             .saturating_add(hash_table_bytes::<String, TextEdit>(self.typed.capacity()))
-            .saturating_add(hash_table_bytes::<String, ()>(self.custom.capacity()));
-        if let State::Active(active) = &self.state {
-            total = total.saturating_add(active.form.capacity());
+            .saturating_add(hash_table_bytes::<String, ()>(self.custom.capacity()))
+            .saturating_add(hash_table_bytes::<String, ActiveForm>(forms.capacity()));
+        for form in forms.keys() {
+            total = total.saturating_add(form.capacity());
         }
         for (k, vals) in &self.picks {
             total = total

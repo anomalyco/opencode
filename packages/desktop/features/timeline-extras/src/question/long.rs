@@ -45,9 +45,14 @@ pub fn form_from_fixture(fixture: &Value) -> Value {
 
 /// Presses `key` in the question dock; returns whether the highlighted answer moved.
 pub fn press(host: &mut dyn QuestionHost, key: Key, tx: &mut Tx) -> bool {
-    let before = host.question_dock().focus;
+    let focus = |h: &dyn QuestionHost| {
+        h.question_id()
+            .and_then(|id| h.question_dock().state.for_form(&id).map(|a| a.focus))
+            .unwrap_or(0)
+    };
+    let before = focus(host);
     host.question_key(&KeyEvent { key, mods: Mods::default() }, tx);
-    host.question_dock().focus != before
+    focus(host) != before
 }
 
 /// Steps highlight down by one answer; returns whether it moved.
