@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, mock, test } from "bun:test"
 import {
   createClipboard,
   type ClipboardReadOptions,
@@ -100,6 +100,62 @@ test("uses all available routes but skips the process host remotely", async () =
 
   expect(await clipboard.write("hello")).toBeUndefined()
   expect(writes).toEqual({ host: 0, terminal: 1 })
+})
+
+// Supply tmux replies directly so both paths run on every host without touching a real clipboard.
+test("writes directly through OpenTUI outside tmux", async () => {
+  const tmux = mock(async () => "")
+  const onWrite = mock()
+  const clipboard = createClipboardAdapter(coreClipboard({ onWrite }), undefined, tmux)
+
+  await clipboard.write("hello")
+  expect(onWrite).toHaveBeenCalledWith("hello", { destination: "all-available", selection: "clipboard" })
+  expect(tmux).not.toHaveBeenCalled()
+})
+
+test("copies through the viewing tmux client when no OpenTUI route is available", async () => {
+  const tmux = mock(async () => "/dev/pts/7\texternal\t/dev/pts/3,/dev/pts/7\n")
+  const clipboard = createClipboardAdapter(
+    coreClipboard({
+      write: { host: { status: "unsupported" }, terminal: { status: "not-attempted", capability: "unsupported" } },
+    }),
+    "%4",
+    tmux,
+  )
+
+  await clipboard.write("hello\0 世界")
+  expect(tmux).toHaveBeenCalledWith(["display-message", "-p", "-t", "%4", expect.any(String)])
+  expect(tmux).toHaveBeenCalledWith(["load-buffer", "-w", "-t", "/dev/pts/7", "-"], "hello 世界")
+})
+
+test("forwards through tmux even when OpenTUI reports an OSC 52 attempt", async () => {
+  // Over SSH, OpenTUI reports "attempted" as soon as it queues the sequence that tmux can drop.
+  const tmux = mock(async () => "/dev/pts/7\texternal\t/dev/pts/7\n")
+  const writes: string[] = []
+  const clipboard = createClipboardAdapter(
+    coreClipboard({
+      write: { host: { status: "unsupported" }, terminal: { status: "attempted", capability: "supported" } },
+      onWrite: (_, options) => writes.push(options.selection ?? "clipboard"),
+    }),
+    "%4",
+    tmux,
+  )
+
+  await clipboard.write("hello", ["clipboard", "primary"])
+  expect(tmux).toHaveBeenCalledWith(["load-buffer", "-w", "-t", "/dev/pts/7", "-"], "hello")
+  expect(writes).toEqual(["clipboard", "primary"])
+})
+
+test.each([
+  { reason: "primary-only selection", selection: "primary", client: "/dev/pts/7\texternal\t/dev/pts/7" },
+  { reason: "disabled clipboard", selection: "clipboard", client: "/dev/pts/7\toff\t/dev/pts/7" },
+  { reason: "detached pane", selection: "clipboard", client: "/dev/pts/7\texternal\t" },
+] as const)("does not send text to tmux for a $reason", async ({ selection, client }) => {
+  const tmux = mock(async () => client)
+  const clipboard = createClipboardAdapter(coreClipboard({}), "%4", tmux)
+
+  await clipboard.write("private", [selection])
+  expect(tmux).not.toHaveBeenCalledWith(expect.anything(), "private")
 })
 
 test("removes NUL characters before writing", async () => {
