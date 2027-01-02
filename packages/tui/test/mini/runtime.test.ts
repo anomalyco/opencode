@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { OpenCode } from "@opencode/client/promise"
 import { runInteractiveDeferredMode } from "../../src/mini/runtime"
+import type { createSessionTransport } from "../../src/mini/stream-v2.transport"
 import type { LifecycleInput } from "../../src/mini/runtime.lifecycle"
 import type { FooterEvent, MiniHost } from "../../src/mini/types"
 import { catalogModel, catalogProvider, stubCatalogLists } from "./fixture/catalog"
@@ -163,6 +164,94 @@ describe("run interactive runtime", () => {
     await turnStarted.promise
     expect(turnAgent).toBe("review")
     expect(turnModel).toEqual({ providerID: "test", modelID: "resolved" })
+    await task
+  })
+
+  test("follows a model selected outside mini", async () => {
+    const sdk = OpenCode.make({ baseUrl: "https://opencode.test" })
+    const events: FooterEvent[] = []
+    const ui = createFooterApiFixture({ events })
+    const modelShown = defer<void>()
+    const turn = defer<{ model: unknown; variant: string | undefined }>()
+    const emit = ui.api.event.bind(ui.api)
+    ui.api.event = (event) => {
+      emit(event)
+      if (event.type === "model") modelShown.resolve()
+    }
+    stubCatalogLists(sdk, {
+      providers: [catalogProvider("test", "Test Provider")],
+      models: [
+        catalogModel({ id: "first", providerID: "test", name: "First" }),
+        catalogModel({ id: "second", providerID: "test", name: "Second", variants: ["high"] }),
+      ],
+    })
+    let transport!: Parameters<typeof createSessionTransport>[0]
+
+    const task = runInteractiveDeferredMode(
+      {
+        host: host(),
+        sdk,
+        directory: "/tmp",
+        target: async () => ({
+          sessionID: "ses_root",
+          location: { directory: "/tmp", project: { id: "pro-1", directory: "/tmp", canonical: "/tmp" } },
+          agent: "build",
+          model: { providerID: "test", modelID: "first" },
+          variant: undefined,
+          resume: false,
+        }),
+        agent: "build",
+        model: undefined,
+        variant: undefined,
+        files: [],
+      },
+      {
+        createRuntimeLifecycle: async () => ({
+          footer: ui.api,
+          onResize: () => () => {},
+          refreshTheme: () => {},
+          setTitle: () => {},
+          resetForReplay: () => Promise.resolve(),
+          close: () => Promise.resolve(),
+        }),
+        streamTransport: Promise.resolve({
+          createSessionTransport: async (input) => {
+            transport = input
+            return {
+              runPromptTurn: async (input) => {
+                turn.resolve({ model: input.model, variant: input.variant })
+                ui.api.close()
+              },
+              admitPromptTurn: async () => {},
+              waitForIdle: async () => {},
+              interruptActiveTurn: async () => {},
+              selectSubagent: () => {},
+              replayOnResize: async () => false,
+              close: async () => {},
+            }
+          },
+          formatUnknownError: (error: unknown) => String(error),
+        }),
+      },
+    )
+
+    await Promise.all([modelShown.promise, ui.promptReady])
+    while (!transport) await Bun.sleep(0)
+    const shown = events.length
+    transport.onModelSelected?.({ providerID: "test", id: "first", variant: "default" })
+    expect(events).toHaveLength(shown)
+
+    transport.onModelSelected?.({ providerID: "test", id: "second", variant: "high" })
+    expect(events.slice(shown)).toEqual([
+      { type: "variants", variants: ["high"], current: "high" },
+      {
+        type: "model",
+        model: "Second · Test Provider · high",
+        selection: { providerID: "test", modelID: "second" },
+      },
+    ])
+    expect(ui.submit("hello")).toBe(true)
+    expect(await turn.promise).toEqual({ model: { providerID: "test", modelID: "second" }, variant: "high" })
     await task
   })
 

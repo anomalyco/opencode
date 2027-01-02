@@ -800,6 +800,21 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
           state.sessionTitle = title
           shell.setTitle(title)
         },
+        onModelSelected: (selected) => {
+          const model = { providerID: selected.providerID, modelID: selected.id }
+          const variant = selected.variant === "default" ? undefined : selected.variant
+          if (
+            state.model?.providerID === model.providerID &&
+            state.model.modelID === model.modelID &&
+            state.activeVariant === variant
+          )
+            return
+          state.model = model
+          state.variants = variantsFor(state.providers, model)
+          state.activeVariant = variant
+          footer.event({ type: "variants", variants: state.variants, current: variant })
+          footer.event({ type: "model", model: formatModelLabel(model, variant, state.providers), selection: model })
+        },
         trace: log,
         onCatalogRefresh: requestCatalogRefresh,
         contextLimit: (model) =>

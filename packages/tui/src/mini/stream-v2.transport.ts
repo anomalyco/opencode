@@ -55,6 +55,7 @@ type StreamInput = {
   footer: FooterApi
   onCommit?: (commit: StreamCommit) => void
   onSessionTitle?: (title: string) => void
+  onModelSelected?: (model: Extract<RunV2Event, { type: "session.model.selected" }>["data"]["model"]) => void
   trace?: Trace
   signal?: AbortSignal
   onCatalogRefresh?: (signal?: AbortSignal) => unknown | Promise<unknown>
@@ -1084,6 +1085,10 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
     subagents.main(client, event, attempt.signal)
     if (event.type === "session.renamed") {
       input.onSessionTitle?.(event.data.title)
+      return
+    }
+    if (event.type === "session.model.selected") {
+      input.onModelSelected?.(event.data.model)
       return
     }
     if (event.type === "session.inbox.enqueued") {

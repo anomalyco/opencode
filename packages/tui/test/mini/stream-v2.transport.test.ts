@@ -575,6 +575,35 @@ describe("V2 mini transport", () => {
     await transport.close()
   })
 
+  test("reports model changes of its own session", async () => {
+    const events = feed()
+    events.push(connected())
+    const models: string[] = []
+    const transport = await createSessionTransport({
+      sdk: sdk({ streams: [events] }),
+      sessionID: "ses_1",
+      thinking: false,
+      footer: footer().api,
+      onModelSelected: (model) => models.push(model.id),
+    })
+
+    for (const [sessionID, id] of [
+      ["ses_other", "other"],
+      ["ses_1", "second"],
+    ])
+      events.push({
+        id: `evt_${id}`,
+        created: 1,
+        type: "session.model.selected",
+        durable: durable(sessionID, 1),
+        data: { sessionID, model: { providerID: "test", id } },
+      })
+
+    while (models.length === 0) await Bun.sleep(0)
+    expect(models).toEqual(["second"])
+    await transport.close()
+  })
+
   test("preserves numeric footer tokens, context percentage, and cost-only usage", async () => {
     const events = feed()
     events.push(connected())
