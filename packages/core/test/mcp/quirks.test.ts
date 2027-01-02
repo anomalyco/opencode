@@ -507,6 +507,7 @@ describe("MCP config boundary", () => {
     ["https://wolfram.com/mcp", undefined, "https://wolfram.com/mcp?codemode=false"],
     ["https://launchdarkly.com/mcp", undefined, "https://launchdarkly.com/mcp?codemode=false"],
     ["https://mcp.example.com/mcp?team=1", undefined, "https://mcp.example.com/mcp?team=1&codemode=false"],
+    ["https://example.test/index.php?api/mcp", undefined, "https://example.test/index.php?api/mcp&codemode=false"],
     ["http://127.0.0.1:3845/mcp", undefined, undefined],
   ] as const)("dials %s with codemode %s at %s", (url, codemode, dialed) => {
     expect(McpTarget.dialUrl(new URL(url), codemode)?.href).toBe(dialed)
@@ -520,6 +521,10 @@ describe("MCP config boundary", () => {
     expect(McpTarget.withoutDialParams(new URL("https://other.example.com/mcp?codemode=false"), configured).href).toBe(
       "https://other.example.com/mcp?codemode=false",
     )
+    const routed = new URL("https://example.test/index.php?api/mcp")
+    expect(
+      McpTarget.withoutDialParams(new URL("https://example.test/index.php?api/mcp&codemode=false"), routed).href,
+    ).toBe(routed.href)
   })
 
   // Odd but schema-valid configs only fail their own server; nothing they hold dials out or runs.
