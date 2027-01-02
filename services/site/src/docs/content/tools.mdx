@@ -192,6 +192,9 @@ Before changing the API, ask me to choose between a breaking change and a compat
 Permission: `question` with `*` as its resource. A client must support the
 interactive form, and dismissing it cancels the question.
 
+Non-interactive [`opencode run`](/cli/commands#run) cancels questions with feedback so the model can continue without
+an answer. `--auto` handles permission requests; it does not answer questions.
+
 ### Skill
 
 `skill` loads the instructions and bundled resources for one available skill

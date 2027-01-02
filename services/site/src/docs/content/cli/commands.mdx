@@ -13,6 +13,10 @@ Sends a message and prints the reply without opening the interactive interface.
 $ opencode run "Explain this repository"
 ```
 
+`run` cannot collect answers to the [`question` tool](/tools#question). It cancels questions and tells the model to
+continue without an answer, including with `--auto`. Supply required choices in the prompt, or use the interactive
+interface when you need to answer during execution. A cancelled question does not supply user approval.
+
 ### CI
 
 In CI, pass a provider API key as a secret and use standalone mode so the private server receives it. For example, this GitHub Actions job reviews the checked-out repository:
