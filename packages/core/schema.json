@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "b88104d5-cfb2-4606-b703-c11129fd2099",
-  "prevIds": ["51c1b500-1d2b-4e04-8b99-d5084944eea3"],
+  "id": "394ee36d-2bde-4b9f-a237-2c609638e9fb",
+  "prevIds": ["b88104d5-cfb2-4606-b703-c11129fd2099"],
   "ddl": [
     {
       "name": "account_state",
@@ -579,6 +579,16 @@
       "default": null,
       "generated": null,
       "name": "next_due_at",
+      "entityType": "columns",
+      "table": "automation"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "code_started_for",
       "entityType": "columns",
       "table": "automation"
     },
