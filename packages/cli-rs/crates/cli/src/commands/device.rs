@@ -501,27 +501,27 @@ mod tests {
         assert_eq!(list_text(&[], now), "No devices paired.");
         let devices = [
             info(json!({
-                "id": "gpu", "role": "worker", "kind": "worker", "current": false, "runningProcesses": 2,
-                "status": { "type": "online", "os": "linux", "arch": "x64", "version": "0.3.0",
-                    "connection": { "type": "blood-p2p", "route": { "path": "direct", "rtt": 12.4 } } },
+                "id": "gpu", "capabilities": ["worker"], "platform": "linux/x64", "current": false, "runningProcesses": 2,
+                "status": { "type": "online", "version": "0.3.0",
+                    "connection": { "type": "p2p", "route": { "path": "direct", "rtt": 12.4 } } },
             })),
             info(json!({
-                "id": "dev_1", "name": "A’s Mac", "role": "client", "kind": "client", "current": true,
+                "id": "dev_1", "name": "A’s Mac", "capabilities": ["client"], "current": true,
                 "platform": "darwin/arm64", "lastSeen": now - 2 * 3_600_000, "status": { "type": "offline" },
             })),
             info(json!({
-                "id": "old_1", "name": "  ", "role": "client", "kind": "legacy", "current": false,
+                "id": "old_1", "name": "  ", "capabilities": ["client"], "legacy": true, "current": false,
                 "lastSeen": now - 20_000, "status": { "type": "offline" },
             })),
             info(json!({
-                "id": "solo", "role": "worker", "kind": "worker", "current": false,
-                "status": { "type": "online", "os": "linux" },
+                "id": "solo", "capabilities": ["worker"], "platform": "linux", "current": false,
+                "status": { "type": "online" },
             })),
         ];
         assert_eq!(
             list_text(&devices, now),
             [
-                "gpu    gpu      worker        online   linux/x64  v0.3.0  blood-p2p direct 12ms  2 running processes",
+                "gpu    gpu      worker        online   linux/x64  v0.3.0  p2p direct 12ms  2 running processes",
                 "dev_1  A’s Mac  client        offline  darwin/arm64  last seen 2h ago  (current)",
                 "old_1  Client   older client  offline  last seen just now",
                 "solo   solo     worker        online   linux",
@@ -536,7 +536,7 @@ mod tests {
     #[test]
     fn removal_warnings_match_typescript() {
         let busy = info(json!({
-            "id": "gpu", "role": "worker", "kind": "worker", "current": true, "runningProcesses": 1,
+            "id": "gpu", "capabilities": ["worker"], "current": true, "runningProcesses": 1,
             "status": { "type": "online" },
         }));
         assert_eq!(
@@ -547,7 +547,7 @@ mod tests {
             ]
         );
         let linked = info(json!({
-            "id": "dev_desk", "role": "desktop", "kind": "client", "capabilities": ["client", "worker"],
+            "id": "dev_desk", "capabilities": ["client", "worker"],
             "workerId": "studio", "current": false, "runningProcesses": 2, "status": { "type": "online" },
         }));
         assert_eq!(
