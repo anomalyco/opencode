@@ -2,7 +2,7 @@ export * as ConfigVariable from "./variable.js"
 
 import path from "path"
 import { Effect } from "effect"
-import { type ParseError, parse } from "jsonc-parser"
+import { createScanner, type ParseError, parse } from "jsonc-parser"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 
@@ -24,20 +24,40 @@ type SubstituteInput = ParseSource & {
   references?: Set<string>
 }
 
-const replaceEnv = (text: string, env: Record<string, string | undefined> | undefined, escape: boolean) =>
-  text.replace(/\{env:([^}]+)\}/g, (_, name: string) => {
+// Visit placeholders in source order. A broken string must not force a valid JSON fragment or escape to change.
+function envFallback(text: string) {
+  const scanner = createScanner(text)
+  return (value: string, offset: number) => {
+    const escaped = JSON.stringify(value).slice(1, -1)
+    if (escaped === value) return value
+    while (scanner.getPosition() <= offset) scanner.scan()
+    const start = text[scanner.getTokenOffset()]
+    if (start === "/") return escaped
+    if (start !== '"') return value
+    const errors: ParseError[] = []
+    parse(`"${value}"`, errors, { disallowComments: true })
+    return errors.length ? escaped : value
+  }
+}
+
+const replaceEnv = (
+  text: string,
+  env: Record<string, string | undefined> | undefined,
+  fallback?: ReturnType<typeof envFallback>,
+) =>
+  text.replace(/\{env:([^}]+)\}/g, (_, name: string, offset: number) => {
     const value = (env?.[name] ?? process.env[name]) || ""
-    return escape ? JSON.stringify(value).slice(1, -1) : value
+    return fallback ? fallback(value, offset) : value
   })
 
 /** Apply {env:VAR} substitutions to JSON/JSONC config text, escaping only when raw values break JSON. */
 export function substituteEnv(text: string, env?: Record<string, string | undefined>): string {
   if (!text.includes("{env:")) return text
-  const raw = replaceEnv(text, env, false)
+  const raw = replaceEnv(text, env)
   const errors: ParseError[] = []
   parse(raw, errors, { allowTrailingComma: true })
   if (!errors.length) return raw
-  return replaceEnv(text, env, true)
+  return replaceEnv(text, env, envFallback(text))
 }
 
 /** Apply {env:VAR} and {file:path} substitutions to config text. */
@@ -56,6 +76,7 @@ const substituteTokens = Effect.fnUntraced(function* (input: SubstituteInput) {
   const fs = yield* FSUtil.Service
   const configDir = input.type === "path" ? path.dirname(input.path) : input.dir
   const configSource = input.type === "path" ? input.path : input.source
+  const fallback = envFallback(input.text)
   let raw = ""
   let escaped = ""
   let cursor = 0
@@ -70,7 +91,7 @@ const substituteTokens = Effect.fnUntraced(function* (input: SubstituteInput) {
     if (match[2] !== undefined) {
       const value = (input.env?.[match[2]] ?? process.env[match[2]]) || ""
       raw += value
-      escaped += JSON.stringify(value).slice(1, -1)
+      escaped += fallback(value, index)
       cursor = index + token.length
       continue
     }
@@ -84,7 +105,7 @@ const substituteTokens = Effect.fnUntraced(function* (input: SubstituteInput) {
       continue
     }
 
-    const filePath = replaceEnv(match[1], input.env, false)
+    const filePath = replaceEnv(match[1], input.env)
     const resolvedPath = path.resolve(configDir, FSUtil.expandHome(filePath, Global.Path.home))
     input.references?.add(resolvedPath)
     // Like a missing {env:VAR}, a missing or unreadable file substitutes empty so one stale secret
