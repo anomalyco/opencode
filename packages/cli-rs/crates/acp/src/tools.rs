@@ -195,12 +195,17 @@ pub fn patch_hunks(input: ToolInput) -> Vec<patch::Hunk> {
     PatchInput(input).patch_text().non_empty().and_then(patch::parse).unwrap_or_default()
 }
 
-/// `absolutePath`: absolute paths stay as they are; relative ones resolve against `cwd`.
+/// `absolutePath`: expands leading `~`, keeps absolute paths as they are, and resolves relative ones against `cwd`.
 pub fn absolute_path(path: &str, cwd: &str) -> String {
-    if paths::is_absolute(path) {
-        return path.to_owned();
+    absolute_path_in(path, cwd, &paths::home())
+}
+
+fn absolute_path_in(path: &str, cwd: &str, home: &str) -> String {
+    let expanded = paths::expand_home(path, home);
+    if paths::is_absolute(&expanded) {
+        return expanded;
     }
-    paths::resolve_from(cwd, path)
+    paths::resolve_from(cwd, &expanded)
 }
 
 fn tool_title(tool_name: &str, input: &Input, fallback: Option<&str>) -> String {
@@ -283,5 +288,16 @@ mod tests {
         assert_eq!(locate("bash", json!({ "cwd": "sub" })), vec![at("sub")]);
         assert_eq!(locate("glob", json!({ "path": "/abs/../x" })), vec![Location { path: "/abs/../x".to_owned() }]);
         assert!(locate("webfetch", json!({ "url": "x" })).is_empty());
+    }
+
+    #[test]
+    fn expands_tilde_paths_against_home() {
+        let home = if cfg!(windows) { r"C:\Users\Alice" } else { "/home/alice" };
+        let cwd = if cfg!(windows) { r"C:\work" } else { "/work" };
+        let expected = opencode_util::path::Flavor::NATIVE.join(&[home, "probe.txt"]);
+        assert_eq!(absolute_path_in("~", cwd, home), home);
+        assert_eq!(absolute_path_in("~/probe.txt", cwd, home), expected);
+        assert_eq!(absolute_path_in("~bob/probe.txt", cwd, home), paths::resolve_from(cwd, "~bob/probe.txt"));
+        assert_eq!(absolute_path_in("~/probe.txt", cwd, ""), paths::resolve_from(cwd, "~/probe.txt"));
     }
 }
