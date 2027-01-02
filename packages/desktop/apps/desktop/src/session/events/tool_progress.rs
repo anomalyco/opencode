@@ -179,7 +179,6 @@ impl EventDataWants {
         usage_data: true,
     };
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     pub(crate) const fn raw_stream_mask(self) -> u8 {
         use opencode_kit::client::SseStreamFilter;
@@ -191,11 +190,9 @@ impl EventDataWants {
 
 /// Server-checkout-independent plugin listener stamp for propagating `SseStreamFilter` raw-data
 /// wants to parked servers only when plugins or the desired server change.
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PluginWantsStamp(ToolWantsKey);
 
-#[cfg(not(target_arch = "wasm32"))]
 impl PluginWantsStamp {
     #[inline]
     pub(crate) fn capture(app: &App) -> Self {

@@ -9,7 +9,7 @@ use rune_core::Waker;
 
 use super::backoff::yield_main_thread;
 use super::lifecycle::{PageControl, StreamGuard, is_closed};
-use crate::client::Incoming;
+use crate::client::{Incoming, SseStreamFilter};
 use crate::client::sse::{
     FRAME_LIMIT, FrameAccumulator, LINE_SHRINK_FLOOR, LINE_SHRINK_TRIGGER, OwnedDelta, ParsedFrame,
 };
@@ -104,6 +104,7 @@ struct ChunkSlice<'a> {
     pending: &'a mut Vec<u8>,
     scan_from: &'a mut usize,
     accumulator: &'a mut FrameAccumulator,
+    filter: &'a SseStreamFilter,
 }
 
 #[inline(never)]
@@ -150,7 +151,8 @@ fn process_chunk_slice(
                     break;
                 }
             };
-            match slice.accumulator.step_borrowed(line, None, |frame| sink.push_frame(frame)) {
+            let filter = matches!(sink.state, StreamState::Open { .. }).then_some(slice.filter);
+            match slice.accumulator.step_borrowed(line, filter, |frame| sink.push_frame(frame)) {
                 Ok(Some(false)) => break,
                 Ok(_) => {}
                 Err(err) => {
@@ -208,12 +210,13 @@ pub(super) async fn process_chunk(
     wake: &Waker,
     guard: &StreamGuard,
     control: &Rc<RefCell<PageControl>>,
+    filter: &SseStreamFilter,
 ) -> Result<ChunkOutcome, WireError> {
     let total_len = data.length() as usize;
     let mut off: usize = 0;
 
     while off < total_len {
-        let slice = ChunkSlice { data, total_len, off: &mut off, pending, scan_from, accumulator };
+        let slice = ChunkSlice { data, total_len, off: &mut off, pending, scan_from, accumulator, filter };
         let sink = WebChunkSink {
             state,
             inbox,

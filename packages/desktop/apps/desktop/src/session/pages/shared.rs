@@ -28,7 +28,6 @@ pub(super) struct SharedQueue {
     epoch: AtomicU64,
     stalled: AtomicBool,
     in_flight: Arc<AtomicUsize>,
-    #[cfg(not(target_arch = "wasm32"))]
     flight_sig: AtomicU64,
 }
 
@@ -69,14 +68,12 @@ impl SharedQueue {
             QueueState::Running(q) => (q.epoch, matches!(q.health, LaneHealth::Stalled { .. })),
             QueueState::Stopped => (0, false),
         };
-        #[cfg(not(target_arch = "wasm32"))]
         let flight_sig = compute_flight_sig(&state);
         Arc::new(Self {
             state: Mutex::new(state),
             epoch: AtomicU64::new(epoch),
             stalled: AtomicBool::new(stalled),
             in_flight: Arc::new(AtomicUsize::new(0)),
-            #[cfg(not(target_arch = "wasm32"))]
             flight_sig: AtomicU64::new(flight_sig),
         })
     }
@@ -122,23 +119,18 @@ impl SharedQueue {
         if self.stalled.load(Ordering::Relaxed) != stalled {
             self.stalled.store(stalled, Ordering::Release);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let flight_sig = compute_flight_sig(state);
-            if self.flight_sig.load(Ordering::Relaxed) != flight_sig {
-                self.flight_sig.store(flight_sig, Ordering::Release);
-            }
+        let flight_sig = compute_flight_sig(state);
+        if self.flight_sig.load(Ordering::Relaxed) != flight_sig {
+            self.flight_sig.store(flight_sig, Ordering::Release);
         }
     }
 
     #[inline] pub(super) fn epoch(&self) -> u64 { self.epoch.load(Ordering::Acquire) }
     #[inline] pub(super) fn is_stalled(&self) -> bool { self.stalled.load(Ordering::Acquire) }
-    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     pub(super) fn flight_sig(&self) -> u64 { self.flight_sig.load(Ordering::Acquire) }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn compute_flight_sig(state: &QueueState) -> u64 {
     use std::hash::{Hash, Hasher};
     let QueueState::Running(q) = state else { return 0 };
@@ -159,7 +151,6 @@ fn compute_flight_sig(state: &QueueState) -> u64 {
     (sum.wrapping_mul(0xff51_afd7_ed55_8ccd) ^ count.rotate_left(17)) | 1
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl super::State {
     /// Lock-free digest of queued, active, and awaiting-delivery page reads (`0` when empty).
     #[inline]
