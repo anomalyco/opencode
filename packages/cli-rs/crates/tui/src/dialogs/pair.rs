@@ -59,7 +59,8 @@ fn is_loopback(hostname: &str) -> bool {
 }
 
 pub fn pairing(server: &ServerInfo, pairing: &PairingCode) -> Pairing {
-    let devices = pairing.experimental.as_ref().is_some_and(|exp| exp.id.is_some());
+    let devices =
+        server.experimental.as_ref().and_then(|exp| exp.devices.as_ref()).and_then(|d| d.p2p_pairing) == Some(true);
     let link = |base: &url::Url| {
         opencode_api::js::join_url(base, &format!("/auth/connect/{}", pairing.code))
             .map(String::from)
@@ -219,6 +220,7 @@ mod tests {
             "pid": 1,
             "urls": ["http://127.0.0.1:4096"],
             "paths": { "tmp": "/tmp" },
+            "experimental": { "devices": { "p2pPairing": true } },
         }))
         .unwrap();
         let loopback = pairing(&loopback_only, &code);
@@ -234,6 +236,7 @@ mod tests {
             "pid": 1,
             "urls": ["http://127.0.0.1:4096", "http://192.168.1.20:4096"],
             "paths": { "tmp": "/tmp" },
+            "experimental": { "devices": { "p2pPairing": true } },
         }))
         .unwrap();
         let lan = pairing(&mixed, &code);
@@ -243,12 +246,15 @@ mod tests {
             Some(r#"{"code":"ABEiM0RVZneImaq7zN3u_w","urls":["http://192.168.1.20:4096"]}"#)
         );
 
-        let legacy_code = serde_json::from_value(serde_json::json!({
-            "code": "ABEiM0RVZneImaq7zN3u_w",
-            "expires_in": 300,
+        let no_p2p = serde_json::from_value(serde_json::json!({
+            "version": "1",
+            "pid": 1,
+            "urls": ["http://127.0.0.1:4096"],
+            "paths": { "tmp": "/tmp" },
+            "experimental": { "devices": { "p2pPairing": false } },
         }))
         .unwrap();
-        let legacy = pairing(&loopback_only, &legacy_code);
+        let legacy = pairing(&no_p2p, &code);
         assert!(!legacy.devices);
         assert_eq!(legacy.qr_payload.as_deref(), Some("http://127.0.0.1:4096/auth/connect/ABEiM0RVZneImaq7zN3u_w"));
     }

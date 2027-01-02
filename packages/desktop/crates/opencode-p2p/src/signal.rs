@@ -737,7 +737,11 @@ fn connect_ws(url: &str, timeout: Duration) -> Result<WsConn, P2pError> {
         .into_client_request()
         .map_err(|e| P2pError::ConnectFailed(format!("invalid relay URL {url}: {e}")))?;
     let uri = req.uri();
-    let tls = uri.scheme_str().is_some_and(|s| s.eq_ignore_ascii_case("wss"));
+    let tls = match uri.scheme_str() {
+        Some(s) if s.eq_ignore_ascii_case("wss") => true,
+        Some(s) if s.eq_ignore_ascii_case("ws") => false,
+        _ => return Err(P2pError::ConnectFailed(format!("unsupported relay URL scheme in {url}"))),
+    };
     let host = uri
         .host()
         .ok_or_else(|| P2pError::ConnectFailed(format!("missing host in relay URL {url}")))?;

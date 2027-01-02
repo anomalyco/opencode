@@ -105,6 +105,7 @@ enum ConnSlot {
 enum DialResult {
     Pending,
     Ready(P2pConn),
+    Closed { reason: CloseReason, retryable: bool },
     Failed(String),
 }
 
@@ -202,6 +203,9 @@ impl P2pClient {
                         }
                         DialResult::Ready(conn) if !conn.is_closed() => return Ok(conn.clone()),
                         DialResult::Ready(_) => break,
+                        DialResult::Closed { reason, retryable } => {
+                            return Err(P2pError::Closed { reason: *reason, retryable: *retryable });
+                        }
                         DialResult::Failed(msg) => return Err(P2pError::ConnectFailed(msg.clone())),
                     }
                 }
@@ -461,8 +465,9 @@ impl P2pClient {
     fn drop_endpoint_if_unused(&self, client_seed: &[u8; 32], target_ep: &P2pEndpoint) {
         let removed = {
             let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let has_conns = st.conns.values().any(|slot| {
-                matches!(slot, ConnSlot::Connected { endpoint, .. } if endpoint.same_endpoint(target_ep))
+            let has_conns = st.conns.iter().any(|(key, slot)| match slot {
+                ConnSlot::Connected { endpoint, .. } => endpoint.same_endpoint(target_ep),
+                ConnSlot::Connecting(_) => &key.client_seed == client_seed,
             });
             let mut found = None;
             if !has_conns
@@ -490,7 +495,7 @@ impl P2pClient {
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let should_remove = matches!(
             st.conns.get(key),
-            Some(ConnSlot::Connected { conn, .. }) if conn.is_closed() || stale.is_closed()
+            Some(ConnSlot::Connected { conn, .. }) if conn.same_conn(stale) || conn.is_closed()
         );
         if should_remove {
             st.conns.remove(key);
@@ -506,14 +511,14 @@ impl P2pClient {
     ) -> Result<P2pConn, P2pError> {
         let rem = deadline.saturating_duration_since(Instant::now());
         if rem.is_zero() {
-            self.finish_dial_err(&key, &gate, "p2p connect timed out");
+            self.finish_dial_err(&key, &gate, DialResult::Failed("p2p connect timed out".into()));
             return Err(P2pError::Timeout("p2p connect"));
         }
         let relays = normalize_relays(&target.relays);
         let (ep, _) = match self.get_or_bind_endpoint(target.client_seed, relays) {
             Ok(pair) => pair,
             Err(err) => {
-                self.finish_dial_err(&key, &gate, &err.to_string());
+                self.finish_dial_err(&key, &gate, DialResult::Failed(err.to_string()));
                 return Err(err);
             }
         };
@@ -535,7 +540,13 @@ impl P2pClient {
                 Ok(conn)
             }
             Err(err) => {
-                self.finish_dial_err(&key, &gate, &err.to_string());
+                let outcome = match &err {
+                    P2pError::Closed { reason, retryable } => {
+                        DialResult::Closed { reason: *reason, retryable: *retryable }
+                    }
+                    other => DialResult::Failed(other.to_string()),
+                };
+                self.finish_dial_err(&key, &gate, outcome);
                 Err(err)
             }
         }
@@ -545,7 +556,7 @@ impl P2pClient {
         &self,
         key: &ConnKey,
         gate: &Arc<(Mutex<DialResult>, Condvar)>,
-        message: &str,
+        outcome: DialResult,
     ) {
         {
             let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -554,8 +565,7 @@ impl P2pClient {
             }
         }
         let (lock, cvar) = &**gate;
-        *lock.lock().unwrap_or_else(PoisonError::into_inner) =
-            DialResult::Failed(message.to_owned());
+        *lock.lock().unwrap_or_else(PoisonError::into_inner) = outcome;
         cvar.notify_all();
     }
 }

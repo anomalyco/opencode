@@ -84,8 +84,7 @@ fn headless_join_command(version: Option<&str>, code: &str) -> (String, String, 
     let sh = format!("sh -s -- {arg}");
     let desc = t!("rune.settings.devices.pair.headlessDesc");
     if ver.contains("-dev-") {
-        let env = format!("CHANNEL=dev VERSION={ver}");
-        return (format!("{INSTALL} {env} {sh}"), format!("{INSTALL}\n{env} \\\n{sh}"), desc);
+        return (format!("{INSTALL} CHANNEL=dev {sh}"), format!("{INSTALL}\nCHANNEL=dev {sh}"), desc);
     }
     (format!("{INSTALL} VERSION={ver} {sh}"), format!("{INSTALL}\nVERSION={ver} {sh}"), desc)
 }

@@ -667,6 +667,8 @@ pub fn remove(url: &str) -> Option<(Server, usize)> {
             server.worker_server_pub.clone(),
         );
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((ref server, _, _)) = gone { p2p_identity::disconnect_url(&server.url, server.relays.as_deref()); }
     changed();
     gone.map(|(server, at, _)| (server, at))
 }

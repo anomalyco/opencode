@@ -3,7 +3,8 @@
 mod drain;
 mod driver;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::SocketAddrV4;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -44,7 +45,11 @@ pub(crate) enum DriverCmd {
         lookup_pub: [u8; 32],
         reply: Sender<Result<Option<PairFound>, P2pError>>,
     },
+    StunResolved {
+        target: SocketAddrV4,
+    },
     Dial {
+        conn_id: u64,
         server_pub: [u8; 32],
         protocol: String,
         endpoint_inner: Arc<EndpointInner>,
@@ -99,6 +104,7 @@ pub(crate) struct EndpointInner {
     pub(super) public_key: [u8; 32],
     pub(super) stopped: Arc<AtomicBool>,
     pub(super) unusable: Arc<AtomicBool>,
+    pub(super) next_conn_id: AtomicU64,
 }
 
 impl Drop for EndpointInner {
@@ -184,7 +190,16 @@ impl P2pEndpoint {
             .recv()
             .map_err(|_| P2pError::ConnectFailed("p2p driver exited during startup".into()))??;
 
-        Ok(Self { inner: Arc::new(EndpointInner { cmd_tx, poller, public_key, stopped, unusable }) })
+        Ok(Self {
+            inner: Arc::new(EndpointInner {
+                cmd_tx,
+                poller,
+                public_key,
+                stopped,
+                unusable,
+                next_conn_id: AtomicU64::new(1),
+            }),
+        })
     }
 
     pub fn public_key(&self) -> &[u8; 32] {
@@ -277,10 +292,12 @@ impl P2pEndpoint {
         if rem.is_zero() {
             return Err(P2pError::Timeout("p2p connect"));
         }
+        let conn_id = self.inner.next_conn_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = channel();
         self.inner
             .cmd_tx
             .send(DriverCmd::Dial {
+                conn_id,
                 server_pub,
                 protocol: protocol.to_owned(),
                 endpoint_inner: Arc::clone(&self.inner),
@@ -290,7 +307,18 @@ impl P2pEndpoint {
         self.inner.poller.notify().ok();
         match rx.recv_timeout(rem) {
             Ok(res) => res,
-            Err(RecvTimeoutError::Timeout) => Err(P2pError::Timeout("p2p connect")),
+            Err(RecvTimeoutError::Timeout) => {
+                self.inner
+                    .cmd_tx
+                    .send(DriverCmd::CloseConn {
+                        conn_id,
+                        abort_reason: Some(CloseReason::Aborted),
+                        done: None,
+                    })
+                    .ok();
+                self.inner.poller.notify().ok();
+                Err(P2pError::Timeout("p2p connect"))
+            }
             Err(RecvTimeoutError::Disconnected) => {
                 Err(P2pError::ConnectFailed("p2p driver stopped".into()))
             }
@@ -316,6 +344,11 @@ impl P2pConn {
 
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    /// True if two handles refer to the same underlying connection.
+    pub(crate) fn same_conn(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.life, &other.life)
     }
 
     /// Number of currently tracked active streams on this connection.

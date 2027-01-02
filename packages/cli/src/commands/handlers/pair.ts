@@ -9,7 +9,7 @@ import { Runtime } from "../../framework/runtime"
 import { RemoteTunnel } from "../../services/remote-tunnel"
 import { ServerConnection } from "../../services/server-connection"
 import { ServiceConfig } from "../../services/service-config"
-import { isLoopback, serverURLs } from "../../services/service-urls"
+import { isLoopback } from "../../services/service-urls"
 import { ensureDeviceClient, reportDeviceError } from "./device/common"
 
 export function formatPairOutput(input: {
@@ -77,14 +77,15 @@ export default Runtime.handler(
       if (input.remote) return yield* Effect.fail(new Error("--remote cannot be combined with --server"))
       const server = yield* ServerConnection.resolve()
       const client = OpenCode.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) })
-      const urls = yield* serverURLs(client, input.url)
+      const info = yield* Effect.tryPromise({ try: () => client.server.info(), catch: (cause) => cause })
+      const urls = Option.isSome(input.url) ? [input.url.value] : info.urls
       const pairing = yield* Effect.tryPromise({ try: () => client.server.pair(), catch: (cause) => cause })
       process.stdout.write(
         formatPairOutput({
           urls,
           code: pairing.code,
           expiresIn: pairing.expires_in,
-          devices: Boolean(pairing.experimental?.id),
+          devices: info.experimental?.devices?.p2pPairing === true,
         }),
       )
       return
@@ -106,19 +107,18 @@ export default Runtime.handler(
     const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
     // Before waiting for the tunnel URL, so a deny policy fails immediately instead of timing out.
     if (input.remote) yield* ServiceConfig.assertRemoteAllowed(client)
-    const urls = yield* pairingURLs(client, input)
+    const target = yield* pairingTarget(client, input)
     const pairing = yield* Effect.tryPromise({ try: () => client.server.pair(), catch: (cause) => cause })
-    const devices = Boolean(pairing.experimental?.id)
     process.stdout.write(
       formatPairOutput({
-        urls,
+        urls: target.urls,
         code: pairing.code,
         expiresIn: pairing.expires_in,
-        devices,
+        devices: target.devices,
       }),
     )
 
-    if (devices || input.remote || Option.isSome(input.url)) return
+    if (target.devices || input.remote || Option.isSome(input.url)) return
     const url = new URL(endpoint.url)
     if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return
     process.stderr.write(
@@ -180,23 +180,27 @@ export const remoteConsent = Effect.fn("cli.pair.remote-consent")(function* (
   return true
 })
 
-const pairingURLs = Effect.fnUntraced(function* (
+const pairingTarget = Effect.fnUntraced(function* (
   client: ReturnType<typeof OpenCode.make>,
   input: Runtime.Input<typeof Commands.commands.link>,
 ) {
-  if (input.remote) return [yield* remoteURL(client)]
-  return yield* serverURLs(client, input.url)
+  if (input.remote) return yield* remoteTarget(client)
+  const info = yield* Effect.tryPromise(() => client.server.info())
+  return {
+    urls: Option.isSome(input.url) ? [input.url.value] : info.urls,
+    devices: info.experimental?.devices?.p2pPairing === true,
+  }
 })
 
 // The service attaches the tunnel in the background, so wait for its URL to appear in server info.
-const remoteURL = Effect.fnUntraced(function* (client: ReturnType<typeof OpenCode.make>) {
+const remoteTarget = Effect.fnUntraced(function* (client: ReturnType<typeof OpenCode.make>) {
   const tunnelURL = Effect.gen(function* () {
     const route = (yield* ServiceConfig.read()).remote?.route
     const hostname = route === undefined ? undefined : yield* RemoteTunnel.hostname(route)
     const info = yield* Effect.tryPromise(() => client.server.info())
     const url = info.urls.find((candidate) => hostname !== undefined && new URL(candidate).hostname === hostname)
     if (url === undefined) return yield* Effect.fail(new Error("Remote tunnel is not ready"))
-    return url
+    return { urls: [url], devices: info.experimental?.devices?.p2pPairing === true }
   })
   return yield* tunnelURL.pipe(
     Effect.retry({ schedule: Schedule.spaced("1 second") }),

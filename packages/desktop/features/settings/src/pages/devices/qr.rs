@@ -46,10 +46,12 @@ pub fn qr_payload(code: &str, urls: &[String], hostname: Option<&str>) -> String
     };
     let mut map = serde_json::Map::new();
     map.insert("code".into(), serde_json::Value::String(code.to_owned()));
-    map.insert(
-        "urls".into(),
-        serde_json::Value::Array(chosen.into_iter().map(|s| serde_json::Value::String(s.to_owned())).collect()),
-    );
+    if !chosen.is_empty() {
+        map.insert(
+            "urls".into(),
+            serde_json::Value::Array(chosen.into_iter().map(|s| serde_json::Value::String(s.to_owned())).collect()),
+        );
+    }
     if let Some(name) = hostname.filter(|s| !s.is_empty()) {
         map.insert("name".into(), serde_json::Value::String(name.to_owned()));
     }
