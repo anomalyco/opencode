@@ -40,8 +40,10 @@ interface Match {
   readonly end: number
 }
 
+/** NFD, unlike NFC, never joins characters across the clusters `findNormalizedOccurrences` maps offsets by. */
 const normalizeForMatch = (value: string) =>
   value
+    .normalize("NFD")
     .replace(/[‘’‚‛]/g, "'")
     .replace(/[“”„‟]/g, '"')
     .replace(/[‐‑‒–—―−]/g, "-")
@@ -53,6 +55,36 @@ const findOccurrences = (content: string, search: string) => {
   while ((offset = content.indexOf(search, offset)) !== -1) {
     result.push({ start: offset, end: offset + search.length })
     offset += search.length
+  }
+  return result
+}
+
+/**
+ * Matches normalized text and maps offsets back to content, since normalization changes lengths. Matches must start
+ * and end between clusters (a character with its combining marks or Hangul vowels and finals), so `e` never matches
+ * part of `é`.
+ */
+const findNormalizedOccurrences = (content: string, search: string) => {
+  const normalized = normalizeForMatch(content)
+  const expected = normalizeForMatch(search)
+  if (!normalized.includes(expected)) return []
+  const offsets = new Map([[0, 0]])
+  let length = 0
+  for (const cluster of content.matchAll(/[^][\p{M}\u1160-\u11FF]*/gu)) {
+    length += normalizeForMatch(cluster[0]).length
+    offsets.set(length, cluster.index + cluster[0].length)
+  }
+  const result: Match[] = []
+  let offset = 0
+  while ((offset = normalized.indexOf(expected, offset)) !== -1) {
+    const start = offsets.get(offset)
+    const end = offsets.get(offset + expected.length)
+    if (start === undefined || end === undefined) {
+      offset++
+      continue
+    }
+    result.push({ start, end })
+    offset += expected.length
   }
   return result
 }
@@ -184,8 +216,7 @@ const matchView = (source: string, oldString: string, newString: string) => {
   const search = oldString.replaceAll(crlf, "\n")
   const replacement = newString.replaceAll(crlf, "\n")
   const exact = findOccurrences(view, search)
-  // These one-to-one mappings preserve offsets into the LF view.
-  const unicode = exact.length > 0 ? [] : findOccurrences(normalizeForMatch(view), normalizeForMatch(search))
+  const unicode = exact.length > 0 ? [] : findNormalizedOccurrences(view, search)
   const trailing = exact.length > 0 || unicode.length > 0 ? [] : findLineOccurrences(view, search)
   const found = exact.length > 0 ? exact : unicode.length > 0 ? unicode : trailing
   if (!hasCr) {

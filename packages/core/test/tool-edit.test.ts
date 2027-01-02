@@ -711,6 +711,40 @@ describe("EditTool", () => {
     }),
   )
 
+  it.live("matches canonically equivalent Unicode without shifting offsets or splitting characters", () =>
+    withTempDir((tmp) => {
+      const target = path.join(tmp.path, "canonical.txt")
+      const cases = [
+        // Decomposed text before the match and CRLF endings both shift offsets.
+        [
+          "e\u0301te\u0301\r\ncafe\u0301 = 1\r\nre\u0301st\r\n",
+          "caf\u00e9 = 1",
+          "tea = 2",
+          "e\u0301te\u0301\r\ntea = 2\r\nre\u0301st\r\n",
+        ],
+        ["\u00e9t\u00e9\ncaf\u00e9 = 1\n", "cafe\u0301 = 1", "tea = 2", "\u00e9t\u00e9\ntea = 2\n"],
+        // NFC splits Bengali U+09DF in two.
+        ["\u09b8\u09ae\u09df = 1\n", "\u09b8\u09ae\u09af\u09bc = 1", "x = 2", "x = 2\n"],
+        ["\u1112\u1161\u11ab = 1\n", "\ud55c = 1", "x = 2", "x = 2\n"],
+        // Trailing whitespace inside the match needs the line tier.
+        ["cafe\u0301  \nnext\n", "caf\u00e9\nnext", "tea\nnext", "tea\nnext\n"],
+        // Part of a character is not a match.
+        ["caf\u00e9\n", "cafe", "tea", undefined],
+        ["\u1112\u1161\u11ab\n", "\ud558", "x", undefined],
+      ] as const
+      return withTool(tmp.path, makeEditFixture(), (registry) =>
+        Effect.forEach(cases, ([before, oldString, newString, after]) =>
+          Effect.gen(function* () {
+            yield* Effect.promise(() => fs.writeFile(target, before))
+            const settled = yield* executeTool(registry, call({ path: "canonical.txt", oldString, newString }))
+            expect(settled.status).toBe(after === undefined ? "error" : "completed")
+            expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe(after ?? before)
+          }),
+        ),
+      )
+    }),
+  )
+
   it.live("ignores trailing whitespace while preserving untouched lines", () =>
     withTempDir((tmp) => {
       const edit = makeEditFixture()
