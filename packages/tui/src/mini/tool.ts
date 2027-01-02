@@ -17,6 +17,7 @@ import stripAnsi from "strip-ansi"
 import type { SessionMessageAssistantTool } from "@opencode/client/promise"
 import { LANGUAGE_EXTENSIONS } from "../util/filetype"
 import { Locale } from "../util/locale"
+import { sanitizeCarriageReturns } from "../util/text"
 import {
   canonicalToolName,
   finiteNumber,
@@ -634,9 +635,12 @@ function snapTodo(p: ToolProps): ToolSnapshot {
 function snapQuestion(p: ToolProps): ToolSnapshot {
   const answers = list<unknown[]>(p.frame.meta.answers)
   const items = list<{ question?: string }>(p.frame.input.questions).map((item, i) => {
-    const answer = list<string>(answers[i]).filter((entry) => typeof entry === "string")
+    const question = typeof item.question === "string" ? sanitizeCarriageReturns(item.question) : ""
+    const answer = list<string>(answers[i])
+      .filter((entry) => typeof entry === "string")
+      .map((entry) => sanitizeCarriageReturns(entry))
     return {
-      question: item.question || `Question ${i + 1}`,
+      question: question || `Question ${i + 1}`,
       answer: answer.length > 0 ? answer.join(", ") : "(no answer)",
     }
   })
@@ -836,10 +840,11 @@ function scrollQuestionFinal(p: ToolProps): string {
 
   const rows: string[] = []
   for (const [i, item] of q.slice(0, 4).entries()) {
-    const prompt = item.question
-    const reply = a[i] ?? []
+    const prompt = typeof item.question === "string" ? sanitizeCarriageReturns(item.question) : ""
+    const reply = list<string>(a[i]).filter((entry) => typeof entry === "string")
+    const answer = reply.length > 0 ? reply.map((entry) => sanitizeCarriageReturns(entry)).join(", ") : "(no answer)"
     rows.push(`? ${prompt || `Question ${i + 1}`}`)
-    rows.push(`  ${reply.length > 0 ? reply.join(", ") : "(no answer)"}`)
+    rows.push(`  ${answer}`)
   }
 
   if (q.length > 4) {

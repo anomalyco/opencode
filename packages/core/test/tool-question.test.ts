@@ -13,8 +13,10 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolNodeReplacements } from "./lib/tool"
 
 const sessionID = Session.ID.make("ses_question_tool_test")
+const defaultAnswer = { q0: "Build", q1: ["Dev"] }
 const assertions: Permission.AssertInput[] = []
 let captured: Form.CreateInput | undefined
+let answer: Record<string, string | number | boolean | readonly string[]> = defaultAnswer
 let reject = false
 let deny = false
 const capturedInput = () => captured
@@ -49,10 +51,7 @@ const form = Layer.mock(Form.Service, {
       captured = input
     }).pipe(
       Effect.andThen(
-        Effect.sync(
-          (): Form.TerminalState =>
-            reject ? { status: "cancelled" } : { status: "answered", answer: { q0: "Build", q1: ["Dev"] } },
-        ),
+        Effect.sync((): Form.TerminalState => (reject ? { status: "cancelled" } : { status: "answered", answer })),
       ),
     ),
 })
@@ -275,5 +274,68 @@ describe("QuestionTool", () => {
       })
       expect(result).toMatchObject({ output: { output: '{"answers":[["Build"]]}' } })
     }),
+  )
+
+  it.effect("normalizes carriage returns in prompts, fields, answers, and metadata", () =>
+    Effect.gen(function* () {
+      captured = undefined
+      reject = false
+      deny = false
+      answer = { q0: "Alpha\r\nBeta\r", q1: ["Keep\nthis\r", "Also\r\nready"] }
+      const questions = [
+        {
+          question: "Pick\r\none\rtwo",
+          header: "Choice\r",
+          options: [{ label: "Alpha\r\nBeta\r", description: "First\r\rSecond" }],
+        },
+        {
+          question: "Keep\nthis",
+          header: "Plain",
+          options: [{ label: "Yes", description: "Second\r" }],
+        },
+      ]
+      const result = yield* executeTool(yield* Tool.Service, {
+        sessionID,
+        ...toolIdentity,
+        call: { type: "tool-call", id: "call-question-cr", name: "question", input: { questions } },
+      })
+
+      expect(capturedInput()?.fields).toEqual([
+        {
+          key: "q0",
+          title: "Choice",
+          description: "Pick\nonetwo",
+          options: [{ value: "Alpha\nBeta", label: "Alpha\nBeta", description: "FirstSecond" }],
+          custom: true,
+          type: "string",
+        },
+        {
+          key: "q1",
+          title: "Plain",
+          description: "Keep\nthis",
+          options: [{ value: "Yes", label: "Yes", description: "Second" }],
+          custom: true,
+          type: "string",
+        },
+      ])
+      expect(result).toEqual({
+        status: "completed",
+        output: { answers: [["Alpha\nBeta"], ["Keep\nthis", "Also\nready"]] },
+        content: [
+          {
+            type: "text",
+            text: 'User has answered your questions: "Pick\nonetwo"="Alpha\nBeta", "Keep\nthis"="Keep\nthis, Also\nready". You can now continue with the user\'s answers in mind.',
+          },
+        ],
+        metadata: { answers: [["Alpha\nBeta"], ["Keep\nthis", "Also\nready"]] },
+      })
+      expect(JSON.stringify({ fields: capturedInput()?.fields, result })).not.toContain("\\r")
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          answer = defaultAnswer
+        }),
+      ),
+    ),
   )
 })
