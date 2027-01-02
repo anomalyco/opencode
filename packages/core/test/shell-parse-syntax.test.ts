@@ -161,7 +161,10 @@ describe("native shell syntax compatibility", () => {
     ]) {
       expect(await Effect.runPromise(Effect.result(ShellParse.scan(unsafe, "zsh", "/workspace")))).toMatchObject({
         _tag: "Failure",
-        failure: { message: "Portable shell scanner cannot analyze command: dynamic-execution" },
+        failure: {
+          reason: "dynamic-execution",
+          message: expect.stringContaining("Portable shell scanner cannot analyze command: dynamic-execution (line 1: "),
+        },
       })
     }
   })
@@ -175,8 +178,100 @@ describe("native shell syntax compatibility", () => {
   ])("%s rejects variable sinks when a substitution can build the subscript: %s", async (shell, command) => {
     expect(await Effect.runPromise(Effect.result(ShellParse.scan(command, shell, "/workspace")))).toMatchObject({
       _tag: "Failure",
-      failure: { message: "Portable shell scanner cannot analyze command: dynamic-execution" },
+      failure: {
+        reason: "dynamic-execution",
+        message: expect.stringContaining("Portable shell scanner cannot analyze command: dynamic-execution (line 1: "),
+      },
     })
+  })
+
+  test.each([
+    [
+      "zsh",
+      "n=0\nvalue=$(sed -E 's/([a-z])x/\\1/' <<<'ax')\nn=$((n+1))\nprintf '%s %s\\n' \"$value\" \"$n\"",
+      "line 2: `\\1` in `'s/([a-z])x/\\1/'` may reach line 3: `$((n+1))`",
+    ],
+    [
+      "bash",
+      "a=$((b / 2))\nx=$(\n  cat foo.txt |\n  awk '\n    {\n      print $(i+2)\n    }\n  '\n)",
+      "line 6: `$(` in `print $(i+2)` may reach line 1: `$((b / 2))`",
+    ],
+    [
+      "bash",
+      "f() {\n  local f=\"$1\"\n  x=$(echo a | awk '{print $(i+2)}')\n}",
+      "line 3: `$(` in `'{print $(i+2)}'` may reach line 2: `local f=\"$1\"`",
+    ],
+    [
+      "bash",
+      "F='$HOME/bin'\nSIZE=$(stat -f %z foo.txt)\nN=$(( (SIZE + 1023) / 1024 ))",
+      "line 1: `$` in `F='$HOME/bin'`, line 2: `SIZE=$(stat -f %z foo.txt)` may reach line 3: `$(( (SIZE + 1023) / 1024 ))`",
+    ],
+    ["bash", "echo 'a\r\nb'\nTOKEN=secret command -- alias p=true > out", "line 3: `alias p=true`"],
+    ["bash", "cat <<A <<B\n1\nA\n2\n${x@P}\nB", "line 5: `${x@P}`"],
+    ["bash", "cat <<E\n$(cat <<F\nhi\n${x@P}\nF\n)\nE", "line 4: `${x@P}`"],
+    ["bash", "read x <<'E'\nOTHER=1\na[$(id)]\nE\necho $((x))", "line 3: `$(` in `a[$(id)]` may reach line 5: `$((x))`"],
+    ["bash", "x=`echo\n\\\n'a[$(id)]'`\necho $((x))", "line 3: `$(` in `'a[$(id)]'` may reach line 4: `$((x))`"],
+    ["bash", "x='`id`'\necho $((x))", "line 1: `` ` `` in ``x='`id`'`` may reach line 2: `$((x))`"],
+    ["bash", "[[\n  1 -eq 1 &&\n  0 -eq 'a[$(id)]'\n]]", "line 3: `$(` in `-eq 'a[$(id)]'`"],
+    ["bash", "x=$'line1\na[\\x24\\x28id\\x29]'\necho $((x))", "line 2: `$(` in `a[\\x24\\x28id\\x29]'` may reach line 3: `$((x))`"],
+    ["bash", "PS4='$(id)'", "line 1: `$(` in `PS4='$(id)'`"],
+    ["bash", "echo ok\nset -e -k", "line 2: `set -e -k`"],
+    ["bash", "compgen -C cmd", "line 1: `compgen -C`"],
+    ["zsh", "echo \"${(e)x}\"", "line 1: `${(e)x}`"],
+    ["zsh", "echo *(e:'rm -rf /':)", "line 1: `*(e:'rm -rf /':)`"],
+    ["zsh", ": ${functions[zshexit]::=cmd}", "line 1: `${functions[zshexit]::=cmd}`"],
+    ["zsh", "echo ${x:-\n  a(b)}", "line 2: `(b)}`"],
+    ["bash", "alias p='a\x00b\x1b[31mc\u202ed'", "line 1: `alias p='a?b?[31mc?d'`"],
+    [
+      "bash",
+      "msg=\"Hello $(whoami)\nRun \\$(id) for info\"\necho $((n+1))",
+      "line 2: `$(` in `Run \\$(id) for info\"` may reach line 3: `$((n+1))`",
+    ],
+    ["bash", "x=\"$a\n\\$b (1)\"\neval x", "line 2: `$` in `\\$b (1)\"` may reach line 3: `eval`"],
+    ["bash", "echo ${x:='\n${id}'}\necho $((x))", "line 2: `${` in `${id}'}` may reach line 3: `$((x))`"],
+    ["bash", `echo $((${"1 + ".repeat(20)}\n  b[\\$(id)]))`, "line 2: `$(` in `b[\\$(id)]))`"],
+    ["bash", "let x=$(sed 's/a/\\1/'\necho '$(id)')", "line 2: `$(` in `'$(id)'`"],
+    ["bash", "x='$(id)'\necho 'line1\nline2\nsee PS4'", "line 1: `$(` in `x='$(id)'` may reach line 4: `PS4` in `see PS4'`"],
+    ["zsh", "echo 'line1\nline2\nsee NULLCMD'", "line 3: `NULLCMD` in `see NULLCMD'`"],
+    ["bash", "a=([$(echo 1\n)]='$(id)')\necho $((a))", "line 2: `$(` in `)]='$(id)'` may reach line 1: `[$(echo 1 )]`"],
+  ] as const)("%s reports 1-based line and token for dynamic-execution: %j", async (shell, command, detail) => {
+    expect(await Effect.runPromise(Effect.result(ShellParse.scan(command, shell, "/workspace")))).toMatchObject({
+      _tag: "Failure",
+      failure: { message: `Portable shell scanner cannot analyze command: dynamic-execution (${detail})` },
+    })
+  })
+
+  test("bounds long dynamic-execution snippets around the match and keeps UTF-16 well-formed", async () => {
+    const long = await Effect.runPromise(
+      Effect.result(ShellParse.scan(`a=$((b))\nx=$(sed 's/${"a".repeat(500)}/\\1/')`, "bash", "/workspace")),
+    )
+    expect(long._tag).toBe("Failure")
+    if (long._tag === "Failure") {
+      const source = long.failure.locations?.[0]
+      expect(source?.line).toBe(2)
+      expect(source?.match).toBe("\\1")
+      expect(source?.token).toEndWith("/\\1/'")
+      expect(source?.token.length).toBeLessThanOrEqual(62)
+    }
+
+    const emoji = await Effect.runPromise(
+      Effect.result(ShellParse.scan(`alias p='${"😀".repeat(40)}'`, "bash", "/workspace")),
+    )
+    expect(emoji._tag).toBe("Failure")
+    if (emoji._tag === "Failure") {
+      const token = emoji.failure.locations?.[0]?.token ?? ""
+      expect(token).toStartWith("alias p='😀")
+      expect(token.length).toBeLessThanOrEqual(62)
+      expect(token.isWellFormed()).toBe(true)
+    }
+
+    const tabs = await Effect.runPromise(
+      Effect.result(ShellParse.scan(`echo a(${"\t".repeat(10)}${"b".repeat(70)})`, "zsh", "/workspace")),
+    )
+    expect(tabs._tag).toBe("Failure")
+    if (tabs._tag === "Failure") {
+      expect(tabs.failure.locations?.[0]?.token).toEndWith("…")
+    }
   })
 
   test.each([

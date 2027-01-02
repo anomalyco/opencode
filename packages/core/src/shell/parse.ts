@@ -19,11 +19,41 @@ export type Result = {
   directories: string[]
 }
 
+export const OpaqueLocation = Schema.Struct({
+  line: Schema.Number,
+  token: Schema.String,
+  match: Schema.optionalKey(Schema.String),
+})
+export type OpaqueLocation = typeof OpaqueLocation.Type
+
+function quoteToken(value: string) {
+  const longest = Math.max(0, ...(value.match(/`+/g) ?? []).map((run) => run.length))
+  const fence = "`".repeat(longest + 1)
+  const pad = longest > 0 && (value.startsWith("`") || value.endsWith("`")) ? " " : ""
+  return `${fence}${pad}${value}${pad}${fence}`
+}
+
+function formatLocation(location: OpaqueLocation) {
+  const token = quoteToken(location.token)
+  if (!location.match || location.match === location.token) return `line ${location.line}: ${token}`
+  return `line ${location.line}: ${quoteToken(location.match)} in ${token}`
+}
+
+export function formatOpaque(input: { readonly reason: string; readonly locations?: readonly OpaqueLocation[] }) {
+  const locations = input.locations
+  if (!locations?.length) return `Portable shell scanner cannot analyze command: ${input.reason}`
+  const formatted = locations.map(formatLocation)
+  const detail =
+    formatted.length === 1 ? formatted[0] : `${formatted.slice(0, -1).join(", ")} may reach ${formatted.at(-1)}`
+  return `Portable shell scanner cannot analyze command: ${input.reason} (${detail})`
+}
+
 export class OpaqueError extends Schema.TaggedError<OpaqueError>()("ShellParse.OpaqueError", {
   reason: Schema.String,
+  locations: Schema.optionalKey(Schema.Array(OpaqueLocation)),
 }) {
   override get message() {
-    return `Portable shell scanner cannot analyze command: ${this.reason}`
+    return formatOpaque(this)
   }
 }
 
@@ -160,7 +190,11 @@ export function scan(
     const scanned = powershell
       ? ShellScan.scanPowerShell(command)
       : ShellScan.scan(command, shellName === "bash" || shellName === "zsh" ? shellName : "posix")
-    if (scanned.kind === "opaque") return yield* new OpaqueError({ reason: scanned.reason })
+    if (scanned.kind === "opaque")
+      return yield* new OpaqueError({
+        reason: scanned.reason,
+        ...(scanned.locations?.length ? { locations: scanned.locations } : {}),
+      })
 
     const output: Result = { commands: [], directories: [] }
     for (const item of scanned.commands) {
