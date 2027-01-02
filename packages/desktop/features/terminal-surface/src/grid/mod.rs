@@ -19,7 +19,8 @@ use rune::{Cursor, Cx, Direction, El, PointerButton, RetainedRegion, el, row};
 use terminal::{ScrollbarSnapshot, TerminalSnapshot};
 
 pub use self::metrics::{
-    cell_metrics, cell_metrics_at, cell_tracking, set_custom_font, terminal_font_style,
+    cell_metrics, cell_metrics_at, cell_tracking, scale_cell_height, set_custom_font,
+    terminal_font_style,
 };
 use self::paint::{hovered_link_state, render_cursor, render_hovered_links};
 pub(crate) use self::pointer::poll_edge_scroll;

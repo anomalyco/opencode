@@ -14,8 +14,13 @@ use rune_kit::Select;
 
 use super::{header, page};
 use crate::host::SettingsHost;
-use crate::preferences::{self, PreferenceKey, PreferencePage, PreferenceRow};
-use crate::types::DockPlacement;
+use crate::preferences::{
+    self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription,
+};
+use crate::types::{
+    DockPlacement, TERMINAL_FONT_SIZES, TERMINAL_LINE_HEIGHTS, terminal_font_size_id,
+    terminal_line_height_id,
+};
 #[cfg(windows)]
 use crate::types::TerminalMarkShell;
 use crate::{Settings, list, set_terminal_placement, setting};
@@ -24,20 +29,64 @@ fn is_macos(_: &Settings, _: &dyn SettingsHost) -> bool {
     cfg!(target_os = "macos")
 }
 
+fn font_size_options(_: &dyn SettingsHost) -> Vec<(String, String)> {
+    TERMINAL_FONT_SIZES
+        .iter()
+        .map(|(_, id, label)| ((*id).to_owned(), (*label).to_owned()))
+        .collect()
+}
+
+fn line_height_options(_: &dyn SettingsHost) -> Vec<(String, String)> {
+    TERMINAL_LINE_HEIGHTS
+        .iter()
+        .map(|(_, id, label)| ((*id).to_owned(), (*label).to_owned()))
+        .collect()
+}
+
+const FONT_SIZE: PreferenceRow = PreferenceRow::select(
+    PreferencePage::Terminal,
+    PreferenceKey::new("settings-terminal-font-size", "settings-terminal-font-size-select"),
+    key!("rune.settings.terminal.row.fontSize.title"),
+    RowDescription::Static(key!("rune.settings.terminal.row.fontSize.description")),
+    font_size_options,
+    ChoiceCurrent::Static(|s| terminal_font_size_id(s.terminal_font_size)),
+    ChoiceWrite::Setting(|x, id| {
+        if let Ok(size) = id.parse::<u8>() {
+            x.terminal_font_size = size;
+        }
+    }),
+)
+.keywords("terminal font size text scale px pt");
+
+const LINE_HEIGHT: PreferenceRow = PreferenceRow::select(
+    PreferencePage::Terminal,
+    PreferenceKey::new("settings-terminal-line-height", "settings-terminal-line-height-select"),
+    key!("rune.settings.terminal.row.lineHeight.title"),
+    RowDescription::Static(key!("rune.settings.terminal.row.lineHeight.description")),
+    line_height_options,
+    ChoiceCurrent::Static(|s| terminal_line_height_id(s.terminal_line_height)),
+    ChoiceWrite::Setting(|x, id| {
+        if let Ok(pct) = id.parse::<u16>() {
+            x.terminal_line_height = pct;
+        }
+    }),
+)
+.keywords("terminal line height cell height spacing leading rows");
+
+const OPTION_META: PreferenceRow = PreferenceRow::switch(
+    PreferencePage::Terminal,
+    PreferenceKey::new("terminal-option-meta", "terminal-option-meta-switch"),
+    key!("rune.settings.general.row.terminalOptionMeta.title"),
+    key!("rune.settings.general.row.terminalOptionMeta.description"),
+    |s| s.terminal_option_meta,
+    |x, on| x.terminal_option_meta = on,
+)
+.keywords("terminal option alt meta esc keyboard")
+.visible(is_macos)
+.omit_search_description();
+
 /// Static preference descriptors hosted on Settings › Terminal.
-pub(crate) const PREFERENCES: &[PreferenceRow] = &[
-    PreferenceRow::switch(
-        PreferencePage::Terminal,
-        PreferenceKey::new("terminal-option-meta", "terminal-option-meta-switch"),
-        key!("rune.settings.general.row.terminalOptionMeta.title"),
-        key!("rune.settings.general.row.terminalOptionMeta.description"),
-        |s| s.terminal_option_meta,
-        |x, on| x.terminal_option_meta = on,
-    )
-    .keywords("terminal option alt meta esc keyboard")
-    .visible(is_macos)
-    .omit_search_description(),
-];
+pub(crate) const PREFERENCES: &[PreferenceRow] = &[FONT_SIZE, LINE_HEIGHT, OPTION_META];
 
 #[cfg(windows)]
 const MARKS_KEY: &str = "terminal-marks-select";
@@ -183,18 +232,20 @@ fn placement_row<H: SettingsHost + 'static>(s: &H, p: &Pal) -> (&'static str, El
 }
 
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    let mut rows: Vec<(&str, El)> = Vec::with_capacity(6);
+    let mut rows: Vec<(&str, El)> = Vec::with_capacity(8);
     if let Some(shell) = super::servers::selected_shell_row(s, p) {
         rows.push(shell);
     }
     rows.push(placement_row(s, p));
     rows.push(super::appearance::terminal_font_row(s, p));
+    preferences::push_row(s, p, &FONT_SIZE, &mut rows);
+    preferences::push_row(s, p, &LINE_HEIGHT, &mut rows);
     #[cfg(windows)]
     rows.push(shell_integration_row(s, p));
     if let Some(leader) = super::shortcuts::terminal_leader_row(s, p) {
         rows.push(("terminal-leader-key", leader));
     }
-    preferences::push_rows(s, p, PREFERENCES, &mut rows);
+    preferences::push_row(s, p, &OPTION_META, &mut rows);
 
     let card = list(p, "settings-terminal-list", super::rows(s, p, 20.0, rows));
     page(

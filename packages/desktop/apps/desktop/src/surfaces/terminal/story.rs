@@ -6,9 +6,9 @@ use rune::{El, Play, col, el};
 use rune_knobs::Group;
 use terminal::{RestoreState, ScrollOp, TerminalConfig};
 
-use super::grid::{cell_metrics, render_terminal_pane, terminal_font_style};
+use super::grid::{cell_metrics, render_terminal_pane, scale_cell_height, terminal_font_style};
 use super::streams::{BUILD_BURST, BUILD_STREAM, COLORS_UNICODE_STREAM, HTOP_STREAM, HTOP_TICK_STREAM, cat_lines_stream};
-use super::{StoryStageEvent, TERMINAL_KNOBS, theme_from_pal};
+use super::{StoryStageEvent, TERM_LINE_HEIGHT, TERM_SIZE, TERMINAL_KNOBS, theme_from_pal};
 use crate::App;
 use crate::palette::{Pal, pal};
 use crate::stories::{Story, Trigger, replay, stage};
@@ -48,8 +48,14 @@ pub fn init_story(s: &mut App) {
     term.reset_blink(*s.clock);
 
     let theme = theme_from_pal(&pal(s.terminal_dark()));
-    let (choice, style) = terminal_font_style(&s.diag.knobs);
+    let (font_size, line_height) = if cfg!(feature = "knobs") {
+        (s.diag.knobs.get(&TERM_SIZE), s.diag.knobs.get(&TERM_LINE_HEIGHT))
+    } else {
+        (f32::from(s.settings.terminal_font_size), f32::from(s.settings.terminal_line_height) / 100.0)
+    };
+    let (choice, style) = terminal_font_style(&s.diag.knobs, font_size);
     let (cw, ch) = cell_metrics(choice, style);
+    let ch = scale_cell_height(ch, line_height, 1.0);
     let (card_w, card_h) = story_card_size(*s.zoom);
     let cols = (((card_w - 32.0) / cw).floor() as u16).clamp(36, 200);
     let rows = (((card_h - 54.0) / ch).floor() as u16).clamp(8, 80);

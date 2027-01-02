@@ -108,8 +108,16 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
         false
     }
 
-    /// Live look-and-feel knobs (`TERM_FONT`, `TERM_SIZE`).
+    /// Live look-and-feel knobs (`TERM_FONT`, plus story-stage `TERM_SIZE` / `TERM_LINE_HEIGHT`).
     fn knobs(&self) -> &Knobs;
+    /// Built-in terminal font size in points/px (`10.0..=22.0`).
+    fn terminal_font_size(&self) -> f32 {
+        14.0
+    }
+    /// Built-in terminal cell height multiplier (`1.0..=2.0`).
+    fn terminal_line_height(&self) -> f32 {
+        1.0
+    }
     /// Default dark/light appearance before the first frame paints.
     fn terminal_dark_default(&self) -> bool {
         false

@@ -433,10 +433,11 @@ pub fn resource(client: &str, version: &str, channel: &str, run: &str, var: impl
         set(key, value);
     }
     let lookup = |key: &str| attributes.iter().find(|(k, _)| k == key).map(|(_, value)| value.clone());
+    let trimmed = |name: &str| var(name).map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
     let service_name =
-        var("OTEL_SERVICE_NAME").or_else(|| lookup("service.name")).unwrap_or_else(|| "opencode".to_owned());
+        trimmed("OTEL_SERVICE_NAME").or_else(|| lookup("service.name")).unwrap_or_else(|| "opencode".to_owned());
     let service_version =
-        var("OTEL_SERVICE_VERSION").or_else(|| lookup("service.version")).unwrap_or_else(|| version.to_owned());
+        trimmed("OTEL_SERVICE_VERSION").or_else(|| lookup("service.version")).unwrap_or_else(|| version.to_owned());
     let mut list: Vec<Value> = attributes
         .iter()
         .filter(|(key, _)| key != "service.name" && key != "service.version")
@@ -789,7 +790,7 @@ mod tests {
         assert_eq!(
             attributes(&[
                 ("OTEL_RESOURCE_ATTRIBUTES", "team=a%20b,service.version=9"),
-                ("OTEL_SERVICE_NAME", "custom"),
+                ("OTEL_SERVICE_NAME", " custom "),
             ]),
             [
                 "team=a%20b",
@@ -801,6 +802,7 @@ mod tests {
                 "service.version=9",
             ]
         );
+        assert_eq!(attributes(&[("OTEL_SERVICE_NAME", "   "), ("OTEL_SERVICE_VERSION", "")]), attributes(&[]));
     }
 
     #[test]

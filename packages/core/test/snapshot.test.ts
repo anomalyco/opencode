@@ -162,6 +162,35 @@ describe.concurrent("Snapshot", () => {
     ),
   )
 
+  testEffect(Layer.empty).live("refreshes stale alternates when reusing an existing snapshot store", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const project = path.join(tmp.path, "project")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(project)
+          await fs.writeFile(path.join(project, "tracked.txt"), "one\n")
+          await initGit(project, true)
+        })
+        const capture = Effect.gen(function* () {
+          const snapshot = yield* Snapshot.Service
+          return yield* snapshot.capture()
+        }).pipe(Effect.provide(snapshotLayer(tmp.path, project)))
+        expect(yield* capture).toBeDefined()
+
+        const store = yield* snapshotDirectory(tmp.path)
+        const alternates = path.join(store, "objects", "info", "alternates")
+        const expected = yield* read(alternates)
+        yield* Effect.promise(async () => {
+          await fs.writeFile(alternates, path.join(tmp.path, "old-repo", ".git", "objects") + "\n")
+          await fs.writeFile(path.join(project, "added.txt"), "two\n")
+        })
+
+        expect(yield* capture).toBeDefined()
+        expect(yield* read(alternates)).toBe(expected)
+      }),
+    ),
+  )
+
   testEffect(Layer.empty).live("captures and restores Location-scoped changes", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
