@@ -230,3 +230,30 @@ test.concurrent("import reports an existing session without a stack trace", asyn
     await fs.rm(root, { recursive: true, force: true })
   }
 })
+
+test.concurrent("import reports a missing file without a stack trace", async () => {
+  const file = path.join(os.tmpdir(), `missing-${crypto.randomUUID()}.json`)
+  const [stdout, stderr, exitCode] = await run(["session", "import", file])
+
+  expect(exitCode).toBe(1)
+  expect(stdout).toBe("")
+  expect(stderr).toContain("Failed to read session data:")
+  expect(stderr).toContain(path.basename(file))
+  expect(stderr.trimEnd().split(/\r?\n/)).toHaveLength(1)
+})
+
+test.concurrent("import reports a failed download without a stack trace", async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch: () => new Response(null, { status: 404 }),
+  })
+  try {
+    const [stdout, stderr, exitCode] = await run(["session", "import", server.url.toString()])
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toBe("")
+    expect(stderr).toBe(`Failed to read session data: Failed to fetch session data: Not Found${os.EOL}`)
+  } finally {
+    await server.stop(true)
+  }
+})
