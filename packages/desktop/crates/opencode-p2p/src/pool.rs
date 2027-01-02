@@ -20,6 +20,7 @@ use crate::stream::P2pStream;
 /// Remote server coordinates + client identity seed for an `opencode-http/1` P2P connection.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct P2pTarget {
+    /// Hashed v2 32-byte `peer_id` of the remote server (from `p2p://<64-hex>`).
     pub server_pub: [u8; 32],
     pub relays: Vec<String>,
     pub client_seed: [u8; 32],
@@ -155,7 +156,7 @@ impl P2pClient {
     ) -> Result<EnrolledServer, P2pError> {
         let normalized = normalize_relays(relays);
         let (ep, existed) = self.get_or_bind_endpoint(*client_seed, normalized.clone())?;
-        let res = pair_on_endpoint(&ep, code, &normalized, client_seed, role, name, platform);
+        let res = pair_on_endpoint(&ep, code, &normalized, role, name, platform);
         if !ep.is_usable() {
             self.evict_unusable_endpoint(client_seed, &ep);
         } else if res.is_err() && !existed {
@@ -257,21 +258,49 @@ impl P2pClient {
         conn.path_info()
     }
 
-    /// Cleanly disconnects and removes the pooled connection for `target`, shutting down its
-    /// underlying endpoint only if no other servers remain on that endpoint.
+    /// Cleanly disconnects and removes the pooled connection (or cancels an in-flight dial) for
+    /// `target`, shutting down its underlying endpoint only if no other servers remain on it.
     pub fn disconnect(&self, target: &P2pTarget) {
-        let removed = {
+        let (removed, ready_eps) = {
             let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            st.conns.remove(&target.conn_key())
+            let removed = st.conns.remove(&target.conn_key());
+            let ready_eps: Vec<P2pEndpoint> = if matches!(removed, Some(ConnSlot::Connecting(_))) {
+                st.endpoints
+                    .get(&target.client_seed)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| match &e.slot {
+                        EndpointSlot::Ready(ep) => Some(ep.clone()),
+                        EndpointSlot::Binding(_) => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (removed, ready_eps)
         };
-        if let Some(ConnSlot::Connected { conn, endpoint }) = removed {
-            conn.abort(CloseReason::LocalClose);
-            drop(conn);
-            self.drop_endpoint_if_unused(&target.client_seed, &endpoint);
+        match removed {
+            Some(ConnSlot::Connected { conn, endpoint }) => {
+                conn.abort(CloseReason::LocalClose);
+                drop(conn);
+                self.drop_endpoint_if_unused(&target.client_seed, &endpoint);
+            }
+            Some(ConnSlot::Connecting(gate)) => {
+                let (lock, cvar) = &*gate;
+                *lock.lock().unwrap_or_else(PoisonError::into_inner) =
+                    DialResult::Closed { reason: CloseReason::LocalClose, retryable: false };
+                cvar.notify_all();
+                for ep in ready_eps {
+                    ep.disconnect_peer(target.server_pub, HTTP_ALPN);
+                    self.drop_endpoint_if_unused(&target.client_seed, &ep);
+                }
+            }
+            None => {}
         }
     }
 
-    /// Cleanly aborts and removes every pooled connection and shuts down all endpoints.
+    /// Cleanly aborts and removes every pooled connection (including in-flight dials) and shuts
+    /// down all endpoints.
     pub fn close_all(&self) {
         let (conns, endpoints): (Vec<ConnSlot>, Vec<EndpointEntry>) = {
             let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -281,9 +310,17 @@ impl P2pClient {
             )
         };
         for slot in conns {
-            if let ConnSlot::Connected { conn, .. } = slot {
-                conn.abort(CloseReason::Shutdown);
-                drop(conn);
+            match slot {
+                ConnSlot::Connected { conn, .. } => {
+                    conn.abort(CloseReason::Shutdown);
+                    drop(conn);
+                }
+                ConnSlot::Connecting(gate) => {
+                    let (lock, cvar) = &*gate;
+                    *lock.lock().unwrap_or_else(PoisonError::into_inner) =
+                        DialResult::Closed { reason: CloseReason::Shutdown, retryable: false };
+                    cvar.notify_all();
+                }
             }
         }
         for entry in endpoints {
@@ -522,6 +559,10 @@ impl P2pClient {
                 return Err(err);
             }
         };
+        if !self.is_active_dial(&key, &gate) {
+            self.drop_endpoint_if_unused(&target.client_seed, &ep);
+            return Err(P2pError::Closed { reason: CloseReason::LocalClose, retryable: false });
+        }
         let res = ep.connect(target.server_pub, HTTP_ALPN, rem);
         if !ep.is_usable() {
             self.evict_unusable_endpoint(&target.client_seed, &ep);
@@ -529,9 +570,30 @@ impl P2pClient {
 
         match res {
             Ok(conn) => {
-                {
+                let stored = {
                     let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                    st.conns.insert(key, ConnSlot::Connected { conn: conn.clone(), endpoint: ep });
+                    if matches!(st.conns.get(&key), Some(ConnSlot::Connecting(g)) if Arc::ptr_eq(g, &gate)) {
+                        st.conns.insert(
+                            key,
+                            ConnSlot::Connected { conn: conn.clone(), endpoint: ep.clone() },
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !stored {
+                    conn.abort(CloseReason::LocalClose);
+                    drop(conn);
+                    self.drop_endpoint_if_unused(&target.client_seed, &ep);
+                    let (lock, cvar) = &*gate;
+                    *lock.lock().unwrap_or_else(PoisonError::into_inner) =
+                        DialResult::Closed { reason: CloseReason::LocalClose, retryable: false };
+                    cvar.notify_all();
+                    return Err(P2pError::Closed {
+                        reason: CloseReason::LocalClose,
+                        retryable: false,
+                    });
                 }
                 let (lock, cvar) = &*gate;
                 *lock.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -550,6 +612,11 @@ impl P2pClient {
                 Err(err)
             }
         }
+    }
+
+    fn is_active_dial(&self, key: &ConnKey, gate: &Arc<(Mutex<DialResult>, Condvar)>) -> bool {
+        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        matches!(st.conns.get(key), Some(ConnSlot::Connecting(g)) if Arc::ptr_eq(g, gate))
     }
 
     fn finish_dial_err(

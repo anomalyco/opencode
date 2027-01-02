@@ -45,10 +45,8 @@ user with full account-level access. Multiple paired servers are not isolated fr
 ## Commands
 
 ```sh
-opencode-link join [<code>] [--install|--no-install] [--name <name>] [--relay <url>]
-opencode-link pubkey [--json]
-opencode-link add-server --pub <64-hex> --relay <url> --name <name> [--device-id <id>] [--reload|--no-reload]
-opencode-link remove-server (--pub <64-hex> | --name <name>) [--reload|--no-reload]
+opencode-link join [<code>] [--install|--no-install] [--name <name>] [--relay <url> | --server <url>]
+opencode-link remove-server (--pub <64-hex> | --name <name> | --server <url>) [--reload|--no-reload]
 opencode-link run|serve [--no-udp] [--stun <host:port>]
 opencode-link start [--no-udp] [--stun <host:port>]
 opencode-link stop
@@ -58,7 +56,7 @@ opencode-link uninstall
 opencode-link version [--json]
 ```
 
-## Build & test (Blood `v0.0.28`)
+## Build & test (Blood `v0.0.30`)
 
 ```sh
 export PATH="$(bash scripts/install-toolchain.sh):$PATH"

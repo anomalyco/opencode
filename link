@@ -285,7 +285,7 @@ fi
 
 if [ "$#" -eq 1 ]; then
     case "$1" in
-        join|pubkey|add-server|remove-server|run|serve|start|stop|status|install|uninstall|version|help|-h|--help|-V|--version)
+        join|remove-server|run|serve|start|stop|status|install|uninstall|version|help|-h|--help|-V|--version)
             ;;
         *)
             exec "$BIN_PATH" join --install -- "$1"
@@ -332,7 +332,7 @@ if [ "$#" -gt 0 ]; then
                         join)
                             is_join=true
                             ;;
-                        pubkey|add-server|remove-server|run|serve|start|stop|status|install|uninstall|stdio|version|help)
+                        remove-server|run|serve|start|stop|status|install|uninstall|stdio|version|help)
                             ;;
                         *)
                             is_join=true

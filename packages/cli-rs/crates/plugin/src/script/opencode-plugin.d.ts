@@ -1780,6 +1780,7 @@ declare module "opencode:plugin" {
     id: string
     code: string
     expires: number
+    serverPub?: string | null
   }
 
   export type DevicePairState = "pending" | "paired" | "cancelled" | "expired" | "policy"
@@ -1793,6 +1794,7 @@ declare module "opencode:plugin" {
   export type DeviceSelfKeyResult = {
     id: string
     serverPub: string
+    serverPeerId: string
     relays: string[]
   }
 

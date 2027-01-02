@@ -9,6 +9,7 @@ import { Clock, Context, Effect, Layer, Schema, Semaphore } from "effect"
 import { Database } from "../database/database.js"
 import { isUniqueViolation } from "../database/errors.js"
 import { Environment } from "../environment/index.js"
+import { Identity } from "../machine/identity.js"
 import { DeviceTable } from "./sql.js"
 
 const KEY_BYTES = 32
@@ -23,6 +24,14 @@ const isMachineName = Schema.is(Machine.Name)
 const isWorkspaceID = Schema.is(Workspace.ID)
 
 export type DeviceCapability = "client" | "worker"
+
+export interface PeerDevice {
+  readonly id: string
+  readonly role: DeviceCapability
+  readonly key: string
+  readonly name: string | null
+  readonly platform: string | null
+}
 
 export interface ClientDevice {
   readonly id: string
@@ -164,6 +173,8 @@ export interface Interface {
   readonly verifyClientToken: (token: string) => Effect.Effect<ClientDevice | undefined>
   /** Looks up a P2P client device by raw 32-byte Ed25519 public key (or base64url string). */
   readonly lookupByKey: (pubKey: Uint8Array | string) => Effect.Effect<ClientDevice | undefined>
+  /** Looks up a paired P2P client or worker by its 32-byte hashed blood-p2p v2 `peer_id`. */
+  readonly lookupByPeerId: (peerId: Uint8Array) => Effect.Effect<PeerDevice | undefined>
   /** Records or updates a seen legacy password-derived token hash (`old_*`). */
   readonly recordLegacyToken: (tokenHash: string, userAgent?: string | null) => Effect.Effect<LegacyTokenDevice>
   /** Checks whether a legacy password-derived token hash has been revoked. */
@@ -727,6 +738,41 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
         if (!row) return undefined
         return yield* touchClientLastSeen(rowToClient(row))
+      }),
+
+      lookupByPeerId: Effect.fn("Devices.lookupByPeerId")(function* (peerId) {
+        if (peerId.byteLength !== KEY_BYTES) return undefined
+        const rows = yield* db
+          .select()
+          .from(DeviceTable)
+          .where(and(isNotNull(DeviceTable.key), eq(DeviceTable.legacy, false)))
+          .all()
+          .pipe(Effect.orDie)
+        for (const row of rows) {
+          if (row.key === null || row.time_revoked !== null) continue
+          const raw = Buffer.from(row.key, "base64url")
+          if (raw.byteLength !== KEY_BYTES) continue
+          if (!timingSafeEqual(Identity.peerId(raw), peerId)) continue
+          if (row.capability === "client") {
+            const client = yield* touchClientLastSeen(rowToClient(row))
+            return {
+              id: client.id,
+              role: "client",
+              key: row.key,
+              name: client.name,
+              platform: client.platform,
+            } satisfies PeerDevice
+          }
+          if (row.worker_name === null) return undefined
+          return {
+            id: row.worker_name,
+            role: "worker",
+            key: row.key,
+            name: row.worker_name,
+            platform: row.platform,
+          } satisfies PeerDevice
+        }
+        return undefined
       }),
 
       recordLegacyToken: Effect.fn("Devices.recordLegacyToken")(function* (tokenHash, userAgent) {

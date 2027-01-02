@@ -2,7 +2,7 @@
  * Live cross-language end-to-end test: pure-Blood `opencode-link` binary <-> Bun `@anomaly/p2p` host.
  *
  * Exercises:
- * 1. 128-bit token link pairing (`opencode-pair-token/1`, HKDF-SHA256, relay `pair_lookup`, 1-RTT `TokenReq`/`TokenResp`)
+ * 1. 128-bit token link pairing (`opencode-pair-token/2`, HKDF-SHA256, relay `pair_lookup`, 1-RTT `TokenReq`/`TokenResp`)
  * 2. Persistent `servers.json` + `identity.key`
  * 3. `opencode-link run` connecting over `opencode-link/1` and sending a length-prefixed `hello`
  * 4. Wire `CloseReason.Revoked` delivery -> `refused` tombstone + clean process exit + `status` check
@@ -49,6 +49,7 @@ const hostEp = await bind({
       if (!reqFrame) throw new Error("no TokenReq")
       const { id, req } = await table.claim(reqFrame)
       const resp = await table.respond(id, hostSeed, {
+        serverSigAlg: 1,
         serverPub: hostEp.publicKey,
         deviceId: "gpu",
         assignedName: req.name,

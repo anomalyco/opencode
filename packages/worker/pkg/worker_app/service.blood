@@ -194,7 +194,7 @@ pub fn start_background(
     match servers_res {
         .Ok(list) => {
             if list.is_empty() {
-                return .Err("not paired yet; run `opencode-link join <code>` or `add-server` first")
+                return .Err("not paired yet; run `opencode-link join <code>` first")
             }
         }
         .Err(_) => return .Err("failed to read server configuration in ${state_dir}"),
