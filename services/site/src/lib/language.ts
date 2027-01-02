@@ -48,6 +48,7 @@ const ENGLISH = {
   br: "Portuguese, Brazil",
   th: "Thai",
   tr: "Turkish",
+  id: "Indonesian",
 } satisfies Record<Locale, string>
 
 /**

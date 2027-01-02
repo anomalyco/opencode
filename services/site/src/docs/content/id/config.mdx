@@ -1,0 +1,696 @@
+---
+title: "Konfigurasi"
+description: "Konfigurasikan OpenCode di opencode.json atau opencode.jsonc, dan lihat lokasi berkas konfigurasi, urutan prioritasnya, serta cara melakukan substitusi variabel."
+---
+
+Buat `opencode.jsonc` di proyek Anda untuk mengonfigurasi OpenCode. Tambahkan skema untuk validasi editor, lalu atur
+hanya opsi yang Anda perlukan.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "anthropic/claude-sonnet-5-5",
+}
+```
+
+Anda juga dapat meminta OpenCode memperbarui berkas ini untuk Anda.
+
+## Format
+
+OpenCode mendukung JSON dan JSONC. Gunakan JSONC saat Anda menginginkan komentar atau koma di akhir.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Use this model by default.
+  "model": "anthropic/claude-sonnet-5-5",
+}
+```
+
+## Lokasi
+
+Letakkan pengaturan terkelola yang berlaku untuk seluruh mesin di direktori konfigurasi sistem:
+
+| Platform | Direktori                               |
+| -------- | --------------------------------------- |
+| macOS    | `/Library/Application Support/opencode` |
+| Linux    | `/etc/opencode`                         |
+| Windows  | `%ProgramData%\opencode`                |
+
+Direktori sistem berfungsi seperti direktori global. Selain `opencode.json(c)`, direktori ini memuat `agents/`,
+`commands/`, `skills/`, dan `plugins/` untuk setiap pengguna di mesin:
+
+```text
+/etc/opencode/
+├── opencode.json
+├── agents/review.md
+├── commands/release.md
+└── skills/deploy/SKILL.md
+```
+
+Di macOS, OpenCode juga membaca preferensi terkelola yang diterapkan alat MDM untuk domain `ai.opencode.managed`.
+Profil khusus pengguna menggantikan profil yang berlaku untuk seluruh mesin:
+
+```text
+/Library/Managed Preferences/<user>/ai.opencode.managed.plist
+/Library/Managed Preferences/ai.opencode.managed.plist
+```
+
+Di Windows, OpenCode juga membaca nilai string `Config` dari kunci registri `HKLM\SOFTWARE\Policies\opencode`, yang
+dapat diatur oleh Intune dan Group Policy serta hanya dapat diubah oleh administrator. Nilai ini berisi JSON yang sama
+dengan `opencode.json`:
+
+```cmd
+reg add HKLM\SOFTWARE\Policies\opencode /v Config /t REG_SZ /d "{\"share\":\"disabled\"}" /f
+```
+
+Pengaturan terkelola memiliki prioritas tertinggi, sehingga pengguna dan proyek tidak dapat menimpa nilai yang
+ditetapkannya, dan preferensi terkelola serta kunci registri menimpa direktori sistem. Pengaturan saja tidak dapat
+mencegah pengguna menambahkan penyedia, server MCP, agen, atau plugin; gunakan
+[kebijakan](/policies#precedence) dalam konfigurasi terkelola untuk menegakkan pembatasan.
+
+Letakkan pengaturan pengguna untuk semua proyek di konfigurasi global:
+
+```text
+~/.config/opencode/opencode.json(c)
+```
+
+Letakkan pengaturan proyek di salah satu berkas berikut:
+
+```text
+/home/user/projects/my-app/opencode.json(c)
+/home/user/projects/my-app/.opencode/opencode.json(c)
+```
+
+OpenCode mencari dari direktori saat ini hingga akar sistem berkas. Pertama, OpenCode menggabungkan berkas
+`opencode.json(c)` langsung dari direktori terjauh ke terdekat, lalu menggabungkan berkas di dalam direktori
+`.opencode` dalam urutan yang sama. Artinya, setiap konfigurasi `.opencode` yang ditemukan menimpa setiap konfigurasi
+langsung. Gunakan satu bentuk yang konsisten di seluruh pohon direktori, kecuali Anda memerlukan perilaku tersebut.
+
+Misalnya, jalankan OpenCode dari `/home/user/projects/acme/packages/web`:
+
+```text
+/etc/opencode/opencode.json
+~/.config/opencode/opencode.json
+
+/home/user/projects/acme/
+├── opencode.json
+└── packages/
+    └── web/
+        ├── opencode.json
+        └── src/
+```
+
+OpenCode menerapkan berkas-berkas ini dari prioritas terendah ke tertinggi:
+
+1. `~/.config/opencode/opencode.json`
+2. `/home/user/projects/acme/opencode.json`
+3. `/home/user/projects/acme/packages/web/opencode.json`
+4. `/etc/opencode/opencode.json`
+
+Konfigurasi paket menimpa pengaturan yang sesuai dari konfigurasi repositori, yang menimpa konfigurasi global.
+Konfigurasi sistem menimpa semuanya. Pengaturan yang tidak bertentangan tetap dipertahankan.
+[Kebijakan](/policies#precedence) dari berkas global dan proyek dievaluasi dalam urutan terbalik, dan kebijakan sistem
+lebih tinggi dari semuanya.
+
+## Skema
+
+Skema konfigurasi OpenCode lengkap tersedia di
+[opencode.ai/config.json](https://opencode.ai/config.json).
+
+Tambahkan bidang `$schema` ke berkas konfigurasi Anda untuk mengaktifkan validasi dan pelengkapan otomatis di editor
+yang mendukung JSON Schema:
+
+```json title="opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json"
+}
+```
+
+Gunakan skema sebagai sumber kebenaran untuk bidang yang tersedia, nilai yang diterima, dan bentuk konfigurasi
+bersarang.
+
+### Shell
+
+Atur shell yang digunakan oleh terminal dan alat shell.
+
+```jsonc
+{
+  "shell": "/bin/zsh",
+}
+```
+
+### Model
+
+Atur model bawaan dalam format `provider/model`. Nilai bawaan di tingkat root saat ini tidak mempertahankan
+`#variant`; referensi model agen dan perintah dapat memilih satu varian.
+
+```jsonc
+{
+  "model": "anthropic/claude-sonnet-5-5",
+}
+```
+
+Lihat [panduan model](/models) untuk pemilihan model dan model lokal.
+
+### Agen
+
+Pilih agen utama yang digunakan saat sesi tidak memilih satu secara eksplisit.
+
+```jsonc
+{
+  "default_agent": "build",
+}
+```
+
+Lihat [panduan agen](/agents) untuk agen bawaan dan kustom.
+
+### Pembaruan
+
+Kontrol pemeriksaan pembaruan dari konfigurasi global. Atur `update` ke `"disable"` untuk melewatinya, `"notify"`
+untuk menampilkan pembaruan yang tersedia sebelum menginstalnya, atau `"auto"` untuk menginstal pembaruan secara
+otomatis. Jika tidak diisi, `update` bernilai bawaan `"notify"`.
+
+Instalasi otomatis tidak memulai ulang server yang sedang berjalan. Mulai ulang server secara manual untuk
+mengaktifkan pembaruan yang telah diinstal. Nilai tingkat proyek diabaikan.
+
+```jsonc
+{
+  "update": "notify",
+}
+```
+
+### Nama pengguna
+
+Atur nama pengguna. OpenCode menerima bidang ini tetapi tidak menampilkannya dalam percakapan.
+
+```jsonc
+{
+  "username": "alice",
+}
+```
+
+### Izin
+
+Tentukan aturan berurutan yang mengizinkan, menolak, atau meminta persetujuan sebelum agen menggunakan alat pada
+sumber daya yang cocok.
+
+```jsonc
+{
+  "permissions": [
+    {
+      "action": "shell",
+      "resource": "git push *",
+      "effect": "ask",
+    },
+  ],
+}
+```
+
+Lihat [panduan izin](/permissions) untuk pencocokan aturan dan tindakan yang tersedia.
+
+### Kebijakan
+
+Izinkan atau tolak penggunaan penyedia, tolak secara mutlak pemeriksaan izin, atau blokir server MCP, keahlian,
+atau plugin, dengan pernyataan berurutan yang dapat ditimpa oleh konfigurasi yang lebih luas.
+
+```jsonc
+{
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "anthropic", "effect": "allow" },
+    { "action": "tool.use", "resource": "shell:git push *", "effect": "deny" },
+  ],
+}
+```
+
+Lihat [panduan kebijakan](/policies) untuk pencocokan, prioritas antarbekas konfigurasi, dan kebijakan yang dikelola
+Console.
+
+### Agen
+
+Timpa agen bawaan atau tentukan agen khusus dengan model, instruksi, mode, dan izinnya sendiri.
+
+```jsonc
+{
+  "agents": {
+    "reviewer": {
+      "description": "Review changes without editing files",
+      "mode": "subagent",
+      "system": "Focus on correctness, security, and missing tests.",
+      "permissions": [{ "action": "edit", "resource": "*", "effect": "deny" }],
+    },
+  },
+}
+```
+
+Lihat [panduan agen](/agents) untuk semua opsi agen dan agen berbasis berkas.
+
+### Snapshot
+
+Aktifkan atau nonaktifkan snapshot sistem berkas yang digunakan oleh perilaku pembatalan dan pengembalian.
+
+```jsonc
+{
+  "snapshots": false,
+}
+```
+
+Lihat [panduan snapshot](/snapshots) untuk perilaku pembatalan dan pengulangan.
+
+### Pemantau
+
+Abaikan berkas dan direktori yang tidak boleh memicu pembaruan sistem berkas.
+
+```jsonc
+{
+  "watcher": {
+    "ignore": ["dist/**", "coverage/**"],
+  },
+}
+```
+
+### Formatter
+
+Format berkas setelah alat `write`, `edit`, atau `patch` mengubahnya. Atur `formatter` ke `true` untuk mengaktifkan
+formatter bawaan yang tersedia.
+
+```jsonc
+{
+  "formatter": true,
+}
+```
+
+Lihat [panduan formatter](/formatters) untuk formatter bawaan dan kustom.
+
+### Media
+
+Kontrol cara gambar berukuran terlalu besar yang dimuat oleh alat `read` diubah ukurannya atau ditolak sebelum
+dikirim ke model.
+
+```jsonc
+{
+  "media": {
+    "image": {
+      "auto_resize": true,
+      "max_width": 2000,
+      "max_height": 2000,
+      "max_base64_bytes": 5242880,
+    },
+  },
+}
+```
+
+Lihat [panduan lampiran](/attachments) untuk pemrosesan gambar dan batasnya.
+
+### Keluaran
+
+Atur jumlah maksimum baris dan byte yang dipertahankan dari hasil alat.
+
+```jsonc
+{
+  "tool_output": {
+    "max_lines": 2000,
+    "max_bytes": 51200,
+  },
+}
+```
+
+### Pencarian
+
+Pilih cara OpenCode mencari di web. Gunakan `"random"` untuk memilih penyedia yang tersedia secara otomatis.
+
+```jsonc
+{
+  "websearch": {
+    "provider": "random",
+  },
+}
+```
+
+Lihat [panduan pencarian web](/websearch) untuk penyedia, kredensial, pemilihan, batas laju, dan menonaktifkan
+pencarian.
+
+### MCP
+
+Konfigurasikan server Model Context Protocol lokal dan jarak jauh. Nilai `mcp.timeout` global berlaku untuk server
+yang ditentukan dalam berkas konfigurasi; `timeout` setiap server menimpanya.
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "playwright": {
+        "type": "local",
+        "command": ["bunx", "@playwright/mcp"],
+      },
+    },
+  },
+}
+```
+
+Lihat [panduan MCP](/mcp-servers) untuk server jarak jauh, OAuth, variabel lingkungan, dan batas waktu.
+
+### Perangkuman
+
+Kontrol perangkuman konteks otomatis dan seberapa banyak konteks terbaru yang dipertahankannya.
+
+```jsonc
+{
+  "compaction": {
+    "auto": true,
+    "keep": {
+      "tokens": 15000,
+    },
+    "buffer": "15%",
+  },
+}
+```
+
+`buffer` adalah bagian jendela konteks model yang dibiarkan kosong sebelum perangkuman otomatis dimulai.
+
+Ringkasan lokal tetap menjadi bawaan. Pilih perangkuman native milik penyedia untuk permintaan otomatis maupun manual
+dengan kebijakan penyedia atau model:
+
+```jsonc
+{
+  "providers": {
+    "openai": {
+      "settings": { "compaction": { "type": "native" } },
+      "models": {
+        "gpt-6.1-sol": { "settings": { "compaction": { "type": "summary" } } },
+      },
+    },
+  },
+}
+```
+
+Pengaturan model menimpa pengaturan penyedia. Perangkuman otomatis menggunakan anggaran input yang dapat digunakan
+dari model yang dipilih. Titik pemeriksaan penyedia menyimpan pesan pengguna terbaru dalam anggaran
+`compaction.keep.tokens` yang sama dengan yang digunakan ringkasan lokal untuk ekor yang dipertahankan.
+`compaction.auto: false` di tingkat teratas menonaktifkan perangkuman otomatis baru tanpa membuang titik pemeriksaan
+yang sudah terpasang. Lihat [panduan perangkuman](/compaction) untuk penganggaran dan pemulihan luapan.
+
+### Pemanasan
+
+Jaga sesi model yang baru aktif tetap hangat dengan permintaan sementara berkala. Pemanasan nonaktif secara bawaan;
+atur ke `true` untuk melakukan pemanasan tepat sebelum cache setiap model kedaluwarsa, hingga 30 menit.
+
+```jsonc
+{
+  "warming": {
+    "prompt": "Do not perform any work. Reply with exactly: OK",
+    "interval": "auto",
+    "duration": "30 minutes",
+  },
+}
+```
+
+`settings.cache.warming` milik penyedia atau model menimpanya, dan `settings.cache.ttl` mengatur berapa lama penyedia
+menyimpan cache. Lihat [panduan pemanasan](/warming) untuk perilaku permintaan, kustomisasi, dan pertimbangan biaya,
+serta [masa hidup cache](/models#cache-lifetime) untuk `cache.ttl`.
+
+### Keahlian
+
+Tambahkan direktori atau URL yang harus dicari OpenCode untuk keahlian agen.
+
+```jsonc
+{
+  "skills": ["./team-skills", "https://example.com/.well-known/skills/"],
+}
+```
+
+Lihat [panduan keahlian](/skills) untuk struktur keahlian dan penemuan otomatis di bawah `.opencode/skills/`.
+
+### Perintah
+
+Tentukan perintah garis miring yang dapat digunakan ulang sebagai templat prompt bernama.
+
+```jsonc
+{
+  "commands": {
+    "review": {
+      "description": "Review the current changes",
+      "template": "Review the current diff for correctness and missing tests.",
+    },
+  },
+}
+```
+
+Lihat [panduan perintah](/commands) untuk argumen, model, agen, dan perintah berbasis berkas.
+
+### Instruksi
+
+Nyatakan berkas instruksi tambahan, glob, atau URL HTTP(S). OpenCode memuatnya bersama berkas `AGENTS.md` yang
+ditemukan.
+
+```jsonc
+{
+  "instructions": ["CONTRIBUTING.md", "docs/guidelines/*.md"],
+}
+```
+
+Lihat [panduan instruksi](/instructions) untuk instruksi proyek dan `AGENTS.md`.
+
+### Referensi
+
+Jadikan direktori lokal atau repositori Git tersedia sebagai konteks pendukung bernama.
+
+```jsonc
+{
+  "references": {
+    "docs": {
+      "path": "../product-docs",
+      "description": "Product behavior and terminology",
+    },
+    "effect": {
+      "repository": "Effect-TS/effect",
+      "branch": "main",
+    },
+  },
+}
+```
+
+Lihat [panduan referensi](/references) untuk singkatan, visibilitas, dan resolusi jalur.
+
+### Worktree
+
+Atur direktori induk untuk worktree lokal baru. OpenCode menambahkan nama worktree yang diminta atau dihasilkan.
+
+```jsonc
+{
+  "worktree": {
+    "directory": "../worktrees",
+  },
+}
+```
+
+Jalur relatif diselesaikan terhadap checkout kanonis proyek yang tersimpan. Hal ini berlaku untuk konfigurasi global
+maupun proyek; jalur absolut digunakan sebagaimana adanya, dan `~/` diselesaikan terhadap direktori home pengguna.
+
+Misalnya, konfigurasi global ini menempatkan worktree baru di bawah direktori `.lane/trees/` milik setiap proyek:
+
+```jsonc
+{
+  "worktree": {
+    "directory": ".lane/trees",
+  },
+}
+```
+
+Tanpa pengaturan ini, pembuatan worktree menggunakan direktori data server di bawah
+`worktree/<first-six-project-ID-characters>`. Pembuatan dan penyegaran worktree memuat konfigurasi dari checkout
+kanonis proyek yang tersimpan, termasuk saat clone lain berbagi ID proyek yang sama. Mengubahnya tidak memindahkan
+worktree yang sudah ada.
+
+Git adalah bawaan. [Plugin](/build/plugins/server#worktrees) yang mendaftarkan strategi otomatis menjadi bawaan dalam
+runtime plugin tersebut. Operasi proyek menggunakan runtime checkout kanonis. Opsi khusus strategi milik plugin
+tersebut, bukan objek konfigurasi `worktree`.
+
+### Plugin
+
+Muat plugin dari paket atau direktori plugin lokal. Gunakan bentuk objek saat plugin menerima opsi.
+
+```jsonc
+{
+  "plugins": [
+    "opencode-example-plugin",
+    {
+      "package": "./plugins/local",
+      "options": {
+        "enabled": true,
+      },
+    },
+  ],
+}
+```
+
+Lihat [panduan plugin](/plugins) untuk pemuatan dan konfigurasi plugin.
+
+### Penyedia
+
+Konfigurasikan penyedia dan tambahkan atau timpa model, pengaturan permintaan, header, dan varian model mereka.
+
+```jsonc
+{
+  "providers": {
+    "openai": {
+      "models": {
+        "gpt-6.1-sol-custom": {
+          "modelID": "gpt-6.1-sol",
+          "name": "GPT-6.1 Sol Custom",
+          "limit": {
+            "context": 200000,
+            "output": 32000,
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+`settings.transport: "websocket"` pada penyedia memilih WebSocket sesinya.
+
+Lihat [panduan penyedia](/providers) untuk kredensial, endpoint kustom, paket penyedia, transport WebSocket, dan
+konfigurasi model.
+
+## Variabel
+
+Anda dapat menggunakan substitusi variabel dalam berkas konfigurasi untuk merujuk variabel lingkungan dan isi
+berkas. Tempatkan referensi di dalam string JSON.
+
+### Variabel lingkungan
+
+Gunakan `{env:VARIABLE_NAME}` untuk mensubstitusi variabel lingkungan:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "{env:OPENCODE_MODEL}",
+  "providers": {
+    "anthropic": {
+      "settings": {
+        "apiKey": "{env:ANTHROPIC_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+Jika variabel lingkungan tidak diatur, variabel tersebut akan diganti dengan string kosong.
+
+### Berkas
+
+Gunakan `{file:path/to/file}` untuk mensubstitusi isi berkas:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "openai": {
+      "settings": {
+        "apiKey": "{file:~/.secrets/openai-key}",
+      },
+    },
+  },
+}
+```
+
+Jalur berkas dapat berupa:
+
+- Relatif terhadap direktori berkas konfigurasi
+- Absolut, atau diawali `~/` untuk direktori home Anda
+
+Jika berkas tidak ada, isinya akan diganti dengan string kosong.
+
+Ini berguna untuk:
+
+- Menyimpan data sensitif seperti kunci API dalam berkas terpisah.
+- Berbagi potongan konfigurasi umum di beberapa berkas konfigurasi.
+
+## Eksperimental
+
+<Callout type="warning">
+  Pengaturan eksperimental dapat berubah, berhenti berfungsi, atau dihapus dalam rilis mana pun tanpa pemberitahuan.
+  Jangan mengandalkannya untuk alur kerja yang stabil.
+</Callout>
+
+Semua pengaturan eksperimental berada di bawah kunci `experimental`:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": {
+    "todo": true,
+    "subagent_depth": 2,
+    "image_generate": { "model": "openai/gpt-image-2" },
+    "location_idle_timeout": "4 hours",
+  },
+}
+```
+
+### Todo
+
+Atur `todo` ke `true` untuk memberi agen alat `todowrite` guna melacak pekerjaan bertahap. Nilai bawaannya `false`.
+
+### Kedalaman subagen
+
+`subagent_depth` mengatur seberapa dalam subagen dapat memulai subagennya sendiri. Nilai bawaannya `2`, sehingga
+subagen dapat memulai subagennya sendiri, tetapi subagen tersebut tidak dapat memulai lagi.
+Subagen bawaan `general` dapat memulai subagen hingga batas ini, tetapi `explore` tidak dapat.
+
+### Pembuatan gambar
+
+`image_generate` mengatur model bawaan untuk alat [`generate_image`](/tools#image-generate), dalam format
+`providerID/modelID`, dengan `#variant` opsional. Saat model tersebut tidak tersedia atau tidak dapat menangani
+permintaan, OpenCode memilih model gambar lain secara otomatis.
+
+```jsonc
+{
+  "experimental": {
+    "image_generate": {
+      "model": "openai/gpt-image-2",
+    },
+  },
+}
+```
+
+### Pembuatan video
+
+`video_generate` mengatur model bawaan untuk alat `generate_video`, dalam format `providerID/modelID`, dengan
+`#variant` opsional. Saat model tersebut tidak tersedia, OpenCode memilih model video lain secara otomatis.
+
+`duration` mengatur panjang bawaan dalam detik, yang hanya dikirim saat model yang dikonfigurasi digunakan dan agen
+tidak menentukan panjang. Model lain mempertahankan bawaannya sendiri, karena banyak yang hanya menerima klip pendek.
+
+```jsonc
+{
+  "experimental": {
+    "video_generate": {
+      "model": "google-vertex/veo-3.1-generate-001",
+      "duration": 8,
+    },
+  },
+}
+```
+
+### Batas waktu menganggur lokasi
+
+`location_idle_timeout` mengontrol berapa lama lokasi proyek dapat tidak memiliki aktivitas sesi sebelum OpenCode
+menurunkan layanannya dari memori. Nilai ini menerima durasi seperti `"2 hours"` dan bernilai bawaan `"60 minutes"`.
+Sesi yang berjalan dan tugas latar belakang menjaga lokasi tetap dimuat. Atur ke `false` agar lokasi menganggur tidak
+pernah diturunkan dari memori. Konfigurasi proyek dapat menimpa nilai global.
+
+```jsonc
+{
+  "experimental": {
+    "location_idle_timeout": false,
+  },
+}
+```
+
+### Kebijakan usang
+
+`experimental.policies` sudah usang. Gunakan [`policies`](/policies) di tingkat teratas sebagai gantinya. Kunci lama
+masih berfungsi dan digabungkan ke `policies`.

@@ -1,0 +1,349 @@
+---
+title: "Pemecahan masalah"
+description: "Diagnosis masalah OpenCode dengan memeriksa layanan latar belakang, menelusuri API, membaca log, dan mengambil profil."
+---
+
+<Callout type="tip">
+  Anda dapat meminta OpenCode men-debug dirinya sendiri. Jelaskan masalahnya dan minta OpenCode memakai halaman
+  pemecahan masalah ini; OpenCode dapat membaca langkah-langkah di bawah, memeriksa layanan dan log-nya, serta
+  membantu mengidentifikasi masalah.
+</Callout>
+
+OpenCode memakai arsitektur klien-server. Server latar belakang memiliki sesi, plugin, izin, dan status aplikasi
+lainnya. Mulailah dengan menentukan apakah masalah ada di klien, server bersama, atau proyek tertentu.
+
+## Periksa layanan latar belakang
+
+Tampilkan informasi server saat ini:
+
+```bash
+opencode service status
+```
+
+Pastikan API-nya sehat:
+
+```bash
+opencode api get /api/info
+```
+
+Jika layanan macet atau tidak sehat, mulai ulang layanan:
+
+```bash
+opencode service restart
+```
+
+Anda juga dapat menghentikan dan memulainya secara eksplisit:
+
+```bash
+opencode service stop
+opencode service start
+```
+
+<Callout type="note">
+  OpenCode biasanya menemukan atau memulai layanan latar belakang bersama secara otomatis. Perintah layanan hanya
+  diperlukan saat mendiagnosis daur hidupnya.
+</Callout>
+
+## Izinkan origin browser
+
+Jika klien browser dari origin lain tidak dapat terhubung karena CORS, tambahkan origin klien itu ke konfigurasi layanan:
+
+```bash
+opencode service set cors http://192.168.1.10:3001
+opencode service get cors
+```
+
+Gunakan origin HTTP atau HTTPS yang persis, termasuk port bila perlu, tanpa jalur atau garis miring di akhir. Untuk
+mengizinkan beberapa origin, teruskan daftar yang dipisahkan koma sebagai satu argumen; spasi di sekitar setiap origin
+dipangkas:
+
+```bash
+opencode service set cors "http://192.168.1.10:3001, https://app.example.com"
+```
+
+`service get cors` mencetak array JSON. Hapus daftar yang dikonfigurasi dengan:
+
+```bash
+opencode service unset cors
+```
+
+Mengatur atau menghapus konfigurasi layanan menghentikan layanan latar belakang. Saat dimulai berikutnya, layanan
+memakai konfigurasi baru; gunakan `opencode service start` untuk memulainya secara eksplisit.
+
+Untuk server latar depan, ulangi `--cors` untuk setiap origin tambahan yang diizinkan:
+
+```bash
+opencode serve --cors http://192.168.1.10:3001 --cors https://app.example.com
+```
+
+Dengan `serve --service`, flag `--cors` yang diberikan menimpa daftar tersimpan untuk proses itu. Tanpa flag tersebut,
+mode layanan memakai daftar tersimpan. CORS tidak mengubah alamat yang didengarkan atau melewati autentikasi server.
+
+## Periksa API
+
+Perintah `api` memakai alur penemuan dan autentikasi layanan lokal. Perintah ini menerima metode dan jalur HTTP atau ID
+operasi OpenAPI.
+
+Lihat [referensi API](/build/api) untuk semua endpoint dan ID operasi.
+
+Teruskan body permintaan JSON dengan `--data` atau `-d`, dan tambahkan header dengan `--header` atau `-H`.
+
+<Callout type="warning">
+  Menjalankan `opencode api` dapat memulai layanan latar belakang saat tidak ada layanan sehat yang kompatibel.
+</Callout>
+
+## Baca log
+
+Build yang terpasang menulis log ke:
+
+```text
+~/.local/share/opencode/log/opencode.log
+```
+
+Ikuti log selama mereproduksi masalah:
+
+```bash
+tail -f ~/.local/share/opencode/log/opencode.log
+```
+
+Setiap baris menyertakan ID `run` proses dan bidang `role`. Gunakan `role=server` untuk aktivitas sesi, penyedia,
+plugin, izin, dan alat.
+
+```bash
+grep 'role=server' ~/.local/share/opencode/log/opencode.log
+grep 'run=8fc3b1d5' ~/.local/share/opencode/log/opencode.log
+```
+
+## Ekspor log
+
+Di aplikasi desktop, Anda dapat menggabungkan diagnostik terbaru dan log yang disensor ke dalam satu arsip ZIP untuk
+laporan bug.
+
+1. Buka menu dan pilih **Help**, lalu **Export Logs…**. Di Windows dan Linux, klik tombol menu di kiri atas jendela. Di
+   macOS, gunakan **Help** atau **OpenCode** di bilah menu. Anda juga dapat membuka palet perintah (`Cmd+K` atau
+   `Ctrl+K`) dan menjalankan **Export logs**, atau memilih **Export logs** dari notifikasi crash setelah aplikasi keluar
+   secara tak terduga.
+2. Tunggu notifikasi **Logs exported**. OpenCode menyimpan arsip seperti `opencode-debug-20261023T013012.zip` ke folder
+   Downloads Anda dan menampilkannya di Finder atau File Explorer, atau membuka folder tersebut di Linux.
+3. Buka issue di [GitHub Issues](https://github.com/anomalyco/opencode/issues) yang menjelaskan apa yang terjadi, dan
+   siapkan arsipnya untuk dibagikan secara privat saat maintainer memintanya. Jangan lampirkan berkas `.zip` ke issue
+   publik.
+
+Arsip mencakup berkas berikut jika ada.
+
+- Snapshot desktop terstruktur (`system.json`, `settings.json`, `plugins.json`, `servers.json`, `browser.json`,
+  `crash.json`, `updater.json`, `perf.json`, dan `perf/rune-perf-v1.json`) ditambah indeks `manifest.json`.
+- Log desktop dan server lokal dari 24 jam terakhir, dibatasi 10 MiB per berkas dan total 50 MiB terkompresi. Log
+  server jarak jauh tidak disertakan, dan log mentah mesin browser dikecualikan.
+- Log penerapan updater (`updater/apply.log`, dibatasi hingga 256 KiB terakhir, dan `updater/apply-timing.json`, hingga
+  64 KiB). Log ini tidak dipangkas ke 24 jam terakhir.
+- Hingga 10 [trace performa](#capture-a-performance-trace) terbaru (`opencode-perf-*.json`) yang disimpan di folder
+  Downloads Anda dalam 24 jam terakhir, hingga 4 MiB per berkas.
+
+<Callout type="warning">
+  OpenCode otomatis membersihkan rahasia umum, kunci privat, token, email, alamat IP, URL, jalur beranda dan berkas
+  lokal, serta bidang `sessionID`, dan menghilangkan berkas biner. Namun, log server yang diekspor masih dapat
+  menyimpan ID internal di jalur permintaan atau kunci JSON (seperti ID sesi, pesan, shell, atau organisasi), nama model
+  dan penyedia yang dikonfigurasi, nama server MCP, nama keahlian, ID plugin, jalur relatif dalam permintaan
+  `/api/fs/read/`, nama host tanpa domain dalam error DNS, payload error transport MCP mentah, dan teks error hulu
+  bebas. Perlakukan arsip yang diekspor sebagai privat dan jangan bagikan secara publik.
+</Callout>
+
+## Ekspor telemetri
+
+OpenCode dapat mengirim log dan trace ke kolektor OpenTelemetry atau backend APM yang menerima OTLP melalui HTTP.
+Atur base URL kolektor, tanpa jalur:
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+export OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer example-token"
+export OTEL_RESOURCE_ATTRIBUTES="team=platform,host.name=dev-laptop"
+opencode
+```
+
+| Variabel                      | Perilaku                                                                                                       |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Base URL. Log dikirim ke `<endpoint>/v1/logs` dan trace ke `<endpoint>/v1/traces`. Jika tidak diatur, ekspor dinonaktifkan. |
+| `OTEL_EXPORTER_OTLP_HEADERS`  | Header `key=value` yang dipisahkan koma, dikirim dengan setiap ekspor, seperti kunci API.                       |
+| `OTEL_RESOURCE_ATTRIBUTES`    | Atribut `key=value` yang dipisahkan koma dan di-encode URL, ditambahkan ke setiap record. Satu entri yang tidak valid menghilangkan semuanya. |
+
+Setiap record juga membawa `service.name` (`opencode`), `service.version`, `deployment.environment.name` (saluran
+rilis), `opencode.client`, dan `opencode.run`, ID run yang sama seperti di berkas log.
+
+Layanan latar belakang adalah proses terpisah dan tidak mewarisi shell Anda. Atur variabel pada layanan itu juga, agar
+panggilan model dan eksekusi alat dilacak:
+
+```bash
+opencode service set env OTEL_EXPORTER_OTLP_ENDPOINT http://localhost:4318
+opencode service set env OTEL_EXPORTER_OTLP_HEADERS "authorization=Bearer example-token"
+opencode service start
+```
+
+## Ambil snapshot heap
+
+Tulis snapshot memori (heap) dari server latar belakang yang sedang berjalan di platform apa pun:
+
+```bash
+opencode debug heap-dump
+```
+
+Perintah menunggu hingga snapshot selesai, lalu mencetak jalurnya:
+
+```text
+/home/me/.local/share/opencode/log/heap-48213-2026-10-23T013012345Z.heapsnapshot
+```
+
+Tulis ke tempat lain dengan `--directory`. Server membuat direktori tersebut jika belum ada:
+
+```bash
+opencode debug heap-dump --directory ./snapshots
+```
+
+- Perintah ini hanya memakai server yang sudah berjalan. Perintah ini tidak pernah memulai, mengganti, atau memulai ulang server.
+- Gunakan `--server <url>` untuk mengambil snapshot server yang Anda jalankan dengan `opencode serve`. Atur `OPENCODE_PASSWORD` jika server memilikinya. `--directory` lalu menjadi jalur di mesin server.
+- Buka berkas di panel Memory Chrome DevTools.
+
+<Callout type="warning">
+  Server berhenti sejenak saat menulis snapshot, dan penggunaan memorinya dapat meningkat untuk sementara. Snapshot dapat
+  berisi prompt, isi berkas, dan kredensial. Jangan bagikan snapshot secara publik.
+</Callout>
+
+### Di aplikasi desktop
+
+Jalankan **Capture heap snapshots** dari palet perintah. Perintah ini menulis satu folder di folder Downloads Anda berisi
+snapshot setiap bagian aplikasi, ditambah rincian memori yang tidak dapat ditampilkan snapshot:
+
+```text
+opencode-heap-2026-10-23T013012345Z/
+  memory.json                  where the memory is, per process, in MiB: start here
+  memory-infra.json            Chromium's memory dump trace; open it in https://ui.perfetto.dev
+  heap-48213-….heapsnapshot    the desktop's own server
+  window-1-48390.heapsnapshot  one per app window
+  main-48102.heapsnapshot      the desktop main process
+  gpu.json                     the GPU and driver
+  manifest.json                processes, PIDs, and memory before and after; written last
+```
+
+- Snapshot heap hanya berisi objek JavaScript dan halaman. Gambar, tata letak, lapisan compositor, dan memori GPU ada di `memory.json` dan `memory-infra.json`.
+- Server jarak jauh tidak diambil. Gunakan `opencode debug heap-dump` di mesin tersebut.
+- Server menulis snapshot langsung ke folder, jadi tidak ada data besar yang dipindahkan atau disalin.
+- Tab browser tidak disertakan karena snapshot-nya berisi konten halaman yang Anda kunjungi.
+
+## Ambil trace performa
+
+Jika aplikasi desktop terasa lambat, tersendat, atau memakai memori lebih banyak dari yang diharapkan, pemantau performa
+bawaan dapat merekam trace yang dapat Anda lampirkan ke laporan bug.
+
+1. Buka pemantau performa dengan menekan `Cmd+Shift+F3` di macOS atau `Ctrl+Shift+F3` di Windows dan Linux. Anda juga
+   dapat membuka palet perintah (`Cmd+K` atau `Ctrl+K`) dan menjalankan **Toggle Performance**.
+2. Biarkan jendela terlihat dan panel terbuka saat Anda memakai aplikasi secara normal untuk memicu masalah. Gulir,
+   beralih tab, atau biarkan balasan mengalir agar pemantau menangkap aktivitas nyata. Menutup panel menghapus data yang
+   telah dikumpulkan.
+3. Beri buffer sedikit waktu untuk terisi. Pemantau menyimpan 2,000 frame terakhir dan sampel memori sekitar 4 menit
+   (240 pada satu per detik), jadi tunggu satu atau dua menit untuk pertumbuhan memori yang stabil, atau ekspor tepat
+   setelah tersendat agar frame lambat tetap berada di jendela.
+4. Klik ikon unduh di header panel untuk mengekspor trace. OpenCode menyimpan berkas seperti
+   `opencode-perf-20261023-013012.json` ke folder Downloads Anda dan menampilkan tombol **Copy file** di notifikasi.
+5. Lampirkan berkas `.json` itu ke issue baru di [GitHub Issues](https://github.com/anomalyco/opencode/issues), beserta
+   catatan singkat tentang apa yang Anda lakukan saat masalah terjadi.
+
+<Callout type="note">
+  Trace performa hanya menyimpan metrik waktu dan memori, versi OpenCode Anda, OS, GPU, dan nama plugin aktif. Trace ini
+  tidak menyertakan prompt, isi berkas, jalur berkas, ID sesi, nama host, atau URL, sehingga aman diunggah ke issue
+  publik.
+</Callout>
+
+## Ambil profil CPU dan memori
+
+Di macOS dan Linux, Anda dapat mengirim sinyal ke proses OpenCode yang sedang berjalan untuk mengambil data diagnostik.
+Dapatkan PID server latar belakang dari endpoint kesehatan:
+
+```bash
+opencode api get /api/info
+```
+
+Gunakan `pid` dari respons dengan salah satu sinyal berikut:
+
+- `SIGPROF` mengambil profil CPU sepuluh detik:
+
+  ```bash
+  kill -SIGPROF <pid>
+  ```
+
+  Hasilnya ditulis ke direktori log sebagai `cpu-<pid>-<timestamp>.cpuprofile`.
+
+- `SIGUSR1` mengambil snapshot memori (heap):
+
+  ```bash
+  kill -SIGUSR1 <pid>
+  ```
+
+  Hasilnya ditulis ke direktori log sebagai `heap-<pid>-<timestamp>.heapsnapshot`.
+
+Tunggu `CPU profile written` atau `heap snapshot written` di `opencode.log` sebelum membuka berkas. Entri log terkait
+menyertakan jalur lengkapnya. Anda dapat memeriksa kedua jenis berkas di Chrome DevTools.
+
+<Callout type="note">
+  Profil yang dipicu sinyal tidak tersedia di Windows. Gunakan `opencode debug heap-dump` untuk snapshot heap.
+  Menulis snapshot heap dapat menjeda proses dan meningkatkan penggunaan memorinya untuk sementara.
+</Callout>
+
+## Berkas layanan
+
+Server bersama mendaftarkan dirinya di:
+
+```text
+~/.local/state/opencode/service.json
+```
+
+Konfigurasi layanan privatnya disimpan terpisah di:
+
+```text
+~/.config/opencode/service.json
+```
+
+Basis data biasanya berada di:
+
+```text
+~/.local/share/opencode/opencode.db
+```
+
+`OPENCODE_DB` dapat menimpa lokasi basis data.
+
+<Callout type="warning">
+  Jangan menghapus atau mengedit berkas layanan atau basis data saat memecahkan masalah. Gunakan perintah layanan untuk
+  mengelola daemon, dan buat cadangan sebelum memeriksa data persisten dengan alat eksternal.
+</Callout>
+
+## Illegal instruction saat startup
+
+Jika `opencode` langsung keluar dengan `Illegal instruction` atau `SIGILL`, atau aplikasi desktop melaporkan
+`Server process terminated by SIGILL`, CPU kemungkinan tidak memiliki instruksi yang dibutuhkan OpenCode. Periksa CPU
+terhadap [persyaratan sistem](/#system-requirements):
+
+<CodeTabs
+  id="cpu-flags"
+  label="Platform"
+  tabs={[
+    { label: "Linux", code: "grep -o -w -E 'sse4_2|popcnt|avx|avx2' /proc/cpuinfo | sort -u" },
+    { label: "macOS", code: "sysctl hw.optional.sse4_2 hw.optional.avx1_0 hw.optional.avx2_0" },
+  ]}
+/>
+
+Pada CPU tanpa AVX, setiap laporan crash menyertakan `CPU lacks AVX support`, apa pun penyebab crash-nya. Jika CPU
+memenuhi persyaratan, atau OpenCode crash belakangan alih-alih saat startup, [laporkan issue](#report-an-issue) dengan
+output crash lengkap, termasuk tautan `bun.report`.
+
+## Laporkan issue
+
+Sertakan hal berikut saat melaporkan masalah yang dapat direproduksi:
+
+- Output dari `opencode --version`
+- Output dari `opencode service status`
+- Urutan langkah tersingkat yang mereproduksi masalah
+- Apakah masalah memengaruhi layanan bersama, klien tertentu, atau satu proyek
+- Baris log yang relevan, termasuk bidang `run` dan `role`-nya
+
+Hapus kunci API, header otorisasi, prompt, isi berkas, dan data sensitif lain sebelum membagikan log.
+
+Laporkan masalah yang dapat direproduksi di [GitHub Issues](https://github.com/anomalyco/opencode/issues).

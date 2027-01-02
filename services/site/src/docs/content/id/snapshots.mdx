@@ -1,0 +1,112 @@
+---
+title: "Snapshot"
+description: "Urungkan dan ulangi perubahan percakapan dan berkas terbaru dengan /undo dan /redo, dan lihat berkas mana yang diambil oleh snapshot."
+---
+
+Snapshot memungkinkan Anda mengurungkan perubahan percakapan dan berkas terbaru sekaligus. Gunakan untuk merevisi pekerjaan terbaru, tetapi simpan commit Git atau cadangan untuk hal yang penting.
+
+## Alur kerja
+
+Jalankan `/undo` setelah respons yang ingin Anda revisi. OpenCode menjadwalkan rollback, memulihkan berkas yang terdampak, dan menaruh prompt yang dihapus kembali ke kolom input agar Anda dapat mengeditnya.
+
+```text
+/undo
+
+# Edit the restored prompt, then submit it again.
+Add validation without changing the public API.
+```
+
+Mengirim prompt yang telah diedit akan menetapkan rollback yang dijadwalkan. Sebelum mengirim, jalankan `/redo` untuk membatalkannya dan memulihkan percakapan serta berkas yang Anda miliki sebelum `/undo`.
+
+```text
+/redo
+```
+
+Terminal juga menyediakan pintasan default:
+
+| Aksi | Perintah | Pintasan |
+| --- | --- | --- |
+| Jadwalkan rollback pesan sebelumnya | `/undo` | `<leader>u` |
+| Batalkan rollback yang dijadwalkan | `/redo` | `<leader>r` |
+
+Anda juga dapat memilih pesan sebelumnya dan memilih **Revert** untuk menjadwalkan rollback ke titik tersebut.
+
+## Pengambilan
+
+Untuk setiap langkah model, OpenCode mencoba mengambil snapshot tepat sebelum panggilan model dan satu lagi saat langkah mencapai keberhasilan atau kegagalan yang tercatat. Pesan asisten mencatat jalur mana yang berubah di antara snapshot tersebut.
+
+```text
+before model step ── snapshot A
+model edits src/api.ts
+step finishes ────── snapshot B ── changed: src/api.ts
+```
+
+Pengambilan bersifat upaya terbaik. Jika salah satu snapshot tidak tersedia, percakapan berlanjut, tetapi langkah tersebut mungkin tidak memiliki perubahan berkas yang tersedia untuk dipulihkan.
+
+## Cakupan
+
+Snapshot mencakup direktori aktif sesi di dalam worktree Git. Misalnya, sesi yang dibuka di `packages/app` mengambil berkas yang memenuhi syarat di bawah `packages/app`, bukan perubahan di tempat lain di repositori.
+
+| Konten | Diambil | Contoh |
+| --- | --- | --- |
+| Berkas terlacak di direktori aktif | Ya | `packages/app/src/app.tsx` |
+| Berkas tak terlacak yang tidak diabaikan hingga 2 MiB per berkas | Ya | `packages/app/notes.txt` |
+| Berkas yang diabaikan Git | Tidak | `packages/app/dist/app.js` |
+| Berkas tak terlacak individual yang lebih besar dari 2 MiB | Tidak | `packages/app/debug.log` |
+| Berkas di luar direktori aktif | Tidak | `packages/server/src/index.ts` |
+| Metadata Git dan efek samping lainnya | Tidak | commit, branch, database, atau proses |
+
+Snapshot sistem berkas memerlukan repositori Git. Di luar itu, `/undo` masih dapat mengembalikan riwayat percakapan, tetapi tidak dapat memulihkan berkas.
+
+## Pemulihan
+
+Rollback hanya memulihkan jalur yang terkait dengan langkah asisten setelah batas percakapan yang dipilih. Setiap jalur kembali ke statusnya sebelum langkah pertama yang dikembalikan; berkas yang dibuat oleh langkah tersebut dihapus jika sebelumnya tidak ada.
+
+| Garis waktu | `src/api.ts` | `src/new.ts` |
+| --- | --- | --- |
+| Batas yang dipilih | versi A | tidak ada |
+| Langkah asisten berikutnya | versi B | dibuat |
+| Setelah rollback | versi A | dihapus |
+
+Jalur yang tidak terkait dengan langkah tersebut dibiarkan. Pengeditan saat ini pada jalur yang terdampak dapat tertimpa, jadi tinjau ringkasan pemulihan dan `git diff` sebelum melanjutkan.
+
+```sh
+git diff --stat
+git diff
+```
+
+## Penyimpanan
+
+OpenCode menyimpan snapshot secara lokal di basis data objek Git internal terpisah di bawah direktori datanya. Pengambilan snapshot tidak membuat commit, memindahkan branch, atau sengaja mengubah indeks repositori Anda.
+
+```sh
+# Your repository remains an ordinary dirty worktree after capture.
+git status --short
+```
+
+Objek snapshot dapat berisi seluruh isi berkas terlacak dan berkas tak terlacak yang memenuhi syarat. Perlakukan direktori data OpenCode sebagai data lokal yang sensitif.
+
+## Pengaturan
+
+Snapshot diaktifkan secara default. Tetapkan `snapshots` ke `false` di [konfigurasi](/config#snapshots) Anda untuk menghentikan pengambilan sistem berkas di masa depan.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "snapshots": false,
+}
+```
+
+Menonaktifkan snapshot tidak menghapus snapshot yang sudah tersimpan. Rollback percakapan tetap tersedia, tetapi tanpa status sistem berkas yang diambil, rollback tidak dapat memulihkan perubahan berkas terkait.
+
+## Keamanan
+
+Snapshot adalah kemudahan, bukan transaksi atau cadangan:
+
+- Perintah shell dapat mengubah layanan, proses, sumber daya jaringan, database, status Git, output yang diabaikan, atau berkas di luar direktori aktif. Memulihkan snapshot tidak membalikkan efek tersebut.
+- Pekerjaan yang terganggu atau gagal dapat meninggalkan perubahan saat pengambilan gagal atau tidak ada pasangan snapshot yang dapat digunakan.
+- Memulihkan jalur yang terdampak menimpa isinya saat ini. Membatalkan rollback yang dijadwalkan juga dapat menimpa pengeditan berikutnya.
+- OpenCode menolak operasi rollback saat sesi sedang berjalan, tetapi editor dan perintah eksternal tetap dapat mengubah worktree antara pengambilan dan pemulihan.
+- Menetapkan rollback menghapus pesan dari tampilan percakapan aktif, bukan dari riwayat sesi yang tahan lama atau penyimpanan snapshot yang ada. Ini bukan penghapusan yang aman.
+
+Commit atau cadangkan pekerjaan penting sebelum menggunakan `/undo` pada worktree yang kotor.

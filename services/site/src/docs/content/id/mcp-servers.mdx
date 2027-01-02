@@ -1,0 +1,573 @@
+---
+title: "Server MCP"
+description: "Hubungkan OpenCode ke server Model Context Protocol lokal dan jarak jauh dengan opencode mcp add atau di konfigurasi, termasuk masuk dengan OAuth."
+---
+
+OpenCode terhubung ke server [Model Context Protocol](https://modelcontextprotocol.io/) dan menyediakan kemampuan seperti alat, prompt, sumber daya, dan instruksi. Alat MCP memakai konteks model, jadi tambahkan hanya server yang Anda butuhkan.
+
+## Penyiapan
+
+Tambahkan server jarak jauh dari proyek yang akan memakainya, lalu periksa koneksinya:
+
+```sh
+opencode mcp add context7 --url https://mcp.context7.com/mcp
+opencode mcp list
+```
+
+Perintah ini menulis server ke [konfigurasi](/config) proyek. Tambahkan `--global` agar tersedia di setiap proyek:
+
+```sh
+opencode mcp add context7 --global --url https://mcp.context7.com/mcp
+```
+
+Server jarak jauh memakai OAuth secara default. Jika daftar menampilkan `needs authentication`, buka OpenCode, jalankan `/mcps`, pilih server, lalu masuk. Server yang terhubung siap digunakan agen:
+
+```text
+✓ context7  connected
+```
+
+## Konfigurasi
+
+Untuk mengonfigurasi server secara manual, beri nama unik di bawah `mcp.servers`. V2 tidak menempatkan nama server langsung di bawah `mcp`.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "my-server": {
+        "type": "local",
+        "command": ["npx", "-y", "example-mcp-server"],
+      },
+    },
+  },
+}
+```
+
+Server terhubung secara otomatis. Gunakan `disabled`, bukan bidang `enabled`, untuk menyimpan server dalam konfigurasi tanpa menghubungkannya:
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "my-server": {
+        "type": "local",
+        "command": ["npx", "-y", "example-mcp-server"],
+        "disabled": true,
+      },
+    },
+  },
+}
+```
+
+Konfigurasi proyek dengan prioritas lebih tinggi mengganti seluruh objek server dengan nama yang sama. Gunakan nama berbeda untuk koneksi atau akun yang terpisah; jika tidak, ulangi setiap bidang wajib dalam penimpaan:
+
+```jsonc title="opencode.jsonc"
+{
+  "mcp": {
+    "servers": {
+      "my-server": {
+        "type": "remote",
+        "url": "https://mcp.example.com/mcp",
+      },
+    },
+  },
+}
+```
+
+## Lokal
+
+Server lokal adalah perintah yang dijalankan OpenCode melalui transport stdio MCP. Tambahkan server lokal dengan perintah setelah `--`:
+
+```sh
+opencode mcp add everything -- npx -y @modelcontextprotocol/server-everything
+```
+
+Teruskan variabel lingkungan dengan flag `--env` yang diulang:
+
+```sh
+opencode mcp add everything --env LOG_LEVEL=info -- npx -y @modelcontextprotocol/server-everything
+```
+
+Gunakan konfigurasi untuk opsi proses lain seperti direktori kerja:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "everything": {
+        "type": "local",
+        "command": ["npx", "-y", "@modelcontextprotocol/server-everything"],
+        "cwd": ".",
+        "environment": {
+          "LOG_LEVEL": "info",
+          "MCP_API_KEY": "{env:MCP_API_KEY}",
+        },
+      },
+    },
+  },
+}
+```
+
+| Bidang | Wajib | Deskripsi |
+| --- | --- | --- |
+| `type` | Ya | Harus `"local"`. |
+| `command` | Ya | Program yang dapat dieksekusi beserta argumennya. |
+| `cwd` | Tidak | Direktori proses. Jalur relatif diselesaikan dari ruang kerja, yang juga menjadi default. |
+| `environment` | Tidak | Variabel string yang ditambahkan ke lingkungan proses warisan OpenCode. |
+| `disabled` | Tidak | Mencegah koneksi saat `true`. Default ke `false`. |
+| `codemode` | Tidak | Atur ke `false` untuk mengekspos alat secara langsung, bukan melalui Code Mode. Default ke `true`. |
+| `timeout` | Tidak | Penimpaan batas waktu per server. |
+| `protocol` | Tidak | `auto` (default), `legacy`, atau `2026-07-28`. Lihat [Versi protokol](#protocol-version). |
+| `pool` | Tidak | Bagikan satu koneksi lintas direktori. Default ke `false`. Lihat [Koneksi bersama](#shared-connections). |
+
+Gunakan `{env:NAME}` untuk substitusi variabel lingkungan. Ekspresi shell seperti `$NAME` tidak diperluas dalam string JSON:
+
+```jsonc
+{
+  "environment": {
+    "MCP_API_KEY": "{env:MCP_API_KEY}",
+  },
+}
+```
+
+## Jarak jauh
+
+Server jarak jauh memakai transport MCP Streamable HTTP dan memerlukan URL absolut:
+
+```sh
+opencode mcp add context7 --url https://mcp.context7.com/mcp
+```
+
+Teruskan header permintaan dengan flag `--header` yang diulang. Kutip referensi `{env:NAME}` agar shell menuliskannya secara literal:
+
+```sh
+opencode mcp add context7 --url https://mcp.context7.com/mcp --header 'CONTEXT7_API_KEY={env:CONTEXT7_API_KEY}'
+```
+
+Gunakan konfigurasi untuk opsi lain. Simpan rahasia dalam variabel lingkungan, bukan di berkas:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "context7": {
+        "type": "remote",
+        "url": "https://mcp.context7.com/mcp",
+        "oauth": false,
+        "headers": {
+          "CONTEXT7_API_KEY": "{env:CONTEXT7_API_KEY}",
+        },
+      },
+    },
+  },
+}
+```
+
+| Bidang | Wajib | Deskripsi |
+| --- | --- | --- |
+| `type` | Ya | Harus `"remote"`. |
+| `url` | Ya | Endpoint Streamable HTTP absolut. |
+| `headers` | Tidak | Header HTTP string yang dikirim ke endpoint. |
+| `oauth` | Tidak | Pengaturan OAuth, atau `false` untuk menonaktifkan OAuth. |
+| `disabled` | Tidak | Mencegah koneksi saat `true`. Default ke `false`. |
+| `codemode` | Tidak | Atur ke `false` untuk mengekspos alat secara langsung, bukan melalui Code Mode. Default ke `true`. |
+| `timeout` | Tidak | Penimpaan batas waktu per server. |
+| `protocol` | Tidak | `auto` (default), `legacy`, atau `2026-07-28`. Lihat [Versi protokol](#protocol-version). |
+| `pool` | Tidak | Bagikan satu koneksi lintas direktori. Default ke `true`. Lihat [Koneksi bersama](#shared-connections). |
+
+Gunakan `oauth: false` hanya jika server sepenuhnya memakai kunci API atau kredensial header lain:
+
+```jsonc
+{
+  "type": "remote",
+  "url": "https://mcp.example.com/mcp",
+  "oauth": false,
+  "headers": { "Authorization": "Bearer {env:MCP_API_KEY}" },
+}
+```
+
+## OAuth
+
+OAuth aktif untuk server jarak jauh kecuali `oauth` bernilai `false`. OpenCode menemukan server otorisasi, masuk dengan PKCE, dan memperbarui token. Kredensial disimpan di luar konfigurasi proyek.
+
+Sebagian besar server hanya memerlukan URL:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "sentry": {
+        "type": "remote",
+        "url": "https://mcp.sentry.dev/mcp",
+      },
+    },
+  },
+}
+```
+
+Jika server memerlukan autentikasi, jalankan `/mcps`, pilih server tersebut, lalu selesaikan otorisasi di browser. CLI dapat memulai alur yang sama:
+
+```sh
+opencode mcp auth sentry
+```
+
+### Browser di mesin lain
+
+Saat OpenCode berjalan melalui SSH, di dalam kontainer, atau di server jarak jauh, browser tidak dapat menjangkau OpenCode setelah Anda masuk dan menampilkan halaman yang tidak termuat. Salin URL halaman itu dari bilah alamat dan tempelkan ke prompt proses masuk:
+
+```text
+http://127.0.0.1:52817/callback?code=...&state=...
+```
+
+Prompt ini muncul di `/mcps`, di `opencode mcp auth`, dan di dialog proses masuk aplikasi desktop dan web saat OpenCode menunggu browser.
+
+### Registrasi klien
+
+OpenCode mengidentifikasikan dirinya ke server otorisasi dengan metode pertama yang berlaku:
+
+| Metode | Digunakan saat |
+| --- | --- |
+| Klien yang telah didaftarkan sebelumnya | `oauth.client_id` dikonfigurasi. |
+| [Client ID Metadata Document](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#client-id-metadata-documents) (CIMD) | Server otorisasi mendukung CIMD dan klien publik, dan `oauth.redirect_uri` tidak diatur. |
+| [Dynamic client registration](https://datatracker.ietf.org/doc/html/rfc7591) (DCR) | Tidak satu pun dari yang di atas berlaku. OpenCode mendaftarkan klien dan memakainya kembali pada proses masuk berikutnya, sambil mendengarkan di port yang didaftarkan. Jika port itu sudah terpakai, OpenCode mendaftar lagi. |
+
+Server otorisasi mengaktifkan CIMD melalui metadatanya:
+
+```json
+{
+  "issuer": "https://auth.example.com",
+  "client_id_metadata_document_supported": true,
+  "token_endpoint_auth_methods_supported": ["none"]
+}
+```
+
+Dengan CIMD, OpenCode mengirim URL dokumen metadata sebagai `client_id` dan melewati registrasi:
+
+```text
+https://opencode.ai/oauth/opencode/client.json
+```
+
+Dokumen ini mengizinkan pengalihan loopback berikut tanpa port:
+
+- `http://127.0.0.1/callback`
+- `http://localhost/callback`
+- `http://127.0.0.1/mcp/oauth/callback` untuk klien lama
+
+Server otorisasi menerima port loopback apa pun untuk pengalihan ini, seperti disyaratkan [RFC 8252](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3), sehingga `callback_port` berfungsi dengan CIMD. `redirect_uri` kustom tidak, jadi OpenCode kembali ke DCR.
+
+Jika server otorisasi tidak mendukung CIMD maupun DCR, konfigurasikan klien yang telah didaftarkan sebelumnya.
+
+### Klien yang telah didaftarkan sebelumnya
+
+Saat penyedia memberi Anda kredensial klien, gunakan bidang OAuth snake_case milik V2:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "company-tools": {
+        "type": "remote",
+        "url": "https://mcp.example.com/mcp",
+        "oauth": {
+          "client_id": "{env:MCP_CLIENT_ID}",
+          "client_secret": "{env:MCP_CLIENT_SECRET}",
+          "scope": "tools:read tools:execute",
+          "callback_port": 19876,
+          "redirect_uri": "http://127.0.0.1:19876/callback",
+        },
+      },
+    },
+  },
+}
+```
+
+| Bidang | Deskripsi |
+| --- | --- |
+| `client_id` | ID klien yang telah didaftarkan. Diprioritaskan di atas CIMD dan DCR. |
+| `client_secret` | Rahasia untuk klien rahasia, dikirim dalam body permintaan token. Hilangkan bidang ini untuk klien publik. |
+| `scope` | Scope yang dipisahkan spasi untuk diminta. Default ke scope yang disebut server saat menolak permintaan tanpa autentikasi. OpenCode mengirim scope yang diberikan lagi saat memperbarui token. |
+| `callback_port` | Port callback lokal dari `1` hingga `65535`. Default ke port `redirect_uri`, lalu port klien yang didaftarkan pada proses masuk sebelumnya, lalu port efemeral yang tersedia. |
+| `redirect_uri` | URI loopback yang telah didaftarkan sebelumnya yang jalur dan port-nya menjangkau pemroses callback lokal. Mengaturnya menonaktifkan CIMD. |
+| `auth_server_metadata_url` | URL dokumen metadata OAuth atau OpenID Connect server otorisasi. Atur saat server MCP tidak menerbitkan metadata sumber daya terlindungi yang menyebut server otorisasinya. |
+
+Hapus kredensial OAuth tersimpan saat Anda perlu masuk lagi atau berganti akun:
+
+```sh
+opencode mcp logout sentry
+```
+
+## Batas waktu
+
+Batas waktu berupa bilangan bulat positif dalam milidetik. Atur default di bawah `mcp.timeout`; objek `timeout` server menimpa default yang cocok.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "timeout": {
+      "startup": 45000,
+      "catalog": 30000,
+      "execution": 600000,
+    },
+    "servers": {
+      "slow-tools": {
+        "type": "remote",
+        "url": "https://mcp.example.com/mcp",
+        "timeout": {
+          "catalog": 60000,
+        },
+      },
+    },
+  },
+}
+```
+
+| Batas waktu | Default | Berlaku untuk |
+| --- | --- | --- |
+| `startup` | 30 detik | Koneksi transport dan inisialisasi server. |
+| `catalog` | 30 detik | Mencantumkan alat, prompt, sumber daya, dan templat sumber daya. |
+| `execution` | 12 jam | Pemanggilan alat, pengambilan prompt, dan pembacaan sumber daya. |
+
+Menaikkan `startup` tidak membuat permintaan model menunggu alat lebih lama. OpenCode menunggu paling lama 2 detik sejak awal penyiapan setiap server. Penantian ini dilewati untuk percobaan ulang latar belakang dan server dengan alat yang di-cache.
+
+Jika server yang ditunggu memerlukan waktu lebih lama, permintaan berlanjut tanpa alatnya. Permintaan berikutnya dapat memakai alat tersebut setelah siap.
+
+## Versi protokol
+
+Secara default, OpenCode menyelidiki setiap server untuk revisi 2026-07-28 dan kembali ke handshake `initialize` MCP klasik jika server tidak mendukungnya. Atur `protocol` server ke `legacy` untuk melewati penyelidikan:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "older": {
+        "type": "remote",
+        "url": "https://mcp.example.com/mcp",
+        "protocol": "legacy",
+      },
+    },
+  },
+}
+```
+
+| Nilai | Perilaku |
+| --- | --- |
+| `auto` | Default. Melakukan probe `server/discover` untuk revisi 2026-07-28 dan kembali ke `legacy` jika server tidak mendukungnya, termasuk saat server jarak jauh menjawab probe dengan error HTTP 5xx. |
+| `legacy` | Mengirim `initialize` dan memakai revisi protokol hingga 2025-11-25. |
+| `2026-07-28` | Mewajibkan revisi 2026-07-28. Koneksi gagal pada server yang lebih lama. |
+
+Melakukan probe pada server lokal yang lebih lama menambah proses tambahan berumur pendek dan dapat menunggu hingga batas waktu startup saat server mengabaikan permintaan yang tidak dikenal, jadi atur `legacy` pada server yang Anda tahu lebih lama dari revisi 2026-07-28.
+
+## Koneksi bersama
+
+Satu server OpenCode dapat membuka banyak direktori. Direktori dengan pengaturan yang sama untuk server jarak jauh berbagi satu koneksi dan satu daftar alat. Atur `pool` ke `false` agar setiap direktori punya koneksi sendiri:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "cloudflare": {
+        "type": "remote",
+        "url": "https://mcp.cloudflare.com/mcp",
+        "pool": false,
+      },
+    },
+  },
+}
+```
+
+Server lokal berjalan sekali per direktori kecuali Anda mengatur `pool` ke `true`.
+
+- Hanya koneksi pada revisi 2026-07-28 yang dibagi. Server yang menjawab dengan revisi lebih lama, atau yang diatur ke `legacy`, tetap memakai satu koneksi per direktori.
+- Direktori berbagi koneksi hanya jika semua yang mengubah koneksi itu cocok: URL, header, pengaturan OAuth, dan akun yang masuk untuk server jarak jauh, serta perintah, direktori kerja, dan lingkungan untuk server lokal. Batas waktu dan `protocol` juga harus cocok. Nama server tidak harus sama, tetapi proses masuk disimpan per nama, jadi server OAuth hanya dibagi dengan nama yang sama.
+- Server lokal hanya dibagi antar-direktori di mesin ini, bukan direktori di ruang kerja. Untuk membaginya lintas proyek diperlukan `cwd` tetap, seperti `"~"`. Tanpa itu, server berjalan di folder setiap proyek, sehingga setiap proyek punya server sendiri dan OpenCode mencatat peringatan.
+- Koneksi bersama tidak memiliki root. Saat alat meminta input, permintaan muncul di direktori yang memanggilnya.
+- Koneksi ditutup segera setelah direktori terakhir yang memakainya ditutup atau memutus server.
+
+## Nama
+
+OpenCode memberi nama alat `<server>_<tool>`. OpenCode mengganti karakter selain huruf, angka, `_`, dan `-` dengan `_`:
+
+```text
+server: context 7
+tool:   resolve.library/id
+name:   context_7_resolve_library_id
+```
+
+Prompt MCP menjadi perintah bernama `<server>:<prompt>` dengan normalisasi yang sama. Contohnya:
+
+```text
+/context_7:find_docs
+```
+
+Teks perintah mengisi argumen prompt secara berurutan. Pisahkan argumen dengan spasi dan kutip nilai yang mengandung spasi:
+
+```text
+/context_7:find_docs react "server components"
+```
+
+Pilih nama server pendek yang tetap unik setelah normalisasi. Dalam Code Mode default, alat dikelompokkan berdasarkan nama server yang dinormalisasi:
+
+```text
+tools.context_7.resolve_library_id(...)
+```
+
+## Izin
+
+Code Mode adalah default. Atur `codemode` ke `false` jika alat server harus tetap berada di daftar alat native penyedia:
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "context7": {
+        "type": "remote",
+        "url": "https://mcp.context7.com/mcp",
+        "codemode": false,
+      },
+    },
+  },
+}
+```
+
+Gunakan aksi izin untuk menyembunyikan atau menolak alat tanpa memutus servernya. Cocokkan nama `<server>_<tool>` yang dinormalisasi:
+
+```jsonc
+{
+  "permissions": [
+    {
+      "action": "context7_*",
+      "resource": "*",
+      "effect": "deny",
+    },
+  ],
+}
+```
+
+## Sumber daya
+
+Agen membaca sumber daya MCP melalui dua alat bawaan, `list_mcp_resources` dan `read_mcp_resource`. Kendalikan keduanya dengan aksi izin berikut:
+
+| Aksi | Sumber daya |
+| --- | --- |
+| `opencode_list_mcp_resources` | Nama server. |
+| `opencode_read_mcp_resource` | `<server>:<uri>` |
+
+Misalnya, izinkan setiap pembacaan dari server `docs`:
+
+```jsonc
+{
+  "permissions": [
+    {
+      "action": "opencode_read_mcp_resource",
+      "resource": "docs:*",
+      "effect": "allow",
+    },
+  ],
+}
+```
+
+## Instruksi server
+
+Saat server mengembalikan instruksi selama inisialisasi, OpenCode menambahkannya ke prompt sistem:
+
+```text
+<mcp_instructions>
+  <server name="sentry">
+    Search for an existing issue before creating a new one.
+  </server>
+</mcp_instructions>
+```
+
+Untuk server yang memakai Code Mode, OpenCode menambahkan baris yang menyebutkan tempat agen dapat menemukan alat server.
+
+Instruksi server dihilangkan saat izin agen menolak semua alatnya. Saat izin menolak `execute`, alat server didaftarkan secara langsung dan instruksinya dipertahankan tanpa baris Code Mode.
+
+## Permintaan input
+
+Server dapat meminta input selama pemanggilan melalui MCP elicitation. OpenCode menampilkan permintaan sebagai formulir, atau sebagai tautan untuk dibuka pada permintaan URL:
+
+```text
+sentry is requesting input
+```
+
+Menutup formulir membatalkan permintaan.
+
+## Konteks
+
+Untuk panggilan yang dilakukan atas nama sesi, OpenCode mengirim ID sesi di `CallToolRequest.params._meta["ai.opencode/sessionID"]`. Ini berlaku untuk alat langsung dan Code Mode melalui stdio dan Streamable HTTP:
+
+```json
+{
+  "method": "tools/call",
+  "params": {
+    "name": "lookup",
+    "arguments": { "query": "example" },
+    "_meta": { "ai.opencode/sessionID": "ses_..." }
+  }
+}
+```
+
+ID ini adalah metadata permintaan, bukan argumen alat, jadi tidak ada dalam skema yang terlihat oleh model. Perlakukan sebagai nilai korelasi buram:
+
+| Aturan | Perilaku |
+| --- | --- |
+| Identitas | Ini mengidentifikasi sesi OpenCode yang memanggil, bukan sesi transport MCP. |
+| Keberadaan | Dapat tidak ada untuk panggilan tanpa konteks sesi. |
+| Keamanan | Jangan gunakan ini saja untuk autentikasi atau otorisasi. |
+| Privasi | Server jarak jauh menerima ID mentah dan dapat mencatat atau menyimpannya. |
+
+## Pengelolaan
+
+Daftar server dan status koneksinya saat ini dari proyek mana pun:
+
+```sh
+opencode mcp list
+```
+
+Gunakan `/mcps` di OpenCode untuk melihat, menghubungkan, memutus, atau mengautentikasi server. Gunakan CLI untuk menambah server dan mengelola kredensial OAuth:
+
+```sh
+opencode mcp add sentry --url https://mcp.sentry.dev/mcp
+opencode mcp auth sentry
+opencode mcp logout sentry
+```
+
+Jalankan `opencode mcp auth` tanpa nama untuk memilih dari server yang mendukung OAuth:
+
+```sh
+opencode mcp auth
+```
+
+Untuk menghapus server, hapus entrinya dari konfigurasi proyek atau global tempat server itu ditambahkan:
+
+```jsonc
+{
+  "mcp": {
+    "servers": {},
+  },
+}
+```
+
+Memutus server di `/mcps` tidak mengubah konfigurasi. Edit konfigurasi secara langsung untuk pengaturan klien OAuth, batas waktu, direktori kerja, atau agar server tetap terputus:
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "sentry": {
+        "type": "remote",
+        "url": "https://mcp.sentry.dev/mcp",
+        "disabled": true,
+      },
+    },
+  },
+}
+```

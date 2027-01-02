@@ -1,0 +1,159 @@
+---
+title: "Instruksi"
+description: "Berikan panduan proyek yang persisten kepada OpenCode dengan berkas AGENTS.md, dan lihat cakupan penerapannya, urutan pemuatannya, serta cara kerja fallback CLAUDE.md."
+---
+
+Tambahkan berkas `AGENTS.md` untuk memberikan panduan proyek yang persisten kepada OpenCode. Gunakan berkas ini untuk
+perintah build, catatan arsitektur, konvensi kode, dan persyaratan verifikasi.
+
+```md title="AGENTS.md"
+# Project instructions
+
+- Run `bun typecheck` after changing TypeScript.
+- Keep database queries in `src/database`.
+- Do not edit generated files directly.
+```
+
+Commit berkas instruksi proyek agar semua orang yang bekerja di repositori menerima panduan yang sama.
+
+## Cakupan
+
+Tempatkan `AGENTS.md` di direktori tempat panduannya harus berlaku. OpenCode memuat berkas global lalu setiap
+`AGENTS.md` dari direktori ruang kerja saat ini menuju direktori home. Untuk ruang kerja di luar direktori home,
+OpenCode berhenti di akar proyek.
+
+```text
+~/.config/opencode/AGENTS.md
+~/code/my-project/AGENTS.md
+~/code/my-project/packages/AGENTS.md
+~/code/my-project/packages/web/AGENTS.md  ← current workspace
+```
+
+Dalam contoh ini, keempat berkas dimuat. Berkas-berkas tersebut digabungkan dalam urutan ini:
+
+```text
+~/.config/opencode/AGENTS.md
+packages/web/AGENTS.md
+packages/AGENTS.md
+AGENTS.md
+```
+
+Simpan panduan yang berlaku di mana saja dalam berkas global. Letakkan panduan untuk seluruh repositori di akar
+proyek dan panduan yang lebih spesifik lebih dekat ke kode yang dicakupnya. OpenCode menggabungkan berkas-berkas
+tersebut dan tidak menyelesaikan konflik di antaranya.
+
+Jika ruang kerja berada di luar akar proyek, hanya berkas global yang dimuat. Atur
+`OPENCODE_DISABLE_PROJECT_CONFIG=1` untuk melewati penemuan `AGENTS.md` proyek tanpa menonaktifkan berkas global.
+
+### Fallback CLAUDE.md
+
+Di direktori mana pun yang tidak memiliki `AGENTS.md`, OpenCode membaca `CLAUDE.md` sebagai gantinya. Tanpa
+`~/.config/opencode/AGENTS.md` global, OpenCode membaca `~/.claude/CLAUDE.md`. `AGENTS.md` milik suatu direktori
+selalu diutamakan daripada `CLAUDE.md` di direktori yang sama, sehingga symlink di antara keduanya hanya dimuat sekali.
+
+Atur `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1` untuk melewati semua `CLAUDE.md`, atau
+`OPENCODE_DISABLE_CLAUDE_CODE=1` untuk juga melewati keahlian `.claude`. Server membaca keduanya saat mulai. Untuk
+layanan latar belakang, simpan keduanya secara persisten dengan `opencode service set env` lalu jalankan
+`opencode service restart`.
+
+## Penemuan
+
+Berkas instruksi di bawah ruang kerja ditemukan saat agen menjelajahi proyek. Membaca berkas atau menampilkan daftar
+direktori memuat berkas `AGENTS.md` apa pun di antara target tersebut dan ruang kerja.
+
+```text
+my-project/                         ← current workspace
+├── AGENTS.md                       loaded initially
+└── packages/
+    └── web/
+        ├── AGENTS.md               loaded when this area is read
+        └── src/
+            └── app.ts              read target
+```
+
+Berkas bersarang dimuat mulai dari yang terdekat dan duplikatnya dihapus selama entri instruksinya tetap ada di
+riwayat yang terlihat oleh model. Membaca area yang sama lagi biasanya tidak menyuntikkannya kembali. Jika perangkuman
+atau pengembalian menghapus entri tersebut, pembacaan berikutnya dapat memuat berkas itu lagi.
+
+Perubahan pada berkas bersarang tidak terdeteksi otomatis setelah berkas dimuat. Mulai sesi baru saat teks yang
+diperbarui harus langsung berlaku.
+
+## Urutan
+
+Prompt sistem agen atau penyedia yang dipilih dikirim terlebih dahulu. OpenCode lalu menyusun instruksi awal dalam
+urutan ini:
+
+```text
+1. Agent or provider system prompt
+2. Code Mode tool guidance, when enabled
+3. MCP server, reference, and skill guidance
+4. Global and project AGENTS.md files, then configured instructions
+5. Built-in date and environment context
+6. Session-specific instruction entries supplied through the API
+```
+
+Sumber-sumber ini digabungkan, bukan digunakan sebagai penimpaan. Berkas `AGENTS.md` bersarang yang ditemukan kemudian
+ditambahkan ke riwayat sesi dalam urutan penemuan.
+
+## Pembaruan
+
+Ubah `AGENTS.md` global atau yang ditemukan ke arah atas saat sesi berjalan untuk memperbarui panduannya.
+
+```bash
+$ printf '\n- Run the integration suite before committing.\n' >> AGENTS.md
+```
+
+Sebelum permintaan model berikutnya, OpenCode mendeteksi perubahan tersebut dan menambahkan pembaruan instruksi sebelum
+mengirim input yang tertunda:
+
+```text
+AGENTS.md changes
+→ instruction update
+→ next prompt
+```
+
+- Menghapus semua `AGENTS.md` ambient memberi tahu sesi bahwa instruksi ambient sebelumnya tidak lagi berlaku.
+- Kegagalan baca sementara mempertahankan instruksi terakhir yang diketahui, bukan menganggapnya dihapus.
+- Memindahkan sesi mempertahankan status instruksinya, sehingga panduan di tujuan diperkenalkan sebagai pembaruan.
+- Mengonfirmasi pengembalian sesi menghapus status instruksinya dan memuat ulang instruksi sebelum prompt berikutnya.
+
+Nilai instruksi tetap memiliki hak istimewa. Klien dapat melihat sumber mana yang berubah, tetapi tidak dapat melihat
+isinya.
+
+## Konfigurasi
+
+Gunakan array `instructions` untuk menambahkan berkas, pola glob, atau URL HTTP(S) bersama berkas `AGENTS.md` yang
+ditemukan:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": [
+    "CONTRIBUTING.md",
+    "docs/guidelines/*.md",
+    "~/rules/opencode.md",
+    "https://example.com/instructions.md",
+  ],
+}
+```
+
+Instruksi yang dikonfigurasi dimuat setelah berkas `AGENTS.md`, dalam urutan pencantumannya. Entri dari setiap dokumen
+konfigurasi digabungkan.
+
+| Entri                   | Resolusi                                                           |
+| ----------------------- | -------------------------------------------------------------------- |
+| Jalur relatif atau glob   | Dicari di setiap direktori dari ruang kerja hingga akar proyek |
+| Jalur `~/`               | Diselesaikan dari direktori home Anda                                    |
+| Jalur absolut           | Digunakan sebagaimana ditulis; nama berkasnya dapat berupa glob                         |
+| `http://` atau `https://` | Diambil saat konfigurasi dimuat, dengan batas waktu lima detik                |
+
+- Berkas lokal diperbarui seperti `AGENTS.md` saat berubah. Berkas baru yang cocok dengan glob dimuat pada perubahan
+  konfigurasi berikutnya.
+- Berkas yang tidak ada dilewati. URL yang tidak dapat diambil dilewati, atau mempertahankan konten terakhir yang
+  diambilnya.
+- Dengan `OPENCODE_DISABLE_PROJECT_CONFIG=1`, atau saat ruang kerja berada di luar proyek, entri relatif diselesaikan
+  terhadap direktori konfigurasi global.
+
+Ruang kerja [OpenCode Console](/console) yang terhubung juga dapat berbagi instruksi.
+
+Lihat [Konfigurasi](/config) untuk lokasi konfigurasi dan prioritasnya.

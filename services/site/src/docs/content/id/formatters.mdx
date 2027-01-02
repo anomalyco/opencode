@@ -1,0 +1,198 @@
+---
+title: "Formatter"
+description: "Format berkas setelah OpenCode mengeditnya, dengan formatter bawaan seperti Prettier, Biome, gofmt, dan Ruff, atau dengan perintah Anda sendiri."
+---
+
+OpenCode dapat memformat berkas setelah alat `write`, `edit`, atau `patch` mengubahnya. Formatter nonaktif secara
+bawaan, jadi aktifkan di konfigurasi Anda:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "formatter": true,
+}
+```
+
+## Aktifkan
+
+Atur `formatter` ke `true` untuk mengaktifkan setiap formatter bawaan. OpenCode hanya menjalankan formatter bawaan saat
+executable-nya dan persyaratan khusus proyek yang diperlukan tersedia.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "formatter": true,
+}
+```
+
+Objek juga mengaktifkan formatter bawaan dan memungkinkan Anda menimpanya atau menambahkan formatter kustom. Objek
+kosong mempertahankan pengaturan formatter yang diwariskan, sedangkan `true` mengatur ulang pengaturan tersebut ke
+formatter bawaan.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "formatter": {},
+}
+```
+
+## Bawaan
+
+OpenCode menyertakan definisi formatter ini. Sebagian besar memerlukan ketersediaan perintah yang disebutkan; definisi
+dengan aturan deteksi tambahan mencantumkannya di bawah.
+
+| Formatter | Ekstensi | Persyaratan |
+| --- | --- | --- |
+| `gofmt` | `.go` | perintah `gofmt` |
+| `mix` | `.ex`, `.exs`, `.eex`, `.heex`, `.leex`, `.neex`, `.sface` | perintah `mix` |
+| `oxfmt` | `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts` | dependensi `oxfmt` di `package.json` |
+| `prettier` | `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`, `.html`, `.htm`, `.css`, `.scss`, `.sass`, `.less`, `.vue`, `.svelte`, `.json`, `.jsonc`, `.yaml`, `.yml`, `.toml`, `.xml`, `.md`, `.mdx`, `.graphql`, `.gql` | dependensi `prettier` di `package.json` |
+| `biome` | Ekstensi yang sama seperti `prettier` di atas | `biome.json` atau `biome.jsonc` dan biner `@biomejs/biome` yang terinstal |
+| `zig` | `.zig`, `.zon` | perintah `zig` |
+| `clang-format` | `.c`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.h`, `.hh`, `.hpp`, `.hxx`, `.h++`, `.ino`, `.C`, `.H` | perintah `clang-format` dan `.clang-format` |
+| `ktlint` | `.kt`, `.kts` | perintah `ktlint` |
+| `ruff` | `.py`, `.pyi` | perintah `ruff` dan konfigurasi atau deklarasi dependensi Ruff |
+| `air` | `.R` | perintah `air` yang mengidentifikasi dirinya sebagai formatter R |
+| `uv` | `.py`, `.pyi` | perintah `uv` dengan dukungan `uv format` |
+| `rubocop` | `.rb`, `.rake`, `.gemspec`, `.ru` | perintah `rubocop` |
+| `standardrb` | `.rb`, `.rake`, `.gemspec`, `.ru` | perintah `standardrb` |
+| `htmlbeautifier` | `.erb` | perintah `htmlbeautifier` |
+| `dart` | `.dart` | perintah `dart` |
+| `ocamlformat` | `.ml`, `.mli` | perintah `ocamlformat` dan `.ocamlformat` |
+| `terraform` | `.tf`, `.tfvars` | perintah `terraform` |
+| `latexindent` | `.tex` | perintah `latexindent` |
+| `gleam` | `.gleam` | perintah `gleam` |
+| `shfmt` | `.sh`, `.bash` | perintah `shfmt` |
+| `nixfmt` | `.nix` | perintah `nixfmt` |
+| `rustfmt` | `.rs` | perintah `rustfmt` |
+| `pint` | `.php` | `laravel/pint` di `composer.json` |
+| `ormolu` | `.hs` | perintah `ormolu` |
+| `cljfmt` | `.clj`, `.cljs`, `.cljc`, `.edn` | perintah `cljfmt` |
+| `dfmt` | `.d` | perintah `dfmt` |
+
+Misalnya, mengaktifkan formatter bawaan memungkinkan OpenCode menemukan dan menjalankan dependensi Prettier lokal
+proyek untuk berkas yang cocok:
+
+```jsonc title="opencode.jsonc"
+{
+  "formatter": true,
+}
+```
+
+## Sesuaikan
+
+Tambahkan entri bernama untuk mengubah formatter bawaan atau menentukan formatter kustom. Formatter kustom memerlukan
+`command` dan `extensions` untuk dapat berjalan.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "formatter": {
+    "prettier": {
+      "environment": {
+        "NODE_ENV": "development",
+      },
+      "extensions": [".js", ".ts"],
+    },
+    "deno-markdown": {
+      "command": ["deno", "fmt", "$FILE"],
+      "extensions": [".md"],
+    },
+  },
+}
+```
+
+| Bidang | Tipe | Perilaku |
+| --- | --- | --- |
+| `disabled` | `boolean` | Menghapus formatter bernama saat bernilai `true`. |
+| `command` | `string[]` | Mengganti perintah bawaan atau menentukan perintah kustom. |
+| `environment` | `Record<string, string>` | Menambahkan variabel lingkungan sambil mempertahankan lingkungan induk. |
+| `extensions` | `string[]` | Mengganti daftar ekstensi bawaan atau menentukan daftar kustom. Sertakan titik di awal. |
+
+Semua bidang bersifat opsional. Entri bawaan mewarisi nilai yang tidak diisi, sedangkan entri baru tanpa perintah atau
+ekstensi tidak dapat berjalan.
+
+```jsonc title="opencode.jsonc"
+{
+  "formatter": {
+    "prettier": {
+      "extensions": [".md", ".mdx"],
+    },
+  },
+}
+```
+
+## Perintah
+
+`command` adalah array argumen, bukan string perintah shell. OpenCode mengganti `$FILE` dengan jalur absolut berkas dan
+menjalankan perintah dari direktori proyek yang aktif.
+
+```jsonc title="opencode.jsonc"
+{
+  "formatter": {
+    "custom": {
+      "command": ["custom-fmt", "--write", "$FILE"],
+      "extensions": [".custom"],
+    },
+  },
+}
+```
+
+## Pencocokan
+
+OpenCode membandingkan ekstensi akhir berkas dengan `extensions`. Pencocokan bersifat peka huruf besar-kecil, dan
+entri majemuk seperti `.part.md` tidak cocok dengan `notes.part.md` karena ekstensi akhirnya adalah `.md`.
+
+```jsonc title="opencode.jsonc"
+{
+  "formatter": {
+    "markdown": {
+      "command": ["deno", "fmt", "$FILE"],
+      "extensions": [".md"],
+    },
+  },
+}
+```
+
+Saat beberapa formatter cocok, OpenCode mencobanya dalam urutan terdaftar dan berhenti setelah perintah pertama yang
+berhasil. Formatter bawaan mempertahankan urutan bawaannya; entri kustom menyusul dalam urutan objek. Jika salah satunya
+keluar dengan status tidak berhasil, OpenCode mencatat kegagalan tersebut dan mencoba kecocokan berikutnya.
+
+```jsonc title="opencode.jsonc"
+{
+  "formatter": {
+    "preferred": {
+      "command": ["preferred-fmt", "$FILE"],
+      "extensions": [".foo"],
+    },
+    "fallback": {
+      "command": ["fallback-fmt", "$FILE"],
+      "extensions": [".foo"],
+    },
+  },
+}
+```
+
+## Nonaktifkan
+
+Pemformatan nonaktif saat tidak ada berkas konfigurasi yang mengatur `formatter`. Untuk menonaktifkan pemformatan yang
+diaktifkan oleh berkas dengan prioritas lebih rendah, atur ke `false`.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "formatter": false,
+}
+```
+
+Untuk menonaktifkan satu formatter bawaan sementara yang lain tetap aktif, tandai entri bernamanya sebagai nonaktif.
+
+```jsonc title="opencode.jsonc"
+{
+  "formatter": {
+    "prettier": {
+      "disabled": true,
+    },
+  },
+}
+```

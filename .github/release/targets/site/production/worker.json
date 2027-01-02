@@ -70,7 +70,10 @@
       "!/th/docs/pagefind/*",
       "/tr/docs",
       "/tr/docs/*",
-      "!/tr/docs/pagefind/*"
+      "!/tr/docs/pagefind/*",
+      "/id/docs",
+      "/id/docs/*",
+      "!/id/docs/pagefind/*"
     ]
   },
   "domains": ["opencode.ai", "docs.opencode.ai"],
