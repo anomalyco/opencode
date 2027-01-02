@@ -4,17 +4,22 @@ import {
   CodeRenderable,
   DiffRenderable,
   getTreeSitterClient,
+  parseColor,
   type ColorInput,
   type DiffGutterOptions,
   type OnHighlightCallback,
   type Renderable,
+  type RGBA,
   type ScrollBoxRenderable,
   type SimpleHighlight,
+  type SyntaxStyle,
 } from "@opentui/core"
 import type { JSX } from "@opentui/solid"
 import { useRenderer } from "@opentui/solid"
-import { batch, createMemo, createSignal, For, onCleanup, Show, splitProps } from "solid-js"
+import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, Show, splitProps } from "solid-js"
+import { tint } from "../theme/color"
 import { splitAddedPatch, splitPatchHunks, type AddedPatchChunk } from "../util/diff"
+import { intraLineRanges, type Emphasis, type IntraLinePatch, type IntraLinePane } from "../util/intra-line"
 
 export interface PatchDiffRef {
   readonly hunks: () => readonly (DiffRenderable | BoxRenderable)[]
@@ -23,6 +28,10 @@ export interface PatchDiffRef {
 // Smaller patches render fine as a single DiffRenderable; only split files large enough to stall the TUI.
 const VIRTUAL_MIN_LINES = 3000
 const VIRTUAL_CHUNK_LINES = 128
+// Parsing is linear but a streamed megabyte patch gains nothing from intra-line emphasis.
+const MAX_INTRA_LINE_PATCH = 500_000
+// Move the line wash far enough toward the bright sign colour that edited characters read as a second layer.
+const INTRA_EMPHASIS = 0.35
 
 type Props = Omit<JSX.IntrinsicElements["diff"], "diff" | "lineNumberBg" | "ref"> & {
   diff: string
@@ -32,10 +41,20 @@ type Props = Omit<JSX.IntrinsicElements["diff"], "diff" | "lineNumberBg" | "ref"
   scroll?: () => ScrollBoxRenderable | undefined
   /** Extra gutter columns before the line numbers, painted in each row's color. */
   gutterPadding?: number
+  /** Emphasize the characters that changed inside paired lines. Defaults to "word". */
+  emphasis?: "word" | "char" | "none"
 }
 
 export function PatchDiff(props: Props) {
-  const [local, diffProps] = splitProps(props, ["diff", "hunkFg", "lineNumberBg", "ref", "scroll", "gutterPadding"])
+  const [local, diffProps] = splitProps(props, [
+    "diff",
+    "hunkFg",
+    "lineNumberBg",
+    "ref",
+    "scroll",
+    "gutterPadding",
+    "emphasis",
+  ])
   const hunks = createMemo(() => splitPatchHunks(local.diff))
   const chunks = createMemo(() => {
     if (!local.scroll) return
@@ -54,6 +73,50 @@ export function PatchDiff(props: Props) {
     return { paddingLeft, minDigits: String(Math.max(1, ...last)).length }
   })
   const nodes = new Map<number, DiffRenderable>()
+  const emphasis = () => local.emphasis ?? "word"
+  // Tint the line wash toward the bright sign colour so edited characters stand out without a new theme token.
+  const colors = createMemo(() => ({
+    added: tint(
+      parseColor(diffProps.addedBg ?? "#1a4d1a"),
+      parseColor(diffProps.addedSignColor ?? "#22c55e"),
+      INTRA_EMPHASIS,
+    ),
+    removed: tint(
+      parseColor(diffProps.removedBg ?? "#4d1a1a"),
+      parseColor(diffProps.removedSignColor ?? "#ef4444"),
+      INTRA_EMPHASIS,
+    ),
+  }))
+  const attachPane = (code: CodeRenderable, node: DiffRenderable, pane: "unified" | "left" | "right") => {
+    if (!originals.has(code)) originals.set(code, code.onHighlight)
+    const original = originals.get(code)
+    code.onHighlight = async (highlights, context) => {
+      const base = original ? ((await original(highlights, context)) ?? highlights) : highlights
+      const mode = emphasis()
+      if (mode === "none" || node.diff.length > MAX_INTRA_LINE_PATCH || !/(^|\n)-/.test(node.diff)) return base
+      ensureStyles(code, colors())
+      const ranges = rangesFor(node.diff, mode)
+      const selected = pane === "left" ? ranges.left : pane === "right" ? ranges.right : ranges.unified
+      const extra = intraHighlights(code.content, selected)
+      return extra.length === 0 ? base : [...base, ...extra]
+    }
+  }
+  // A view switch replaces the CodeRenderables inside each DiffRenderable without re-running its ref.
+  const attach = (node: DiffRenderable, attempt = 0) => {
+    if (node.isDestroyed) return
+    const codes = findCodes(node)
+    if (codes.length === 0) {
+      // A split rebuild can land after the ref or view change that asked for this attach.
+      if (attempt < 2) setTimeout(() => attach(node, attempt + 1), 0)
+      return
+    }
+    if (node.view === "split") {
+      if (codes[0]) attachPane(codes[0], node, "left")
+      if (codes[1]) attachPane(codes[1], node, "right")
+      return
+    }
+    if (codes[0]) attachPane(codes[0], node, "unified")
+  }
   let virtualRoot: BoxRenderable | undefined
   local.ref?.({
     hunks: () => {
@@ -67,7 +130,19 @@ export function PatchDiff(props: Props) {
   const register = (index: number, node: DiffRenderable) => {
     nodes.set(index, node)
     onCleanup(() => nodes.delete(index))
+    attach(node)
+    queueMicrotask(() => attach(node))
   }
+  createEffect(
+    on(
+      () => diffProps.view,
+      () =>
+        queueMicrotask(() => {
+          for (const node of nodes.values()) attach(node)
+        }),
+      { defer: true },
+    ),
+  )
 
   return (
     <Show
@@ -201,9 +276,89 @@ function VirtualAddedPatch(props: {
   )
 }
 
-function findCode(node: Renderable): CodeRenderable | undefined {
-  if (node instanceof CodeRenderable) return node
-  return node.getChildren().reduce<CodeRenderable | undefined>((found, child) => found ?? findCode(child), undefined)
+function findCodes(node: Renderable, found: CodeRenderable[] = []) {
+  for (const child of node.getChildren()) {
+    if (child instanceof CodeRenderable) found.push(child)
+    else findCodes(child, found)
+  }
+  return found
+}
+
+function findCode(node: Renderable) {
+  return findCodes(node)[0]
+}
+
+const ADDED_STYLE = "diff.intra.line.added"
+const REMOVED_STYLE = "diff.intra.line.removed"
+
+// The theme's SyntaxStyle is shared by every diff, so a registration is reused until the tinted colours change.
+const styles = new WeakMap<SyntaxStyle, string>()
+const originals = new WeakMap<CodeRenderable, OnHighlightCallback | undefined>()
+
+// Split and unified panes share one patch, and a streamed patch is highlighted repeatedly while it grows.
+const cache = new Map<string, IntraLinePatch>()
+
+function rangesFor(patch: string, emphasis: Emphasis) {
+  const key = `${emphasis}:${patch}`
+  const hit = cache.get(key)
+  if (hit) return hit
+  const ranges = intraLineRanges(patch, emphasis)
+  if (patch.length <= MAX_INTRA_LINE_PATCH) {
+    cache.set(key, ranges)
+    const oldest = cache.keys().next()
+    if (cache.size > 8 && !oldest.done) cache.delete(oldest.value)
+  }
+  return ranges
+}
+
+function ensureStyles(code: CodeRenderable, colors: { added: RGBA; removed: RGBA }) {
+  const style = code.syntaxStyle
+  const key = `${colorKey(colors.added)}|${colorKey(colors.removed)}`
+  if (styles.get(style) === key) return
+  style.registerStyle(ADDED_STYLE, { bg: colors.added })
+  style.registerStyle(REMOVED_STYLE, { bg: colors.removed })
+  styles.set(style, key)
+}
+
+function colorKey(color: RGBA) {
+  return `${color.r.toFixed(4)},${color.g.toFixed(4)},${color.b.toFixed(4)}`
+}
+
+// Ranges address the pane's logical lines. Find each line in the rendered content by order, which tolerates the
+// empty alignment rows a wrapped split view inserts.
+function intraHighlights(content: string, pane: IntraLinePane): SimpleHighlight[] {
+  if (pane.ranges.length === 0) return []
+
+  const lines = content.split("\n")
+  const offsets: number[] = []
+  let total = 0
+  for (const line of lines) {
+    offsets.push(total)
+    total += line.length + 1
+  }
+
+  const highlights: SimpleHighlight[] = []
+  let cursor = 0
+  let current = -1
+  let index = -1
+  for (const range of pane.ranges) {
+    if (range.line !== current) {
+      const expected = pane.lines[range.line]
+      if (expected === undefined) break
+      index = lines.indexOf(expected, cursor)
+      if (index === -1) break
+      cursor = index + 1
+      current = range.line
+    }
+    const line = lines[index] ?? ""
+    if (range.end > line.length) continue
+    highlights.push([
+      offsets[index] + range.start,
+      offsets[index] + range.end,
+      range.side === "added" ? ADDED_STYLE : REMOVED_STYLE,
+    ])
+  }
+  return highlights
 }
 
 function lineCount(chunks: readonly AddedPatchChunk[]) {

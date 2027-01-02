@@ -1103,6 +1103,7 @@ export function DiffViewerContent(props: {
                                       gutterPadding={compact() ? 1 : 0}
                                       width="100%"
                                       wrapMode="char"
+                                      emphasis={config.data.diffs?.emphasis ?? "word"}
                                       fg={theme.text.base}
                                       addedBg={theme.diff.background.added}
                                       removedBg={theme.diff.background.removed}
