@@ -470,18 +470,22 @@ export const nativeLayer = Layer.effect(
           const directory = input.type === "file" ? path.dirname(input.target) : input.target
           const names = new Set(input.type === "file" ? [path.basename(input.target)] : input.names)
           return Effect.try({
-            try: () =>
-              watch(directory, { recursive: false }, (_event, file) => {
+            try: () => {
+              // When macOS drops events, it reports a change to the watched directory instead of the files in it.
+              const self = process.platform === "darwin" ? path.basename(realpathSync(directory)) : undefined
+              return watch(directory, { recursive: false }, (event, file) => {
+                const unknown = !file || (event === "change" && file === self)
                 // Case-insensitive volumes (the macOS default) report the name on disk, which can differ in case
                 // from the watched one. A false match on a case-sensitive volume only costs a spurious update.
                 const matches =
-                  file && names.has(file)
+                  !unknown && names.has(file)
                     ? [file]
-                    : [...names].filter((name) => !file || name.toLowerCase() === file.toLowerCase())
+                    : [...names].filter((name) => unknown || name.toLowerCase() === file.toLowerCase())
                 for (const name of matches) {
                   input.publish({ path: path.join(directory, name), type: "update" })
                 }
-              }),
+              })
+            },
             catch: (error) => error,
           }).pipe(
             Effect.map((subscription): Subscription => {
