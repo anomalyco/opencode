@@ -7,6 +7,7 @@ import { expect, spyOn, test } from "bun:test"
 import { onMount } from "solid-js"
 import { DialogIntegration } from "../../../src/component/dialog-integration"
 import { ConfigProvider } from "../../../src/config"
+import type { ClipboardService } from "../../../src/context/clipboard"
 import { ClientProvider } from "../../../src/context/client"
 import { DataProvider, useData } from "../../../src/context/data"
 import { Keymap } from "../../../src/context/keymap"
@@ -411,7 +412,33 @@ test("marks OpenCode account as recommended in the method picker and links the A
   expect(keyPrompt).toContain("https://opencode.ai/console")
 })
 
-async function renderMenu(integrationID?: string) {
+test("clicking a dialog link over SSH without a display copies it", async () => {
+  await withBrowserEnv({ SSH_CONNECTION: "10.0.0.2 50000 10.0.0.1 22" }, async () => {
+    using openSpy = spyOn(Open, "openUrl").mockResolvedValue(undefined as never)
+    const copied: string[] = []
+    await using fixture = await renderMenu(undefined, {
+      read: async () => undefined,
+      write: async (text) => void copied.push(text),
+    })
+    await fixture.app.waitForFrame(
+      (frame) => frame.includes("OpenCode") && fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+    )
+    fixture.app.mockInput.pressEnter()
+    await fixture.app.waitForFrame((frame) => frame.includes("Connect OpenCode"))
+    fixture.app.mockInput.pressArrow("down")
+    fixture.app.mockInput.pressEnter()
+    const rows = (await fixture.app.waitForFrame((frame) => frame.includes("https://opencode.ai/console"))).split("\n")
+    const row = rows.findIndex((line) => line.includes("https://opencode.ai/console"))
+
+    await fixture.app.mockMouse.click(rows[row]!.indexOf("https://"), row)
+    await fixture.app.waitForFrame((frame) => frame.includes("Copied URL"))
+    expect(copied).toEqual(["https://opencode.ai/console"])
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(fixture.app.captureCharFrame()).toContain("Create a key at")
+  })
+})
+
+async function renderMenu(integrationID?: string, clipboard?: ClipboardService) {
   const calls = createFetch(async (url, request) => {
     if (url.pathname !== "/api/integration") return undefined
     const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
@@ -473,7 +500,7 @@ async function renderMenu(integrationID?: string) {
 
   const app = await testRender(
     () => (
-      <TestTuiContexts>
+      <TestTuiContexts clipboard={clipboard}>
         <ConfigProvider config={createTuiResolvedConfig()}>
           <Keymap.Provider>
             <ToastProvider>
@@ -484,6 +511,7 @@ async function renderMenu(integrationID?: string) {
                       <DialogProvider>
                         <Probe />
                       </DialogProvider>
+                      <Toast />
                     </ThemeProvider>
                   </LocationProvider>
                 </DataProvider>
@@ -763,7 +791,7 @@ test("finishes MCP sign-in before usage loads and leaves the next dialog open", 
 })
 
 async function withBrowserEnv(overrides: Record<string, string | undefined>, fn: () => Promise<void>) {
-  const keys = ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT", "DISPLAY", "WAYLAND_DISPLAY"]
+  const keys = ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT", "DISPLAY", "WAYLAND_DISPLAY", "BROWSER", "WSL_DISTRO_NAME"]
   const previous = new Map(keys.map((key) => [key, process.env[key]]))
   for (const key of keys) {
     const value = overrides[key]
