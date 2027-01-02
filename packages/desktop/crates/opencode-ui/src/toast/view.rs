@@ -117,20 +117,12 @@ fn place_toast_card(
 fn finish_toast_stack(
     stack: El,
     narrow: bool,
-    width: f32,
     w: f32,
     reach: f32,
     clearance: ComposerClearance,
 ) -> El {
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-    let bottom = if narrow {
-        clearance_bottom(clearance, 16.0, 16.0, w, reach)
-    } else if width > 600.0 && crate::glass::is_active() {
-        let left = if rtl { 32.0 } else { width - 32.0 - w };
-        clearance_bottom(clearance, 32.0, left, w, reach)
-    } else {
-        32.0
-    };
+    let bottom = clearance_bottom(clearance, narrow, rtl, w, reach);
     let stack = stack.h(reach.max(1.0));
     let pinned = if narrow {
         stack.pin(Some(16.0), None, None, Some(bottom))
@@ -306,16 +298,14 @@ fn view_ops(s: &dyn ops::ViewOps, p: &Pal) -> Option<El> {
     Some(finish_toast_stack(
         stack,
         narrow,
-        width,
         w,
         reach,
         s.composer_clearance(),
     ))
 }
 
-/// Match Electron's fixed bottom corner on desktop (`packages/ui/src/feedback/toast/toast.tsx`).
-/// At 600 pt or narrower the stack spans the window with 16 pt margins. Only there do we
-/// lift it above the composer so the full-width toast doesn't block Send.
+/// Place the stack at the bottom corner, lifting it 8 pt above the composer or queue dock
+/// whenever it would overlap them horizontally and vertically.
 pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     {
@@ -339,17 +329,30 @@ fn rect_top(r: [f32; 4]) -> f32 {
 }
 
 #[inline(never)]
-fn clearance_bottom(clearance: ComposerClearance, base: f32, left_offset: f32, w: f32, reach: f32) -> f32 {
+fn clearance_bottom(
+    clearance: ComposerClearance,
+    narrow: bool,
+    rtl: bool,
+    w: f32,
+    reach: f32,
+) -> f32 {
+    let base = if narrow { 16.0 } else { 32.0 };
     if clearance == ComposerClearance::None {
         return base;
     }
-    let Some([wx, wy, _, wh]) = rune::memo::layout_with("window", rect_identity) else {
+    let Some([wx, wy, ww, wh]) = rune::memo::layout_with("window", rect_identity) else {
         return base;
     };
     let Some([cx, cy, cw, ch]) = rune::memo::layout_with("composer", rect_identity) else {
         return base;
     };
-    let left = wx + left_offset;
+    let left = if narrow {
+        wx + 16.0
+    } else if rtl {
+        wx + 32.0
+    } else {
+        wx + ww - 32.0 - w
+    };
     if left >= cx + cw || left + w <= cx {
         return base;
     }
@@ -360,11 +363,9 @@ fn clearance_bottom(clearance: ComposerClearance, base: f32, left_offset: f32, w
     } else {
         cy
     };
-    if clearance == ComposerClearance::Draft {
-        let toast_h = reach.max(64.0);
-        if !((wy + wh - base) > top_y && (wy + wh - base - toast_h) < cy + ch) {
-            return base;
-        }
+    let toast_h = reach.max(64.0);
+    if !((wy + wh - base) > top_y && (wy + wh - base - toast_h) < cy + ch) {
+        return base;
     }
     base.max(wy + wh - top_y + 8.0)
 }
