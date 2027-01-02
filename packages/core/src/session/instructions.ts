@@ -13,6 +13,7 @@ import type { FileAccess } from "../file-access.js"
 import { InstructionDiscovery } from "../instruction-discovery.js"
 import { Instructions } from "../instructions/index.js"
 import { Location } from "../location.js"
+import { Skill } from "../skill.js"
 import { SessionEvent } from "./event.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionHistory } from "./history.js"
@@ -120,6 +121,7 @@ const layer = Layer.effect(
     const environment = yield* Environment.Service
     const fs = yield* FSUtil.Service
     const location = yield* Location.Service
+    const skills = yield* Skill.Service
     const root = environment.local
       ? yield* fs.resolve(location.project.directory)
       : environment.path.resolve(location.project.directory)
@@ -172,6 +174,19 @@ const layer = Layer.effect(
         resolvedHome !== undefined && containsDirectory(resolvedHome, start) ? resolvedHome : undefined
       const format = (filepath: string) =>
         targetEnv.id === environment.id ? filepath : EnvironmentPath.format(targetEnv.id, filepath)
+      // A skill's own AGENTS.md is part of that skill, not guidance for the project, so reading one of its files
+      // skips instruction files inside any skill folder on this Location's environment.
+      const skillDirs =
+        targetEnv.id === environment.id
+          ? yield* Effect.forEach(
+              (yield* skills.list()).flatMap((skill) => {
+                const located = Skill.locate(skill)
+                return located._tag === "disk" ? [located.directory] : []
+              }),
+              resolve,
+              { concurrency: "unbounded" },
+            )
+          : []
       const isExcluded = (dir: string) =>
         (exclusiveStop !== undefined && containsDirectory(dir, exclusiveStop)) ||
         (resolvedLocation !== undefined && containsDirectory(dir, resolvedLocation))
@@ -194,6 +209,7 @@ const layer = Layer.effect(
             input.names.length === 0 ||
             !sameDirectory(rules.join(dir, input.names[0]), targetPath),
         )
+        .filter((dir) => !skillDirs.some((skillDir) => containsDirectory(skillDir, dir)))
         .map((dir) => ({ dir, key: normalizeKey(format(dir)) }))
       if (dirs.length === 0) return
 
@@ -309,5 +325,5 @@ function describePath(root: string, filepath: string, rules: PlatformPath) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Bus.node, Database.node, Environment.node, FSUtil.node, Location.node],
+  deps: [Bus.node, Database.node, Environment.node, FSUtil.node, Location.node, Skill.node],
 })
