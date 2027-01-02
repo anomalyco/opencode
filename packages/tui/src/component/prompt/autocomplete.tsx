@@ -207,6 +207,12 @@ export function Autocomplete(props: {
     const extmarkStart = store.index
     const extmarkEnd = extmarkStart + measureEditText(virtualText, { widthMethod: renderer.widthMethod })
 
+    if (part.value.mention) {
+      part.value.mention.start = extmarkStart
+      part.value.mention.end = extmarkEnd
+      part.value.mention.text = virtualText
+    }
+
     const styleId =
       part.type === "file" ? props.fileStyleId : part.type === "skill" ? props.skillStyleId : props.agentStyleId
 
@@ -232,11 +238,6 @@ export function Autocomplete(props: {
           }
           return
         }
-        if (part.value.mention) {
-          part.value.mention.start = extmarkStart
-          part.value.mention.end = extmarkEnd
-          part.value.mention.text = virtualText
-        }
         const index = files.length
         files.push(part.value)
         props.setExtmark({ type: "file", index }, extmarkId)
@@ -246,11 +247,6 @@ export function Autocomplete(props: {
       if (part.type === "skill") {
         const skills = (draft.skills ??= [])
         if (skills.some((skill) => skill.id === part.value.id)) return
-        if (part.value.mention) {
-          part.value.mention.start = extmarkStart
-          part.value.mention.end = extmarkEnd
-          part.value.mention.text = virtualText
-        }
         const index = skills.length
         skills.push(part.value)
         props.setExtmark({ type: "skill", index }, extmarkId)
@@ -258,11 +254,6 @@ export function Autocomplete(props: {
       }
 
       const agents = (draft.agents ??= [])
-      if (part.value.mention) {
-        part.value.mention.start = extmarkStart
-        part.value.mention.end = extmarkEnd
-        part.value.mention.text = virtualText
-      }
       const index = agents.length
       agents.push(part.value)
       props.setExtmark({ type: "agent", index }, extmarkId)

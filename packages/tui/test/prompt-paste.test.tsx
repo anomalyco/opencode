@@ -20,7 +20,7 @@ test("the prompt keeps pasted control characters and drops escape sequences", as
   expect(setup.renderer.currentFocusedEditor?.plainText).toBe("xa\fbc\0d")
 })
 
-async function promptApp(seed?: PromptInfo) {
+async function promptApp(seed?: PromptInfo, files: string[] = []) {
   const sessionID = `ses_paste_${crypto.randomUUID()}`
   const prompted = Promise.withResolvers<any>()
   if (seed) saveDraft(sessionID, { prompt: seed, cursor: Infinity })
@@ -31,6 +31,13 @@ async function promptApp(seed?: PromptInfo) {
       if (url.pathname === "/api/agent") return json({ location, data: [agent("build")] })
       if (url.pathname === "/api/model") return json({ location, data: [model("Paste Model")] })
       if (url.pathname === `/api/session/${sessionID}`) return json({ data: session(sessionID) })
+      if (url.pathname === "/api/fs/find") {
+        const query = url.searchParams.get("query") ?? ""
+        return json({
+          location,
+          data: files.filter((file) => file.includes(query)).map((file) => ({ path: file, type: "file" })),
+        })
+      }
       if (url.pathname.endsWith("/message") || url.pathname.endsWith("/inbox")) return json({ data: [], cursor: {} })
       if (url.pathname.endsWith("/prompt")) {
         prompted.resolve(await request.json())
@@ -124,4 +131,56 @@ test.each([
   await setup.waitFor(() => text() === `see ${part.mention.text} `)
   setup.mockInput.pressEnter()
   expect((await prompted)[kind]).toEqual([part])
+})
+
+async function insertFileMention(
+  setup: Awaited<ReturnType<typeof createAppFixture>>,
+  text: () => string | undefined,
+  file: string,
+  expected: string,
+) {
+  await setup.mockInput.typeText(`@${file.slice(0, 4)}`)
+  await setup.waitForFrame((frame) => frame.includes(file))
+  setup.mockInput.pressEnter()
+  await setup.waitFor(() => text() === expected)
+}
+
+test.each([
+  ["after editing the draft", true],
+  ["on immediate submit after deleting the first chip", false],
+])("deleting the first repeated @file mention preserves both files %s", async (_label, editAfterDelete) => {
+  const first = "fixture-notes.md"
+  const second = "summary.md"
+  const { setup, prompted, text } = await promptApp(undefined, [first, second])
+  await using _ = setup
+
+  await insertFileMention(setup, text, first, `@${first} `)
+  await insertFileMention(setup, text, first, `@${first} @${first} `)
+  await insertFileMention(setup, text, second, `@${first} @${first} @${second} `)
+
+  setup.mockInput.pressKey("a", { ctrl: true })
+  setup.mockInput.pressKey("DELETE")
+  if (editAfterDelete) {
+    setup.mockInput.pressKey("DELETE")
+    await setup.waitFor(() => text() === `@${first} @${second} `)
+    setup.mockInput.pressKey("e", { ctrl: true })
+    await setup.mockInput.typeText("after editing the draft")
+    await setup.waitFor(() => text() === `@${first} @${second} after editing the draft`)
+  } else {
+    await setup.waitFor(() => text() === ` @${first} @${second} `)
+  }
+
+  setup.mockInput.pressEnter()
+  const submitted = await prompted
+  const start = editAfterDelete ? 0 : 1
+  const secondStart = start + `@${first} `.length
+  expect(
+    submitted.files.map((file: PromptFile) => ({
+      name: file.name,
+      mention: file.mention,
+    })),
+  ).toEqual([
+    { name: first, mention: { start, end: start + `@${first}`.length, text: `@${first}` } },
+    { name: second, mention: { start: secondStart, end: secondStart + `@${second}`.length, text: `@${second}` } },
+  ])
 })
