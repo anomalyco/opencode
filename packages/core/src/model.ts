@@ -440,8 +440,10 @@ function preferFree(models: Info[]) {
   return [...picks, ...models.filter((model) => !picks.includes(model))]
 }
 
-/** True only when the model has explicit per-token pricing and every tier has zero input cost. */
-export function isFree(model: Pick<Info, "cost">) {
+/** Only chat and decision models with explicit zero-input pricing qualify. */
+export function isFree(model: Pick<Info, "type" | "cost">) {
+  const kind = model.type ?? "chat"
+  if (kind !== "chat" && kind !== "decision") return false
   return model.cost.length > 0 && !model.cost.some((cost) => cost.input > 0)
 }
 

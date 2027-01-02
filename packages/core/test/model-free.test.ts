@@ -101,6 +101,35 @@ for (const flag of [undefined, "1"]) {
     )
 }
 
+it.effect("OPENCODE_DISABLE_FREE_MODELS=1 keeps non-chat models while dropping free chat and decision models", () =>
+  withEnv({ OPENCODE_DISABLE_FREE_MODELS: "1" }, () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const image = Model.ID.make("grok-imagine-image-2.0")
+      const decision = Model.ID.make("jev-1.13-free")
+      const price = { input: zero, output: zero, cache: { read: zero, write: zero } }
+      yield* providers.transform((editor) => {
+        editor.update(Provider.ID.opencode, () => {})
+        editor.models.update(Provider.ID.opencode, free, (model) => {
+          model.cost = [price]
+        })
+        editor.models.update(Provider.ID.opencode, decision, (model) => {
+          model.type = "decision"
+          model.cost = [price]
+        })
+        editor.models.update(Provider.ID.opencode, image, (model) => {
+          model.type = "image"
+          model.cost = [price]
+        })
+      })
+      expect(yield* models.get(Provider.ID.opencode, free)).toBeUndefined()
+      expect(yield* models.available(["decision"])).toEqual([])
+      expect((yield* models.available(["image"])).map((model) => model.id)).toEqual([image])
+    }).pipe(Effect.provide(layer)),
+  ),
+)
+
 it.effect("a model's speeds are offered only while the model is", () =>
   Effect.gen(function* () {
     const providers = yield* Provider.Service
