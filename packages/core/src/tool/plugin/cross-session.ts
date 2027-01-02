@@ -34,7 +34,7 @@ const CreateInput = Schema.Struct({
     description: 'Model reference: "providerID/modelID" or "providerID/modelID#variant". Defaults to this session\'s.',
   }),
   prompt: Schema.optionalKey(NonEmpty),
-})
+}).annotate({ strictToolInput: true })
 
 const PromptInput = Schema.Struct({
   sessionID: Session.ID,
