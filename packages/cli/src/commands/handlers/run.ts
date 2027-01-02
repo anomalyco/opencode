@@ -20,7 +20,7 @@ export default Runtime.handler(Commands.commands.run, (input) =>
         {
           server,
           message: [...input.message],
-          continue: input.continue,
+          continue: input.continue || input.resume,
           session: Option.getOrUndefined(input.session),
           fork: input.fork,
           worktree: Option.getOrUndefined(input.worktree),
