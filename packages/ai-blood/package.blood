@@ -1,4 +1,4 @@
-/// `ai`: streaming multi-provider AI SDK (`namespace ai`) built on `http.Client`.
+/// `ai`: streaming multi-provider AI package (`namespace ai`) built on `http.Client`.
 /// Zero FFI and zero `provide` inside `ai`; callers supply `http.Client` (and a TLS layer such as
 /// `tls.awslc`, `tls.Unaudited`, or `tls.Disabled`, or `http.Client.Stub` in tests).
 /// `caps` mirrors `pkg/http` on Blood 0.0.30 (until `http` splits its contract root), plus `.Env`

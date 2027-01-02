@@ -9,7 +9,7 @@ import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel
 import { P2p } from "@opencode/core/machine/p2p"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionSearchBuild } from "@opencode/core/session/search-build"
-import { hasDeviceFileTicketURL, isDeviceLinkUpgrade } from "@opencode/protocol/groups/device"
+import { hasDeviceDirectUpgrade, hasDeviceFileTicketURL, isPairJoinURL } from "@opencode/protocol/groups/device"
 import { hasBrowserTunnelUpgrade } from "@opencode/protocol/groups/experimental/browser-tunnel"
 import { hasMcpClientTicketURL } from "@opencode/protocol/groups/mcp"
 import { hasPersistentPtyConnectTicketURL } from "@opencode/protocol/groups/persistent-pty"
@@ -23,7 +23,7 @@ import { NetAddress } from "effect/net"
 import { createServer } from "node:http"
 import { ServerAuth } from "./auth"
 import { isAllowedCorsOrigin } from "./cors"
-import { DeviceP2p, devicesEnabled } from "./handlers/device"
+import { DeviceP2p, DevicesFlag } from "./handlers/device"
 import {
   authorizedRequest,
   classifyBasicCredential,
@@ -192,17 +192,17 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
   const urls = () => [...localURLs(), ...(remoteURLs?.() ?? [])]
   const application = yield* Ref.make(Option.none<App>())
   const devicesRef = yield* Ref.make(Option.none<Devices.Interface>())
+  const devicesEnabledRef = yield* Ref.make(Option.none<Effect.Effect<boolean>>())
   const streamTrackerRef = yield* Ref.make(Option.none<DeviceStreamTracker.Interface>())
   const deviceP2pRef = yield* Ref.make(Option.none<DeviceP2p.Interface>())
   let serverReady = false
   // Off until the routes are up, which is when the flag can be read.
-  const devicesFlag = yield* Ref.make(Effect.succeed(false))
   const app = dispatch(
     password,
     status,
     application,
     devicesRef,
-    devicesFlag,
+    devicesEnabledRef,
     options.app?.version ?? "unknown",
     urls,
     Global.Path.tmp,
@@ -212,7 +212,6 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
     .serve(
       (transform ? transform(app) : app).pipe(
         RequestSite.middleware(options),
-        stripP2pBrowserHeaders,
         compressEventStream,
         etagMiddleware,
         HttpMiddleware.compression({ compressible: isCompressible }),
@@ -221,6 +220,7 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
           exposedHeaders: ["etag", "vary"],
           maxAge: 86_400,
         }),
+        stripP2pBrowserHeaders,
       ),
       errorResponseLogger,
     )
@@ -250,6 +250,7 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
       ),
       Effect.andThen(Ref.set(application, Option.none())),
       Effect.andThen(Ref.set(devicesRef, Option.none())),
+      Effect.andThen(Ref.set(devicesEnabledRef, Option.none())),
       Effect.andThen(
         Ref.get(deviceP2pRef).pipe(
           Effect.flatMap((p2p) => (Option.isSome(p2p) ? p2p.value.shutdown() : Effect.void)),
@@ -293,29 +294,55 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
       yield* Scope.addFinalizer(applicationScope, gateway.removeReservedLocalPort(boundAddress.port))
     }
     const devices = Context.get(context, Devices.Service)
+    const devicesFlag = Context.get(context, DevicesFlag.Service)
     const streamTracker = Context.get(context, DeviceStreamTracker.Service)
     const deviceP2p = Context.get(context, DeviceP2p.Service)
     yield* Ref.set(devicesRef, Option.some(devices))
+    yield* Ref.set(devicesEnabledRef, Option.some(devicesFlag.enabled))
     yield* Ref.set(streamTrackerRef, Option.some(streamTracker))
     yield* Ref.set(deviceP2pRef, Option.some(deviceP2p))
-    yield* Ref.set(devicesFlag, yield* devicesEnabled.pipe(Effect.provide(context)))
+
+    // Attach blood-p2p ONLY in long-running ServerProcess.start (never in createEmbeddedRoutes, ServerFetch,
+    // or ephemeral standalone/ACP servers). `attach` finishes the initial availability probe before `serverReady`
+    // flips true while running the actual network bind in the background.
+    if (options.p2p !== false) {
+      // Parse P2P streams on a dedicated non-listening server with `httpAllowHalfOpen` so clients (such as iOS)
+      // that half-close right after sending a request still get their response, while normal TCP connections on
+      // `bound.server` still cancel in-flight requests when the client disconnects with FIN.
+      const p2pServer = createServer()
+      // `httpAllowHalfOpen` is supported by Node and Bun's `http.Server` but omitted from `@types/node`.
+      Object.assign(p2pServer, { httpAllowHalfOpen: true })
+      p2pServer.keepAliveTimeout = bound.server.keepAliveTimeout
+      p2pServer.headersTimeout = bound.server.headersTimeout
+      p2pServer.on("request", (req, res) => {
+        bound.server.emit("request", req, res)
+      })
+      p2pServer.on("upgrade", (req, socket, head) => {
+        if (!bound.server.emit("upgrade", req, socket, head)) socket.destroy()
+      })
+      yield* Scope.addFinalizer(
+        applicationScope,
+        Effect.sync(() => {
+          p2pServer.closeAllConnections()
+          p2pServer.close()
+        }),
+      )
+      yield* deviceP2p
+        .attach({
+          emitConnection: (socket) => {
+            p2pServer.emit("connection", socket)
+          },
+          isServerReady: () => serverReady,
+        })
+        .pipe(
+          Effect.provideService(P2p.Testing, p2pTesting),
+          Effect.provideService(Scope.Scope, applicationScope),
+        )
+    }
+
     yield* Ref.set(application, Option.some(Context.get(context, HttpRouter.HttpRouter).asHttpEffect()))
     serverReady = true
     yield* status.ready
-
-    // Bind blood-p2p ONLY in ServerProcess.start (never in createEmbeddedRoutes or ServerFetch).
-    yield* deviceP2p
-      .attach({
-        emitConnection: (socket) => {
-          bound.server.emit("connection", socket)
-        },
-        isServerReady: () => serverReady,
-      })
-      .pipe(
-        Effect.provideService(P2p.Testing, p2pTesting),
-        Effect.provideService(Scope.Scope, applicationScope),
-        Effect.forkIn(applicationScope),
-      )
 
     const bus = Context.get(context, Bus.Service)
     return {
@@ -387,7 +414,7 @@ function dispatch(
   status: Status.Interface,
   application: Ref.Ref<Option.Option<App>>,
   devicesRef: Ref.Ref<Option.Option<Devices.Interface>>,
-  devicesFlag: Ref.Ref<Effect.Effect<boolean>>,
+  devicesEnabledRef: Ref.Ref<Option.Option<Effect.Effect<boolean>>>,
   version: string,
   urls: () => ReadonlyArray<string>,
   tmp: string,
@@ -398,13 +425,15 @@ function dispatch(
     const url = rawRequestURL(request.url)
     const state = yield* status.current
     const app = yield* Ref.get(application)
-    const devicesOpt = yield* Ref.get(devicesRef)
-    const devices = Option.getOrUndefined(devicesOpt)
-    const devicesOn = yield* Ref.get(devicesFlag)
-    const ready = state.type === "ready" && Option.isSome(app) && devices !== undefined && devices.ready()
+    const devices = Option.getOrUndefined(yield* Ref.get(devicesRef))
+    const devicesOn = Option.getOrUndefined(yield* Ref.get(devicesEnabledRef))
+    const ready = state.type === "ready" && Option.isSome(app) && devices !== undefined
 
+    const directPairJoin = url !== undefined && request.method === "POST" && isPairJoinURL(url)
+    const directWorkerUpgrade = hasDeviceDirectUpgrade(request)
     if (!ready) {
       if (url !== undefined && isPairingConnectURL(url)) return unavailable(state)
+      if (directPairJoin || directWorkerUpgrade) return unavailable(state)
       if (p2pPrincipalFromRequest(request) !== undefined) return unavailable(state)
       const cred = yield* classifyBasicCredential(request, auth)
       if (cred === "password") {
@@ -430,9 +459,9 @@ function dispatch(
       !(url !== undefined && isPairingConnectURL(url)) &&
       !ticket &&
       !hasBrowserTunnelUpgrade(request) &&
-      // With devices off the link's path is an unknown route, and gets this 401 like one.
-      !(isDeviceLinkUpgrade(request) && (yield* devicesOn)) &&
-      !(yield* authorizedRequest(request, auth, devices))
+      !directPairJoin &&
+      !directWorkerUpgrade &&
+      !(yield* authorizedRequest(request, auth, devices, devicesOn))
     )
       return unauthorizedResponse(request)
     return yield* app.value

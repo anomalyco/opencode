@@ -64,13 +64,7 @@ impl TunnelEndpoint {
             .browser_rpc_tunnel_ticket(&self.connection_id, STREAM_PROTOCOL_VERSION, abort)
     }
 
-    fn open_ws(
-        &self,
-        ticket: &TunnelTicket,
-    ) -> Result<
-        tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
-        TunnelUpgradeError,
-    > {
+    fn open_ws(&self, ticket: &TunnelTicket) -> Result<crate::client::ClientWebSocket, TunnelUpgradeError> {
         open_authenticated_websocket(&self.server, &self.connection_id, ticket)
     }
 

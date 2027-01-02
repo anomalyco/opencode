@@ -1,17 +1,12 @@
 [package]
 name = "opencode-p2p"
 version = "0.0.1"
-description = "Native blood-p2p client transport and four-word pairing for OpenCode Desktop"
+description = "Native blood-p2p client transport and token pairing for OpenCode Desktop"
 edition.workspace = true
 license.workspace = true
 publish = false
 
-[dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json.workspace = true
-
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-aws-lc-rs = "1"
 getrandom = "0.4"
 net-trust = { path = "../net-trust" }
 polling.workspace = true

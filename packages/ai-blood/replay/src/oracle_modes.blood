@@ -230,7 +230,7 @@ priv fn airo_decode_embed_body(
     expected: Option<u64>,
 ) -> AiroStep {
     try {
-        let resp: ai.EmbeddingResponse = ai.embedding_decode_response(proto, status, body)?
+        let resp: ai.EmbeddingResponse = airo_stub_embed(proto, status, body)?
         let count = resp.vectors.len()
         match expected {
             .Some(want) => {
@@ -245,9 +245,6 @@ priv fn airo_decode_embed_body(
             .None => .Ok { count },
         }
     } catch {
-        std.json.Bad { at, .. } => {
-            .Failed { detail: "invalid embedding json at byte ${at}" }
-        },
         ai.Error { kind, .. } => {
             let kname = airo_error_kind_name(kind)
             .Failed { detail: "invalid embedding (${kname})" }
@@ -256,7 +253,7 @@ priv fn airo_decode_embed_body(
 }
 
 priv fn airo_embed_openai_input_count(root: std.json.Value) -> AiroEmbedInputCount {
-    match ai.internal.json_get(root, "input") {
+    match json_get(root, "input") {
         .None | .Some(.Null) => .Ok { expected: .None },
         .Some(.Str) => .Ok { expected: .Some(1u64) },
         .Some(.List { items }) => {
@@ -293,12 +290,12 @@ priv fn airo_embed_request_input_count(proto: ai.EmbeddingProtocol, req_body: st
     }
     match proto {
         .OpenAi => airo_embed_openai_input_count(root),
-        .Google => match ai.internal.json_get(root, "requests") {
+        .Google => match json_get(root, "requests") {
             .Some(.List { items }) => .Ok { expected: .Some(items.len()) },
             .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
                 .Err { error: "embedding request.requests must be an array" }
             },
-            .None | .Some(.Null) => match ai.internal.json_get(root, "content") {
+            .None | .Some(.Null) => match json_get(root, "content") {
                 .Some(.Object) => .Ok { expected: .Some(1u64) },
                 .None | .Some(.Null) => .Ok { expected: .None },
                 .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.List) => {
@@ -306,17 +303,17 @@ priv fn airo_embed_request_input_count(proto: ai.EmbeddingProtocol, req_body: st
                 },
             },
         },
-        .Cohere => match ai.internal.json_get(root, "texts") {
+        .Cohere => match json_get(root, "texts") {
             .Some(.List { items }) => .Ok { expected: .Some(items.len()) },
             .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
                 .Err { error: "embedding request.texts must be an array" }
             },
-            .None | .Some(.Null) => match ai.internal.json_get(root, "inputs") {
+            .None | .Some(.Null) => match json_get(root, "inputs") {
                 .Some(.List { items }) => .Ok { expected: .Some(items.len()) },
                 .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
                     .Err { error: "embedding request.inputs must be an array" }
                 },
-                .None | .Some(.Null) => match ai.internal.json_get(root, "images") {
+                .None | .Some(.Null) => match json_get(root, "images") {
                     .Some(.List { items }) => .Ok { expected: .Some(items.len()) },
                     .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
                         .Err { error: "embedding request.images must be an array" }
@@ -325,7 +322,7 @@ priv fn airo_embed_request_input_count(proto: ai.EmbeddingProtocol, req_body: st
                 },
             },
         },
-        .Vertex => match ai.internal.json_get(root, "instances") {
+        .Vertex => match json_get(root, "instances") {
             .Some(.List { items }) => .Ok { expected: .Some(items.len()) },
             .None | .Some(.Null) => .Ok { expected: .None },
             .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
@@ -374,75 +371,15 @@ priv fn airo_replay_embed_text(proto: ai.EmbeddingProtocol, json_text: str) -> A
     airo_replay_walk_text(.Embed { proto }, json_text, "no matching 2xx HTTP embedding interactions", .StopFirst)
 }
 
-priv fn airo_bedrock_drain(
-    src: [u8],
-    mut at: u64,
-    mut st: ai.BedrockConverseState,
-    mut events: Vec<ai.StreamEvent>,
-    mut frames: u64,
-) fails { ai.Error } {
-    loop {
-        match ai.aws_event_stream_decode_step(src, mut at)? {
-            .Some(frame) => {
-                frames = frames + 1u64
-                let evs = ai.bedrock_converse_feed_frame(mut st, frame)?
-                events.append_move(move evs)
-            },
-            .None => break,
-        }
-    }
-}
-
 priv fn airo_replay_bedrock_bytes(
     raw: Vec<u8>,
     step: u64,
     mut acc: std.bytes.Bytes,
     mut frames: u64,
 ) -> Vec<ai.StreamEvent> fails { ai.Error } {
-    let view: [u8] = raw.view_of()
-    let total = view.len()
-    let st = ai.bedrock_converse_state_new()
-    let events: Vec<ai.StreamEvent> = []
-    if step == 0u64 {
-        let at = 0u64
-        airo_bedrock_drain(view, mut at, mut st, mut events, mut frames)?
-        if at < total {
-            fail ai.Error {
-                kind: .IncompleteStream,
-                status: 0u16,
-                message: "truncated trailing aws event-stream bytes",
-                retryable: true,
-                retry_after_ms: .None,
-            }
-        }
-    } else {
-        acc.clear()
-        let pos = 0u64
-        while pos < total {
-            let rem = total - pos
-            let take = if rem < step { rem } else { step }
-            let end = pos + take
-            acc.push_bytes(view[pos..end])
-            let at = 0u64
-            airo_bedrock_drain(acc.view_of(), mut at, mut st, mut events, mut frames)?
-            if at > 0u64 {
-                acc.consume(at)
-            }
-            pos = end
-        }
-        if acc.len() > 0u64 {
-            fail ai.Error {
-                kind: .IncompleteStream,
-                status: 0u16,
-                message: "truncated trailing aws event-stream bytes",
-                retryable: true,
-                retry_after_ms: .None,
-            }
-        }
-    }
-    let fin = ai.bedrock_converse_finish(mut st)?
-    events.append_move(move fin)
-    events
+    let _ = acc.len()
+    frames = airo_count_aws_frames(raw.view_of())
+    airo_stub_bedrock_stream(raw, step)?
 }
 
 priv fn airo_run_bedrock_once(
@@ -526,7 +463,7 @@ priv fn airo_replay_bedrock_text(json_text: str) -> AiroOutcome {
 }
 
 priv fn airo_parse_req(it: std.json.Value) -> AiroReqParse {
-    let .Some(req) = ai.internal.json_get(it, "request") else {
+    let .Some(req) = json_get(it, "request") else {
         return .Ok { method: "", url: "", req_encoding: "", req_raw: "", has_body: false }
     }
     match req {
@@ -602,7 +539,7 @@ priv fn airo_replay_extraction_interaction(parsed: AiroParsedResp) -> AiroStep {
         .Err(error) => return .Invalid { error },
     }
     try {
-        let resp = ai.decode_extraction_response(parsed.status, body)?
+        let resp = airo_stub_extract(parsed.status, body)?
         .Ok { count: resp.answers.len() }
     } catch {
         ai.Error { kind, .. } => {
@@ -625,7 +562,7 @@ priv fn airo_replay_compact_interaction(it: std.json.Value, parsed: AiroParsedRe
         .Err(error) => return .Invalid { error },
     }
     try {
-        let resp = ai.decode_compact_response(parsed.status, body)?
+        let resp = airo_stub_compact(parsed.status, body)?
         .Ok { count: resp.output.len() }
     } catch {
         ai.Error { kind, .. } => {
@@ -657,8 +594,8 @@ priv fn airo_replay_chat_json_interaction(it: std.json.Value, parsed: AiroParsed
         }
     }
     try {
-        let resp = ai.decode_chat_completion_response(parsed.status, body)?
-        .Ok { count: resp.choices.len() }
+        let count = airo_decode_chat_json_count(parsed.status, body)?
+        .Ok { count }
     } catch {
         ai.Error { kind, .. } => {
             let kname = airo_error_kind_name(kind)

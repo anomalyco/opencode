@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { Deferred, Effect, Exit, Fiber } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/schema/integration"
+import { Database } from "@opencode/core/database/database"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import path from "node:path"
+import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(LayerNode.compile(Credential.node))
@@ -129,6 +132,46 @@ describe("Credential.refresh", () => {
       expect(result).toEqual(value)
       expect(calls).toBe(0)
       expect((yield* credentials.get(id))?.value).toEqual(value)
+    }),
+  )
+
+  // https://github.com/anomalyco/opencode/issues/77972
+  it.effect("saves a refresh that is in flight when the process shuts down", () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireRelease(
+        Effect.promise(() => tmpdir()),
+        (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+      )
+      // Built twice, like two processes, and apart from the services the test runner already built.
+      const layer = LayerNode.compile(Credential.node, {
+        replacements: [Database.node.replace(Database.configured({ path: path.join(tmp.path, "opencode.db") }))],
+      })
+      const scope = yield* Scope.make()
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const value = oauth("new-access", "new-refresh", Number.MAX_SAFE_INTEGER)
+      const id = yield* Effect.gen(function* () {
+        const credentials = yield* Credential.Service
+        const id = yield* create
+        yield* credentials
+          .refresh(id, {
+            stale: always,
+            refresh: () =>
+              Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release)), Effect.as(value)),
+          })
+          .pipe(Effect.exit, Effect.forkIn(scope))
+        return id
+      }).pipe(Effect.provide(yield* Layer.buildWithMemoMap(layer, Layer.makeMemoMapUnsafe(), scope)))
+      yield* Deferred.await(entered)
+      const closing = yield* Scope.close(scope, Exit.void).pipe(Effect.forkChild({ startImmediately: true }))
+      // Lets shutdown reach the credential layer before the issuer answers. Its grace period is on the test clock.
+      yield* TestClock.withLive(Effect.sleep("50 millis"))
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(closing)
+      const saved = yield* Credential.Service.use((credentials) => credentials.get(id)).pipe(
+        Effect.provide(layer, { local: true }),
+      )
+      expect(saved?.value).toEqual(value)
     }),
   )
 })

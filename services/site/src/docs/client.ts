@@ -99,13 +99,33 @@ on("click", (event) => {
   if (section) return toggleSection()
 })
 
-// Code tabs, and plan tabs (which switch together across the page by their sync key and are remembered).
-function selectTab(tab: HTMLElement) {
+// Code tabs, and plan, language and package manager tabs (which switch together across the page by
+// their sync key and are remembered).
+function selectTab(tab: HTMLElement, user = true) {
   const plan = tab.dataset.planTab
   const owner = tab.closest<HTMLElement>("[data-code-tabs], [data-plan-tabs]")!
-  const groups = plan ? $$(`[data-plan-tabs][data-sync-key="${owner.dataset.syncKey}"]`) : [owner]
-  if (plan) localStorage.setItem(`docs-plan-tabs:${owner.dataset.syncKey}`, plan)
+  const key = owner.dataset.syncKey
+  const param = user && owner.dataset.urlParam
+  const groups = plan ? $$(`[data-plan-tabs][data-sync-key="${key}"]`) : [owner]
   const index = $$("[role=tab]", owner).indexOf(tab)
+  // The pinned language tabs resize every section above, so the one being read stays where it is, or
+  // starts again from its heading once that has scrolled past.
+  const reading = param
+    ? $$("h2[id]").findLast((item) => item.getBoundingClientRect().top < innerHeight / 3)
+    : undefined
+  const top = reading?.getBoundingClientRect().top ?? 0
+  if (plan) {
+    localStorage.setItem(`docs-plan-tabs:${key}`, plan)
+    $$(`[data-sync-panels="${key}"] > [data-plan-panel]`).forEach(
+      (panel) => (panel.hidden = panel.dataset.planPanel !== plan),
+    )
+  }
+  if (plan && param) {
+    const url = new URL(location.href)
+    if (index) url.searchParams.set(param, plan)
+    else url.searchParams.delete(param)
+    history.replaceState(history.state, "", url)
+  }
   for (const group of groups) {
     const tabs = $$("[role=tab]", group)
     const at = plan ? tabs.findIndex((item) => item.dataset.planTab === plan) : index
@@ -115,12 +135,19 @@ function selectTab(tab: HTMLElement) {
     })
     $$("[role=tabpanel]", group).forEach((panel, i) => (panel.hidden = i !== at))
   }
+  if (reading)
+    scrollBy({
+      top: reading.getBoundingClientRect().top - Math.max(top, parseFloat(getComputedStyle(reading).scrollMarginTop)),
+      behavior: "instant",
+    })
 }
 
+const initialParams = new URLSearchParams(location.search)
 $$("[data-plan-tabs]").forEach((tabs) => {
-  const plan = localStorage.getItem(`docs-plan-tabs:${tabs.dataset.syncKey}`)
-  const tab = plan && $<HTMLElement>(`[data-plan-tab="${plan}"]`, tabs)
-  if (tab) selectTab(tab)
+  const param = tabs.dataset.urlParam
+  const plan = (param && initialParams.get(param)) || localStorage.getItem(`docs-plan-tabs:${tabs.dataset.syncKey}`)
+  const tab = plan && $$("[data-plan-tab]", tabs).find((item) => item.dataset.planTab === plan)
+  if (tab) selectTab(tab, false)
 })
 
 // The phone section menu (the sidebar folded into a button).

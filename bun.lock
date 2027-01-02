@@ -179,7 +179,7 @@
       "version": "2.7.0",
       "dependencies": {
         "@ai-sdk/provider": "3.0.19",
-        "@anomaly/p2p": "0.3.0",
+        "@anomaly/p2p": "0.8.1",
         "@effect/platform-node": "catalog:",
         "@effect/platform-node-shared": "catalog:",
         "@effect/sql-sqlite-bun": "catalog:",
@@ -927,17 +927,17 @@
 
     "@ai-sdk/provider-utils": ["@ai-sdk/provider-utils@4.0.23", "", { "dependencies": { "@ai-sdk/provider": "3.0.8", "@standard-schema/spec": "^1.1.0", "eventsource-parser": "^3.0.6" }, "peerDependencies": { "zod": "^3.25.76 || ^4.1.8" } }, "sha512-z8GlDaCmRSDlqkMF2f4/RFgWxdarvIbyuk+m6WXT1LYgsnGiXRJGTD2Z1+SDl3LqtFuRtGX1aghYvQLoHL/9pg=="],
 
-    "@anomaly/p2p": ["@anomaly/p2p@0.3.0", "", { "optionalDependencies": { "@anomaly/p2p-darwin-arm64": "0.3.0", "@anomaly/p2p-darwin-x64": "0.3.0", "@anomaly/p2p-linux-arm64": "0.3.0", "@anomaly/p2p-linux-x64": "0.3.0", "@anomaly/p2p-win32-x64": "0.3.0" } }, "sha512-9H2EHMTvf6CMHN3zylpGkK/sKpZT5pjLB1J32zLWNtYbx++5G8mIrQp4bgUtGWGfurLfI8jQlaKEp+j8SvS9Kg=="],
+    "@anomaly/p2p": ["@anomaly/p2p@0.8.1", "", { "optionalDependencies": { "@anomaly/p2p-darwin-arm64": "0.8.1", "@anomaly/p2p-darwin-x64": "0.8.1", "@anomaly/p2p-linux-arm64": "0.8.1", "@anomaly/p2p-linux-x64": "0.8.1", "@anomaly/p2p-win32-x64": "0.8.1" } }, "sha512-zRwnlvot0//DJPd6kVaBqhzQ8pd1PClVw1DDgP3L4HkO06QNTedHIxZNqwhWwe6L371dFnT9+lh7fW1ns8U6Yg=="],
 
-    "@anomaly/p2p-darwin-arm64": ["@anomaly/p2p-darwin-arm64@0.3.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-IHqh98BqeSbjNfrX9ne9M0xcpytyalEZJWHtTQ6QHAHmN44L4S8UQNKHwpdchbR13is5p5UKVpu0y1zhPGYNmQ=="],
+    "@anomaly/p2p-darwin-arm64": ["@anomaly/p2p-darwin-arm64@0.8.1", "", { "os": "darwin", "cpu": "arm64" }, "sha512-W+7giGJWfFpjiZDEuk/XO6KSmScSeo111SLgq15mW0G16TgJGvdOPMy0fgeZlQcIchlIJ3z+8riZLDislAiOug=="],
 
-    "@anomaly/p2p-darwin-x64": ["@anomaly/p2p-darwin-x64@0.3.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-PiVv5Wkk+FJfKZxYatHVppifvuUX3u7JDE+WpzQ+VGkMKllpIcK3+noleE1u5x9d37ZWahC3jwv7sbih8c58+Q=="],
+    "@anomaly/p2p-darwin-x64": ["@anomaly/p2p-darwin-x64@0.8.1", "", { "os": "darwin", "cpu": "x64" }, "sha512-N1k1AMsXAshVF3yUX6nqWU6eBQgM6LNhAnHqGcZqDWlHwae4MWAna7mZ1Qdx/s425unRYjO3pkrZDMAn8HAyIg=="],
 
-    "@anomaly/p2p-linux-arm64": ["@anomaly/p2p-linux-arm64@0.3.0", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-9DYJ13LaiOR4gAUjrTwY3UJHvbSjEoSlXwfPJOjTf8I5gYUikB74Ci2yfN7rn/38BVqFiqMSIuznBnkFagG0xg=="],
+    "@anomaly/p2p-linux-arm64": ["@anomaly/p2p-linux-arm64@0.8.1", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-qETRHGKRZfvUlo01q3sHMs5RWnf1SXZy1Sm6nmJpdTk6sFZHDa2X9pfk9MSM+0hhRkQUX08MDS0szvfoILguRA=="],
 
-    "@anomaly/p2p-linux-x64": ["@anomaly/p2p-linux-x64@0.3.0", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-gkW/cn171l9pOwDfrF9fIfvybfMeN/es0YjtAzeNytQUVyumkLvWJoQoOgDWL+BsCiGkoyXYRM9S8wHRgN8eAA=="],
+    "@anomaly/p2p-linux-x64": ["@anomaly/p2p-linux-x64@0.8.1", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-iaAsz8Q0yw2kp30dy8wKvLRi8Mtyg033AUpX+YQo/KX6+m4GgUwqiUyus55IlN3nKCZ2i8pxu1CU6AvxYphkzw=="],
 
-    "@anomaly/p2p-win32-x64": ["@anomaly/p2p-win32-x64@0.3.0", "", { "os": "win32", "cpu": "x64" }, "sha512-qGUqzzF+c5rWM4M1XCDw25QrogSPYY1R9Htez2S5A/cRoTVYGSHr9rNIF2z2388czRwxOisrzfo7iBKhHQjaiw=="],
+    "@anomaly/p2p-win32-x64": ["@anomaly/p2p-win32-x64@0.8.1", "", { "os": "win32", "cpu": "x64" }, "sha512-3uuLSGkoVncS9X3QwiqXYLK9o/Clq/2Sn8KsGPtKx3J+QlKUNNoYyIvyBkxXnqUOS5Ygds64mOF/ugDX1zzikw=="],
 
     "@anomaly/tear": ["@anomaly/tear@0.3.1", "", { "optionalDependencies": { "@anomaly/tear-cli-darwin-arm64": "0.3.1", "@anomaly/tear-cli-darwin-x64": "0.3.1", "@anomaly/tear-cli-linux-arm64": "0.3.1", "@anomaly/tear-cli-linux-x64": "0.3.1", "@anomaly/tear-cli-win32-arm64": "0.3.1", "@anomaly/tear-cli-win32-x64": "0.3.1" }, "peerDependencies": { "@jest/globals": ">=29.0.0", "effect": "^4.0.0", "jest": ">=29.0.0", "jest-environment-node": ">=29.0.0", "jest-runner": ">=29.0.0", "typescript": ">=5.0.0", "vitest": ">=1.0.0" }, "optionalPeers": ["@jest/globals", "effect", "jest", "jest-environment-node", "jest-runner", "typescript", "vitest"], "bin": { "tear": "bin/tear.mjs" } }, "sha512-6js2miEDbKt+cd5QjAwKfN1Ume/9AS1daFE5J4DgOX6QBqRVf5TlfLBvwNAkoJP1qrwsjF2pCiomeKPdV7t5pA=="],
 

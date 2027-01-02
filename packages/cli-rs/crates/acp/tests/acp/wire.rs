@@ -359,6 +359,8 @@ pub struct State {
     pub providers: Vec<Value>,
     pub plugins: Vec<Value>,
     pub project_id: String,
+    /// The project root `/api/location` reports; defaults to the requested directory.
+    pub project_directory: Option<String>,
     /// Sessions `/api/session/active` lists as running.
     pub active: Vec<String>,
 }
@@ -480,10 +482,12 @@ impl Server {
             ("GET", ["api", "plugin"]) => catalog(&query, json!(self.state().plugins)),
             ("GET", ["api", "location"]) => {
                 let directory = query.get("location[directory]").cloned().unwrap_or_else(|| "/workspace".to_owned());
-                let project_id = self.state().project_id.clone();
+                let state = self.state();
+                let project_id = state.project_id.clone();
+                let project = state.project_directory.clone().unwrap_or_else(|| directory.clone());
                 json_response(
                     200,
-                    json!({ "directory": directory, "project": { "id": project_id, "directory": directory, "canonical": directory } }),
+                    json!({ "directory": directory, "project": { "id": project_id, "directory": project, "canonical": project } }),
                 )
             }
             ("GET", ["api", "session"]) => {

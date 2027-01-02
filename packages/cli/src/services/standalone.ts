@@ -16,6 +16,9 @@ type Options = {
 
 const startupDirectory = process.cwd()
 
+/** How long the server gets to shut down before it is killed. */
+const STOP_TIMEOUT = Duration.seconds(3)
+
 function command(password: string, options: Options) {
   const [executable, ...args] = options.command ?? [...selfCommand(), "serve"]
   if (!executable) throw new Error("Failed to resolve standalone server command")
@@ -32,7 +35,7 @@ function command(password: string, options: Options) {
     stdin: "pipe",
     stderr: process.env.OPENCODE_PRINT_LOGS === "1" ? "inherit" : "ignore",
     killSignal: "SIGTERM",
-    forceKillAfter: "3 seconds",
+    forceKillAfter: STOP_TIMEOUT,
   })
 }
 
@@ -65,6 +68,19 @@ const makeEndpoint = Effect.fn("cli.standalone.endpoint")(
       }),
     )
     const ready = yield* Effect.tryPromise(() => decodeReady(output))
+    // End the lease and let the server shut down by itself, so it can save an OAuth token it is refreshing. Releasing
+    // the process signals it instead, and on Windows that kills it at once.
+    yield* Effect.addFinalizer(() =>
+      Stream.run(Stream.empty, proc.stdin).pipe(
+        Effect.ignore,
+        Effect.andThen(proc.exitCode),
+        Effect.timeoutOrElse({
+          duration: STOP_TIMEOUT,
+          orElse: () => proc.kill({ killSignal: "SIGKILL" }),
+        }),
+        Effect.ignore,
+      ),
+    )
     return {
       url: ready.url,
       auth: { type: "basic" as const, username: "opencode", password },

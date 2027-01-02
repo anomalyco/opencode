@@ -17,7 +17,7 @@ fn listed_in_settings(lp: &Plugin) -> bool {
 }
 
 /// Scoped plugin surface version for the inline Settings `rune::region_with` boundary.
-/// Tracks plugin lifecycle, settings pages/rows/tooltips, server auth actions on `Page::Servers`,
+/// Tracks plugin lifecycle, settings pages/rows/tooltips, server auth actions on `Page::Link`,
 /// and console counts / open `plugin-menu-*` popups only while `Page::Extensions` is open.
 pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -27,7 +27,7 @@ pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
     let pages = app.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES);
     let page = &pages.page;
     let on_extensions = matches!(page, Page::Extensions);
-    let on_servers = matches!(page, Page::Servers);
+    let on_servers = matches!(page, Page::Link);
     let on_local_server = pages.server.key.is_sidecar();
     let on_active_server = crate::servers::runtime::same_peer_key(&pages.server.key, crate::servers::runtime::active(app));
     let popup = on_extensions.then(|| rune::Tracked::untracked(&app.popup));

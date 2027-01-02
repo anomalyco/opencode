@@ -1,85 +1,32 @@
-//! Ed25519 identity derivation, signing, signature verification, hex encoding, and CSPRNG helpers.
+//! Public identity snapshot (derived by `bp_ep_identity`), hex encoding, and OS CSPRNG helpers.
 
-use aws_lc_rs::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use crate::error::P2pError;
 
-use crate::error::{P2pError, PairStatus};
-
-const SIG_AUTH_DOMAIN: &[u8] = b"blood-p2p.v1.sig-auth";
-const PAIR_PUB_DOMAIN: &[u8] = b"blood-p2p.v1.pair-pub";
-
-/// Ed25519 peer identity derived from a 32-byte seed.
+/// Public peer identity derived from a 32-byte Ed25519 seed by `bp_ep_identity`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Identity {
-    seed: [u8; 32],
-    keypair: Ed25519KeyPair,
-    public_key: [u8; 32],
-    id_hex: String,
+    /// Raw 32-byte Ed25519 public key.
+    pub public_key: [u8; 32],
+    /// Hashed v2 32-byte `peer_id` (`SHA-256("blood-p2p.v2.peer-id\0\x01" || public_key)`).
+    pub peer_id: [u8; 32],
 }
 
 impl Identity {
-    pub fn from_seed(seed: [u8; 32]) -> Result<Self, P2pError> {
-        let keypair = Ed25519KeyPair::from_seed_unchecked(&seed)
-            .map_err(|_| P2pError::InvalidArgument("invalid Ed25519 seed".into()))?;
-        let mut public_key = [0u8; 32];
-        let raw_pub = keypair.public_key().as_ref();
-        if raw_pub.len() != 32 {
-            return Err(P2pError::InvalidArgument("unexpected Ed25519 public key length".into()));
-        }
-        public_key.copy_from_slice(raw_pub);
-        let id_hex = hex_encode(&public_key);
-        Ok(Self { seed, keypair, public_key, id_hex })
-    }
-
-    pub fn seed(&self) -> &[u8; 32] {
-        &self.seed
-    }
-
     pub fn public_key(&self) -> &[u8; 32] {
         &self.public_key
     }
 
-    pub fn id_hex(&self) -> &str {
-        &self.id_hex
+    pub fn peer_id(&self) -> &[u8; 32] {
+        &self.peer_id
     }
 
-    pub fn sign(&self, msg: &[u8]) -> [u8; 64] {
-        let sig = self.keypair.sign(msg);
-        let mut out = [0u8; 64];
-        let raw = sig.as_ref();
-        if raw.len() == 64 {
-            out.copy_from_slice(raw);
-        }
-        out
+    pub fn public_key_hex(&self) -> String {
+        hex_encode(&self.public_key)
     }
-}
 
-/// Derives the 32-byte Ed25519 public key corresponding to `seed`.
-pub fn ed25519_public_key(seed: &[u8; 32]) -> Result<[u8; 32], P2pError> {
-    Ok(*Identity::from_seed(*seed)?.public_key())
-}
-
-/// Verifies an Ed25519 signature over `msg` using raw 32-byte `public_key`.
-pub fn verify_ed25519(public_key: &[u8; 32], msg: &[u8], signature: &[u8; 64]) -> bool {
-    UnparsedPublicKey::new(&ED25519, public_key).verify(msg, signature).is_ok()
-}
-
-/// Builds the 53-byte relay auth challenge preimage `"blood-p2p.v1.sig-auth" || nonce[32]`.
-pub fn build_auth_message(nonce: &[u8; 32]) -> [u8; 53] {
-    let mut out = [0u8; 53];
-    out[..21].copy_from_slice(SIG_AUTH_DOMAIN);
-    out[21..].copy_from_slice(nonce);
-    out
-}
-
-/// Builds the 63-byte `pair_publish` signing preimage:
-/// `"blood-p2p.v1.pair-pub" || 0x00 || u64_be(seq) || status_byte || host_pub[32]`.
-pub fn build_pair_publish_message(seq: u64, status: PairStatus, host_pub: &[u8; 32]) -> [u8; 63] {
-    let mut out = [0u8; 63];
-    out[..21].copy_from_slice(PAIR_PUB_DOMAIN);
-    out[21] = 0x00;
-    out[22..30].copy_from_slice(&seq.to_be_bytes());
-    out[30] = status.wire_byte();
-    out[31..63].copy_from_slice(host_pub);
-    out
+    pub fn peer_id_hex(&self) -> String {
+        hex_encode(&self.peer_id)
+    }
 }
 
 /// Fills a fixed-size array with OS cryptographic randomness.

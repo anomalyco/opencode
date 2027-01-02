@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { Effect, Layer, Logger, Tracer } from "effect"
 import { FetchHttpClient } from "effect/http"
-import { OtlpExporter, OtlpSerialization } from "effect/observability"
+import { OtlpExporter } from "effect/observability"
 import { Otlp } from "../src/observability/otlp.js"
 
 const OTEL_KEYS = [
@@ -59,6 +59,7 @@ test("exports a span through the configured OTLP trace endpoint", async () => {
   })
 
   try {
+    process.env.OTEL_EXPORTER_OTLP_PROTOCOL = "http/json"
     const tracing = Otlp.tracingLayer(
       {
         endpoint: `${server.url.origin}/`,
@@ -77,6 +78,7 @@ test("exports a span through the configured OTLP trace endpoint", async () => {
 
     expect(requests).toHaveLength(1)
     expect(paths).toEqual(["/v1/traces"])
+    expect(headers[0]?.get("content-type")).toContain("application/json")
     expect(headers[0]?.get("x-otel-test")).toBe("present")
     expect(headers[0]?.get("authorization")).toBe("Bearer test-token")
     expect(headers[0]?.get("x-label")).toBe("one,two")
@@ -110,12 +112,16 @@ test("normalizes trailing slashes and decodes headers for OTLP logs", async () =
   expect(Otlp.loggers({ endpoint: "///" }, app)).toEqual([])
   expect(Otlp.tracingLayer({ endpoint: "///" }, app)).toBe(Layer.empty)
 
-  const seen: { path: string; auth: string | null }[] = []
+  const seen: { path: string; auth: string | null; contentType: string | null }[] = []
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
-      seen.push({ path: new URL(request.url).pathname, auth: request.headers.get("authorization") })
+      seen.push({
+        path: new URL(request.url).pathname,
+        auth: request.headers.get("authorization"),
+        contentType: request.headers.get("content-type"),
+      })
       await request.arrayBuffer()
       return Response.json({})
     },
@@ -125,13 +131,50 @@ test("normalizes trailing slashes and decodes headers for OTLP logs", async () =
     const logs = Logger.layer(
       Otlp.loggers({ endpoint: `${server.url.origin}///`, headers: "Authorization=Bearer%20log-token" }, app),
       { mergeWithExisting: false },
-    ).pipe(
-      Layer.provide(OtlpSerialization.layerJson),
+    ).pipe(Layer.provide(FetchHttpClient.layer), Layer.provide(OtlpExporter.layerFlusher))
+    await Effect.logInfo("otlp-log-smoke").pipe(Effect.provide(logs), Effect.scoped, Effect.runPromise)
+    expect(seen).toEqual([{ path: "/v1/logs", auth: "Bearer log-token", contentType: "application/x-protobuf" }])
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("defaults OTLP traces and logs to uncompressed http/protobuf", async () => {
+  const seen: { path: string; contentType: string | null; contentEncoding: string | null; size: number }[] = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const body = await request.arrayBuffer()
+      seen.push({
+        path: new URL(request.url).pathname,
+        contentType: request.headers.get("content-type"),
+        contentEncoding: request.headers.get("content-encoding"),
+        size: body.byteLength,
+      })
+      return new Response(null, { status: 200 })
+    },
+  })
+
+  try {
+    const options = { endpoint: server.url.origin }
+    await Effect.void.pipe(
+      Effect.withSpan("default-proto-span", { attributes: { pad: "x".repeat(2048) } }),
+      Effect.provide(Otlp.tracingLayer(options, app)),
+      Effect.scoped,
+      Effect.runPromise,
+    )
+    const logs = Logger.layer(Otlp.loggers(options, app), { mergeWithExisting: false }).pipe(
       Layer.provide(FetchHttpClient.layer),
       Layer.provide(OtlpExporter.layerFlusher),
     )
-    await Effect.logInfo("otlp-log-smoke").pipe(Effect.provide(logs), Effect.scoped, Effect.runPromise)
-    expect(seen).toEqual([{ path: "/v1/logs", auth: "Bearer log-token" }])
+    await Effect.logInfo("y".repeat(2048)).pipe(Effect.provide(logs), Effect.scoped, Effect.runPromise)
+
+    expect(seen).toHaveLength(2)
+    expect(seen[0]).toMatchObject({ path: "/v1/traces", contentType: "application/x-protobuf", contentEncoding: null })
+    expect(seen[0]!.size).toBeGreaterThan(0)
+    expect(seen[1]).toMatchObject({ path: "/v1/logs", contentType: "application/x-protobuf", contentEncoding: null })
+    expect(seen[1]!.size).toBeGreaterThan(0)
   } finally {
     server.stop(true)
   }

@@ -3,8 +3,8 @@
 use std::fmt;
 use std::io;
 
-/// Expected `libblood_p2p` C ABI version (`0x0001_0200` = 66048).
-pub const BP_VERSION: u32 = 0x0001_0200;
+/// Expected `libblood_p2p` C ABI version (`0x0003_0100` = 3.1.0, `blood-p2p` 0.8.0).
+pub const BP_VERSION: u32 = 0x0003_0100;
 
 /// Default signaling and relay WebSocket endpoint.
 pub const DEFAULT_RELAY_URL: &str = "wss://p2p.anoma.ly/ws";
@@ -15,13 +15,13 @@ pub const DEFAULT_STUN_ADDR: &str = "p2p.anoma.ly:3478";
 /// Maximum application payload bytes per `blood-p2p` carrier frame.
 pub const MAX_FRAME_BYTES: usize = 65_497;
 
-/// ALPN protocol identifier for four-word SPAKE2 device pairing.
-pub const PAIR_ALPN: &str = "opencode-pair/1";
+/// ALPN protocol identifier for 128-bit token device pairing.
+pub const PAIR_ALPN: &str = "opencode-pair-token/2";
 
 /// ALPN protocol identifier for authenticated HTTP/SSE/WS tunneling.
 pub const HTTP_ALPN: &str = "opencode-http/1";
 
-/// Close reason codes matching `p2p_conn.CloseReason` / `bp_conn_abort`.
+/// Close reason codes matching `p2p_conn.CloseReason` / `bp_ep_disconnect`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum CloseReason {
@@ -105,6 +105,50 @@ impl fmt::Display for CloseReason {
         f.write_str(self.as_str())
     }
 }
+
+/// Typed `io::Error` payload attached when a remote peer rejects a P2P connection with
+/// [`CloseReason::Revoked`] or [`CloseReason::PolicyDenied`].
+///
+/// Match on this via [`P2pAuthRejected::is_io`] instead of mapping every OS
+/// `io::ErrorKind::PermissionDenied` (such as Windows `WSAEACCES` firewall blocks) to HTTP 401.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct P2pAuthRejected {
+    pub reason: CloseReason,
+}
+
+impl P2pAuthRejected {
+    /// Finds a [`P2pAuthRejected`] in `err`, inspecting nested `io::Error` payloads as well as
+    /// the `Error::source` chain (`io::Error::source` skips its own `get_ref()` payload).
+    pub fn find_in(err: &(dyn std::error::Error + 'static)) -> Option<Self> {
+        let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
+        while let Some(e) = cur {
+            if let Some(&rejected) = e.downcast_ref::<Self>() {
+                return Some(rejected);
+            }
+            if let Some(io_err) = e.downcast_ref::<io::Error>()
+                && let Some(inner) = io_err.get_ref()
+            {
+                cur = Some(inner);
+                continue;
+            }
+            cur = e.source();
+        }
+        None
+    }
+
+    /// Returns `true` if `err` carries a [`P2pAuthRejected`] payload or source.
+    pub fn is_io(err: &io::Error) -> bool {
+        Self::find_in(err).is_some()
+    }
+}
+
+impl fmt::Display for P2pAuthRejected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "p2p connection closed ({})", self.reason)
+    }
+}
+
+impl std::error::Error for P2pAuthRejected {}
 
 /// Active transport path selected by `blood-p2p`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -203,13 +247,15 @@ pub enum P2pError {
     AbiMismatch { expected: u32, got: u32 },
     /// Required native symbol was missing from `libblood_p2p`.
     MissingSymbol(&'static str),
-    /// Pairing code is malformed or not a valid four-word BIP-39 code.
+    /// Pairing code is malformed or not a valid canonical 22-character base64url token.
     InvalidCode(String),
     /// No active pairing invitation was found on the relay(s) for this code.
     NotFound,
+    /// Signaling relay could not be reached before a pairing record was resolved (nothing was sent to the host).
+    RelayUnavailable(String),
     /// Pairing code was already redeemed or cancelled on the host.
     CodeUnavailable(PairStatus),
-    /// SPAKE2 or enrollment handshake failed.
+    /// Token pairing or enrollment handshake failed.
     PairFailed(String),
     /// Relay signaling error or authentication rejection.
     Signal { code: String, message: String },
@@ -235,12 +281,21 @@ impl P2pError {
     pub fn to_io_error(&self) -> io::Error {
         match self {
             Self::Timeout(msg) => io::Error::new(io::ErrorKind::TimedOut, *msg),
-            Self::Closed { reason: CloseReason::Revoked | CloseReason::PolicyDenied | CloseReason::IdentityMismatch, .. } => {
-                io::Error::new(io::ErrorKind::PermissionDenied, self.to_string())
+            Self::Closed { reason: reason @ (CloseReason::Revoked | CloseReason::PolicyDenied), .. } => {
+                io::Error::new(io::ErrorKind::PermissionDenied, P2pAuthRejected { reason: *reason })
+            }
+            Self::Closed { reason: CloseReason::IdentityMismatch, .. } => {
+                io::Error::new(io::ErrorKind::InvalidData, self.to_string())
             }
             Self::Closed { .. } => io::Error::new(io::ErrorKind::ConnectionReset, self.to_string()),
             Self::StreamReset { .. } => io::Error::new(io::ErrorKind::ConnectionReset, self.to_string()),
-            Self::Io(err) => io::Error::new(err.kind(), err.to_string()),
+            Self::Io(err) => {
+                if let Some(rejected) = P2pAuthRejected::find_in(err) {
+                    io::Error::new(io::ErrorKind::PermissionDenied, rejected)
+                } else {
+                    io::Error::new(err.kind(), err.to_string())
+                }
+            }
             _ => io::Error::other(self.to_string()),
         }
     }
@@ -258,6 +313,7 @@ impl fmt::Display for P2pError {
             Self::MissingSymbol(sym) => write!(f, "blood-p2p missing symbol: {sym}"),
             Self::InvalidCode(msg) => write!(f, "invalid pairing code: {msg}"),
             Self::NotFound => write!(f, "pairing code not found or expired"),
+            Self::RelayUnavailable(msg) => write!(f, "{msg}"),
             Self::CodeUnavailable(PairStatus::Used) => write!(f, "pairing code was already used"),
             Self::CodeUnavailable(PairStatus::Closed) => write!(f, "pairing code was cancelled or closed"),
             Self::CodeUnavailable(PairStatus::Open) => write!(f, "pairing code unavailable"),

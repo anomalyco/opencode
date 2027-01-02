@@ -1436,7 +1436,7 @@ pub fn permission_reply(input: &PermissionReplyInput) -> Call<()> {
 
 /// `GET /api/fs/read/*` (`read`)
 pub fn file_read(input: &FileReadInput) -> Call<bytes::Bytes> {
-    let mut call = Call::new("GET", String::new(), Reply::Binary, 200, &[400, 401, 404, 503]);
+    let mut call = Call::new("GET", String::new(), Reply::Binary, 200, &[400, 401, 403, 404, 503]);
     call.path = format!("/api/fs/read/{}", path_wildcard(&input.path));
     if let Some(value) = &input.location {
         call.query("location", value);
@@ -1446,7 +1446,7 @@ pub fn file_read(input: &FileReadInput) -> Call<bytes::Bytes> {
 
 /// `GET /api/fs/list` (`list`)
 pub fn file_list(input: &FileListInput) -> Call<FileListOutput> {
-    let mut call = Call::new("GET", "/api/fs/list".to_owned(), Reply::Json, 200, &[400, 401, 404, 503]);
+    let mut call = Call::new("GET", "/api/fs/list".to_owned(), Reply::Json, 200, &[400, 401, 403, 404, 503]);
     if let Some(value) = &input.location {
         call.query("location", value);
     }
@@ -1485,7 +1485,8 @@ pub fn experimental_file_write(input: &ExperimentalFileWriteInput) -> Call<Exper
 
 /// `POST /api/experimental/fs/watch` (`watch`)
 pub fn experimental_file_watch(input: &ExperimentalFileWatchInput) -> Call<()> {
-    let mut call = Call::new("POST", "/api/experimental/fs/watch".to_owned(), Reply::Empty, 204, &[400, 401, 404, 503]);
+    let mut call =
+        Call::new("POST", "/api/experimental/fs/watch".to_owned(), Reply::Empty, 204, &[400, 401, 403, 404, 503]);
     call.object();
     if let Some(value) = &input.location {
         call.query("location", value);
@@ -2083,25 +2084,14 @@ pub fn experimental_device_remove(input: &ExperimentalDeviceRemoveInput) -> Call
     call
 }
 
-/// `POST /api/experimental/device/add` (`device.add`)
-pub fn experimental_device_add(input: &ExperimentalDeviceAddInput) -> Call<ExperimentalDeviceAddOutput> {
-    let mut call =
-        Call::new("POST", "/api/experimental/device/add".to_owned(), Reply::Data, 200, &[400, 401, 403, 409, 503]);
-    call.object();
-    call.field("name", &input.name);
-    call
-}
-
-/// `POST /api/experimental/device/self/worker` (`device.self.worker.register`)
-pub fn experimental_device_self_worker_register(
-    input: &ExperimentalDeviceSelfWorkerRegisterInput,
-) -> Call<ExperimentalDeviceSelfWorkerRegisterOutput> {
+/// `PUT /api/experimental/device/self/key` (`device.self.key`)
+pub fn experimental_device_self_key(input: &ExperimentalDeviceSelfKeyInput) -> Call<ExperimentalDeviceSelfKeyOutput> {
     let mut call = Call::new(
-        "POST",
-        "/api/experimental/device/self/worker".to_owned(),
+        "PUT",
+        "/api/experimental/device/self/key".to_owned(),
         Reply::Data,
         200,
-        &[400, 401, 403, 409, 503],
+        &[400, 401, 403, 404, 409, 503],
     );
     call.object();
     call.field("key", &input.key);
@@ -2114,21 +2104,32 @@ pub fn experimental_device_self_worker_register(
     call
 }
 
-/// `DELETE /api/experimental/device/self/worker` (`device.self.worker.remove`)
-pub fn experimental_device_self_worker_remove() -> Call<()> {
-    Call::new("DELETE", "/api/experimental/device/self/worker".to_owned(), Reply::Empty, 204, &[400, 401, 403])
+/// `POST /api/experimental/pair` (`pair.create`)
+pub fn experimental_pair_create(input: &ExperimentalPairCreateInput) -> Call<ExperimentalPairCreateOutput> {
+    let mut call = Call::new("POST", "/api/experimental/pair".to_owned(), Reply::Data, 200, &[400, 401, 403, 409, 503]);
+    call.object();
+    if let Some(value) = &input.name {
+        call.field("name", value);
+    }
+    if let Some(value) = &input.worker_only {
+        call.field("workerOnly", value);
+    }
+    call
 }
 
-/// `POST /api/experimental/device/:id/update` (`device.update`)
-pub fn experimental_device_update(input: &ExperimentalDeviceUpdateInput) -> Call<ExperimentalDeviceUpdateOutput> {
-    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 403, 404, 409, 503]);
-    call.path = format!("/api/experimental/device/{}/update", call.param(&input.id));
+/// `POST /api/experimental/pair/join` (`pair.join`)
+pub fn experimental_pair_join(input: &ExperimentalPairJoinInput) -> Call<ExperimentalPairJoinOutput> {
+    let mut call =
+        Call::new("POST", "/api/experimental/pair/join".to_owned(), Reply::Data, 200, &[400, 401, 403, 409, 503]);
     call.object();
-    if let Some(value) = &input.version {
-        call.field("version", value);
+    call.field("code", &input.code);
+    call.field("key", &input.key);
+    call.field("sig", &input.sig);
+    if let Some(value) = &input.name {
+        call.field("name", value);
     }
-    if let Some(value) = &input.mode {
-        call.field("mode", value);
+    if let Some(value) = &input.platform {
+        call.field("platform", value);
     }
     call
 }
@@ -3732,23 +3733,28 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 ),
             )
         }
-        "experimental.device.add" => {
-            Some((|| Ok(experimental_device_add(&ExperimentalDeviceAddInput { name: field(input, "name")? }).cast()))())
-        }
-        "experimental.device.self.worker.register" => Some((|| {
-            Ok(experimental_device_self_worker_register(&ExperimentalDeviceSelfWorkerRegisterInput {
+        "experimental.device.self.key" => Some((|| {
+            Ok(experimental_device_self_key(&ExperimentalDeviceSelfKeyInput {
                 key: field(input, "key")?,
                 name: field(input, "name")?,
                 platform: field(input, "platform")?,
             })
             .cast())
         })()),
-        "experimental.device.self.worker.remove" => Some((|| Ok(experimental_device_self_worker_remove().cast()))()),
-        "experimental.device.update" => Some((|| {
-            Ok(experimental_device_update(&ExperimentalDeviceUpdateInput {
-                id: field(input, "id")?,
-                version: field(input, "version")?,
-                mode: field(input, "mode")?,
+        "experimental.pair.create" => Some((|| {
+            Ok(experimental_pair_create(&ExperimentalPairCreateInput {
+                name: field(input, "name")?,
+                worker_only: field(input, "workerOnly")?,
+            })
+            .cast())
+        })()),
+        "experimental.pair.join" => Some((|| {
+            Ok(experimental_pair_join(&ExperimentalPairJoinInput {
+                code: field(input, "code")?,
+                key: field(input, "key")?,
+                sig: field(input, "sig")?,
+                name: field(input, "name")?,
+                platform: field(input, "platform")?,
             })
             .cast())
         })()),

@@ -17,7 +17,7 @@ import {
   PTY_CONNECT_TOKEN_HEADER,
   PTY_CONNECT_TOKEN_HEADER_VALUE,
 } from "@opencode/protocol/groups/persistent-pty"
-import { Cause, Effect, Option, Queue } from "effect"
+import { Cause, Deferred, Effect, Exit, Option, Queue } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
@@ -27,19 +27,19 @@ import { CorsConfig, isAllowedRequestOrigin } from "../cors"
 import { requestRef } from "../location"
 import { Devices } from "@opencode/core/device"
 import {
-  isPrincipalRevoked,
-  principalKey,
   resolvePrincipal,
   singleSearchParam,
+  validateTicketPrincipal,
 } from "../middleware/authorization"
+import { RemoteAccess } from "../remote-access"
 import { DeviceStreamTracker } from "../stream-tracker"
 import { makeArtifact } from "./artifact"
 import { makeBlob } from "./blob"
 import { makeBrowserTunnel } from "./experimental/browser-tunnel"
 import { makeAutomation } from "./automation"
-import { makeDevice } from "./device"
+import { devicesEnabled, makeDevice } from "./device"
+import { makeDeviceDirect } from "./device-direct"
 import { makeJob } from "./job"
-import { makeDeviceLink } from "./machine"
 import { makePersistentPtyHandoff } from "./persistent-pty-handoff"
 import { makeMediaGet } from "./media"
 import { makePush } from "./push"
@@ -66,6 +66,8 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const auth = yield* ServerAuth.Config
     const devices = Option.getOrUndefined(yield* Effect.serviceOption(Devices.Service))
     const streamTracker = Option.getOrUndefined(yield* Effect.serviceOption(DeviceStreamTracker.Service))
+    const enabled = yield* devicesEnabled
+    const policyDenied = yield* RemoteAccess.make
     const pty = yield* PersistentPty.Service
     const locations = yield* LocationServiceMap.Service
     const sessions = yield* Session.Service
@@ -78,7 +80,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const blob = yield* makeBlob
     const automation = yield* makeAutomation
     const device = yield* makeDevice
-    const deviceLink = yield* makeDeviceLink
+    const deviceDirect = yield* makeDeviceDirect
     const browserTunnel = yield* makeBrowserTunnel
     const push = yield* makePush
 
@@ -95,13 +97,12 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handleRaw("browser.tunnel", (ctx) => browserTunnel.connect(ctx.request))
       .handle("job.list", (ctx) => job.list(ctx.query))
       .handle("job.cancel", (ctx) => job.cancel(ctx.params.id, ctx.query))
-      .handleRaw("device.link", (ctx) => deviceLink(ctx.request))
       .handle("device.list", (ctx) => device.list(ctx.request))
       .handle("device.remove", (ctx) => device.remove(ctx.params.id))
-      .handle("device.add", (ctx) => device.add(ctx.payload))
-      .handle("device.self.worker.register", (ctx) => device.registerSelfWorker(ctx.payload, ctx.request))
-      .handle("device.self.worker.remove", (ctx) => device.removeSelfWorker(ctx.request))
-      .handle("device.update", (ctx) => device.update(ctx.params.id, ctx.payload))
+      .handle("device.self.key", (ctx) => device.registerSelfKey(ctx.payload, ctx.request))
+      .handle("pair.create", (ctx) => device.pairCreate(ctx.payload))
+      .handle("pair.join", (ctx) => deviceDirect.pairJoin(ctx.payload))
+      .handleRaw("device.direct", (ctx) => deviceDirect.connect(ctx.request))
       .handle("pair.cancel", (ctx) => device.pairCancel(ctx.params.id))
       .handle("pair.status", (ctx) => device.pairStatus(ctx.params.id))
       .handle("device.file.ticket", (ctx) => device.fileTicket(ctx.query.path, ctx.request))
@@ -237,7 +238,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
           return {
             data: yield* tickets.issue({
               ptyID: ctx.params.ptyID,
-              ...(principal ? { principalId: principalKey(principal) } : {}),
+              ...(principal ? { principalId: ServerAuth.principalId(principal) } : {}),
             }),
           }
         }),
@@ -254,13 +255,18 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
           if (ticket !== undefined) {
             const consumed = yield* tickets.consumePrincipal({ ticket, ptyID: ctx.params.ptyID })
             if (!consumed.ok) return HttpServerResponse.empty({ status: 403 })
-            if (consumed.principalId !== undefined && isPrincipalRevoked(consumed.principalId, devices))
-              return HttpServerResponse.empty({ status: 401 })
+            const rejected = yield* validateTicketPrincipal(consumed.principalId, {
+              auth,
+              devices,
+              policyDenied,
+              devicesEnabled: enabled,
+            })
+            if (rejected !== undefined) return HttpServerResponse.empty({ status: rejected })
             trackedPrincipal = consumed.principalId
           } else if (ServerAuth.required(auth)) {
-            const principal = yield* resolvePrincipal(ctx.request, auth, devices)
+            const principal = yield* resolvePrincipal(ctx.request, auth, devices, enabled)
             if (!principal) return HttpServerResponse.empty({ status: 401 })
-            trackedPrincipal = principalKey(principal)
+            trackedPrincipal = ServerAuth.principalId(principal)
           }
 
           const cursor = Number(singleSearchParam(params, "cursor") ?? "0")
@@ -329,17 +335,29 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
             attachment.activate()
           })
 
+          const revoked = yield* Deferred.make<void>()
           const unregister =
             streamTracker && trackedPrincipal !== undefined
               ? streamTracker.register(trackedPrincipal, {
                   close: () => {
-                    Queue.offerUnsafe(outbox, new Socket.CloseEvent(1008, "revoked"))
+                    Deferred.doneUnsafe(revoked, Exit.void)
                   },
                 })
               : undefined
-          yield* runPtySocket({
+          yield* Effect.gen(function* () {
+            if (streamTracker && trackedPrincipal !== undefined) {
+              const rejected = yield* validateTicketPrincipal(trackedPrincipal, {
+                auth,
+                devices,
+                policyDenied,
+                devicesEnabled: enabled,
+              })
+              if (rejected !== undefined) Deferred.doneUnsafe(revoked, Exit.void)
+            }
+            yield* runPtySocket({
             socket,
             outbox,
+            revoked,
             onOpen,
             onMessage: (message) => {
               if (!attachment) return Effect.void
@@ -360,6 +378,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
             detach: () => attachment?.detach(),
             // Clients ignore text messages they do not know, so this only keeps a proxy from dropping an idle terminal.
             keepalive: { frame: JSON.stringify({ type: "keepalive" }), interval: "20 seconds" },
+            })
           }).pipe(Effect.ensuring(Effect.sync(() => unregister?.())))
           return HttpServerResponse.empty()
         }),

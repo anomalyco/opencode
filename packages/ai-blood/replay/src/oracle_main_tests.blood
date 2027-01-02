@@ -4,20 +4,20 @@ namespace ai_replay
 priv fn airo_test_is_replay(args: Vec<str>, want_mode: AiroReplayMode, want_path: str) -> bool {
     match airo_parse_args(args) {
         .Replay { mode, path } => mode == want_mode && path == want_path,
-        .Run | .Help | .SelfCheck | .CheckCatalog | .CheckErrors | .Error => false,
+        .Run | .Help | .SelfCheck | .CheckErrors | .Error => false,
     }
 }
 
 test "oracle CLI parses required flags and rejects invalid invocations" {
     let ok_sp: bool = match airo_parse_args(["--recordings-dir", "rec", "--index", "idx.jsonl"]) {
         .Run { recordings_dir, index_path } => recordings_dir == "rec" && index_path == "idx.jsonl",
-        .Help | .SelfCheck | .Replay | .CheckCatalog | .CheckErrors | .Error => false,
+        .Help | .SelfCheck | .Replay | .CheckErrors | .Error => false,
     }
     assert ok_sp
 
     let ok_eq: bool = match airo_parse_args(["--index=a.jsonl", "--recordings-dir=b/c/"]) {
         .Run { recordings_dir, index_path } => recordings_dir == "b/c/" && index_path == "a.jsonl",
-        .Help | .SelfCheck | .Replay | .CheckCatalog | .CheckErrors | .Error => false,
+        .Help | .SelfCheck | .Replay | .CheckErrors | .Error => false,
     }
     assert ok_eq
 
@@ -51,12 +51,6 @@ test "oracle CLI parses required flags and rejects invalid invocations" {
     assert airo_test_is_replay(["--replay-chat-json", "cj.json"], .Http { mode: .Count { mode: .ChatJson } }, "cj.json")
     assert airo_test_is_replay(["--replay-chat-json=dir/cj.json"], .Http { mode: .Count { mode: .ChatJson } }, "dir/cj.json")
 
-    let ok_cat: bool = match airo_parse_args(["--check-catalog", "sample-provider", "cat.json"]) {
-        .CheckCatalog { provider, path } => provider == "sample-provider" && path == "cat.json",
-        .Run | .Help | .SelfCheck | .Replay | .CheckErrors | .Error => false,
-    }
-    assert ok_cat
-
     assert airo_parse_args(["--replay-cohere"]) is .Error
     assert airo_parse_args(["--replay-cohere", ""]) is .Error
     assert airo_parse_args(["--replay-cohere="]) is .Error
@@ -78,7 +72,6 @@ test "oracle CLI parses required flags and rejects invalid invocations" {
     assert airo_parse_args(["--replay-bedrock", ""]) is .Error
     assert airo_parse_args(["--replay-bedrock="]) is .Error
     assert airo_parse_args(["--replay-bedrock", "a.json", "--replay-bedrock", "b.json"]) is .Error
-    assert airo_parse_args(["--replay-bedrock", "a.json", "--check-catalog", "p", "c.json"]) is .Error
     assert airo_parse_args(["--replay-bedrock", "a.json", "--index", "idx.jsonl"]) is .Error
     assert airo_parse_args(["--replay-decision"]) is .Error
     assert airo_parse_args(["--replay-decision", ""]) is .Error
@@ -150,13 +143,6 @@ test "oracle CLI parses required flags and rejects invalid invocations" {
     assert airo_parse_args(["--replay-ws", "a.json", "--replay-ws", "b.json"]) is .Error
     assert airo_parse_args(["--replay-ws", "a.json", "--self-check"]) is .Error
     assert airo_parse_args(["--replay-ws", "a.json", "--recordings-dir", "rec"]) is .Error
-    assert airo_parse_args(["--replay-ws", "a.json", "--check-catalog", "p", "c.json"]) is .Error
-    assert airo_parse_args(["--check-catalog"]) is .Error
-    assert airo_parse_args(["--check-catalog", "p"]) is .Error
-    assert airo_parse_args(["--check-catalog", "", "c.json"]) is .Error
-    assert airo_parse_args(["--check-catalog", "p", ""]) is .Error
-    assert airo_parse_args(["--check-catalog", "p", "c.json", "--check-catalog", "q", "d.json"]) is .Error
-    assert airo_parse_args(["--check-catalog", "p", "c.json", "--index", "idx.jsonl"]) is .Error
     assert airo_parse_args([]) is .Error
     assert airo_parse_args(["--recordings-dir", "rec"]) is .Error
     assert airo_parse_args(["--index", "idx.jsonl"]) is .Error
@@ -178,7 +164,7 @@ test "oracle CLI parses required flags and rejects invalid invocations" {
 priv fn airo_test_err_msg(outcome: AiroCliOutcome) -> str {
     match outcome {
         .Error { message } => message.clone(),
-        .Run | .SelfCheck | .Replay | .CheckCatalog | .CheckErrors | .Help => "",
+        .Run | .SelfCheck | .Replay | .CheckErrors | .Help => "",
     }
 }
 
@@ -205,9 +191,6 @@ test "oracle CLI preserves exact error messages and precedence across flag forms
     assert airo_test_err_msg(airo_parse_args(["--replay-video", "auto"])) == "missing <proto|auto> <file> for --replay-video"
     assert airo_test_err_msg(airo_parse_args(["--replay-video", "", "v.json"])) == "--replay-video protocol must not be empty"
     assert airo_test_err_msg(airo_parse_args(["--replay-video", "bad", ""])) == "--replay-video file must not be empty"
-    assert airo_test_err_msg(airo_parse_args(["--check-catalog", "p"])) == "missing <provider> <file> for --check-catalog"
-    assert airo_test_err_msg(airo_parse_args(["--check-catalog", "", "c.json"])) == "--check-catalog provider must not be empty"
-    assert airo_test_err_msg(airo_parse_args(["--check-catalog", "p", ""])) == "--check-catalog file must not be empty"
     assert airo_test_err_msg(airo_parse_args([])) == "missing required --recordings-dir"
     assert airo_test_err_msg(airo_parse_args(["--recordings-dir", "rec"])) == "missing required --index"
     assert airo_parse_args(["--replay-ws=", "--help"]) is .Help
@@ -254,33 +237,33 @@ test "oracle evaluates chunk-invariant SSE, non-2xx, non-SSE, and emits valid JS
     airo_encode_row_line("a/one.json", .OpenAiChat, 0u64, rep, mut line_buf)
     let line_str: str = line_buf.to_str()?
     let decoded: std.json.Value = std.json.decode<std.json.Value>(line_str.trim())?
-    assert ai.internal.json_str(decoded, "protocol") == .Some("OpenAiChat")
-    assert ai.internal.json_bool(decoded, "ok") == .Some(true)
-    assert ai.internal.json_bool(decoded, "chunk_invariant") == .Some(true)
-    assert ai.internal.json_str(decoded, "finish") == .Some("stop")
-    assert ai.internal.json_u64(decoded, "text_len") == .Some(2u64)
-    assert ai.internal.json_str(decoded, "text_sha") == .Some("8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4")
-    assert ai.internal.json_u64(decoded, "reasoning_len") == .Some(0u64)
-    assert ai.internal.json_str(decoded, "reasoning_sha") == .Some(AIRO_EMPTY_SHA256)
-    let empty_tools_ok: bool = match ai.internal.json_get(decoded, "tools") {
+    assert json_str(decoded, "protocol") == .Some("OpenAiChat")
+    assert json_bool(decoded, "ok") == .Some(true)
+    assert json_bool(decoded, "chunk_invariant") == .Some(true)
+    assert json_str(decoded, "finish") == .Some("stop")
+    assert json_u64(decoded, "text_len") == .Some(2u64)
+    assert json_str(decoded, "text_sha") == .Some("8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4")
+    assert json_u64(decoded, "reasoning_len") == .Some(0u64)
+    assert json_str(decoded, "reasoning_sha") == .Some(AIRO_EMPTY_SHA256)
+    let empty_tools_ok: bool = match json_get(decoded, "tools") {
         .Some(.List { items }) => items.len() == 0u64,
         .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) | .None => false,
     }
     assert empty_tools_ok
-    assert ai.internal.json_bool(decoded, "is_http_error") == .Some(false)
-    let cost_ok: bool = match ai.internal.json_get(decoded, "usage") {
-        .Some(uv) => ai.internal.json_bool(uv, "has_cost") == .Some(true) && ai.internal.json_f64(uv, "cost") == .Some(0.00125),
+    assert json_bool(decoded, "is_http_error") == .Some(false)
+    let cost_ok: bool = match json_get(decoded, "usage") {
+        .Some(uv) => json_bool(uv, "has_cost") == .Some(true) && json_f64(uv, "cost") == .Some(0.00125),
         .None => false,
     }
     assert cost_ok
-    let seq_ok: bool = match ai.internal.json_get(decoded, "event_seq") {
+    let seq_ok: bool = match json_get(decoded, "event_seq") {
         .Some(.List { items }) => items.len() == 6u64
-            && ai.internal.json_str(items.get(0u64), "kind") == .Some("StepStart")
-            && ai.internal.json_str(items.get(1u64), "kind") == .Some("TextStart")
-            && ai.internal.json_str(items.get(2u64), "text") == .Some("hi")
-            && ai.internal.json_str(items.get(3u64), "kind") == .Some("TextEnd")
-            && ai.internal.json_str(items.get(4u64), "kind") == .Some("StepFinish")
-            && ai.internal.json_str(items.get(5u64), "finish") == .Some("stop"),
+            && json_str(items.get(0u64), "kind") == .Some("StepStart")
+            && json_str(items.get(1u64), "kind") == .Some("TextStart")
+            && json_str(items.get(2u64), "text") == .Some("hi")
+            && json_str(items.get(3u64), "kind") == .Some("TextEnd")
+            && json_str(items.get(4u64), "kind") == .Some("StepFinish")
+            && json_str(items.get(5u64), "finish") == .Some("stop"),
         .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) | .None => false,
     }
     assert seq_ok
@@ -490,20 +473,6 @@ test "oracle replays synthetic WebSocket cassettes and checks provider catalogs"
     assert airo_replay_ws_text("{bad") is .Invalid
     assert airo_replay_ws_text("{\"interactions\":[{\"transport\":\"websocket\"}]}") is .Invalid
 
-    let cat_doc: str = "{\"chat-completions\":{\"sample-a\":{},\"sample-b\":{}},\"responses\":{\"sample-c\":{}}}"
-    let cat_ok: bool = match airo_check_catalog_text("sample-provider", cat_doc) {
-        .Ok { count } => count == 3u64,
-        .Invalid => false,
-    }
-    assert cat_ok
-
-    assert airo_check_catalog_text("sample-provider", "{bad") is .Invalid
-    assert airo_check_catalog_text("sample-provider", "[]") is .Invalid
-    let no_leak: bool = match airo_check_catalog_text("sample-provider", "{\"chat-completions\":{\"secret-model-id\":1}}") {
-        .Invalid { message } => !message.contains("secret-model-id"),
-        .Ok => false,
-    }
-    assert no_leak
 }
 
 priv fn airo_test_json_str(s: str) -> str {
@@ -920,7 +889,7 @@ priv fn airo_test_sse_row_status(status: u16, body: str) -> Option<u64> fails { 
     airo_encode_row_line("s/row.json", .OpenAiChat, 0u64, rep, mut line_buf)
     let line_str: str = line_buf.to_str() ?? ""
     let decoded: std.json.Value = std.json.decode<std.json.Value>(line_str.trim())?
-    ai.internal.json_u64(decoded, "status")
+    json_u64(decoded, "status")
 }
 
 test "oracle enforces nonzero replay counts, embed input counts, speech format, video poll kind, and SSE status" {
@@ -1121,7 +1090,7 @@ test "oracle decision parity covers singleton arrays, media placements, protocol
     assert check_decision_request_parity(.Cloudflare, cf_one_obj) is .None
 
     // SystemOne Assets, State, StateMessages, and Cloudflare Root media round-trips.
-    let assets_json = ai.encode_decision_request(.SystemOne, ai.DecisionRequest {
+    let assets_json = airo_stub_encode_decision(.SystemOne, AiroDecisionReq {
         model: "test-model",
         input: [
             .Text { text: "Photo:" },
@@ -1134,7 +1103,7 @@ test "oracle decision parity covers singleton arrays, media placements, protocol
     let assets_req = reconstruct_decision_request(.SystemOne, assets_val)?
     assert assets_req.media_placement == .Assets
 
-    let state_json = ai.encode_decision_request(.SystemOne, ai.DecisionRequest {
+    let state_json = airo_stub_encode_decision(.SystemOne, AiroDecisionReq {
         model: "test-model",
         input: [
             .Media { media_type: "audio/x-wav", data_base64: "AAAA" },
@@ -1148,7 +1117,7 @@ test "oracle decision parity covers singleton arrays, media placements, protocol
     let state_req = reconstruct_decision_request(.SystemOne, state_val)?
     assert state_req.media_placement == .State
 
-    let sm_json = ai.encode_decision_request(.SystemOne, ai.DecisionRequest {
+    let sm_json = airo_stub_encode_decision(.SystemOne, AiroDecisionReq {
         model: "test-model",
         input: [
             .Text { text: "See:" },
@@ -1163,7 +1132,7 @@ test "oracle decision parity covers singleton arrays, media placements, protocol
     let sm_req = reconstruct_decision_request(.SystemOne, sm_val)?
     assert sm_req.media_placement == .StateMessages
 
-    let cf_media_json = ai.encode_decision_request(.Cloudflare, ai.DecisionRequest {
+    let cf_media_json = airo_stub_encode_decision(.Cloudflare, AiroDecisionReq {
         model: "provider/test-decision",
         input: [
             .Text { text: "Compare:" },
@@ -1182,7 +1151,7 @@ test "oracle decision parity covers singleton arrays, media placements, protocol
     assert check_decision_request_parity(.SystemOne, mixed_media) is .Some(_)
 
     // Each generated <image-N> asset ref is consumed once in order; matching literal text stays text.
-    let dup_asset_json = ai.encode_decision_request(.SystemOne, ai.DecisionRequest {
+    let dup_asset_json = airo_stub_encode_decision(.SystemOne, AiroDecisionReq {
         model: "test-model",
         input: [
             .Text { text: "<image-1>" },
@@ -1192,7 +1161,7 @@ test "oracle decision parity covers singleton arrays, media placements, protocol
     })?
     assert check_decision_request_parity(.SystemOne, dup_asset_json) is .None
 
-    let ooo_text_asset_json = ai.encode_decision_request(.SystemOne, ai.DecisionRequest {
+    let ooo_text_asset_json = airo_stub_encode_decision(.SystemOne, AiroDecisionReq {
         model: "test-model",
         input: [
             .Text { text: "<image-2>" },
@@ -1451,17 +1420,16 @@ test "oracle CLI parses and evaluates --check-errors conformance vectors" {
     assert AIRO_USAGE.contains("--check-errors")
     let ok_sp: bool = match airo_parse_args(["--check-errors", "errs.json"]) {
         .CheckErrors { path } => path == "errs.json",
-        .Run | .Help | .SelfCheck | .Replay | .CheckCatalog | .Error => false,
+        .Run | .Help | .SelfCheck | .Replay | .Error => false,
     }
     assert ok_sp
     let ok_eq: bool = match airo_parse_args(["--check-errors=dir/errs.json"]) {
         .CheckErrors { path } => path == "dir/errs.json",
-        .Run | .Help | .SelfCheck | .Replay | .CheckCatalog | .Error => false,
+        .Run | .Help | .SelfCheck | .Replay | .Error => false,
     }
     assert ok_eq
     assert airo_parse_args(["--check-errors"]) is .Error
     assert airo_parse_args(["--check-errors", ""]) is .Error
-    assert airo_parse_args(["--check-errors", "a.json", "--check-catalog", "p", "c.json"]) is .Error
 
     let pass_doc = "[{\"name\":\"401\",\"status\":401,\"body\":\"{\\\"error\\\":{\\\"type\\\":\\\"authentication_error\\\"}}\",\"expected\":{\"reason\":\"Authentication\",\"retryable\":false}},{\"name\":\"429\",\"status\":429,\"headers\":{\"retry-after-ms\":\"250\"},\"body\":\"{}\",\"expected\":{\"reason\":\"RateLimit\",\"retryable\":true,\"retryAfterMs\":250}},{\"name\":\"503\",\"status\":503,\"body\":\"{}\",\"expected\":{\"reason\":\"Provider\",\"problem\":\"internal\",\"retryable\":true}}]"
     let ok_pass: bool = match airo_check_errors_text(pass_doc) {

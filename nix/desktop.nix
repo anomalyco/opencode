@@ -19,6 +19,7 @@
   cctools,
   alsa-lib,
   at-spi2-core,
+  aws-lc,
   cairo,
   cups,
   dbus,
@@ -419,7 +420,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
     })
   ];
 
-  buildInputs = [ sqlite zstd ] ++ lib.optionals stdenv.hostPlatform.isLinux linuxRuntimeLibs;
+  buildInputs = [ aws-lc sqlite zstd ] ++ lib.optionals stdenv.hostPlatform.isLinux linuxRuntimeLibs;
 
   desktopItems = lib.optional stdenv.hostPlatform.isLinux (makeDesktopItem {
     name = "ai.opencode.desktop";

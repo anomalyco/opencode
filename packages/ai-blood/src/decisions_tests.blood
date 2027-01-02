@@ -165,23 +165,23 @@ test "aid_encode_request_system_one_and_cloudflare" {
         questions: aid_test_sample_questions(),
     })?
     let s1: std.json.Value = std.json.decode<std.json.Value>(s1_json)?
-    assert ai.internal.json_str(s1, "model") == .Some("test-model")
-    assert ai.internal.json_str(s1, "state") == .Some("Duplicate \"charge\"\nplease refund")
-    let .Some(qs) = ai.internal.json_get(s1, "questions") else { assert false; return }
-    let .Some(dept) = ai.internal.json_get(qs, "department") else { assert false; return }
-    assert ai.internal.json_str(dept, "type") == .Some("choice")
-    let .Some(dcrit) = ai.internal.json_get(dept, "criteria") else { assert false; return }
-    assert ai.internal.json_str(dcrit, "billing") == .Some("Payments and refunds")
-    assert ai.internal.json_str(dcrit, "technical") == .Some("")
-    let .Some(urg) = ai.internal.json_get(qs, "urgency") else { assert false; return }
-    let .Some(ucrit) = ai.internal.json_get(urg, "criteria") else { assert false; return }
+    assert json_str(s1, "model") == .Some("test-model")
+    assert json_str(s1, "state") == .Some("Duplicate \"charge\"\nplease refund")
+    let .Some(qs) = json_get(s1, "questions") else { assert false; return }
+    let .Some(dept) = json_get(qs, "department") else { assert false; return }
+    assert json_str(dept, "type") == .Some("choice")
+    let .Some(dcrit) = json_get(dept, "criteria") else { assert false; return }
+    assert json_str(dcrit, "billing") == .Some("Payments and refunds")
+    assert json_str(dcrit, "technical") == .Some("")
+    let .Some(urg) = json_get(qs, "urgency") else { assert false; return }
+    let .Some(ucrit) = json_get(urg, "criteria") else { assert false; return }
     assert aid_test_str_at(ucrit, 0u64, "Can wait")
     assert aid_test_str_at(ucrit, 1u64, "Needs attention: Same day")
-    let .Some(refq) = ai.internal.json_get(qs, "refund") else { assert false; return }
-    assert ai.internal.json_str(refq, "type") == .Some("noul")
-    let .Some(rcrit) = ai.internal.json_get(refq, "criteria") else { assert false; return }
-    assert ai.internal.json_str(rcrit, "true") == .Some("They want money back.")
-    assert ai.internal.json_str(rcrit, "false") == .Some("Anything else.")
+    let .Some(refq) = json_get(qs, "refund") else { assert false; return }
+    assert json_str(refq, "type") == .Some("noul")
+    let .Some(rcrit) = json_get(refq, "criteria") else { assert false; return }
+    assert json_str(rcrit, "true") == .Some("They want money back.")
+    assert json_str(rcrit, "false") == .Some("Anything else.")
 
     // Lone JSON object becomes unwrapped state.
     let lone_json: str = encode_decision_request(.SystemOne, DecisionRequest {
@@ -194,8 +194,8 @@ test "aid_encode_request_system_one_and_cloudflare" {
         }],
     })?
     let lone: std.json.Value = std.json.decode<std.json.Value>(lone_json)?
-    let .Some(lst) = ai.internal.json_get(lone, "state") else { assert false; return }
-    assert ai.internal.json_str(lst, "ticket") == .Some("hello")
+    let .Some(lst) = json_get(lone, "state") else { assert false; return }
+    assert json_str(lst, "ticket") == .Some("hello")
 
     // Default SystemOne Assets placement and Cloudflare Root placement.
     let assets_json: str = encode_decision_request(.SystemOne, DecisionRequest {
@@ -207,12 +207,12 @@ test "aid_encode_request_system_one_and_cloudflare" {
         questions: [.Predicate { name: "red", instructions: "Red?" }],
     })?
     let aroot: std.json.Value = std.json.decode<std.json.Value>(assets_json)?
-    let .Some(ast) = ai.internal.json_get(aroot, "state") else { assert false; return }
+    let .Some(ast) = json_get(aroot, "state") else { assert false; return }
     assert aid_test_str_at(ast, 1u64, "<image-1>")
-    let .Some(amap) = ai.internal.json_get(aroot, "assets") else { assert false; return }
-    let .Some(aimg) = ai.internal.json_get(amap, "<image-1>") else { assert false; return }
-    assert ai.internal.json_str(aimg, "format") == .Some("png")
-    assert ai.internal.json_str(aimg, "data_base64") == .Some("AQID")
+    let .Some(amap) = json_get(aroot, "assets") else { assert false; return }
+    let .Some(aimg) = json_get(amap, "<image-1>") else { assert false; return }
+    assert json_str(aimg, "format") == .Some("png")
+    assert json_str(aimg, "data_base64") == .Some("AQID")
 
     // State placement maps audio/x-wav -> wav and PDF -> file.
     let state_json: str = encode_decision_request(.SystemOne, DecisionRequest {
@@ -225,13 +225,13 @@ test "aid_encode_request_system_one_and_cloudflare" {
         media_placement: .State,
     })?
     let sroot: std.json.Value = std.json.decode<std.json.Value>(state_json)?
-    let .Some(sst) = ai.internal.json_get(sroot, "state") else { assert false; return }
+    let .Some(sst) = json_get(sroot, "state") else { assert false; return }
     let .Some(aud_item) = ais_opt_at(sst, 0u64) else { assert false; return }
-    let .Some(ia) = ai.internal.json_get(aud_item, "input_audio") else { assert false; return }
-    assert ai.internal.json_str(ia, "format") == .Some("wav")
+    let .Some(ia) = json_get(aud_item, "input_audio") else { assert false; return }
+    assert json_str(ia, "format") == .Some("wav")
     let .Some(pdf_item) = ais_opt_at(sst, 1u64) else { assert false; return }
-    let .Some(fp) = ai.internal.json_get(pdf_item, "file") else { assert false; return }
-    assert ai.internal.json_str(fp, "filename") == .Some("doc.pdf")
+    let .Some(fp) = json_get(pdf_item, "file") else { assert false; return }
+    assert json_str(fp, "filename") == .Some("doc.pdf")
 
     // SystemOne keeps audio/mpeg and audio/mp4 verbatim (unlike OpenAI Chat's mp3/m4a aliases).
     let s1_aud_json: str = encode_decision_request(.SystemOne, DecisionRequest {
@@ -244,13 +244,13 @@ test "aid_encode_request_system_one_and_cloudflare" {
         media_placement: .State,
     })?
     let s1_aud_root: std.json.Value = std.json.decode<std.json.Value>(s1_aud_json)?
-    let .Some(s1_aud_st) = ai.internal.json_get(s1_aud_root, "state") else { assert false; return }
+    let .Some(s1_aud_st) = json_get(s1_aud_root, "state") else { assert false; return }
     let .Some(mpeg_item) = ais_opt_at(s1_aud_st, 0u64) else { assert false; return }
-    let .Some(mpeg_ia) = ai.internal.json_get(mpeg_item, "input_audio") else { assert false; return }
-    assert ai.internal.json_str(mpeg_ia, "format") == .Some("mpeg")
+    let .Some(mpeg_ia) = json_get(mpeg_item, "input_audio") else { assert false; return }
+    assert json_str(mpeg_ia, "format") == .Some("mpeg")
     let .Some(mp4_item) = ais_opt_at(s1_aud_st, 1u64) else { assert false; return }
-    let .Some(mp4_ia) = ai.internal.json_get(mp4_item, "input_audio") else { assert false; return }
-    assert ai.internal.json_str(mp4_ia, "format") == .Some("mp4")
+    let .Some(mp4_ia) = json_get(mp4_item, "input_audio") else { assert false; return }
+    assert json_str(mp4_ia, "format") == .Some("mp4")
 
     // StateMessages placement wraps parts inside state.messages[0].content.
     let sm_json: str = encode_decision_request(.SystemOne, DecisionRequest {
@@ -264,10 +264,10 @@ test "aid_encode_request_system_one_and_cloudflare" {
         media_placement: .StateMessages,
     })?
     let smroot: std.json.Value = std.json.decode<std.json.Value>(sm_json)?
-    let .Some(smst) = ai.internal.json_get(smroot, "state") else { assert false; return }
-    let .Some(smmsgs) = ai.internal.json_get(smst, "messages") else { assert false; return }
+    let .Some(smst) = json_get(smroot, "state") else { assert false; return }
+    let .Some(smmsgs) = json_get(smst, "messages") else { assert false; return }
     let .Some(sm0) = ais_opt_at(smmsgs, 0u64) else { assert false; return }
-    assert ai.internal.json_str(sm0, "role") == .Some("user")
+    assert json_str(sm0, "role") == .Some("user")
 
     // Cloudflare wraps { model, input } and puts media in root lists.
     let cf_json: str = encode_decision_request(.Cloudflare, DecisionRequest {
@@ -279,10 +279,10 @@ test "aid_encode_request_system_one_and_cloudflare" {
         questions: [.Predicate { name: "red", instructions: "Red?" }],
     })?
     let cf: std.json.Value = std.json.decode<std.json.Value>(cf_json)?
-    assert ai.internal.json_str(cf, "model") == .Some("provider/test-decision")
-    let .Some(cfin) = ai.internal.json_get(cf, "input") else { assert false; return }
-    assert ai.internal.json_str(cfin, "state") == .Some("Compare:")
-    let .Some(cfimgs) = ai.internal.json_get(cfin, "images") else { assert false; return }
+    assert json_str(cf, "model") == .Some("provider/test-decision")
+    let .Some(cfin) = json_get(cf, "input") else { assert false; return }
+    assert json_str(cfin, "state") == .Some("Compare:")
+    let .Some(cfimgs) = json_get(cfin, "images") else { assert false; return }
     assert aid_test_str_at(cfimgs, 0u64, "data:image/png;base64,AQID")
 }
 
@@ -304,27 +304,27 @@ test "aid_encode_request_openai_and_google" {
         safety_identifier: .Some("user-1"),
     })?
     let oai: std.json.Value = std.json.decode<std.json.Value>(oai_json)?
-    assert ai.internal.json_str(oai, "model") == .Some("test-model")
-    assert ai.internal.json_str(oai, "prompt_cache_key") == .Some("support-v1")
-    assert ai.internal.json_str(oai, "safety_identifier") == .Some("user-1")
-    let .Some(pco) = ai.internal.json_get(oai, "prompt_cache_options") else { assert false; return }
-    assert ai.internal.json_str(pco, "ttl") == .Some("5m")
-    let .Some(oinp) = ai.internal.json_get(oai, "input") else { assert false; return }
+    assert json_str(oai, "model") == .Some("test-model")
+    assert json_str(oai, "prompt_cache_key") == .Some("support-v1")
+    assert json_str(oai, "safety_identifier") == .Some("user-1")
+    let .Some(pco) = json_get(oai, "prompt_cache_options") else { assert false; return }
+    assert json_str(pco, "ttl") == .Some("5m")
+    let .Some(oinp) = json_get(oai, "input") else { assert false; return }
     let .Some(omsg) = ais_opt_at(oinp, 0u64) else { assert false; return }
-    let .Some(ocont) = ai.internal.json_get(omsg, "content") else { assert false; return }
+    let .Some(ocont) = json_get(omsg, "content") else { assert false; return }
     let .Some(c1) = ais_opt_at(ocont, 1u64) else { assert false; return }
-    assert ai.internal.json_str(c1, "type") == .Some("input_json")
+    assert json_str(c1, "type") == .Some("input_json")
     let .Some(c2) = ais_opt_at(ocont, 2u64) else { assert false; return }
-    assert ai.internal.json_str(c2, "type") == .Some("input_json")
+    assert json_str(c2, "type") == .Some("input_json")
     let .Some(c3) = ais_opt_at(ocont, 3u64) else { assert false; return }
-    assert ai.internal.json_str(c3, "type") == .Some("input_text")
-    assert ai.internal.json_str(c3, "text") == .Some("42")
+    assert json_str(c3, "type") == .Some("input_text")
+    assert json_str(c3, "text") == .Some("42")
     let .Some(c4) = ais_opt_at(ocont, 4u64) else { assert false; return }
-    assert ai.internal.json_str(c4, "image_url") == .Some("data:image/png;base64,AQID")
-    let .Some(oqs) = ai.internal.json_get(oai, "questions") else { assert false; return }
+    assert json_str(c4, "image_url") == .Some("data:image/png;base64,AQID")
+    let .Some(oqs) = json_get(oai, "questions") else { assert false; return }
     let .Some(oq2) = ais_opt_at(oqs, 2u64) else { assert false; return }
-    assert ai.internal.json_str(oq2, "type") == .Some("predicate")
-    assert ai.internal.json_str(oq2, "instructions") == .Some("Is the customer asking for a refund?\n\nTrue means: They want money back.\nFalse means: Anything else.")
+    assert json_str(oq2, "type") == .Some("predicate")
+    assert json_str(oq2, "instructions") == .Some("Is the customer asking for a refund?\n\nTrue means: They want money back.\nFalse means: Anything else.")
 
     // Google: newline-separated adjacent text, true_description/false_description, ultra_high on image only.
     let ggl_json: str = encode_decision_request(.Google, DecisionRequest {
@@ -340,21 +340,21 @@ test "aid_encode_request_openai_and_google" {
         media_resolution: .Some("ultra_high"),
     })?
     let ggl: std.json.Value = std.json.decode<std.json.Value>(ggl_json)?
-    let .Some(ginp) = ai.internal.json_get(ggl, "input") else { assert false; return }
+    let .Some(ginp) = json_get(ggl, "input") else { assert false; return }
     let .Some(g1) = ais_opt_at(ginp, 1u64) else { assert false; return }
-    assert ai.internal.json_str(g1, "text") == .Some("\n{\"a\":1}")
+    assert json_str(g1, "text") == .Some("\n{\"a\":1}")
     let .Some(g2) = ais_opt_at(ginp, 2u64) else { assert false; return }
-    assert ai.internal.json_str(g2, "resolution") == .Some("ultra_high")
+    assert json_str(g2, "resolution") == .Some("ultra_high")
     let .Some(g3) = ais_opt_at(ginp, 3u64) else { assert false; return }
-    assert ai.internal.json_str(g3, "type") == .Some("video")
-    assert ai.internal.json_get(g3, "resolution").is_none()
+    assert json_str(g3, "type") == .Some("video")
+    assert json_get(g3, "resolution").is_none()
     let .Some(g4) = ais_opt_at(ginp, 4u64) else { assert false; return }
-    assert ai.internal.json_str(g4, "type") == .Some("document")
-    let .Some(gqs) = ai.internal.json_get(ggl, "questions") else { assert false; return }
-    let .Some(gref) = ai.internal.json_get(gqs, "refund") else { assert false; return }
-    let .Some(gcrit) = ai.internal.json_get(gref, "criteria") else { assert false; return }
-    assert ai.internal.json_str(gcrit, "true_description") == .Some("They want money back.")
-    assert ai.internal.json_str(gcrit, "false_description") == .Some("Anything else.")
+    assert json_str(g4, "type") == .Some("document")
+    let .Some(gqs) = json_get(ggl, "questions") else { assert false; return }
+    let .Some(gref) = json_get(gqs, "refund") else { assert false; return }
+    let .Some(gcrit) = json_get(gref, "criteria") else { assert false; return }
+    assert json_str(gcrit, "true_description") == .Some("They want money back.")
+    assert json_str(gcrit, "false_description") == .Some("Anything else.")
 }
 
 test "aid_encode_request_rejects_invalid_inputs" {

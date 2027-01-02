@@ -66,6 +66,31 @@ describe("history reconciliation", () => {
     expect(SyncDecision.boundary(history, noBoundary)).toBeUndefined()
   })
 
+  test("branches at the tool results before queued input, but keeps input that carried replayed results", () => {
+    const history: LanguageModelV3Prompt = [
+      user("Read a file"),
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "a", toolName: "read", input: {} }] },
+      {
+        role: "tool",
+        content: [{ type: "tool-result", toolCallId: "a", toolName: "read", output: { type: "text", value: "A" } }],
+      },
+      user("Queued input"),
+      assistant("Reply"),
+    ]
+    const saved = {
+      claudeSessionID: "source",
+      history: Fingerprint.groups(history).map((group, i) => ({ hash: group.hash, claudeMessageID: `uuid-${i}` })),
+    }
+    const edited = [...history.slice(0, 4), assistant("Edited"), user("Next")]
+    expect(SyncDecision.boundary(edited, saved)).toMatchObject({ messageID: "uuid-2", role: "tool", start: 3 })
+    expect(SyncDecision.boundary(history, saved)?.messageID).toBe("uuid-4")
+    const replayed = {
+      ...saved,
+      history: saved.history.map((checkpoint, i) => (i === 2 ? { hash: checkpoint.hash } : checkpoint)),
+    }
+    expect(SyncDecision.boundary(edited, replayed)?.messageID).toBe("uuid-3")
+  })
+
   test("chooses all four cases and never resumes a record without history", () => {
     expect(SyncDecision.decide([...past, user("Next")], record)).toEqual({ kind: "continue", start: 2 })
     expect(SyncDecision.decide([...past, user("Other model"), assistant("LILAC-HERON"), user("Next")], record)).toEqual(

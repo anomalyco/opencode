@@ -9,7 +9,7 @@ use std::fmt;
 /// Remote server identity and client seed for a direct `blood-p2p` (`opencode-http/1`) server.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct P2pServerConfig {
-    /// Pinned 32-byte Ed25519 public key of the remote OpenCode server.
+    /// Hashed v2 32-byte `peer_id` of the remote OpenCode server (from `p2p://<64-hex>`).
     pub server_pub: [u8; 32],
     /// Signaling / relay WebSocket URLs (defaults to `wss://p2p.anoma.ly/ws` when empty).
     pub relays: Vec<String>,
@@ -61,7 +61,7 @@ pub enum ServerTransport {
 }
 
 /// Parses a `p2p://<64-hex-chars>` URL (ignoring any trailing slash, path, query, or fragment)
-/// into its raw 32-byte server Ed25519 public key.
+/// into its 32-byte hashed v2 `peer_id`.
 pub fn parse_p2p_url(url: &str) -> Option<[u8; 32]> {
     let trimmed = url.trim();
     let (scheme, rest) = trimmed.split_once("://")?;
@@ -415,7 +415,19 @@ mod native {
         timeout: Duration,
         send_auth: bool,
     ) -> tungstenite::Result<ClientWebSocket> {
-        let mut req = url.into_client_request()?;
+        let req = url.into_client_request()?;
+        connect_websocket_request(server, req, config, timeout, send_auth)
+    }
+
+    /// Like [`connect_websocket`], accepting a pre-built upgrade request so callers can attach
+    /// custom headers (such as `x-opencode-browser-ticket`).
+    pub(crate) fn connect_websocket_request(
+        server: &Server,
+        mut req: tungstenite::handshake::client::Request,
+        config: Option<WebSocketConfig>,
+        timeout: Duration,
+        send_auth: bool,
+    ) -> tungstenite::Result<ClientWebSocket> {
         if let Some(p2p) = server.p2p_config() {
             let deadline = Instant::now() + timeout;
             let stream = P2pClient::shared()
@@ -519,7 +531,7 @@ mod native {
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{ClientWebSocket, connect_websocket};
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::{p2p_agent, p2p_agent_with_timeouts};
+pub(crate) use native::{connect_websocket_request, p2p_agent, p2p_agent_with_timeouts};
 impl super::Server {
     /// A direct `blood-p2p` (`opencode-http/1`) server authenticated by its pinned Ed25519 peer
     /// key with zero local proxy ports and no HTTP `Authorization` header.

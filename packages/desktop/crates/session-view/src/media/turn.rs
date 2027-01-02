@@ -177,7 +177,7 @@ pub(super) fn turn_tool_media_impl(messages: &[Message], detail: Detail) -> Vec<
             if let Part::Tool(t) = part
                 && tool_shows(t, detail)
             {
-                for f in t.files() {
+                for f in crate::images::shown_tool_files(&t.name, &t.payload, t.files()).iter() {
                     if f.is_image() && !f.name.is_empty() {
                         out.push(f.name.clone());
                     }

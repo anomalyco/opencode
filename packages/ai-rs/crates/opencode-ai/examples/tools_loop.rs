@@ -64,7 +64,7 @@ pub async fn run(client: &Client, model: Model) -> Result<String> {
 async fn docs_example() -> Result<()> {
     // #region docs
     let client = Client::default_http();
-    let model = OpenAi::from_env().model("gpt-4.1-mini");
+    let model = OpenAi::from_env().model("gpt-6-luna");
     let weather = Tool::typed::<WeatherInput>("weather", "Get the current temperature for a city.")
         .execute(|input, _ctx| async move {
             Ok(WeatherOutput {

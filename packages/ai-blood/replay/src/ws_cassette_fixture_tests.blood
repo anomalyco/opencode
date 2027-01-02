@@ -26,7 +26,7 @@ test "replays all six recorded upstream WebSocket interactions cleanly and chunk
         assert ct0.summary.tool_names.len() == 1u64
         assert ct0.summary.tool_names[0] == "get_weather"
         let cont_args: std.json.Value = std.json.decode<std.json.Value>(ct0.summary.tool_args[0].clone())?
-        assert ai.internal.json_str(cont_args, "city") == .Some("Paris")
+        assert json_str(cont_args, "city") == .Some("Paris")
         assert ct0.summary.finish == .Some(.ToolCalls)
         let ct1: AirwsReplay = airws_replay_invariant(cont_turns[1])?
         assert ct1.invariant && ct1.summary.text == "Paris is sunny." && ct1.summary.finish == .Some(.Stop)

@@ -10,7 +10,6 @@ import { FileWrite } from "../../file-write.js"
 import { Flag } from "../../flag.js"
 import { Machines } from "../../machine/machines.js"
 import { Permission } from "../../permission.js"
-import { Workspace } from "../../workspace.js"
 
 const ListOutput = Schema.Struct({ machines: Schema.Array(Machines.Info) })
 
@@ -26,19 +25,6 @@ const FileInput = Schema.Struct({
 })
 const FileOutput = Schema.Struct({ from: Schema.String, to: Schema.String })
 
-const Port = Schema.Struct({
-  machine: Machines.Name,
-  port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
-})
-const ForwardInput = Schema.Struct({
-  from: Port.annotate({ description: "The machine and loopback port to listen on" }),
-  to: Port.annotate({ description: "The machine and loopback port each connection reaches" }),
-})
-const ForwardOutput = Schema.Struct({ id: Schema.String })
-const UnforwardInput = Schema.Struct({
-  id: Schema.String.annotate({ description: "The id `machine.forward` returned" }),
-})
-const UnforwardOutput = Schema.Struct({ removed: Schema.Boolean })
 
 export const Plugin = {
   id: "opencode.tool.machine",
@@ -50,7 +36,7 @@ export const Plugin = {
     const permission = yield* Permission.Service
     if (!(yield* Flag.enabled("devices")) || environment.id !== Environment.localID) return
 
-    // Copies a file between two machines directly, or between one machine and this server through the server, with the
+    // Copies a file between two machines, or between one machine and this server, streaming through this server with the
     // approvals the file tools ask for: read on the source and edit on the target, and for a move edit on the source too,
     // which is removed once the copy is written.
     const transfer = (input: typeof FileInput.Type, context: FileAccess.Invocation, move: boolean) =>
@@ -82,27 +68,11 @@ export const Plugin = {
         )
         yield* fileWrite.authorize(target, context)
         if (move) yield* fileWrite.authorize(source, context)
-        const result = {
+        yield* relayCopy(source, target, move)
+        return {
           output: { from: source.resource, to: target.resource },
           content: `${move ? "Moved" : "Copied"} ${source.resource} to ${target.resource}.`,
         }
-        // Two paired workers transfer directly; a workspace sandbox is not a machine on this home, so a transfer with
-        // one streams through the server instead.
-        if (
-          source.machine !== undefined &&
-          target.machine !== undefined &&
-          !Workspace.isID(source.machine) &&
-          !Workspace.isID(target.machine)
-        ) {
-          yield* machines.copy(
-            { machine: source.machine, path: source.absolute },
-            { machine: target.machine, path: target.absolute },
-          )
-          if (move) yield* source.environment.files.remove(source.absolute)
-          return result
-        }
-        yield* relayCopy(source, target, move)
-        return result
       }).pipe(
         Effect.mapError((error) =>
           error instanceof ToolFailure
@@ -196,12 +166,12 @@ export const Plugin = {
         editor.namespace({
           name: "machine",
           description:
-            "The other computers this server can work on. See which machines exist and which are connected, to pick one or to run the same thing on several. Use a machine by naming it in a path, such as `gpu:~/project`, for the file tools or as the shell tool's workdir. Copy or move a file between two machines, or between a machine and this server (an unprefixed path, or `local:...`), or map a port on one to a port on another. Two machines connect to each other directly for a transfer; a transfer with this server streams through the server.",
+            "The other computers this server can work on. See which machines exist and which are connected, to pick one or to run the same thing on several. Use a machine by naming it in a path, such as `gpu:~/project`, for the file tools or as the shell tool's workdir. Copy or move a file between two machines, or between a machine and this server (an unprefixed path, or `local:...`); transfers stream through this server.",
         })
         editor.add({
           name: "list",
           description:
-            "List the machines: each one's name (`id`) and `status`: `online` with its system, chip and worker version (`os`, `arch`, `version`), `offline`, `unpaired` while it is still waiting to join, or `incompatible` with the `reason` its worker was refused.",
+            "List the machines: each one's name (`id`) and `status`: `online` with its system, chip and worker version (`os`, `arch`, `version`), `offline`, or `incompatible` with the `reason` its worker was refused.",
           input: Schema.Struct({}),
           output: ListOutput,
           options: { namespace: "machine", codemode: { idempotent: true } },
@@ -210,7 +180,7 @@ export const Plugin = {
         editor.add({
           name: "copy",
           description:
-            "Copy one file between two machines, or between a machine and this server. A path names a machine (`gpu:~/data.bin`) or this server (`/tmp/data.bin`, `local:~/data.bin`); two machines transfer directly, while a transfer with this server streams through the server. Only single files, not directories.",
+            "Copy one file between two machines, or between a machine and this server, streaming through this server. A path names a machine (`gpu:~/data.bin`) or this server (`/tmp/data.bin`, `local:~/data.bin`). Only single files, not directories.",
           input: FileInput,
           output: FileOutput,
           options: { namespace: "machine", codemode: true },
@@ -219,43 +189,11 @@ export const Plugin = {
         editor.add({
           name: "move",
           description:
-            "Move one file between two machines, or between a machine and this server. A path names a machine (`gpu:~/data.bin`) or this server (`/tmp/data.bin`, `local:~/data.bin`); two machines transfer directly, while a transfer with this server streams through the server. The source is removed once the copy is written. Only single files, not directories.",
+            "Move one file between two machines, or between a machine and this server, streaming through this server. A path names a machine (`gpu:~/data.bin`) or this server (`/tmp/data.bin`, `local:~/data.bin`). The source is removed once the copy is written. Only single files, not directories.",
           input: FileInput,
           output: FileOutput,
           options: { namespace: "machine", codemode: true },
           execute: (input, context) => transfer(input, context, true),
-        })
-        editor.add({
-          name: "forward",
-          description:
-            "Map a loopback port on one machine to a loopback port on another: each connection to `from` reaches `to`, directly between the two machines, until `machine.unforward` or either machine disconnects. Returns the forward's id.",
-          input: ForwardInput,
-          output: ForwardOutput,
-          options: { namespace: "machine", codemode: true },
-          execute: (input, context) =>
-            Effect.gen(function* () {
-              const from = `${input.from.machine}:${input.from.port}`
-              const to = `${input.to.machine}:${input.to.port}`
-              yield* permission.assert({
-                action: "machine_forward",
-                resources: [`${from} ${to}`],
-                save: [`${from} ${to}`],
-                ...Permission.invocation(context),
-              })
-              const id = yield* machines.forward(
-                { machine: Environment.ID.make(input.from.machine), port: input.from.port },
-                { machine: Environment.ID.make(input.to.machine), port: input.to.port },
-              )
-              return { output: { id }, content: `Forwarding ${from} to ${to} (${id}).` }
-            }).pipe(Effect.mapError((error) => new ToolFailure({ message: "Unable to forward the port", error }))),
-        })
-        editor.add({
-          name: "unforward",
-          description: "End a forward `machine.forward` started.",
-          input: UnforwardInput,
-          output: UnforwardOutput,
-          options: { namespace: "machine", codemode: true },
-          execute: (input) => Effect.map(machines.unforward(input.id), (removed) => ({ output: { removed } })),
         })
       })
       .pipe(Effect.orDie)

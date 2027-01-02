@@ -18,7 +18,7 @@ priv const AIP_URL_OPENCODE_GOOGLE: str = "https://opencode.ai/inference/google/
 
 /// Authentication header format used by a `ProviderPreset` (matching `ProviderConfig` in `transport.blood`).
 @derive(Copy, Eq, Show)
-pub enum AuthStyle {
+priv enum AuthStyle {
     Unauthenticated,
     Bearer,
     ApiKeyHeader,
@@ -32,7 +32,7 @@ pub enum AuthStyle {
 /// `ProviderConfig.anthropic_version` and `ProviderConfig.anthropic_beta`, and
 /// `ProviderConfig.build_headers` emits each only when non-empty on `.Anthropic` configs.
 @derive(Eq, Show)
-pub struct ProviderPreset {
+priv struct ProviderPreset {
     pub id: str,
     pub protocol: Protocol,
     pub base_url: str,
@@ -51,7 +51,7 @@ pub struct ProviderPreset {
 /// `preset.auth`, Anthropic header defaults (on `.Anthropic`), and compatibility fields. `model` is
 /// accepted for caller parity with `endpoint_url`; static presets select the model URL segment in
 /// `ProviderConfig.endpoint_url`.
-pub fn ProviderPreset.to_config(preset: ProviderPreset, api_key: str, model: str) -> ProviderConfig {
+priv fn provider_preset_to_config(preset: ProviderPreset, api_key: str, model: str) -> ProviderConfig {
     let _ = model
     let cfg = if preset.auth == .Unauthenticated {
         provider_with_protocol(preset.id, preset.protocol, preset.base_url, "")
@@ -361,7 +361,7 @@ priv const AIP_PRESETS: [ProviderPreset; 41] = [
 ]
 
 /// Returns all canonical provider IDs in sorted order (each resolves via `provider_preset`).
-pub fn provider_preset_ids() -> Vec<str> {
+priv fn provider_preset_ids() -> Vec<str> {
     let ids: Vec<str> = []
     for row in AIP_PRESETS {
         if ids.len() == 0u64 || ids[ids.len() - 1u64] != row.id {
@@ -373,7 +373,7 @@ pub fn provider_preset_ids() -> Vec<str> {
 
 /// Looks up the default `ProviderPreset` for canonical upstream provider `id` (the first core
 /// language protocol declared in that provider's upstream `apis.language` list).
-pub fn provider_preset(id: str) -> Option<ProviderPreset> {
+priv fn provider_preset(id: str) -> Option<ProviderPreset> {
     for row in AIP_PRESETS {
         if row.id == id { return .Some(row.clone()) }
     }
@@ -383,7 +383,7 @@ pub fn provider_preset(id: str) -> Option<ProviderPreset> {
 /// Looks up the `ProviderPreset` for canonical upstream provider `id` on a specific `protocol`.
 /// Returns `.None` for unknown IDs, Wave 3 templated providers, non-text-only providers, or
 /// protocols not exposed statically by `id`.
-pub fn provider_preset_for(id: str, protocol: Protocol) -> Option<ProviderPreset> {
+priv fn provider_preset_for(id: str, protocol: Protocol) -> Option<ProviderPreset> {
     for row in AIP_PRESETS {
         if row.id == id && row.protocol == protocol { return .Some(row.clone()) }
     }
@@ -393,7 +393,7 @@ pub fn provider_preset_for(id: str, protocol: Protocol) -> Option<ProviderPreset
 /// Configuration for a generic OpenAI-compatible host
 /// (`packages/ai/src/providers/openai-compatible.ts`).
 /// Intentionally omits `Copy` and `Show` because it may carry `api_key`.
-pub struct OpenAiCompatibleConfig {
+priv struct OpenAiCompatibleConfig {
     pub base_url: str,
     pub api_key: str = "",
     pub provider: str = "openai-compatible",
@@ -404,7 +404,7 @@ pub struct OpenAiCompatibleConfig {
 /// (`packages/ai/src/providers/anthropic-compatible.ts`). Supply either `api_key` (`x-api-key`) or
 /// `auth_token` (`Authorization: Bearer`), never both; omit both for keyless hosts.
 /// Intentionally omits `Copy` and `Show` because it may carry credentials.
-pub struct AnthropicCompatibleConfig {
+priv struct AnthropicCompatibleConfig {
     pub base_url: str,
     pub api_key: str = "",
     pub auth_token: str = "",
@@ -412,7 +412,7 @@ pub struct AnthropicCompatibleConfig {
 }
 
 /// Builds a `ProviderConfig` for a host serving the OpenAI Chat or Responses API at `config.base_url`.
-pub fn provider_openai_compatible(config: OpenAiCompatibleConfig) -> ProviderConfig fails { Error } {
+priv fn provider_openai_compatible(config: OpenAiCompatibleConfig) -> ProviderConfig fails { Error } {
     match config.protocol {
         .OpenAiChat | .OpenAiResponses => (),
         .Anthropic | .Google => {
@@ -443,7 +443,7 @@ pub fn provider_openai_compatible(config: OpenAiCompatibleConfig) -> ProviderCon
 
 /// Builds a `ProviderConfig` for a host serving the Anthropic Messages API at `config.base_url`,
 /// authenticated by `x-api-key` (`api_key`), `Authorization: Bearer` (`auth_token`), or keyless.
-pub fn provider_anthropic_compatible(
+priv fn provider_anthropic_compatible(
     config: AnthropicCompatibleConfig,
 ) -> ProviderConfig fails { Error } {
     let .Some(base) = aicld_normalize_base_url(config.base_url, "anthropic-compatible")? else {
@@ -478,17 +478,17 @@ pub fn provider_anthropic_compatible(
 }
 
 /// Optional EU regional base URL for AssemblyAI (`packages/ai/src/providers/assemblyai.ts`).
-pub const ASSEMBLYAI_EU_BASE_URL: str = "https://api.eu.assemblyai.com"
+priv const ASSEMBLYAI_EU_BASE_URL: str = "https://api.eu.assemblyai.com"
 
 /// Default `Cartesia-Version` header value (`packages/ai/src/protocols/cartesia-speech.ts`).
-pub const CARTESIA_API_VERSION: str = "2026-08-14"
+priv const CARTESIA_API_VERSION: str = "2026-08-14"
 
 /// Static endpoint, authentication, and modality preset for a non-text-only upstream provider
 /// (`assemblyai`, `byteplus`, `cartesia`, `deepgram`, `elevenlabs`, `typesafe-ai`, `volcengine`).
 /// Kept separate from `ProviderPreset` / `AIP_PRESETS` so the 4-protocol core language registry
 /// and `AuthStyle` remain unchanged.
 @derive(Eq, Show)
-pub struct MediaProviderPreset {
+priv struct MediaProviderPreset {
     pub id: str,
     pub base_url: str,
     pub env_key: str,
@@ -505,7 +505,7 @@ pub struct MediaProviderPreset {
 
 /// Builds request headers for `preset` (authentication header when `api_key` and `auth_header` are
 /// non-empty, plus the provider's static extra header when configured).
-pub fn MediaProviderPreset.build_headers(preset: MediaProviderPreset, api_key: str) -> Vec<Header> {
+priv fn media_preset_build_headers(preset: MediaProviderPreset, api_key: str) -> Vec<Header> {
     let hs: Vec<Header> = []
     if preset.auth_header.len() > 0u64 && api_key.len() > 0u64 {
         hs.push(Header {
@@ -580,7 +580,7 @@ priv const AIP_MEDIA_PRESETS: [MediaProviderPreset; 7] = [
 ]
 
 /// Returns all 7 canonical non-text-only provider IDs in sorted order.
-pub fn media_provider_preset_ids() -> Vec<str> {
+priv fn media_provider_preset_ids() -> Vec<str> {
     let ids: Vec<str> = []
     for row in AIP_MEDIA_PRESETS {
         ids.push(row.id.clone())
@@ -589,7 +589,7 @@ pub fn media_provider_preset_ids() -> Vec<str> {
 }
 
 /// Looks up the `MediaProviderPreset` for a non-text-only upstream provider `id`.
-pub fn media_provider_preset(id: str) -> Option<MediaProviderPreset> {
+priv fn media_provider_preset(id: str) -> Option<MediaProviderPreset> {
     for row in AIP_MEDIA_PRESETS {
         if row.id == id { return .Some(row.clone()) }
     }

@@ -326,7 +326,7 @@ test "caller-driven step loop with pending_calls and append_step" {
         AictSeqCtrl.push(aict_reply(200u16, aict_openai_chat_tool_sse("call_1", "ping", "{}")))
         AictSeqCtrl.push(aict_reply(200u16, aict_openai_chat_text_sse("pong")))
 
-        let model = openai_compatible("https://example.test/v1").model("test-model")
+        let model = openai_compatible("https://example.test/v1", auth: .Keyless).model("test-model")
         let msgs: Vec<Message> = [Message.user("ping")]
         let step1 = generate(model, msgs)?
         let calls = step1.pending_calls()
@@ -465,5 +465,305 @@ test "from_env, with_env, std.Redacted, Error Show, and all 38 providers" {
             .Ok(_) => assert false,
             .Err(e) => assert e.kind == .Unsupported,
         }
+    }
+}
+
+test "Auth.Unset and empty credentials fail with Authentication before HTTP while Keyless omits auth" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, aict_openai_chat_text_sse("ok"))
+
+        // Unset default fails before touching http.Client across text, compatible, media, and codec.
+        let unset_oai: Result<str, Error> = try text(openai().model("gpt-6-luna"), "hi")
+        match unset_oai {
+            .Ok(_) => assert false,
+            .Err(e) => {
+                assert e.kind == .Authentication
+                assert e.message.contains("openai")
+                assert e.message.contains(".with_env()")
+            },
+        }
+        let unset_compat: Result<str, Error> =
+            try text(openai_compatible("https://example.test/v1").model("m"), "hi")
+        assert unset_compat is .Err(Error { kind: .Authentication, .. })
+        let unset_ant_compat: Result<str, Error> =
+            try text(anthropic_compatible("https://example.test/v1").model("m"), "hi")
+        assert unset_ant_compat is .Err(Error { kind: .Authentication, .. })
+        let unset_bedrock: Result<str, Error> = try text(amazon_bedrock().model("m"), "hi")
+        assert unset_bedrock is .Err(Error { kind: .Authentication, .. })
+        let unset_embed: Result<EmbeddingResponse, Error> =
+            try embed(openai().embedding("m")?, ["hi"])
+        assert unset_embed is .Err(Error { kind: .Authentication, .. })
+        let unset_compact: Result<CompactResponse, Error> =
+            try compact(openai().model("gpt-6-luna"), "[]")
+        assert unset_compact is .Err(Error { kind: .Authentication, .. })
+        let unset_codec: Result<http.ClientRequest, Error> =
+            try ai.codec.encode_request(openai().model("gpt-6-luna"), [Message.user("hi")])
+        assert unset_codec is .Err(Error { kind: .Authentication, .. })
+
+        // Explicit empty credentials fail with Authentication and never fall back to env.
+        let empty_key: Result<str, Error> =
+            try text(openai(auth: .ApiKey(std.Redacted.new(""))).model("gpt-6-luna"), "hi")
+        assert empty_key is .Err(Error { kind: .Authentication, .. })
+        let empty_bearer: Result<str, Error> =
+            try text(openai(auth: .Bearer(std.Redacted.new(""))).model("gpt-6-luna"), "hi")
+        assert empty_bearer is .Err(Error { kind: .Authentication, .. })
+        let empty_media_key: Result<EmbeddingResponse, Error> =
+            try embed(openai(auth: .ApiKey(std.Redacted.new(""))).embedding("m")?, ["hi"])
+        assert empty_media_key is .Err(Error { kind: .Authentication, .. })
+        let empty_aws: Result<str, Error> = try text(
+            amazon_bedrock(auth: .Aws {
+                access_key_id: std.Redacted.new("AKIA"),
+                secret_access_key: std.Redacted.new(""),
+            }).model("m"),
+            "hi",
+        )
+        assert empty_aws is .Err(Error { kind: .Authentication, .. })
+        assert http.ClientStubCtrl.request_count() == 0u64
+
+        // with_env leaves explicit Keyless and explicit empty ApiKey untouched.
+        let env = std.sys.EnvMap.from([("OPENAI_API_KEY", "env-secret")])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let kept_empty = openai(auth: .ApiKey(std.Redacted.new(""))).with_env()?
+            let r_empty: Result<str, Error> = try text(kept_empty.model("gpt-6-luna"), "hi")
+            assert r_empty is .Err(Error { kind: .Authentication, .. })
+            assert http.ClientStubCtrl.request_count() == 0u64
+
+            let kept_keyless = openai(auth: .Keyless, protocol: .Some(.OpenAiChat)).with_env()?
+            assert text(kept_keyless.model("gpt-6-luna"), "hi")? == "ok"
+        }
+
+        // Explicit Keyless sends no Authorization header.
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0u64].headers.get("Authorization") is .None
+    }
+}
+
+test "default timeouts match 300s headers and 900s idle" {
+    let to = TextOptions {}
+    let lo = LoopOptions {}
+    let co = CompactOptions {}
+    let io = ImageOptions {}
+    assert to.timeout.headers_ms == 300_000u64 && to.timeout.idle_ms == 900_000u64 && to.timeout.total_ms == 0u64
+    assert lo.timeout.headers_ms == 300_000u64 && lo.timeout.idle_ms == 900_000u64 && lo.timeout.total_ms == 0u64
+    assert co.timeout.headers_ms == 300_000u64 && co.timeout.idle_ms == 900_000u64 && co.timeout.total_ms == 0u64
+    assert io.timeout.headers_ms == 300_000u64 && io.timeout.idle_ms == 900_000u64 && io.timeout.total_ms == 0u64
+}
+
+test "stream finishes at protocol terminal event without reading to EOF" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        // OpenAI Chat: usage chunk between finish_reason and [DONE] is preserved, and the
+        // subsequent read_body (which would fail with Idle timeout) is never issued.
+        let oac_sse = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n"
+        oac_sse.push("data: {\"id\":\"c1\",\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2,\"total_tokens\":9}}\n\n")
+        oac_sse.push("data: [DONE]\n\n")
+        AictSeqCtrl.push(http.StubReply.BodyErr {
+            status: 200u16,
+            prefix: aict_str_bytes(oac_sse),
+            kind: .Timeout { phase: .Idle },
+        })
+        let oac = openai(auth: .ApiKey(std.Redacted.new("k")), protocol: .Some(.OpenAiChat)).model("m")
+        let res = generate(oac, [Message.user("hi")], retry: RetryOptions { max_retries: 0u64 })?
+        assert res.text() == "done"
+        assert res.usage.input_tokens == 7u64 && res.usage.output_tokens == 2u64
+
+        // OpenAI Chat without [DONE] still reads past finish_reason and hits the body error.
+        let no_done = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n"
+        AictSeqCtrl.push(http.StubReply.BodyErr {
+            status: 200u16,
+            prefix: aict_str_bytes(no_done),
+            kind: .Timeout { phase: .Idle },
+        })
+        let r_no_done: Result<str, Error> = try text(oac, "hi", retry: RetryOptions { max_retries: 0u64 })
+        assert r_no_done is .Err(Error { kind: .Timeout, .. })
+
+        // OpenAI Responses stops at response.completed without waiting for EOF.
+        let oar_sse = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[]}}\n\n"
+        AictSeqCtrl.push(http.StubReply.BodyErr {
+            status: 200u16,
+            prefix: aict_str_bytes(oar_sse),
+            kind: .Timeout { phase: .Idle },
+        })
+        let oar = openai(auth: .ApiKey(std.Redacted.new("k"))).model("m")
+        assert text(oar, "hi", retry: RetryOptions { max_retries: 0u64 })? == "ok"
+        assert http.ClientStubCtrl.open_body_count() == 0u64
+    }
+}
+
+test "stream drains queued events before returning same-chunk error and does not retry" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let sse = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"partial\"},\"finish_reason\":null}]}\n\n"
+        sse.push("event: error\ndata: {\"error\":{\"type\":\"overloaded_error\",\"message\":\"boom\"}}\n\n")
+        AictSeqCtrl.push(aict_reply(200u16, sse))
+        AictSeqCtrl.push(aict_reply(200u16, aict_openai_chat_text_sse("should not retry")))
+
+        let model = openai(auth: .ApiKey(std.Redacted.new("k")), protocol: .Some(.OpenAiChat)).model("m")
+        let st = stream(model, [Message.user("hi")])?
+        defer TextStream.close(move st)
+
+        let saw_text = ""
+        let saw_err = false
+        loop {
+            let step: Result<Option<StreamEvent>, Error> = try st.next()
+            match move step {
+                .Ok(.Some(.TextDelta { text: t, .. })) => saw_text.push(t),
+                .Ok(.Some(_)) => (),
+                .Ok(.None) => break,
+                .Err(_) => {
+                    saw_err = true
+                    break
+                },
+            }
+        }
+        assert saw_text == "partial"
+        assert saw_err
+        assert http.ClientStubCtrl.request_count() == 1u64
+    }
+}
+
+test "with_env fills Vertex project/location, Bedrock region, and preserves explicit values" {
+    let env = std.sys.EnvMap.from([
+        ("AWS_BEARER_TOKEN_BEDROCK", "br-tok"),
+        ("AWS_REGION", "eu-west-1"),
+        ("AWS_DEFAULT_REGION", "ap-northeast-1"),
+        ("GOOGLE_ACCESS_TOKEN", "vx-tok"),
+        ("GOOGLE_VERTEX_PROJECT", "proj-env"),
+        ("GOOGLE_CLOUD_PROJECT", "proj-fallback"),
+        ("GOOGLE_VERTEX_LOCATION", "europe-west4"),
+    ])?
+    provide { std.sys.Env.Fixed(move env) } {
+        let br_env = Provider.from_env("amazon-bedrock")?
+        let br_req = ai.codec.encode_request(br_env.model("m"), [Message.user("hi")])?
+        assert br_req.url.contains("bedrock-runtime.eu-west-1.amazonaws.com")
+
+        // Explicit us-east-1 is preserved even when AWS_REGION is set.
+        let br_exp = amazon_bedrock(aws_region: "us-east-1").with_env()?
+        let br_exp_req = ai.codec.encode_request(br_exp.model("m"), [Message.user("hi")])?
+        assert br_exp_req.url.contains("bedrock-runtime.us-east-1.amazonaws.com")
+
+        // Explicit auth still fills missing region from env.
+        let br_auth = amazon_bedrock(auth: .Bearer(std.Redacted.new("custom"))).with_env()?
+        let br_auth_req = ai.codec.encode_request(br_auth.model("m"), [Message.user("hi")])?
+        assert br_auth_req.url.contains("bedrock-runtime.eu-west-1.amazonaws.com")
+        assert br_auth_req.headers.get("Authorization") == .Some("Bearer custom")
+
+        // Vertex from_env populates project and location.
+        let vx_env = Provider.from_env("google-vertex")?
+        let vx_req = ai.codec.encode_request(vx_env.model("m"), [Message.user("hi")])?
+        assert vx_req.url.contains("europe-west4-aiplatform.googleapis.com")
+        assert vx_req.url.contains("/projects/proj-env/locations/europe-west4/")
+
+        // Explicit Vertex project/location win over env.
+        let vx_exp = google_vertex(project: "proj-exp", location: "global").with_env()?
+        let vx_exp_req = ai.codec.encode_request(vx_exp.model("m"), [Message.user("hi")])?
+        assert vx_exp_req.url.contains("/projects/proj-exp/locations/global/")
+    }
+
+    // Explicit Vertex project or OAuth-only protocol ignores ambient GOOGLE_VERTEX_API_KEY.
+    let env_vx = std.sys.EnvMap.from([
+        ("GOOGLE_VERTEX_API_KEY", "express-key"),
+        ("GOOGLE_ACCESS_TOKEN", "oauth-tok"),
+        ("GOOGLE_VERTEX_PROJECT", "proj-env"),
+    ])?
+    provide { std.sys.Env.Fixed(move env_vx) } {
+        let vx = google_vertex(project: "proj-1").with_env()?
+        let req = ai.codec.encode_request(vx.model("m"), [Message.user("hi")])?
+        assert req.headers.get("Authorization") == .Some("Bearer oauth-tok")
+        assert req.url.contains("/projects/proj-1/locations/global/")
+
+        let vx_ant = google_vertex(protocol: .Anthropic).with_env()?
+        let ant_req = ai.codec.encode_request(vx_ant.model("m"), [Message.user("hi")])?
+        assert ant_req.headers.get("Authorization") == .Some("Bearer oauth-tok")
+        assert ant_req.url.contains("/projects/proj-env/locations/global/publishers/anthropic/")
+    }
+
+    // Unset Bedrock region without with_env defaults to us-east-1.
+    let br_def = amazon_bedrock(auth: .Bearer(std.Redacted.new("t"))).model("m")
+    let br_def_req = ai.codec.encode_request(br_def, [Message.user("hi")])?
+    assert br_def_req.url.contains("bedrock-runtime.us-east-1.amazonaws.com")
+}
+
+test "cloudflare_ai_gateway accepts gateway_api_key alone and ai.codec.encode_request requires now_unix_s for SigV4" {
+    let gw = cloudflare_ai_gateway(
+        account_id: "acct",
+        gateway_api_key: .Some(std.Redacted.new("gw-key")),
+        protocol: .Some(.OpenAiChat),
+    )
+    let empty_env = std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(move empty_env) } {
+        let gw_env = cloudflare_ai_gateway(
+            account_id: "acct",
+            gateway_api_key: .Some(std.Redacted.new("gw-key")),
+            protocol: .Some(.OpenAiChat),
+        ).with_env()?
+        let req = ai.codec.encode_request(gw_env.model("m"), [Message.user("hi")])?
+        assert req.headers.get("Authorization") == .Some("Bearer gw-key")
+    }
+    let gw_req = ai.codec.encode_request(gw.model("m"), [Message.user("hi")])?
+    assert gw_req.headers.get("Authorization") == .Some("Bearer gw-key")
+
+    let gw_empty = cloudflare_ai_gateway(
+        account_id: "acct",
+        gateway_api_key: .Some(std.Redacted.new("")),
+        protocol: .Some(.OpenAiChat),
+    )
+    let gw_empty_res: Result<http.ClientRequest, Error> =
+        try ai.codec.encode_request(gw_empty.model("m"), [Message.user("hi")])
+    assert gw_empty_res is .Err(Error { kind: .Authentication, .. })
+
+    // Bedrock SigV4 requires explicit now_unix_s in ai.codec.encode_request.
+    let br_aws = amazon_bedrock(auth: .Aws {
+        access_key_id: std.Redacted.new("AKIAIOSFODNN7EXAMPLE"),
+        secret_access_key: std.Redacted.new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+    }).model("m")
+    let missing_ts: Result<http.ClientRequest, Error> =
+        try ai.codec.encode_request(br_aws, [Message.user("hi")])
+    assert missing_ts is .Err(Error { kind: .InvalidRequest, .. })
+    let signed = ai.codec.encode_request(br_aws, [Message.user("hi")], TextOptions {}, .Some(1_700_000_000i64))?
+    assert signed.headers.get("x-amz-date") == .Some("20231114T221320Z")
+}
+
+test "stream retries StepStart-only errors and generate retries mid-stream errors" {
+    // Use small chunks so message_start / response.created arrive before the error chunk.
+    let stub = http.ClientStubConfig.empty().with_chunk_size(64u64)
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let ant = anthropic(auth: .ApiKey(std.Redacted.new("sk-test"))).model("test-model")
+        let ant_fail = "event: message_start\n"
+        ant_fail.push("data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n")
+        ant_fail.push("event: error\n")
+        ant_fail.push("data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n")
+
+        // stream() retries Anthropic message_start (StepStart only) -> overloaded_error.
+        AictSeqCtrl.push(aict_reply(200u16, ant_fail))
+        AictSeqCtrl.push(aict_reply(200u16, aict_anthropic_text_sse("recovered")))
+        let st_ant = stream(ant, [Message.user("hi")])?
+        assert st_ant.collect()?.text() == "recovered"
+        assert http.ClientStubCtrl.request_count() == 2u64
+
+        // stream() retries OpenAI Responses response.created (StepStart only) -> response.failed.
+        http.ClientStubCtrl.clear_requests()
+        let oar = openai(auth: .ApiKey(std.Redacted.new("sk-test"))).model("test-model")
+        let oar_fail = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"status\":\"in_progress\"}}\n\n"
+        oar_fail.push("data: {\"type\":\"response.failed\",\"response\":{\"id\":\"r1\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"boom\"}}}\n\n")
+        let oar_ok = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r2\",\"output\":[]}}\n\n"
+        AictSeqCtrl.push(aict_reply(200u16, oar_fail))
+        AictSeqCtrl.push(aict_reply(200u16, oar_ok))
+        let st_oar = stream(oar, [Message.user("hi")])?
+        assert st_oar.collect()?.text() == "ok"
+        assert http.ClientStubCtrl.request_count() == 2u64
+
+        // text() (via generate()) retries even after TextDelta + retryable error.
+        http.ClientStubCtrl.clear_requests()
+        let oac = openai(auth: .ApiKey(std.Redacted.new("sk-test")), protocol: .Some(.OpenAiChat)).model("test-model")
+        let mid_fail = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"partial\"},\"finish_reason\":null}]}\n\n"
+        mid_fail.push("event: error\ndata: {\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n")
+        AictSeqCtrl.push(aict_reply(200u16, mid_fail))
+        AictSeqCtrl.push(aict_reply(200u16, aict_openai_chat_text_sse("full")))
+        assert text(oac, "hi")? == "full"
+        assert http.ClientStubCtrl.request_count() == 2u64
+        assert http.ClientStubCtrl.open_body_count() == 0u64
     }
 }

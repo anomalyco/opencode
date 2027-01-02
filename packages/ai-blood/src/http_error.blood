@@ -135,7 +135,7 @@ priv fn aih_parse_imf_fixdate_ms(s: str, lo: u64, hi: u64, now_ms: u64) -> Optio
 /// Parses an HTTP `Retry-After` value (integer or fractional seconds rounded upward, or RFC 9110
 /// IMF-fixdate when `now_ms > 0`) into milliseconds, trimming ASCII whitespace and clamping to
 /// `9_007_199_254_740_991` ms (`Number.MAX_SAFE_INTEGER`). Past HTTP-dates clamp to `0`.
-pub fn parse_retry_after_ms_at(header_val: str, now_ms: u64) -> Option<u64> {
+priv fn parse_retry_after_ms_at(header_val: str, now_ms: u64) -> Option<u64> {
     let (lo, hi): (u64, u64) = ais_trim_bounds(header_val, 0u64, header_val.len())
     if lo == hi { return .None }
     if aih_parse_retry_duration_ms(header_val, lo, hi, .Seconds) is .Some(ms) { return .Some(ms) }
@@ -147,7 +147,7 @@ pub fn parse_retry_after_ms_at(header_val: str, now_ms: u64) -> Option<u64> {
 /// preferring the first valid `retry-after-ms` (integer or fractional, rounded up), then
 /// `retry-after` (delta-seconds or IMF-fixdate when `now_ms > 0`). All values clamp to
 /// `9_007_199_254_740_991` ms (`Number.MAX_SAFE_INTEGER`).
-pub fn parse_retry_after_headers_at(headers: Vec<Header>, now_ms: u64) -> Option<u64> {
+priv fn parse_retry_after_headers_at(headers: Vec<Header>, now_ms: u64) -> Option<u64> {
     let fallback: Option<u64> = .None
     let n: u64 = headers.len()
     for i: u64 in 0u64..n {
@@ -163,7 +163,7 @@ pub fn parse_retry_after_headers_at(headers: Vec<Header>, now_ms: u64) -> Option
 
 /// Parses the first `x-should-retry` response header (strict `"true"` / `"false"`, matching
 /// upstream `retryHint` in `packages/ai/src/schema/errors.ts`).
-pub fn parse_should_retry_headers(headers: Vec<Header>) -> Option<bool> {
+priv fn parse_should_retry_headers(headers: Vec<Header>) -> Option<bool> {
     let n: u64 = headers.len()
     for i: u64 in 0u64..n {
         if std.text.eq_ignore_ascii_case(headers[i].name, "x-should-retry") {
@@ -176,7 +176,7 @@ pub fn parse_should_retry_headers(headers: Vec<Header>) -> Option<bool> {
 }
 
 priv fn aih_response_error_message(root: std.json.Value) -> Option<str> {
-    let .Some(rv) = ai.internal.json_get(root, "response") else { return .None }
+    let .Some(rv) = json_get(root, "response") else { return .None }
     ais_nested_error_message(rv)
 }
 
@@ -184,7 +184,7 @@ priv fn aih_extract_message(protocol: Protocol, root: std.json.Value) -> Option<
     match protocol {
         .Anthropic => {
             if ais_opt_nonblank_str(root, "message") is .Some(s) { return .Some(s) }
-            if ai.internal.json_get(root, "error") is .Some(ev) {
+            if json_get(root, "error") is .Some(ev) {
                 if ais_opt_nonblank_str(ev, "message") is .Some(s) { return .Some(s) }
                 if ais_opt_nonblank_str(ev, "type") is .Some(s) { return .Some(s) }
                 if ais_opt_str_value(ev) is .Some(s) { return .Some(s) }
@@ -207,7 +207,7 @@ priv fn aih_extract_message(protocol: Protocol, root: std.json.Value) -> Option<
 /// Classifies an HTTP response from its wire protocol, HTTP status, response headers, body, and
 /// injected current epoch milliseconds `now_ms`. Delegates to `ais_classify_error` with no second
 /// reranking table, and applies retry headers/overrides only for failed (`>= 400`) HTTP statuses.
-pub fn classify_http_response_at(
+priv fn classify_http_response_at(
     protocol: Protocol,
     status: u16,
     headers: Vec<Header>,
@@ -245,7 +245,7 @@ pub fn classify_http_response_at(
 /// Protocol-aware 3-argument wrapper around `classify_http_response_at` with no response headers.
 /// Named `classify_http_error_for` (matching `provider_opencode_for`) to avoid colliding with
 /// the locked 4-argument `classify_http_error` in `src/error_classify.blood`.
-pub fn classify_http_error_for(protocol: Protocol, status: u16, body: str) -> Error {
+priv fn classify_http_error_for(protocol: Protocol, status: u16, body: str) -> Error {
     classify_http_response_at(protocol, status, [], body, 0u64)
 }
 
@@ -274,13 +274,13 @@ priv fn aih_classify_sse_sentinel_error(data: str) -> Option<Error> {
 /// retryable `ProviderUnknown` error (`"provider stream error"`); `[DONE]` returns a retryable
 /// `ProviderUnknown` error (`"[DONE]"`); other payloads delegate to
 /// `classify_http_error_for(protocol, 0u16, data)`.
-pub fn classify_sse_error_event(protocol: Protocol, data: str) -> Error {
+priv fn classify_sse_error_event(protocol: Protocol, data: str) -> Error {
     if aih_classify_sse_sentinel_error(data) is .Some(err) { return err }
     classify_http_error_for(protocol, 0u16, data)
 }
 
 /// Returns `true` for known proxy keepalives serialized as SSE `data:` payloads (matching
 /// upstream `packages/ai/src/route/framing.ts`) while preserving `[DONE]` for protocol codecs.
-pub fn is_sse_proxy_keepalive(data: str) -> bool {
+priv fn is_sse_proxy_keepalive(data: str) -> bool {
     data == "null" || data == ": keepalive"
 }

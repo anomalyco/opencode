@@ -223,7 +223,7 @@ Runtime capabilities, permissions, and limits:
 
 - **Available APIs:** Full Code Mode extensions are enabled (`fetch`, `file()`,
   `Bun`, and statically called `tools.<path>(...)`). `agent()`, `agent.start()`,
-  `llm()`, and `opencode://` fetch are unavailable.
+  and `opencode://` fetch are unavailable.
 - **Create-time authorization:** When created (and whenever `code` or `trigger`
   changes), OpenCode statically scans the script's AST for `tools.<path>(...)`
   calls and references to `fetch`, `file()`, and `Bun`, then asks once in the

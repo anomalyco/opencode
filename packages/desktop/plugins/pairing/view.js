@@ -53,22 +53,23 @@ function formatRelativeTime(I18n, timestampMs, nowMs) {
     return I18n.T("devices.daysAgo", { count: diffDays });
 }
 
+function isWorker(device) {
+    return Boolean(device && device.legacy !== true && device.capability === "worker");
+}
+
 function roleBadge(I18n, device) {
-    if (device.kind === "legacy") {
+    if (device.legacy === true) {
         return ui.badge({ text: I18n.T("devices.role.legacy"), variant: "subtle" });
     }
-    if (device.role === "worker" || device.kind === "worker") {
+    if (isWorker(device)) {
         return ui.badge({ text: I18n.T("devices.role.worker"), variant: "accent" });
     }
-    if (device.role === "client" || device.kind === "client") {
-        return ui.badge({ text: I18n.T("devices.role.client"), variant: "neutral" });
-    }
-    return ui.badge({ text: String(device.role || I18n.T("devices.role.client")), variant: "neutral" });
+    return ui.badge({ text: I18n.T("devices.role.client"), variant: "neutral" });
 }
 
 function statusBadge(I18n, device) {
     const st = device && device.status && typeof device.status === "object" ? device.status.type : null;
-    if (device.role !== "worker" && device.kind !== "worker") {
+    if (!isWorker(device)) {
         return null;
     }
     if (st === "online") {
@@ -90,8 +91,6 @@ function deviceMeta(I18n, device, nowMs) {
     const parts = [];
     if (typeof device.platform === "string" && device.platform.length > 0) {
         parts.push(device.platform);
-    } else if (device.status && device.status.type === "online" && device.status.os) {
-        parts.push(device.status.arch ? `${device.status.os}/${device.status.arch}` : device.status.os);
     }
     const paired = formatRelativeTime(I18n, device.pairedAt, nowMs);
     if (paired) {
@@ -108,7 +107,7 @@ function deviceMeta(I18n, device, nowMs) {
                 : I18n.T("devices.runningProcesses", { count: device.runningProcesses })
         );
     }
-    if ((device.kind === "legacy" || !device.name) && typeof device.id === "string" && device.id.length > 0) {
+    if ((device.legacy === true || !device.name) && typeof device.id === "string" && device.id.length > 0) {
         parts.push(device.id);
     }
     return parts.join(" · ");
@@ -206,6 +205,40 @@ function devicesSection(ctrl) {
     return nodes;
 }
 
+function deprecationBanner(ctrl) {
+    const I18n = ctrl.I18n;
+    return ui.row({ key: "pairing-deprecated-banner", w: "full", gap: 2, align: "stretch" }, [
+        ui.box({ w: 2, fill: "status-warning" }),
+        ui.row(
+            {
+                grow: 1,
+                shrink: true,
+                minW: 0,
+                gap: 12,
+                pad: 12,
+                align: "center",
+                corners: [0, 6, 6, 0],
+                fill: "status-warning-bg",
+            },
+            [
+                ui.icon("warning", { size: 16, color: "status-warning" }),
+                ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
+                    ui.text(I18n.T("deprecated.title"), ROW_TITLE),
+                    ui.text(I18n.T("deprecated.description"), ROW_SUBLINE),
+                ]),
+                ui.button({
+                    key: "pairing-open-link",
+                    text: I18n.T("deprecated.openLink"),
+                    variant: "neutral",
+                    onPress: () => {
+                        ctrl.openLink();
+                    },
+                }),
+            ]
+        ),
+    ]);
+}
+
 function pairRow(v, disabled, ctrl) {
     const I18n = ctrl.I18n;
     return ui.settingsRow(
@@ -280,7 +313,9 @@ function render(v, ctrl) {
             )
         );
     }
-    const section = [ui.settingsList({ key: "pairing-list" }, rows)];
+    const section = view.devicesEnabled
+        ? [deprecationBanner(ctrl), ui.settingsList({ key: "pairing-list" }, rows)]
+        : [ui.settingsList({ key: "pairing-list" }, rows)];
     if (view.remoteError) {
         section.push(ui.text(I18n.T("remote.error"), ALERT));
     }

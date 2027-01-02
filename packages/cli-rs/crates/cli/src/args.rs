@@ -177,6 +177,10 @@ impl Spec {
         Spec { name, alias: None, description, globals: &[], params: &[], commands: &[], hidden: false, own: false }
     }
 
+    const fn hidden(self) -> Spec {
+        Spec { hidden: true, ..self }
+    }
+
     const fn own(self) -> Spec {
         Spec { own: true, ..self }
     }
@@ -304,7 +308,21 @@ const LOGIN: &[Param] = &[
     Param::Flag(string("answer", "Provider form answer (key=value; repeat for multiple fields)").count(AT_MOST_100)),
 ];
 const MCP_NAME: &str = "Name of the MCP server";
-const WORKER_NAME: &str = "Name of the worker device";
+const LINK: &[Param] = &[
+    Param::Flag(string("name", "Add a worker device with this name and print only its one-time code")),
+    Param::Flag(string("url", "Use an external HTTP(S) server URL in pairing URLs").check(Check::ServerUrl)),
+    Param::Flag(boolean(
+        "remote",
+        "Link through the OpenTunnel remote address, enabling remote access if needed (exposes the server to the internet)",
+    )),
+    Param::Flag(
+        boolean(
+            "yes",
+            "Accept exposing the server to the internet when --remote enables remote access for the first time (required without an interactive terminal)",
+        )
+        .alias(&["y"]),
+    ),
+];
 const KEY: &str = "Service setting or env";
 
 pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
@@ -503,37 +521,14 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
                 .params(&[Param::Arg(arg("key", KEY)), Param::Arg(optional("name", "Environment variable name"))]),
         ]),
         Spec::new("reload", "Reload configuration").globals(SERVER_FLAGS),
-        Spec::new("device", "Manage paired devices").globals(SERVER_FLAGS).commands(&[
-            Spec::new("add", "Add a worker device and print a four-word pairing code").params(&[
-                Param::Arg(arg("name", WORKER_NAME)),
-            ]),
-            Spec::new("list", "List paired devices"),
-            Spec::new("remove", "Remove a paired device").params(&[
+        Spec::new("link", "Link a device or manage linked devices").globals(SERVER_FLAGS).params(LINK).commands(&[
+            Spec::new("list", "List linked devices"),
+            Spec::new("remove", "Remove a linked device").params(&[
                 Param::Arg(arg("id", "ID of the device to remove")),
                 Param::Flag(boolean("yes", "Skip the confirmation prompt").alias(&["y"])),
             ]),
-            Spec::new("update", "Update a worker device").params(&[
-                Param::Arg(optional("name", WORKER_NAME)),
-                Param::Flag(boolean("all", "Update every online worker device")),
-                Param::Flag(string(
-                    "to",
-                    "Worker version to update to, such as 0.2.0 (default: the one this server recommends)",
-                )),
-                Param::Flag(boolean("force", "Stop running commands and port forwards instead of waiting for them")),
-                Param::Flag(boolean("wait", "Wait until each worker reconnects on the new version")),
-            ]),
         ]),
-        Spec::new("pair", "Print one-time links to pair a device").params(&[
-            Param::Flag(string("url", "Use an external HTTP(S) server URL in pairing links").check(Check::ServerUrl)),
-            Param::Flag(boolean(
-                "remote",
-                "Pair through the OpenTunnel remote address, enabling remote access if needed (exposes the server to the internet)",
-            )),
-            Param::Flag(boolean(
-                "yes",
-                "Accept exposing the server to the internet when --remote enables remote access for the first time (required without an interactive terminal)",
-            ).alias(&["y"])),
-        ]),
+        Spec::new("pair", "Link a device (deprecated alias for link)").hidden().globals(SERVER_FLAGS).params(LINK),
         Spec::new("serve", "Start the v2 API and web server").params(&[
             Param::Flag(string("hostname", "")),
             Param::Flag(int("port", "").check(Check::Between(0, 65_535))),
@@ -668,8 +663,7 @@ pub enum Command {
     Session(SessionArgs),
     Service(ServiceArgs),
     Reload,
-    Device(DeviceArgs),
-    Pair(PairArgs),
+    Link(LinkCommand),
     Serve(ServeArgs),
 }
 
@@ -946,21 +940,10 @@ pub struct ServiceUnsetArgs {
 }
 
 #[derive(Debug)]
-pub struct DeviceArgs {
-    pub command: Option<DeviceCommand>,
-}
-
-#[derive(Debug)]
-pub enum DeviceCommand {
-    Add(DeviceAddArgs),
+pub enum LinkCommand {
+    Pair(PairArgs),
     List,
     Remove(DeviceRemoveArgs),
-    Update(DeviceUpdateArgs),
-}
-
-#[derive(Debug)]
-pub struct DeviceAddArgs {
-    pub name: String,
 }
 
 #[derive(Debug)]
@@ -970,16 +953,8 @@ pub struct DeviceRemoveArgs {
 }
 
 #[derive(Debug)]
-pub struct DeviceUpdateArgs {
-    pub id: Option<String>,
-    pub all: bool,
-    pub to: Option<String>,
-    pub force: bool,
-    pub wait: bool,
-}
-
-#[derive(Debug)]
 pub struct PairArgs {
+    pub name: Option<String>,
     pub url: Option<String>,
     pub remote: bool,
     pub yes: bool,
@@ -1172,24 +1147,23 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
             },
         }),
         ["reload"] => Command::Reload,
-        ["device", rest @ ..] => Command::Device(DeviceArgs {
-            command: match rest {
-                [] => None,
-                ["add"] => Some(DeviceCommand::Add(DeviceAddArgs { name: v.text("name") })),
-                ["list"] => Some(DeviceCommand::List),
-                ["update"] => Some(DeviceCommand::Update(DeviceUpdateArgs {
-                    id: v.string("name"),
-                    all: v.flag("all"),
-                    to: v.string("to"),
-                    force: v.flag("force"),
-                    wait: v.flag("wait"),
-                })),
-                _ => Some(DeviceCommand::Remove(DeviceRemoveArgs { id: v.text("id"), yes: v.flag("yes") })),
-            },
+        ["link", rest @ ..] => Command::Link(match rest {
+            [] => LinkCommand::Pair(link(v)),
+            ["list"] => LinkCommand::List,
+            _ => LinkCommand::Remove(DeviceRemoveArgs { id: v.text("id"), yes: v.flag("yes") }),
         }),
-        ["pair"] => Command::Pair(PairArgs { url: v.string("url"), remote: v.flag("remote"), yes: v.flag("yes") }),
+        ["pair"] => Command::Link(LinkCommand::Pair(link(v))),
         _ => Command::Serve(ServeArgs),
     })
+}
+
+fn link(values: &mut Values) -> PairArgs {
+    PairArgs {
+        name: values.string("name"),
+        url: values.string("url"),
+        remote: values.flag("remote"),
+        yes: values.flag("yes"),
+    }
 }
 
 fn login(values: &mut Values) -> AuthLoginArgs {

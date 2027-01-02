@@ -1,18 +1,6 @@
 import type { Environment } from "@opencode/schema/environment"
 import type { Workspace } from "@opencode/schema/workspace"
 
-/** Structural subset of standard WebSocket (DOM, Bun, Node, and Cloudflare Workers `workerd`). */
-export interface WebSocketLike {
-  readonly readyState: number
-  binaryType?: string
-  send(data: Uint8Array<ArrayBuffer>): void
-  close(code?: number, reason?: string): void
-  addEventListener(type: "open" | "close" | "error", listener: () => void): void
-  addEventListener(type: "message", listener: (event: { readonly data: unknown }) => void): void
-  removeEventListener?(type: "open" | "close" | "error", listener: () => void): void
-  removeEventListener?(type: "message", listener: (event: { readonly data: unknown }) => void): void
-}
-
 /** Narrow host-identity capability passed to Promise workspace providers; never exposes the raw private seed. */
 export interface HostIdentity {
   /** The host's 32-byte Ed25519 public key (pass to `opencode-worker serve --allow-home`). */
@@ -77,22 +65,6 @@ export interface MakeDriverInput {
   readonly files?: Partial<EnvironmentFilesImpl>
   readonly options?: DriverOptions
   readonly close?: () => Promise<void> | void
-}
-
-export interface FromWebSocketInput {
-  readonly id: Workspace.ID | Environment.ID
-  readonly socket: WebSocketLike
-  readonly peerKey: Uint8Array
-  readonly hostIdentity: HostIdentity
-}
-
-export interface DialWebSocketInput {
-  readonly id: Workspace.ID | Environment.ID
-  readonly url: string
-  readonly peerKey: Uint8Array
-  readonly hostIdentity: HostIdentity
-  /** Extra HTTP upgrade headers. Supported on Bun and Node; standard browser and `workerd` `WebSocket` constructors ignore or reject headers (use `fetch()` + `fromWebSocket` on `workerd`). */
-  readonly headers?: Readonly<Record<string, string>>
 }
 
 export interface FromStdioInput {

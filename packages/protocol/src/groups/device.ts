@@ -10,13 +10,29 @@ import {
   UnauthorizedError,
 } from "../errors.js"
 
-export const DEVICE_LINK_PATH = "/api/experimental/device/link"
 export const DEVICE_FILE_READ_PATH = "/api/experimental/device/file/read"
 export const DEVICE_FILE_TICKET_QUERY = "ticket"
+export const PAIR_JOIN_PATH = "/api/experimental/pair/join"
+export const DEVICE_DIRECT_PATH = "/api/experimental/device/direct"
+export const DEVICE_DIRECT_BULK_QUERY = "bulk"
 
 /** Whether a URL reads a device file with a ticket, which the read handler checks in place of credentials. */
 export function hasDeviceFileTicketURL(url: URL) {
   return url.pathname === DEVICE_FILE_READ_PATH && !!url.searchParams.get(DEVICE_FILE_TICKET_QUERY)
+}
+
+/** Whether a URL targets direct worker pairing, which validates the single-use pairing code in place of credentials. */
+export function isPairJoinURL(url: URL) {
+  return url.pathname === PAIR_JOIN_PATH
+}
+
+/** Whether a request upgrades to the direct worker WebSocket, which authenticates via mutual Ed25519 or a one-time bulk token. */
+export function hasDeviceDirectUpgrade(request: {
+  readonly method: string
+  readonly url: string
+  readonly headers: Readonly<Record<string, string | undefined>>
+}) {
+  return request.url.split("?", 1)[0] === DEVICE_DIRECT_PATH && isWebSocketUpgrade(request)
 }
 
 /**
@@ -33,31 +49,6 @@ export function isWebSocketUpgrade(request: {
     (request.headers.connection ?? "").split(",").some((token) => token.trim().toLowerCase() === "upgrade")
   )
 }
-
-/**
- * The same, for code that runs before the router has matched a route: the path is the request's own, up to its query,
- * compared as it was sent. A URL parser would resolve `..` and a leading `//host` to this path, and the router would not.
- */
-export function isDeviceLinkUpgrade(request: {
-  readonly method: string
-  readonly url: string
-  readonly headers: Readonly<Record<string, string | undefined>>
-}) {
-  return request.url.split("?", 1)[0] === DEVICE_LINK_PATH && isWebSocketUpgrade(request)
-}
-
-/** Lives in the `server.experimental` group (see `groups/experimental.ts`). */
-export const DeviceLinkEndpoint = HttpApiEndpoint.get("device.link", DEVICE_LINK_PATH, {
-  success: Schema.Boolean,
-}).annotateMerge(
-  OpenApi.annotations({
-    identifier: "experimental.device.link",
-    summary: "Connect a worker device over WebSocket",
-    description:
-      "Upgrade to a WebSocket that carries a worker device's link to this server: binary messages only, each at most 65,535 bytes. It takes no server password. The link's own handshake, which starts with the worker's first message, is the only way in: it admits a key this server has paired, and closes the socket on anything else without saying why. Behind the devices flag; without it the route does not exist. Experimental: may change without compatibility guarantees.",
-    transform: (operation) => ({ ...operation, "x-websocket": true, tags: ["experimental"] }),
-  }),
-)
 
 export class DeviceNotFoundError extends Schema.TaggedError<DeviceNotFoundError>()(
   "DeviceNotFoundError",
@@ -122,7 +113,6 @@ const FILE_ERRORS = [
 
 /** Lives in the `server.experimental` group (see `groups/experimental.ts`). */
 export const DeviceEndpoints = [
-  DeviceLinkEndpoint,
   HttpApiEndpoint.get("device.list", "/api/experimental/device", {
     success: Schema.Struct({ data: Schema.Array(Device.Info) }),
     error: [ForbiddenError],
@@ -144,49 +134,54 @@ export const DeviceEndpoints = [
       "Remove a paired device (worker, client, or older legacy token), immediately closing live connections, deleting push registrations, and invalidating tickets.",
     ),
   ),
-  HttpApiEndpoint.post("device.add", "/api/experimental/device/add", {
-    payload: Device.AddPayload,
-    success: Schema.Struct({ data: Device.AddResult }),
-    error: [InvalidRequestError, ForbiddenError, ConflictError, ServiceUnavailableError],
-  }).annotateMerge(
-    deviceAnnotations(
-      "add",
-      "Create pre-named worker pairing code",
-      "Create a short-lived, single-use four-word pairing code reserved for a worker with the given name.",
-    ),
-  ),
-  HttpApiEndpoint.post("device.self.worker.register", "/api/experimental/device/self/worker", {
-    payload: Device.RegisterSelfWorkerPayload,
-    success: Schema.Struct({ data: Device.SelfWorkerResult }),
-    error: [InvalidRequestError, ForbiddenError, ConflictError, ServiceUnavailableError],
-  }).annotateMerge(
-    deviceAnnotations(
-      "self.worker.register",
-      "Register caller's worker key",
-      "Link or rotate a 32-byte Ed25519 worker public key on the calling paired client device so it can also connect as a worker over opencode-link/1.",
-    ),
-  ),
-  HttpApiEndpoint.delete("device.self.worker.remove", "/api/experimental/device/self/worker", {
-    success: HttpApiSchema.NoContent,
-    error: [ForbiddenError],
-  }).annotateMerge(
-    deviceAnnotations(
-      "self.worker.remove",
-      "Unlink caller's worker key",
-      "Disable worker capability on the calling paired client device, removing its backing worker entry and closing active opencode-link/1 connections without unpairing the client.",
-    ),
-  ),
-  HttpApiEndpoint.post("device.update", "/api/experimental/device/:id/update", {
-    params: { id: Schema.String },
-    payload: Device.UpdatePayload,
-    success: Schema.Struct({ data: Device.UpdateResult }),
+  HttpApiEndpoint.put("device.self.key", "/api/experimental/device/self/key", {
+    payload: Device.RegisterSelfKeyPayload,
+    success: Schema.Struct({ data: Device.SelfKeyResult }),
     error: [InvalidRequestError, ForbiddenError, DeviceNotFoundError, ConflictError, ServiceUnavailableError],
   }).annotateMerge(
     deviceAnnotations(
-      "update",
-      "Update a worker device",
-      "Ask an online worker device to update itself to a version, fetched and verified from its own update source, and return its first answer. `drain` (the default) waits for running commands and port forwards to finish; `force` stops them.",
+      "self.key",
+      "Register caller's P2P client key",
+      "Bind or enroll a 32-byte Ed25519 client public key (64-character lowercase hex) for the calling client to upgrade to P2P, returning the device ID, server public key, server v2 peer ID, and active relay URLs.",
     ),
+  ),
+  HttpApiEndpoint.post("pair.create", "/api/experimental/pair", {
+    payload: Device.PairPayload,
+    success: Schema.Struct({ data: Device.PairResult }),
+    error: [InvalidRequestError, ForbiddenError, ConflictError, ServiceUnavailableError],
+  }).annotateMerge(
+    pairAnnotations(
+      "create",
+      "Create a pairing code",
+      "Create a short-lived, single-use 22-character pairing token, optionally restricted to a worker or reserved for a worker with the given name.",
+    ),
+  ),
+  HttpApiEndpoint.post("pair.join", PAIR_JOIN_PATH, {
+    payload: Device.PairJoinPayload,
+    success: Schema.Struct({ data: Device.PairJoinResult }),
+    error: [InvalidRequestError, UnauthorizedError, ForbiddenError, ConflictError, ServiceUnavailableError],
+  }).annotateMerge(
+    pairAnnotations(
+      "join",
+      "Pair a worker directly",
+      "Redeem a single-use 22-character pairing token directly over HTTP to enroll a worker without P2P or relays, returning the device ID, assigned worker name, and server Ed25519 public key.",
+    ),
+  ),
+  HttpApiEndpoint.get("device.direct", DEVICE_DIRECT_PATH, {
+    query: Schema.Struct({
+      [DEVICE_DIRECT_BULK_QUERY]: Schema.optional(Schema.String).annotateKey({
+        description: "Single-use bulk stream token signaled on an authenticated direct worker control WebSocket.",
+      }),
+    }),
+    success: Schema.Boolean,
+    error: [ForbiddenError],
+  }).annotateMerge(
+    OpenApi.annotations({
+      identifier: "experimental.device.direct",
+      summary: "Connect a worker directly over WebSocket",
+      description: `Upgrade to a direct worker WebSocket without P2P or relays. Control connections complete a mutual Ed25519 challenge-response before carrying opencode-link/1 frames; bulk connections attach with a single-use ?bulk= token. ${EXPERIMENTAL}`,
+      transform: (operation) => ({ ...operation, "x-websocket": true, tags: ["experimental"] }),
+    }),
   ),
   HttpApiEndpoint.delete("pair.cancel", "/api/experimental/pair/:id", {
     params: { id: Schema.String },
@@ -207,7 +202,7 @@ export const DeviceEndpoints = [
     pairAnnotations(
       "status",
       "Get pairing invitation status",
-      "Check whether a pairing invitation is still pending or has settled (paired, cancelled, expired, guess_limit, or policy), with the paired device summary when paired.",
+      "Check whether a pairing invitation is still pending or has settled (paired, cancelled, expired, or policy), with the paired device summary when paired.",
     ),
   ),
   HttpApiEndpoint.post("device.file.ticket", "/api/experimental/device/file/ticket", {

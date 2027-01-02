@@ -187,7 +187,7 @@ const defaultMaxTokens = (
   return SessionModelRequest.outputLimit(model.limit, { measured: 0, estimated }, SessionModelRequest.WINDOW_HEADROOM)
 }
 
-/** Stateless text generation shared by generate.text and Code Mode llm(). */
+/** Stateless text generation shared by generate.text and the generate_text tool. */
 export const text = Effect.fn("Generate.text")(function* (
   llm: AI.Interface,
   model: ModelResolver.Resolved,

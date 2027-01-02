@@ -13,6 +13,6 @@ const handler = Effect.fn("cli.device.list")(function* () {
   process.stdout.write(formatDeviceList(devices) + EOL)
 })
 
-export default Runtime.handler(Commands.commands.device.commands.list, () =>
+export default Runtime.handler(Commands.commands.link.commands.list, () =>
   handler().pipe(Effect.catch((error) => reportDeviceError(error))),
 )

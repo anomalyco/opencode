@@ -8,15 +8,15 @@
 namespace ai
 
 /// Default maximum retries after the initial attempt (mirrors `packages/ai/src/retry.ts`).
-pub const RETRY_DEFAULT_MAX_RETRIES: u64 = 2u64
+priv const RETRY_DEFAULT_MAX_RETRIES: u64 = 2u64
 /// Default initial exponential-backoff delay in milliseconds (`2s`).
-pub const RETRY_DEFAULT_BASE_DELAY_MS: u64 = 2_000u64
+priv const RETRY_DEFAULT_BASE_DELAY_MS: u64 = 2_000u64
 /// Default per-gap exponential-backoff ceiling before jitter and `retry-after` (`10s`).
-pub const RETRY_DEFAULT_BACKOFF_CAP_MS: u64 = 10_000u64
+priv const RETRY_DEFAULT_BACKOFF_CAP_MS: u64 = 10_000u64
 /// Default hard cap on any single retry wait, including server `retry-after` (`60s`).
-pub const RETRY_DEFAULT_MAX_DELAY_MS: u64 = 60_000u64
+priv const RETRY_DEFAULT_MAX_DELAY_MS: u64 = 60_000u64
 /// Default ceiling on consecutive/total `Timeout` retries within one call (`3`).
-pub const RETRY_MAX_TIMEOUT_RETRIES: u64 = 3u64
+priv const RETRY_MAX_TIMEOUT_RETRIES: u64 = 3u64
 
 /// Canonical tool call tracked by the agent loop, carrying optional namespace and
 /// `provider_executed` metadata without altering `Part.ToolCall`.
@@ -50,7 +50,7 @@ pub struct PendingCall {
 
 /// Result produced by dispatching one `PendingCall`.
 @derive(Eq, Show)
-pub struct ToolDispatchResult {
+priv struct ToolDispatchResult {
     pub content: str = "",
     pub is_error: bool = false,
     pub parts: Vec<ToolResultPart> = [],
@@ -58,7 +58,7 @@ pub struct ToolDispatchResult {
 
 /// One completed model step ready for `pending_calls`, `step_assistant`, `step_messages`, and
 /// `next_request`.
-pub struct StepResponse {
+priv struct StepResponse {
     pub message: Message,
     pub finish_reason: FinishReason,
     pub raw_finish: str = "",
@@ -69,28 +69,28 @@ pub struct StepResponse {
 }
 
 /// Folded output of a single model step's `StreamEvent` sequence.
-pub struct StepOutcome {
+priv struct StepOutcome {
     pub response: StepResponse,
     pub invalid: Vec<ToolInputError>,
     pub pending: Vec<PendingCall>,
 }
 
 /// Mid-conversation tool declaration update (mirrors upstream `Message.tools({ add, remove })`).
-pub struct ToolChanges {
+priv struct ToolChanges {
     pub add: Vec<ToolDef> = [],
     pub remove: Vec<str> = [],
 }
 
 /// Reported or estimated USD cost for a step or accumulated loop (mirrors upstream `Usage.cost`).
 @derive(Copy, Eq, Show)
-pub struct UsageCost {
+priv struct UsageCost {
     pub usd: f64,
     pub source: CostSource,
 }
 
 /// Image modality usage meter (mirrors upstream `Usage.image.{input,output}`).
 @derive(Copy, Eq, Show)
-pub struct ImageUsageMeter {
+priv struct ImageUsageMeter {
     pub tokens: Option<u64> = .None,
     pub images: Option<u64> = .None,
     pub megapixels: Option<f64> = .None,
@@ -98,42 +98,42 @@ pub struct ImageUsageMeter {
 
 /// Audio modality usage meter (mirrors upstream `Usage.audio.{input,output}`).
 @derive(Copy, Eq, Show)
-pub struct AudioUsageMeter {
+priv struct AudioUsageMeter {
     pub tokens: Option<u64> = .None,
     pub seconds: Option<f64> = .None,
 }
 
 /// Video modality usage meter (mirrors upstream `Usage.video.{input,output}`).
 @derive(Copy, Eq, Show)
-pub struct VideoUsageMeter {
+priv struct VideoUsageMeter {
     pub tokens: Option<u64> = .None,
     pub seconds: Option<f64> = .None,
 }
 
 /// Directional image usage flow.
 @derive(Eq, Show)
-pub struct ImageUsageFlow {
+priv struct ImageUsageFlow {
     pub input: Option<ImageUsageMeter> = .None,
     pub output: Option<ImageUsageMeter> = .None,
 }
 
 /// Directional audio usage flow.
 @derive(Eq, Show)
-pub struct AudioUsageFlow {
+priv struct AudioUsageFlow {
     pub input: Option<AudioUsageMeter> = .None,
     pub output: Option<AudioUsageMeter> = .None,
 }
 
 /// Directional video usage flow.
 @derive(Eq, Show)
-pub struct VideoUsageFlow {
+priv struct VideoUsageFlow {
     pub input: Option<VideoUsageMeter> = .None,
     pub output: Option<VideoUsageMeter> = .None,
 }
 
 /// Experimental usage counters (mirrors upstream `Usage.experimental`).
 @derive(Copy, Eq, Show)
-pub struct ExperimentalUsage {
+priv struct ExperimentalUsage {
     pub input_characters: Option<u64> = .None,
     pub plan_credits: Option<f64> = .None,
 }
@@ -141,7 +141,7 @@ pub struct ExperimentalUsage {
 /// Full multi-step usage record matching upstream `packages/ai/src/loop.ts` (`COMBINE_USAGE`)
 /// without altering the locked 8-field `Usage` struct in `src/schema.blood`.
 @derive(Eq, Show)
-pub struct LoopUsage {
+priv struct LoopUsage {
     pub context_tokens: Option<u64> = .None,
     pub input_tokens: Option<u64> = .None,
     pub output_tokens: Option<u64> = .None,
@@ -162,7 +162,7 @@ pub struct LoopUsage {
 
 /// Converts a compact `Usage` into a `LoopUsage`, attaching `cost` when `u.has_cost` is `true`
 /// and `cost_source` is not `.Absent`.
-pub fn LoopUsage.from_usage(u: Usage, cost_source: CostSource) -> LoopUsage {
+priv fn loop_usage_from_usage(u: Usage, cost_source: CostSource) -> LoopUsage {
     let cost: Option<UsageCost> = if u.has_cost && cost_source != .Absent {
         .Some(UsageCost { usd: u.cost_usd, source: cost_source })
     } else {
@@ -319,7 +319,7 @@ priv fn aial_invalid_call(ev: ToolInputError) -> LoopToolCall {
 /// - Skips calls whose `id` is listed in `response.provider_executed_ids`.
 /// - Appends each `ToolInputError` as an empty-object `{}` replay call carrying the exact upstream
 ///   error message `Invalid tool arguments: the input is not valid JSON. Received: <raw_input>`.
-pub fn pending_calls(response: StepResponse, invalid: Vec<ToolInputError>) -> Vec<PendingCall> {
+priv fn pending_calls(response: StepResponse, invalid: Vec<ToolInputError>) -> Vec<PendingCall> {
     if !can_finalize_tools(response.finish_reason) { return [] }
     let out: Vec<PendingCall> = []
     for i in 0u64..response.message.parts.len() {
@@ -349,7 +349,7 @@ pub fn pending_calls(response: StepResponse, invalid: Vec<ToolInputError>) -> Ve
 
 /// The step's assistant message, appending empty-object `{}` replayed calls for malformed tool
 /// inputs so every emitted tool result has a matching call (mirrors upstream `stepAssistant`).
-pub fn step_assistant(response: StepResponse, calls: Vec<PendingCall>) -> Message {
+priv fn step_assistant(response: StepResponse, calls: Vec<PendingCall>) -> Message {
     let msg = aial_clone_message(response.message)
     for i in 0u64..calls.len() {
         if calls[i].error.is_some() {
@@ -368,7 +368,7 @@ pub fn step_assistant(response: StepResponse, calls: Vec<PendingCall>) -> Messag
 /// The step's assistant message followed by one `Role.Tool` message per pending call, in call
 /// order (mirrors upstream `stepMessages`). Fails with `ErrorKind.InvalidRequest` when
 /// `calls.len() != results.len()` so no `ToolCall` part is left unmatched.
-pub fn step_messages(
+priv fn step_messages(
     response: StepResponse,
     calls: Vec<PendingCall>,
     results: Vec<ToolDispatchResult>,
@@ -401,7 +401,7 @@ pub fn step_messages(
 /// Builds the request for the step after `response`, appending `step_messages` to `messages`
 /// (mirrors upstream `nextRequest`). A forced `tool_choice` (`.Required` or `.Named`) resets to
 /// `.Auto` after the first step while preserving `disable_parallel_tool_use` and all other fields.
-pub fn next_request(
+priv fn next_request(
     request: Request,
     response: StepResponse,
     calls: Vec<PendingCall>,
@@ -473,7 +473,7 @@ pub fn next_request(
 /// Combines two compact `Usage` values across steps with saturating token sums and `has_cost`-aware
 /// USD addition. For full upstream `COMBINE_USAGE` semantics (`context_tokens`, `cost.source`,
 /// modality meters, and `native_json` clearing), use `add_loop_usage`.
-pub fn add_usage(total: Option<Usage>, step: Option<Usage>) -> Option<Usage> {
+priv fn add_usage(total: Option<Usage>, step: Option<Usage>) -> Option<Usage> {
     match (total, step) {
         (.None, .None) => .None,
         (.Some(t), .None) => .Some(t),
@@ -501,7 +501,7 @@ pub fn add_usage(total: Option<Usage>, step: Option<Usage>) -> Option<Usage> {
 
 /// Combines two optional `UsageCost` values. A total is `.Provider` only when both steps report
 /// `.Provider`; otherwise it is `.Estimate` (mirrors upstream `addCost`).
-pub fn add_usage_cost(left: Option<UsageCost>, right: Option<UsageCost>) -> Option<UsageCost> {
+priv fn add_usage_cost(left: Option<UsageCost>, right: Option<UsageCost>) -> Option<UsageCost> {
     match (left, right) {
         (.None, .None) => .None,
         (.Some(l), .None) => .Some(l),
@@ -622,7 +622,7 @@ priv fn aial_add_experimental(left: Option<ExperimentalUsage>, right: Option<Exp
 /// - `cost` sums `usd` and is `.Provider` only when both steps report `.Provider`.
 /// - `native_json` is cleared to `.None` (per-step, not additive).
 /// - All remaining counters, modality flows, and experimental fields are summed.
-pub fn add_loop_usage(total: Option<LoopUsage>, step: Option<LoopUsage>) -> Option<LoopUsage> {
+priv fn add_loop_usage(total: Option<LoopUsage>, step: Option<LoopUsage>) -> Option<LoopUsage> {
     match (total, step) {
         (.None, .None) => .None,
         (.Some(t), .None) => .Some(aial_clone_loop_usage(t)),
@@ -658,7 +658,7 @@ priv fn aial_find_tool_index(items: Vec<ToolDef>, name: str) -> Option<u64> {
 /// additions replace a same-named kept tool in place or append in first-seen order (last write
 /// wins on duplicate names inside `add`). A tool present in both `remove` and `add` is removed
 /// from its previous slot and appended at the end.
-pub fn fold_tools(tools: Vec<ToolDef>, add: Vec<ToolDef>, remove: Vec<str>) -> Vec<ToolDef> {
+priv fn fold_tools(tools: Vec<ToolDef>, add: Vec<ToolDef>, remove: Vec<str>) -> Vec<ToolDef> {
     let added: Vec<ToolDef> = []
     for i in 0u64..add.len() {
         match aial_find_tool_index(added, add[i].name) {
@@ -685,7 +685,7 @@ pub fn fold_tools(tools: Vec<ToolDef>, add: Vec<ToolDef>, remove: Vec<str>) -> V
 
 /// Resolves the active tool declarations for a loop by folding `updates` in message order over
 /// `tools` (mirrors upstream `runnableTools` over `Message.tools` markers).
-pub fn runnable_tools(tools: Vec<ToolDef>, updates: Vec<ToolChanges>) -> Vec<ToolDef> {
+priv fn runnable_tools(tools: Vec<ToolDef>, updates: Vec<ToolChanges>) -> Vec<ToolDef> {
     let current: Vec<ToolDef> = Vec.with_capacity(tools.len())
     for i in 0u64..tools.len() {
         current.push(aial_clone_tool_def(tools[i]))
@@ -724,7 +724,7 @@ priv fn aial_find_slot(slots: Vec<AialSlot>, kind: AialSlotKind, id: str) -> Opt
 /// `FinishReason`, `Usage`, `ToolInputError` list, and `pending_calls`), preserving first-seen
 /// block order and signatures. Fails with `ErrorKind.IncompleteStream` (`retryable: true`) if the
 /// sequence ends without a `Finish` or `StepFinish` event.
-pub fn fold_step_events(events: Vec<StreamEvent>) -> StepOutcome fails { Error } {
+priv fn fold_step_events(events: Vec<StreamEvent>) -> StepOutcome fails { Error } {
     let parts: Vec<Part> = []
     let slots: Vec<AialSlot> = []
     let invalid: Vec<ToolInputError> = []
@@ -853,7 +853,7 @@ pub fn fold_step_events(events: Vec<StreamEvent>) -> StepOutcome fails { Error }
 /// - `Network` is `true` only when `err.retryable && not_sent` (e.g. DNS/connect failure before
 ///   sending the request, matching `delivery === "not-sent"` / `ECONNREFUSED` / `ENOTFOUND` /
 ///   `EAI_AGAIN`).
-pub fn is_unexecuted_error(err: Error, not_sent: bool, should_retry_hint: Option<bool>) -> bool {
+priv fn is_unexecuted_error(err: Error, not_sent: bool, should_retry_hint: Option<bool>) -> bool {
     if err.kind == .ContentFilter { return false }
     if should_retry_hint is .Some(hint) { return hint }
     match err.kind {
@@ -876,7 +876,7 @@ priv fn aial_sat_shl(base: u64, shift: u64) -> u64 {
 /// `[0.8, 1.2]` from `jitter_unit` in `[0.0, 1.0]` (`0.5` = exact `1.0x` unjittered; NaN defaults
 /// to `0.5`, out-of-range values clamp), raised to `retry_after_ms` when present, rounded up to
 /// whole milliseconds, and clamped to `max_delay_ms`.
-pub fn retry_backoff_ms(
+priv fn retry_backoff_ms(
     attempt: u64,
     base_ms: u64,
     backoff_cap_ms: u64,
