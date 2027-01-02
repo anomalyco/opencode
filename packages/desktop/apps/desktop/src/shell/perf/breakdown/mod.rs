@@ -513,7 +513,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
     if let Ok(drag) = plugins.panel_drag_sizes.try_borrow() {
         host_caches = host_caches.saturating_add(string_map_bytes(&drag));
     }
-    for (pid, (_, badges)) in &plugins.model_badges {
+    for (pid, (_, badges)) in plugins.model_badges.iter() {
         let labels = sat_sum(badges.values().map(|(label, _, _)| label.capacity()));
         let badge_bytes = string_map_bytes(badges).saturating_add(labels);
         host_caches = host_caches.saturating_add(pid.capacity()).saturating_add(badge_bytes);

@@ -23,6 +23,8 @@ use crate::presets::{
 };
 use crate::{PickerHost, Pickers};
 
+/// The widest a model's budget label or plugin badge grows before it truncates.
+const BUDGET_W: f32 = 120.0;
 const KEY_SLOT: TextStyle = TextStyle::new(11.0, 530.0).lh(14.0).features("\"tnum\"");
 
 pub(super) struct PresetRowData<'a> {
@@ -37,6 +39,8 @@ pub(super) struct PresetRowData<'a> {
     pub(super) drag: Option<(usize, Placement)>,
     pub(super) offered: &'a [Speed],
     pub(super) offer: Option<&'a Offer>,
+    /// The model's budget label or plugin badge (`Models.SetBadges`), and whether it is critical.
+    pub(super) budget: Option<(String, bool)>,
     pub(super) pos: usize,
     pub(super) total: usize,
 }
@@ -95,6 +99,7 @@ fn preset_row_hash(
         d.offer
             .map(|o| (o.free, o.off.to_bits(), o.until.as_deref())),
         d.offered.len(),
+        d.budget.as_ref().map(|(label, critical)| (label.as_str(), *critical)),
     )
         .hash(&mut h);
     d.r.preset
@@ -246,6 +251,16 @@ fn preset_row_inner(
         })
         .child(maker_icon(p, pk, d.r.model))
         .child(name_group)
+        .children(d.budget.as_ref().map(|(label, critical)| {
+            text(label.as_str())
+                .key("preset-budget")
+                .font(ROW_TEXT)
+                .color(if *critical { p.v2.danger.fg } else { p.faint })
+                .max_w(BUDGET_W)
+                .truncate()
+                .help_when_truncated(label.as_str())
+                .help_above()
+        }))
         .child(actions);
     if !d.is_active && !matches!(d.drag, Some((_, Placement::Lifted(_)))) {
         line = if d.drag.is_some() {
@@ -301,6 +316,10 @@ fn preset_row_inner(
     if d.r.model.latest() {
         row_label.push_str(", ");
         row_label.push_str(opencode_i18n::t!("model.tag.latest"));
+    }
+    if let Some((label, _)) = d.budget.as_ref() {
+        row_label.push_str(", ");
+        row_label.push_str(label);
     }
     (hooks.wire_row)(
         line.role("option")
