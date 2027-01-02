@@ -32,7 +32,7 @@ export const GenerateHandler = HttpApiBuilder.group(Api, "server.generate", (han
     const global = yield* Global.Service
     const locations = yield* LocationServiceMap.Service
     const videos = yield* VideoGeneration.Service
-    const services = locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))
+    const services = locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }), { mcp: false })
     const text = Effect.fn("server.generate.text")(
       function* (request: { readonly payload: { readonly prompt: string; readonly model?: Model.Ref } }) {
         const generate = yield* Generate.Service

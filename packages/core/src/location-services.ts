@@ -46,6 +46,7 @@ const loadColdConfig = lazy(async () => {
 /** A cached instance: a Location's default one, or a private one a registered builder keyed within the Location. */
 interface Key {
   readonly ref: Location.Ref
+  readonly mcp?: false
   readonly instance: { readonly owner: number; readonly key: string } | undefined
 }
 
@@ -131,7 +132,7 @@ export function buildLocationServiceMap(
       const privateBuilds: LocationServiceMap.PrivateBuild[] = []
       const boot = (key: Key, resolved: LayerNode.Host) => {
         if (key.instance) return Effect.succeed(privateBuilds[key.instance.owner](key.ref, key.instance.key, resolved))
-        return Effect.map(Effect.promise(loadInstance), ({ layer }) => layer(key.ref, { host: resolved }))
+        return Effect.map(Effect.promise(loadInstance), ({ layer }) => layer(key.ref, { host: resolved, mcp: key.mcp }))
       }
       // Registered when the lookup starts, before any configuration is awaited, so an invalidation that
       // arrives mid-boot detaches it.
@@ -277,7 +278,7 @@ export function buildLocationServiceMap(
         )
       }
       const map: LocationServiceMap.Interface = {
-        get: (ref) => get(at(ref)),
+        get: (ref, options) => get(options?.mcp === false ? { ...at(ref), mcp: false } : at(ref)),
         contextEffect: (ref) => contextEffect(at(ref)),
         contextEffectOption: (ref) =>
           Effect.suspend(() => (reentrant() ? Effect.die(reentrantError()) : inner.contextEffectOption(at(ref)))),

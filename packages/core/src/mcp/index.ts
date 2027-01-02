@@ -348,6 +348,7 @@ export type EventUpdate =
   | { readonly type: "pending" }
 
 export const Options = Schema.Struct({
+  enabled: Schema.optional(Schema.Boolean),
   clientInfo: Schema.optional(
     Schema.Struct({
       name: Schema.String,
@@ -1404,7 +1405,10 @@ export const layer = (options?: Options) =>
           },
           remove: (server) => servers.delete(ServerName.make(server)),
         }),
-        notify: () => State.reconcile(root, fork, () => reconcileLock.withPermit(reconcile())),
+        notify: () =>
+          options?.enabled === false
+            ? Effect.void
+            : State.reconcile(root, fork, () => reconcileLock.withPermit(reconcile())),
       })
 
       return Service.of({
