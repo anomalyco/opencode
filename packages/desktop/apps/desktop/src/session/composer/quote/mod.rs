@@ -24,7 +24,10 @@ pub mod cards {
 
     use crate::App;
 
-    pub fn chips(s: &App, p: &Pal) -> Vec<El> { super::split::chips(s, p) }
+    pub fn chips(s: &App, p: &Pal) -> Vec<El> { super::split::chips(s, p, None) }
+
+    /// The cards waiting in side thread `thread`'s composer.
+    pub fn thread_chips(s: &App, p: &Pal, thread: &str) -> Vec<El> { super::split::chips(s, p, Some(thread)) }
 }
 
 pub mod editor {
@@ -59,7 +62,7 @@ pub fn quote_selected_from(s: &mut App, selected: &str, src: Value, comment: boo
     split::quote_selected_from(s, selected, src, comment, anchor, tx);
 }
 pub fn selected_in(s: &App, message: &str) -> Option<String> { split::selected_in(s, message) }
-pub fn selection_changed(s: &mut App, change: &SelectionChange, tx: &mut Tx) { split::selection_changed(s, change, tx); }
+pub fn selection_changed(s: &mut App, session: &str, change: &SelectionChange, tx: &mut Tx) { split::selection_changed(s, session, change, tx); }
 pub fn send_result(s: &mut App, id: &str, result: SendResult) { split::send_result(s, id, result); }
 pub fn typed(s: &mut App, tx: &mut Tx) { split::typed(s, tx); }
 
@@ -160,6 +163,10 @@ impl QuoteHost for App {
         let Route::Session { id, .. } = &*self.route else { return None };
         let child = self.session_untracked(id).is_some_and(|i| i.parent.is_some());
         (!child && !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() && !self.settings_open()).then_some(id.as_str())
+    }
+
+    fn thread_takes_quotes(&self, session: &str) -> bool {
+        !self.settings_open() && crate::plugin_host::native::thread::takes_quotes(self, session)
     }
 
     fn markdown_quote_visible(&self, session: &str, path: &str) -> bool {
@@ -297,7 +304,7 @@ mod vtable {
     #[derive(Clone, Copy)]
     pub(super) struct QuoteModule {
         pub(super) init_state: fn(&mut App, Option<Waker>),
-        pub(super) chips: fn(&App, &Pal) -> Vec<El>,
+        pub(super) chips: fn(&App, &Pal, Option<&str>) -> Vec<El>,
         pub(super) editor_modifiers: fn(&mut App, Mods, &mut Tx) -> bool,
         pub(super) editor_view: fn(&App, &Pal, &mut Cx<App>) -> Option<El>,
         #[cfg(rune_wasm_split)]
@@ -314,7 +321,7 @@ mod vtable {
         pub(super) selected: fn(&mut App, &str, &mut Tx),
         pub(super) selected_from: fn(&mut App, &str, Value, bool, Option<Anchor>, &mut Tx),
         pub(super) selected_in: fn(&App, &str) -> Option<String>,
-        pub(super) selection_changed: fn(&mut App, &SelectionChange, &mut Tx),
+        pub(super) selection_changed: fn(&mut App, &str, &SelectionChange, &mut Tx),
         pub(super) send_result: fn(&mut App, &str, SendResult),
         pub(super) toolbar: fn(&App, &Pal, &mut Cx<App>) -> Option<El>,
         pub(super) typed: fn(&mut App, &mut Tx),
@@ -348,7 +355,7 @@ mod vtable {
             selected: |s, selected, tx| quote::quote_selected(s, selected, tx),
             selected_from: |s, selected, src, c, a, tx| quote::quote_selected_from(s, selected, src, c, a, tx),
             selected_in: |s, msg| quote::selected_in(s, msg),
-            selection_changed: |s, change, tx| quote::selection_changed(s, change, tx),
+            selection_changed: |s, session, change, tx| quote::selection_changed(s, session, change, tx),
             send_result: |s, id, res| quote::send_result(s, id, res),
             toolbar: quote::toolbar::<App>,
             typed: |s, tx| quote::typed(s, tx),
@@ -363,7 +370,7 @@ mod split_pending {
     use opencode_feature_annotations::quote::cards::chip_key;
     use opencode_feature_annotations::quote::comment::Anchor;
     use opencode_feature_annotations::quote::machine::Ident;
-    use opencode_feature_annotations::quote::{MAX_LEN, QuoteHost, Quotes, SelectionUpdate};
+    use opencode_feature_annotations::quote::{MAX_LEN, Pending, QuoteHost, Quotes, SelectionUpdate};
     use opencode_kit::model::Quote;
     use serde_json::Value;
     use opencode_i18n::t;
@@ -401,7 +408,7 @@ mod split_pending {
         pub(super) fn is_valid(&self, s: &App) -> bool {
             match self {
                 Self::Timeline { origin, session, .. } => {
-                    origin.matches_foreground(s) && quote_session_untracked(s) == Some(session.as_str())
+                    origin.matches_foreground(s) && timeline_quotable_untracked(s, session)
                 }
                 Self::Markdown { origin, session, path, .. } => {
                     if !origin.matches_foreground(s) || quote_session_untracked(s) != Some(session.as_str()) { return false; }
@@ -419,7 +426,7 @@ mod split_pending {
         }
         pub(super) fn selected_in(&self, s: &App, message: &str) -> Option<String> {
             let Self::Timeline { origin, session, change } = self else { return None };
-            if !origin.matches_foreground(s) || quote_session_untracked(s) != Some(session.as_str()) { return None; }
+            if !origin.matches_foreground(s) || !timeline_quotable_untracked(s, session) { return None; }
             let sel = change.selection()?;
             sel.texts().iter().any(|t| t.is_selected() && t.path().contains(message)).then(|| sel.text().to_owned()).filter(|t| !t.trim().is_empty())
         }
@@ -430,12 +437,22 @@ mod split_pending {
         }
     }
 
+    /// Whether `session`'s timeline is the routed one or a side thread's, with a composer to quote into.
+    fn timeline_quotable(s: &App, session: &str) -> bool {
+        QuoteHost::quote_session(s) == Some(session) || QuoteHost::thread_takes_quotes(s, session)
+    }
+
+    fn timeline_quotable_untracked(s: &App, session: &str) -> bool {
+        let _paused = rune::tracked::Paused::new();
+        timeline_quotable(s, session)
+    }
+
     fn exceeds_max_len(selected: &str) -> bool {
         selected.len() > MAX_LEN && selected.char_indices().nth(MAX_LEN).is_some()
     }
 
     pub(super) fn can_quote(s: &App, selected: &str) -> bool {
-        QuoteHost::quote_session(s).is_some() && !exceeds_max_len(selected) && !selected.trim().is_empty()
+        (QuoteHost::quote_session(s).is_some() || super::split::lazy::pending_thread(s).is_some()) && !exceeds_max_len(selected) && !selected.trim().is_empty()
     }
 
     pub(super) fn timeline_marks(sel: Option<PendingSelection>) -> Vec<TextMark> {
@@ -446,28 +463,41 @@ mod split_pending {
         }
     }
 
-    pub(super) fn has_quote_card(q: &Quotes) -> bool {
-        q.items.iter().any(|it| it.comment.file().is_none() && it.comment.note().is_none())
+    pub(super) fn has_quote_card(items: &[&Pending]) -> bool {
+        items.iter().any(|it| it.comment.file().is_none() && it.comment.note().is_none())
     }
 
     pub(super) struct AttachQuote {
         pub(super) text: String, pub(super) source: Option<Value>, pub(super) marks: Vec<TextMark>,
         pub(super) comment: bool, pub(super) anchor: Option<Anchor>,
+        /// The side thread whose composer takes it, else the session's.
+        pub(super) thread: Option<String>,
     }
 
     pub(super) fn push_quote(s: &mut App, req: AttachQuote, tx: &mut Tx) -> (u64, bool, Option<Anchor>) {
         tx.clear_text_selection(); tx.instant(); tx.follow_edge();
         let quote = Quote { text: req.text, comment: None, source: req.source };
-        let key = s.kernel.slots.get_mut(&QUOTE).push_from(quote.into(), req.marks);
-        if !req.comment && crate::auto_focus_composer(tx) { s.composer.focused = true; }
+        let focus = !req.comment && crate::auto_focus_composer(tx);
+        let q = s.kernel.slots.get_mut(&QUOTE);
+        let key = match req.thread {
+            Some(id) => {
+                if focus { tx.focus(format!("prompt-{id}"), false); }
+                q.push_to_thread(id, quote.into(), req.marks)
+            }
+            None => {
+                let key = q.push_from(quote.into(), req.marks);
+                if focus { s.composer.focused = true; }
+                key
+            }
+        };
         (key, req.comment, req.anchor)
     }
 
     pub(super) fn replay_selection(s: &mut App, m: QuoteModule, sel: PendingSelection, tx: &mut Tx) -> bool {
         match sel {
             PendingSelection::Timeline { origin, session, change } => {
-                if !origin.matches_foreground(s) || QuoteHost::quote_session(s) != Some(session.as_str()) { return false; }
-                (m.selection_changed)(s, &change, tx); true
+                if !origin.matches_foreground(s) || !timeline_quotable(s, &session) { return false; }
+                (m.selection_changed)(s, &session, &change, tx); true
             }
             PendingSelection::Markdown { origin, session, path, scroll_key, text, truncated, backward, ident, marks } => {
                 if !origin.matches_foreground(s) || QuoteHost::quote_session(s) != Some(session.as_str())
@@ -478,16 +508,17 @@ mod split_pending {
         }
     }
 
-    pub(super) fn render_chips(
+    pub(super) fn render_chips<'a>(
         s: &App,
         p: &Pal,
         q: &Quotes,
+        items: impl Iterator<Item = &'a Pending>,
         active_quote: Option<u64>,
         active_lc: Option<u64>,
         on_toggle: fn(&mut App, u64, &mut Tx),
         on_remove: fn(&mut App, u64),
     ) -> Vec<El> {
-        q.items.iter().map(|item| {
+        items.map(|item| {
             let key = item.key;
             if item.comment.file().is_some() {
                 let active = s.active_line_comment_card_key() == Some(key) || active_lc == Some(key);

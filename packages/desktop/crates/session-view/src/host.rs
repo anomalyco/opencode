@@ -483,7 +483,7 @@ pub trait TimelineHost: Sized + 'static {
         false
     }
     fn on_timeline_near_top(&mut self, _session: &str, _near_top: bool) -> bool { false }
-    fn on_timeline_selection_change(_s: &mut Self, _change: &SelectionChange, _tx: &mut Tx) {}
+    fn on_timeline_selection_change(_s: &mut Self, _session: &str, _change: &SelectionChange, _tx: &mut Tx) {}
     /// Key handler checked on the timeline viewport ahead of Rune's `caret_browsing` keys when
     /// the chat timeline holds focus (`tx.focused() == Some("timeline")`).
     fn on_timeline_key(&mut self, _ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {

@@ -620,7 +620,18 @@ pub struct Embedded<'a, S> {
     pub busy: bool,
     pub submitting: bool,
     pub placeholder: String,
+    /// Quote cards waiting for its next send, over the field.
+    pub quotes: Vec<El>,
     pub toolbar: Vec<El>,
+}
+
+/// An [`Embedded`] composer's quote cards: one row that scrolls sideways, as the session's does.
+fn embedded_quotes(scope: &str, quotes: Vec<El>) -> Option<El> {
+    if quotes.is_empty() {
+        return None;
+    }
+    let strip = row().key("attachments-strip").px(8.0).pt(8.0).pb(4.0).gap(8.0).child_exit(Transition::none()).children(quotes);
+    Some(el().key(format!("attachments-scroll-{scope}")).w_full().scroll_x().scroll_fade(rune::ScrollFade::feather(24.0)).child(strip))
 }
 
 pub fn embedded<S: ComposerHost>(s: &S, p: &Pal, scope: &str, input: Embedded<'_, S>) -> El {
@@ -660,7 +671,7 @@ pub fn embedded<S: ComposerHost>(s: &S, p: &Pal, scope: &str, input: Embedded<'_
         .build::<S>(p, prompt_viewport_face(multiline, false), pad);
     let face_tr = s.composer_face_transition();
     let editor = editor_frame(face_tr, false, None, false, min_editor_h, scrolled);
-    let ready = !edit.text.trim().is_empty();
+    let ready = !edit.text.trim().is_empty() || !input.quotes.is_empty();
     let stop = input.busy && !ready;
     let live = (ready || stop) && !input.submitting;
     let b = submit_button_face(p, stop, false, live);
@@ -686,7 +697,7 @@ pub fn embedded<S: ComposerHost>(s: &S, p: &Pal, scope: &str, input: Embedded<'_
         },
     );
     let key = format!("prompt-{scope}");
-    finish_composer_box(box_el, None, None, editor, toolbar)
+    finish_composer_box(box_el, embedded_quotes(scope, input.quotes), None, editor, toolbar)
         .on_press(move |_: &mut S, tx: &mut rune::Tx| tx.focus(key.clone(), false))
 }
 

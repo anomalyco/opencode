@@ -23,10 +23,12 @@ pub mod editor;
 mod host;
 pub mod machine;
 pub mod place;
+mod threads;
 
 pub use editor::{FollowUp, SendResult, send_result};
 pub use machine::Origin;
 use machine::Ident;
+use threads::{focus_composer, origin_session, selected_thread};
 
 pub use bar::{bar_with, toolbar};
 pub use host::QuoteHost;
@@ -61,6 +63,8 @@ pub fn file_source(path: &str) -> serde_json::Value {
 pub struct Quotes {
     /// Waiting in the composer for the next send, in the order they were added.
     pub items: Vec<Pending>,
+    /// Waiting in a side thread's composer, each under its thread's session.
+    threads: Vec<(String, Pending)>,
     next: u64,
     /// The quote whose comment editor is open, and the comment being written.
     pub comment: machine::Comment,
@@ -187,6 +191,10 @@ impl Quotes {
         for item in &self.items {
             total = total.saturating_add(item_b(item));
         }
+        total = total.saturating_add(self.threads.capacity().saturating_mul(size_of::<(String, Pending)>()));
+        for (thread, item) in &self.threads {
+            total = total.saturating_add(thread.capacity()).saturating_add(item_b(item));
+        }
         match &self.comment {
             machine::Comment::Closed => {}
             machine::Comment::Open { draft, anchor, field, .. }
@@ -209,6 +217,7 @@ impl Quotes {
         }
         let origin_b = |o: &Origin| match o {
             Origin::Timeline => 0,
+            Origin::Thread(id) => id.capacity(),
             Origin::MarkdownFile { path, scroll_key } => path.capacity().saturating_add(scroll_key.capacity()),
         };
         let offer_b = |o: &machine::Offer| {
@@ -294,6 +303,7 @@ impl Quotes {
 
     pub fn remove(&mut self, key: u64) {
         self.items.retain(|q| q.key != key);
+        self.threads.retain(|(_, q)| q.key != key);
         // An editor whose quote is gone closes (`retained`).
         if self.comment.key() == Some(key) {
             self.comment = machine::Comment::Closed;
@@ -307,9 +317,16 @@ impl Quotes {
         }
     }
 
-    pub(crate) fn item(&self, key: u64) -> Option<&Pending> {
-        self.items
-            .iter()
+    fn held(&self) -> impl Iterator<Item = &Pending> {
+        self.items.iter().chain(self.threads.iter().map(|(_, item)| item))
+    }
+
+    pub(crate) fn item_mut(&mut self, key: u64) -> Option<&mut Pending> {
+        self.items.iter_mut().chain(self.threads.iter_mut().map(|(_, item)| item)).find(|q| q.key == key)
+    }
+
+    pub fn item(&self, key: u64) -> Option<&Pending> {
+        self.held()
             .find(|q| q.key == key)
             .or_else(|| self.comment.sending_item().filter(|q| q.key == key))
     }
@@ -381,9 +398,9 @@ impl Quotes {
     /// (`composer/editor/editor.tsx:957`, `composer/submit.ts`), which loses the words a reader
     /// wrote once the editor has scrolled away with its text (Kit, t1564).
     pub fn keep_typed(&mut self) {
-        let typed = self.items.iter().find_map(|item| self.typed(item).map(|t| (item.key, t)));
+        let typed = self.held().find_map(|item| self.typed(item).map(|t| (item.key, t)));
         if let Some((key, typed)) = typed
-            && let Some(quote) = self.items.iter_mut().find(|q| q.key == key).and_then(|q| q.comment.quote_mut())
+            && let Some(quote) = self.item_mut(key).and_then(|q| q.comment.quote_mut())
         {
             quote.comment = Some(typed);
         }
@@ -414,11 +431,11 @@ fn owns_selection(q: &Quotes, origin: &Origin) -> bool {
 }
 
 fn origin_valid(host: &dyn QuoteHost, session: &str, origin: &Origin) -> bool {
-    host.quote_session() == Some(session)
-        && match origin {
-            Origin::Timeline => true,
-            Origin::MarkdownFile { path, .. } => host.markdown_quote_visible(session, path),
-        }
+    match origin {
+        Origin::Thread(id) => id == session && host.thread_takes_quotes(id),
+        Origin::Timeline => host.quote_session() == Some(session),
+        Origin::MarkdownFile { path, .. } => host.quote_session() == Some(session) && host.markdown_quote_visible(session, path),
+    }
 }
 
 fn reset_watched(host: &mut dyn QuoteHost, tx: &mut Tx) {
@@ -429,7 +446,7 @@ fn reset_watched(host: &mut dyn QuoteHost, tx: &mut Tx) {
 }
 
 fn valid_session(host: &dyn QuoteHost, filter: Option<&str>, origin: &Origin) -> Option<String> {
-    host.quote_session().filter(|sid| filter.is_none_or(|s| s == *sid) && origin_valid(host, sid, origin)).map(str::to_owned)
+    origin_session(host, origin).filter(|sid| filter.is_none_or(|s| s == *sid) && origin_valid(host, sid, origin)).map(str::to_owned)
 }
 
 fn selection_changed_for(host: &mut dyn QuoteHost, filter: Option<&str>, origin: Origin, update: SelectionUpdate<'_>, tx: &mut Tx) {
@@ -498,9 +515,9 @@ fn selection_changed_for(host: &mut dyn QuoteHost, filter: Option<&str>, origin:
     }
 }
 
-/// The timeline's `on_selection_change`: a new selection waits to settle; a cleared one closes
-/// the toolbar at once, and so does a press making one.
-pub fn selection_changed(host: &mut dyn QuoteHost, change: &SelectionChange, tx: &mut Tx) {
+/// `session`'s timeline's `on_selection_change`: a new selection waits to settle; a cleared one
+/// closes the toolbar at once, and so does a press making one.
+pub fn selection_changed(host: &mut dyn QuoteHost, session: &str, change: &SelectionChange, tx: &mut Tx) {
     let update = match change.selection() {
         None => SelectionUpdate::Cleared,
         Some(_) if change.dragging() => SelectionUpdate::Dragging,
@@ -512,7 +529,8 @@ pub fn selection_changed(host: &mut dyn QuoteHost, change: &SelectionChange, tx:
             marks: sel.texts().iter().filter(|t| t.is_selected()).map(|t| t.mark()).collect(),
         },
     };
-    selection_changed_for(host, None, Origin::Timeline, update, tx);
+    let origin = if host.thread_takes_quotes(session) { Origin::Thread(session.to_owned()) } else { Origin::Timeline };
+    selection_changed_for(host, None, origin, update, tx);
 }
 
 /// A rendered Markdown file's `on_selection_change`: shares timeline settle, toolbar, Escape
@@ -529,7 +547,7 @@ pub fn poll(host: &mut dyn QuoteHost, now: f64, tx: &mut Tx) -> bool {
         let q = host.quotes();
         q.offer().is_some_and(|o| !origin_valid(host, &o.session, &o.origin))
             || q.selection.as_ref().is_some_and(|h| !origin_valid(host, &h.session, &h.origin))
-            || q.toolbar.owner().is_some_and(|o| host.quote_session().is_none_or(|sid| !origin_valid(host, sid, o)))
+            || q.toolbar.owner().is_some_and(|o| origin_session(host, o).is_none_or(|sid| !origin_valid(host, sid, o)))
     };
     if stale {
         reset_watched(host, tx);
@@ -537,12 +555,10 @@ pub fn poll(host: &mut dyn QuoteHost, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= editor::poll(host, tx);
     if host.quotes().toolbar.settle_due().is_some_and(|due| now + 1e-3 >= due) {
-        // Every poll comes here: the session is compared in place, and copied only for a read.
-        let session = host.quote_session().map(str::to_owned);
         let q = host.quotes_mut();
         let read = machine::step(&mut q.seq, &mut q.toolbar, machine::Event::Due { now });
         if read.into_iter().any(|e| e == machine::Effect::Read) {
-            read_selection(host, session.as_deref(), tx);
+            read_selection(host, tx);
             changed = true;
         }
     }
@@ -550,13 +566,13 @@ pub fn poll(host: &mut dyn QuoteHost, now: f64, tx: &mut Tx) -> bool {
 }
 
 /// The settled selection becomes what the toolbar offers (`quote.read`, then `quote.measured`).
-fn read_selection(host: &mut dyn QuoteHost, session: Option<&str>, tx: &mut Tx) {
+fn read_selection(host: &mut dyn QuoteHost, tx: &mut Tx) {
     let Some(heard) = host.quotes().selection.clone() else {
         return host.quotes_mut().step(machine::Event::Read { offer: None, ident: &Vec::new() }, tx);
     };
     let (text, text_truncated) = quote_text(&heard.text);
     let truncated = heard.truncated || text_truncated;
-    let valid = session == Some(heard.session.as_str()) && origin_valid(host, &heard.session, &heard.origin);
+    let valid = origin_valid(host, &heard.session, &heard.origin);
     let offer = (valid && (!text.is_empty() || truncated))
         .then(|| machine::Offer { session: heard.session.clone(), origin: heard.origin.clone(), text, truncated, backward: heard.backward });
     host.quotes_mut().step(machine::Event::Read { offer, ident: &heard.ident }, tx);
@@ -611,7 +627,7 @@ pub fn marks(host: &dyn QuoteHost) -> Vec<rune::TextMark> {
     if q.comment.sending() && !editor::same_sending_context(host, &q.comment) {
         return Vec::new();
     }
-    let key = q.comment.key().filter(|_| host.quote_session().is_some());
+    let key = q.comment.key().filter(|k| q.thread_of(*k).map_or_else(|| host.quote_session().is_some(), |id| host.thread_takes_quotes(id)));
     key.and_then(|k| q.item(k)).map(|item| item.source.clone()).unwrap_or_default()
 }
 
@@ -633,7 +649,7 @@ pub fn add(host: &mut dyn QuoteHost, comment: bool, tx: &mut Tx) {
         return reset_watched(host, tx);
     }
     let from = match &offer.origin {
-        Origin::Timeline => None,
+        Origin::Timeline | Origin::Thread(_) => None,
         Origin::MarkdownFile { path, .. } => Some(file_source(path)),
     };
     add_text(host, offer.text, from, comment, QuoteTarget::Watched, tx);
@@ -675,7 +691,7 @@ pub fn quote_active_markdown(host: &mut dyn QuoteHost, tx: &mut Tx) -> bool {
 /// it), for a right-click there to copy or quote.
 pub fn selected_in(host: &dyn QuoteHost, message: &str) -> Option<String> {
     let heard = host.quotes().selection.as_ref()?;
-    if heard.origin != Origin::Timeline {
+    if matches!(heard.origin, Origin::MarkdownFile { .. }) {
         return None;
     }
     heard
@@ -689,13 +705,13 @@ pub fn selected_in(host: &dyn QuoteHost, message: &str) -> Option<String> {
 /// Whether `selected` can go into the composer as a quote now: there's one to take it, and it
 /// isn't too long.
 pub fn can_quote(host: &dyn QuoteHost, selected: &str) -> bool {
-    host.quote_session().is_some() && !exceeds_max_len(selected) && !selected.trim().is_empty()
+    (host.quote_session().is_some() || selected_thread(host).is_some()) && !exceeds_max_len(selected) && !selected.trim().is_empty()
 }
 
 /// `selected` becomes a quote in the composer, as the button's click makes one.
 pub fn quote_selected(host: &mut dyn QuoteHost, selected: &str, tx: &mut Tx) {
     let (text, truncated) = quote_text(selected);
-    if host.quote_session().is_none() || truncated || text.is_empty() {
+    if (host.quote_session().is_none() && selected_thread(host).is_none()) || truncated || text.is_empty() {
         return;
     }
     add_text(host, text, None, false, QuoteTarget::Watched, tx);
@@ -717,6 +733,10 @@ enum QuoteTarget { Watched, External(Option<comment::Anchor>) }
 
 fn add_text(host: &mut dyn QuoteHost, text: String, from: Option<serde_json::Value>, comment: bool, target: QuoteTarget, tx: &mut Tx) {
     let quote = Quote { text, comment: None, source: from };
+    let thread = match target {
+        QuoteTarget::Watched => selected_thread(host).map(str::to_owned),
+        QuoteTarget::External(_) => None,
+    };
     tx.clear_text_selection();
     // The card lands in the click, with nothing moving, as in Desktop.
     tx.instant();
@@ -728,11 +748,15 @@ fn add_text(host: &mut dyn QuoteHost, text: String, from: Option<serde_json::Val
             QuoteTarget::External(beside) => { q.selection = None; *q.placed.borrow_mut() = None; (Vec::new(), beside.filter(|_| comment)) }
         };
         q.step(machine::Event::Reset, tx);
-        (q.push_from(quote.into(), source), anchor)
+        let key = match &thread {
+            Some(id) => q.push_to_thread(id.clone(), quote.into(), source),
+            None => q.push_from(quote.into(), source),
+        };
+        (key, anchor)
     };
     if comment {
         editor::open(host, key, anchor);
     } else if host.auto_focus_composer(tx) {
-        host.set_composer_focused(true);
+        focus_composer(host, thread.as_deref(), tx);
     }
 }

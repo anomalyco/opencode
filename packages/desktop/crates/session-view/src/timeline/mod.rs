@@ -424,7 +424,7 @@ mod timeline_ops {
         fn attach_selection(&self, el: El, scroll_key: Rc<str>) -> El {
             el.on_selection_change(move |s: &mut S, change: &SelectionChange, tx: &mut Tx| {
                 release_selection_stick_bottom(&scroll_key, change, tx);
-                <S as TimelineHost>::on_timeline_selection_change(s, change, tx);
+                <S as TimelineHost>::on_timeline_selection_change(s, scroll_key.strip_prefix("scroll-").unwrap_or_default(), change, tx);
             })
         }
         fn attach_visible_rows(&self, el: El, id: Rc<str>, marks: Rc<Marks>, specs: Rc<Projection>) -> El {
