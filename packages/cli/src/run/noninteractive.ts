@@ -274,7 +274,9 @@ export async function runNonInteractivePrompt(input: Input) {
       const projected = await projectedMessages(input.client, input.sessionID, messageID)
       if (state.failure || state.outcomes.length > 0 || projected.messages.some((item) => item.type === "idle")) {
         const pending = state.failure ? undefined : await background()
-        if (!pending) return { ...projected, background: waited }
+        // A job's notice can wake a whole turn after the read above, so read again now that nothing is moving.
+        if (!pending)
+          return { ...(await projectedMessages(input.client, input.sessionID, messageID)), background: waited }
         if (pending.length > 0 && pending.length !== shown) render.waiting(pending)
         shown = pending.length || shown
         waited = true
@@ -352,14 +354,41 @@ function finalError(
   if (!run.found) return { type: "unknown", message: "Prompt was not promoted" }
   const idles = run.messages.filter((message) => message.type === "idle")
   const recorded = idles.length > 0 ? idles : state.outcomes
+  const woken = wokenTurns(run.messages)
   // The first marker closes this prompt's turn. Later ones count only as replies woken by this
   // prompt's background jobs; otherwise they belong to other prompts, possibly from another client.
-  const turns = run.background ? recorded : recorded.slice(0, 1)
+  const turns = run.background ? recorded : recorded.filter((turn, index) => index === 0 || woken.has(turn.id))
   const final = turns.find((turn) => turn.outcome !== "succeeded") ?? turns[0]
   if (!final) return { type: "unknown", message: "Session ended without a recorded outcome" }
   if (final.outcome === "succeeded") return
   const fallback = { type: final.outcome === "failed" ? "unknown" : "aborted", message: `Session ${final.outcome}` }
   return final.error ?? state.outcomes.find((turn) => turn.id === final.id)?.error ?? fallback
+}
+
+/** The idle markers of turns that received the notice of a job started by a tool call in `messages`. */
+function wokenTurns(messages: SessionMessageInfo[]) {
+  // A call that leaves a job running reports the job's ID in its metadata; Code Mode nests it under its own calls.
+  const started = JSON.stringify(
+    messages.flatMap((message) =>
+      message.type === "assistant"
+        ? message.content.flatMap((item) =>
+            item.type === "tool" && item.state.status === "completed" ? [item.state.metadata] : [],
+          )
+        : [],
+    ),
+  )
+  const woken = new Set<string>()
+  let noticed = false
+  for (const message of messages) {
+    if (message.type === "synthetic") {
+      const id = message.metadata?.jobID ?? message.metadata?.childID
+      if (typeof id === "string" && started.includes(JSON.stringify(id))) noticed = true
+    }
+    if (message.type !== "idle") continue
+    if (noticed) woken.add(message.id)
+    noticed = false
+  }
+  return woken
 }
 
 function terminalOutcome(event: Event): Outcome | undefined {

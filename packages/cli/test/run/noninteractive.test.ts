@@ -318,6 +318,59 @@ function successfulGrep(inboxID: string): V2Event[] {
 
 // Runs one non-interactive prompt against a mocked SDK. `turn` produces the
 // live events the prompt admission triggers, keyed by the generated message ID.
+// Newest first, as the message list returns them: a turn whose shell call moved to the background.
+function backgroundedTurn(messageID: string, shellID: string): SessionMessageInfo[] {
+  return [
+    idleMessage("succeeded"),
+    {
+      id: "msg_assistant",
+      type: "assistant",
+      agent: "build",
+      model: { providerID: "test", id: "test-model" },
+      content: [
+        {
+          type: "tool",
+          id: "call_1",
+          name: "shell",
+          state: {
+            status: "completed",
+            input: {},
+            content: [{ type: "text", text: "Command moved to the background" }],
+            metadata: { status: "running", shellID },
+          },
+          time: { created: 2, ran: 2, completed: 3 },
+        },
+      ],
+      finish: "stop",
+      time: { created: 2, completed: 4 },
+    },
+    { id: messageID, type: "user", text: "hello", time: { created: 1 } },
+  ]
+}
+
+// Newest first: the turn a finished shell's notice wakes.
+function wokenTurn(outcome: "succeeded" | "failed", shellID: string): SessionMessageInfo[] {
+  return [
+    idleMessage(outcome, "msg_woken_idle"),
+    {
+      id: "msg_woken",
+      type: "assistant",
+      agent: "build",
+      model: { providerID: "test", id: "test-model" },
+      content: [{ type: "text", text: "Command handled." }],
+      finish: "stop",
+      time: { created: 7, completed: 8 },
+    },
+    {
+      id: "msg_notice",
+      type: "synthetic",
+      text: "done",
+      metadata: { source: "shell", shellID, jobID: shellID, state: "completed" },
+      time: { created: 6 },
+    },
+  ]
+}
+
 async function run(input: {
   turn: (inboxID: string) => V2Event[]
   pendingForms?: FormInfo[]
@@ -1063,6 +1116,37 @@ describe("runNonInteractivePrompt", () => {
       ],
     })
     expect(output.exitCode).toBe(0)
+    expect(output.stdout).not.toContain('"type":"error"')
+  })
+
+  for (const outcome of ["succeeded", "failed"] as const) {
+    test(`reports a woken turn that ${outcome} between the message read and the job list`, async () => {
+      // The job ends and its whole turn runs after the messages are read, and its live events never arrive.
+      let over = false
+      const output = await capture({
+        format: "json",
+        turn: (id) => [prompted(id), settled()],
+        jobs: () => {
+          over = true
+          return []
+        },
+        messages: (id) => [...(over ? wokenTurn(outcome, "sh_wait") : []), ...backgroundedTurn(id, "sh_wait")],
+      })
+      expect(output.stdout).toContain("Command handled.")
+      expect(output.exitCode ?? 0).toBe(outcome === "failed" ? 1 : 0)
+      expect(jsonLines(output.stdout).filter((event) => event.type === "error")).toHaveLength(
+        outcome === "failed" ? 1 : 0,
+      )
+    })
+  }
+
+  test("a failed turn woken by a job from before the prompt does not decide the outcome", async () => {
+    const output = await capture({
+      format: "json",
+      turn: (id) => [prompted(id), settled()],
+      messages: (id) => [...wokenTurn("failed", "sh_older"), ...backgroundedTurn(id, "sh_wait")],
+    })
+    expect(output.exitCode ?? 0).toBe(0)
     expect(output.stdout).not.toContain('"type":"error"')
   })
 
