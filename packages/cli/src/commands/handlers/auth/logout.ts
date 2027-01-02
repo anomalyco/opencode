@@ -27,6 +27,7 @@ const logout = Effect.fn("cli.auth.logout.run")(function* (input: {
   if (!input.credential)
     yield* requireInteractive("Pass a credential ID or label when running without an interactive terminal")
   intro("Log out of an account")
+  const global = yield* Global.Service
   const client = yield* createClient()
   const integrations = yield* loadIntegrations(client)
   const integration = yield* chooseIntegration(integrations, input.target)
@@ -36,7 +37,7 @@ const logout = Effect.fn("cli.auth.logout.run")(function* (input: {
   // Credentials are global, so removal runs in the global config Location; its plugins must be loaded for a sign-in
   // method to revoke the credential remotely first.
   // Still remove the local credential instead of failing logout (and leaving the spinner running) on a slow plugin.
-  yield* waitForPlugins(client, Global.Path.config).pipe(Effect.ignore)
+  yield* waitForPlugins(client, global.config).pipe(Effect.ignore)
   yield* request((signal) => client.credential.remove({ credentialID }, { signal })).pipe(
     Effect.tap(() => Effect.sync(() => progress.stop(`Removed account from ${integration.name}`))),
     Effect.tapCause(() => Effect.sync(() => progress.stop("Failed to remove credential", 1))),
