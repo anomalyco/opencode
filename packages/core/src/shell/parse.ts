@@ -214,7 +214,8 @@ export function scan(
       if (directoryCommand) {
         const resolved = directoryArgs(directoryCommand, powershell, cwd, shell, home, rules)
         output.directories.push(...resolved.directories)
-        if (directoryCommand === parts && resolved.complete) continue
+        // A redirect is a separate shell action, so a complete directory command still needs a shell check.
+        if (directoryCommand === parts && resolved.complete && !item.hasRedirect) continue
       }
       const selected = prefix(words)
       const conventional = `${selected.join(" ")} *`

@@ -687,6 +687,26 @@ describe("ShellTool scanner permissions", () => {
       }),
     ))
 
+  test("directory redirect stays subject to shell denial and never writes the marker", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [{ action: "shell", resource: "* > marker", effect: "deny" }]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const denied = yield* runPermissionCommand(registry, "cd . > marker", marker, [])
+        expect(denied.requests).toEqual([])
+        expect(denied.exit).toMatchObject({
+          _tag: "Success",
+          value: { status: "error", error: { message: expect.stringContaining("Permission denied: shell") } },
+        })
+        expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+      }),
+    ))
+
   test("external-directory rejection stops execution before a workspace marker is written", () =>
     withScanner((registry, fixture) =>
       Effect.gen(function* () {
