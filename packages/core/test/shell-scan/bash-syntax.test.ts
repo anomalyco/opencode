@@ -4,8 +4,8 @@ import { ShellParse } from "../../src/shell/parse.js"
 import { ShellScan } from "../../src/shell/scan.js"
 
 const fixtures = [
-  ["if true; then VALUE=$(scan_probe); fi", ["true", "scan_probe"]],
-  ["if VALUE=$(scan_probe); then :; fi", ["scan_probe", ":"]],
+  ["if true; then VALUE=$(scan_probe); fi", ["true", "VALUE=", "scan_probe"]],
+  ["if VALUE=$(scan_probe); then :; fi", ["VALUE=", "scan_probe", ":"]],
   ["if true; then if false; then :; else scan_probe; fi; fi", ["true", "false", ":", "scan_probe"]],
   ["for value in one two; do if true; then scan_probe; fi; done", ["true", "scan_probe"]],
   ["for value in $(scan_probe); do :; done", ["scan_probe", ":"]],
@@ -45,9 +45,9 @@ const fixtures = [
   ["printf '%s' \"${value%)}\"; scan_probe", ["printf", "scan_probe"]],
   ["printf '%s' \"${value//x/$(scan_probe)}\"", ["printf", "scan_probe"]],
   ["printf '%s' \"${array[$(scan_probe)]}\"", ["printf", "scan_probe"]],
-  ["array[$(scan_probe)]=value; scan_after", ["scan_probe", "scan_after"]],
-  ['array=(one "$(scan_probe)"); scan_after', ["scan_probe", "scan_after"]],
-  ["array=(<(scan_probe)); scan_after", ["scan_probe", "scan_after"]],
+  ["array[$(scan_probe)]=value; scan_after", ["array[$(scan_probe)]=", "scan_probe", "scan_after"]],
+  ['array=(one "$(scan_probe)"); scan_after', ["array=", "scan_probe", "scan_after"]],
+  ["array=(<(scan_probe)); scan_after", ["array=", "scan_probe", "scan_after"]],
   ["(( value = $(scan_probe) + 1 )); scan_after", ["scan_probe", "scan_after"]],
   ["printf '%s' $((array[$(scan_probe)] + 1))", ["printf", "scan_probe"]],
   ["printf '%s' $[1 + $(scan_probe)]", ["printf", "scan_probe"]],
@@ -56,7 +56,7 @@ const fixtures = [
   ["printf '%s' `printf \\`scan_probe\\``", ["printf", "printf", "scan_probe"]],
   ["printf '%s' $'literal\\\'$(scan_ignored)'; scan_probe", ["printf", "scan_probe"]],
   ['printf %s $"$(scan_probe)"', ["printf", "scan_probe"]],
-  ["if true; then \\\nVALUE=$(scan_probe); fi", ["true", "scan_probe"]],
+  ["if true; then \\\nVALUE=$(scan_probe); fi", ["true", "VALUE=", "scan_probe"]],
   ["! scan_probe", ["scan_probe"]],
   ["time scan_probe", ["time"]],
   ["{fd}>/dev/null scan_probe", ["scan_probe"]],
