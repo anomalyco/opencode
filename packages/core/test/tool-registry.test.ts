@@ -212,6 +212,29 @@ describe("Tool", () => {
     }),
   )
 
+  it.effect("reuses the cached Code Mode inventory across a reload that rebuilds an identical tool set", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      // Each rebuild replays the transform, so the registered Info objects are fresh even though nothing changed:
+      // a warm REPL session must not lose its runtime (and pay a full save/restore) to an MCP reconnect that
+      // re-attaches the same tools (opencode#76137).
+      yield* service.transform((editor) => editor.add({ ...make(), name: "echo", options: { namespace: "acme" } }))
+      const first = yield* service.snapshot(undefined, { mode: { full: true, agents: false } })
+      yield* service.reload()
+      const second = yield* service.snapshot(undefined, { mode: { full: true, agents: false } })
+      expect(second.codeModeCatalog).toBe(first.codeModeCatalog)
+
+      // A changed definition drops the cache and rebuilds the inventory.
+      yield* service.transform((editor) =>
+        editor.update("acme_echo", (tool) => {
+          tool.description = "Changed"
+        }),
+      )
+      const third = yield* service.snapshot(undefined, { mode: { full: true, agents: false } })
+      expect(third.codeModeCatalog).not.toBe(first.codeModeCatalog)
+    }),
+  )
+
   it.effect("updates schemas and executors without renaming tools and applies removal in order", () =>
     Effect.gen(function* () {
       const service = yield* Tool.Service
@@ -1079,7 +1102,10 @@ describe("Tool", () => {
       )
       const afterBatch = yield* service.snapshot(deny("t1"))
       yield* service.reload()
-      expect((yield* service.snapshot(deny("t1"))).codeModeCatalog).not.toBe(afterBatch.codeModeCatalog)
+      // A reload replays the transforms, so the rebuilt inventory is identical: the cached catalog, and the runtime
+      // warm REPL sessions hold, survives it (opencode#76137). Only a content change rebuilds, as the batch above
+      // showed.
+      expect((yield* service.snapshot(deny("t1"))).codeModeCatalog).toBe(afterBatch.codeModeCatalog)
     }),
   )
 

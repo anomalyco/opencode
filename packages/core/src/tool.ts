@@ -543,6 +543,7 @@ const layer = Layer.effect(
     })
 
     type CachedCatalog = {
+      readonly fingerprint: string
       readonly inventory: CodeModeTool.Inventory
       readonly value: CodeModeCatalog.Inventory
       readonly definition: ToolDefinition
@@ -592,8 +593,6 @@ const layer = Layer.effect(
         },
       }),
       notify: (value) => {
-        catalogData = undefined
-        catalogs.clear()
         return Effect.forEach(
           value.errors,
           ({ kind, name, namespace, error }) =>
@@ -626,9 +625,12 @@ const layer = Layer.effect(
           const data = state.get()
           if (catalogData !== data) {
             catalogData = data
-            catalogs.clear()
-          }
-          const hidden = options?.tools?.hidden
+            const fingerprint = fingerprintOf(data)
+            // Keep entries the rebuild rebuilt identically: a reload that re-attaches the same tools (an MCP client
+            // reconnect, say) must not drop the shared inventory, whose runtime a warm REPL session holds (see
+            // opencode#76137). Only a changed inventory drops the cached entries.
+            for (const [key, entry] of catalogs) if (entry.fingerprint !== fingerprint) catalogs.delete(key)
+          }          const hidden = options?.tools?.hidden
           const keepDirect = options?.tools?.direct
           const direct = new Map<string, Tool.Info>()
           const codemodeEntries: Array<[string, Tool.Info]> = []
@@ -678,6 +680,7 @@ const layer = Layer.effect(
                   fetch,
                 })
                 const entry = cached ?? {
+                  fingerprint: fingerprintOf(data),
                   inventory,
                   value: CodeModeTool.catalog(inventory),
                   definition: definition(tool),
@@ -964,6 +967,37 @@ export const codeModeAvailable = (policy: PermissionPolicy.Policy) =>
   !PermissionPolicy.isActionDenied(policy, "execute")
 
 const CATALOG_CACHE_LIMIT = 32
+
+// A registry rebuild replays every transform, so it creates fresh Info objects even when nothing changed, and object
+// identity cannot tell "unchanged" from "changed". Compare what a Code Mode runtime is built from instead: each
+// tool's registration-time definition (schemas are converted once at registration and never change without it, so
+// codemode overrides are covered too), plus its options and the namespace descriptions. Registry and tool `execute`
+// closures stay out: the executors a fresh snapshot builds are the ones that run.
+const inventoryFingerprint = (data: Data): string => {
+  const parts: Array<unknown> = []
+  for (const [id, tool] of data.tools) {
+    const options = tool.options
+    const codemode = options?.codemode
+    parts.push(
+      data.definitions.get(id) ?? definition(tool, defaultCodeMode(tool)),
+      options?.namespace ?? null,
+      options?.permission ?? null,
+      typeof codemode === "object" ? (codemode.pinned ?? null) : codemode ?? null,
+    )
+  }
+  for (const namespace of data.namespaces.values()) parts.push(namespace)
+  return JSON.stringify(parts)
+}
+
+// One fingerprint per rebuilt registry value, memoized so a snapshot only pays for it once per revision.
+const fingerprints = new WeakMap<Data, string>()
+const fingerprintOf = (data: Data): string => {
+  const cached = fingerprints.get(data)
+  if (cached !== undefined) return cached
+  const computed = inventoryFingerprint(data)
+  fingerprints.set(data, computed)
+  return computed
+}
 
 const formatSchemaIssue = SchemaIssue.makeFormatterDefault()
 
