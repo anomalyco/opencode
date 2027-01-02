@@ -93,19 +93,13 @@ pub(super) fn hover_option<S: DockHost>(s: &mut S, bound: &BoundRequest, option:
             return None;
         }
         let d = s.dock();
-        let (tab, focus) = place_for(d, id, fields);
-        if d.confirm.is_for(id) || editing_key(d, id, &fields[tab].key) {
-            return None;
-        }
-        Some((d.state.for_form(id).is_none(), focus))
+        let place = place_for(d, id, fields);
+        (!d.confirm.is_for(id) && !editing_key(d, id, &fields[place.0].key)).then_some(place)
     })
     .flatten();
-    let Some((needs_ensure, focus)) = pending else { return };
+    let Some(place) = pending else { return };
     let d = s.dock_mut();
-    if needs_ensure {
-        (d.tab, d.focus) = (0, focus);
-        step(&mut d.state, Event::Ensure { form: &bound.id, focus });
-    }
+    d.activate(&bound.id, place);
     step(&mut d.state, Event::Highlight { option, modality: InputModality::Pointer });
 }
 
@@ -163,7 +157,10 @@ pub(super) fn pick_focus_in(d: &Dock, f: &Form, tab: usize) -> usize {
 pub(super) fn place_for(d: &Dock, form_id: &str, fields: &[Field]) -> (usize, usize) {
     match d.state.for_form(form_id) {
         Some(_) => (d.tab.min(fields.len() - 1), d.focus),
-        None => (0, pick_focus_for(d, form_id, &fields[0])),
+        None => {
+            let tab = d.parked.get(form_id).map_or(0, |p| p.tab.min(fields.len() - 1));
+            (tab, pick_focus_for(d, form_id, &fields[tab]))
+        }
     }
 }
 
@@ -175,9 +172,7 @@ pub(super) fn place_in(d: &Dock, f: &Form) -> (usize, usize) {
 #[inline(never)]
 pub(super) fn ensure_dock<'a>(d: &'a mut Dock, f: &Form) -> &'a mut Dock {
     if d.state.for_form(&f.id).is_none() {
-        let focus = pick_focus_in(d, f, 0);
-        (d.tab, d.focus) = (0, focus);
-        step(&mut d.state, Event::Ensure { form: &f.id, focus });
+        d.activate(&f.id, place_in(d, f));
     }
     d
 }
