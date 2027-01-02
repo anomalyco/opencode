@@ -432,18 +432,8 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                 if let Some((_, existing)) = ordered.iter_mut().find(|(bucket_id, _)| *bucket_id == id) {
                     existing.drafts = bucket.drafts;
                 } else {
-                    ordered.push((
-                        id,
-                        ProjectBucket {
-                            rank: 0,
-                            server: Some(bucket.server),
-                            project_id: Some(bucket.project_id),
-                            name: bucket.name,
-                            list: Vec::new(),
-                            drafts: bucket.drafts,
-                            shelf: None,
-                        },
-                    ));
+                    let bucket = ProjectBucket { rank: 0, server: Some(bucket.server), project_id: Some(bucket.project_id), name: bucket.name, list: Vec::new(), drafts: bucket.drafts, shelf: None };
+                    ordered.push((id, bucket));
                 }
             }
             // Where they were dragged to (`group_drag`), then by name, no project last: a group
