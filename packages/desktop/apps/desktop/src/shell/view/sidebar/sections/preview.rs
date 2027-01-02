@@ -100,11 +100,12 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
             let lead_y = origin_y + lead_pos.pill[0] + *dy;
             let count = (uids.len() > 1).then_some(uids.len());
             // The cards keep the look of the row picked up, wherever they pass; letting go changes it.
-            let bare = bare(items, lead);
+            let group = group_of(items, lead);
+            let bare = group.bare();
             for u in uids.iter().filter(|u| *u != lead) {
                 if let Some(tab) = s.tab(u) {
                     let pos = before.tab(u);
-                    let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, Look::Still, false, None, bare);
+                    let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, Look::Still, false, None, group);
                     cards.push(
                         tab_card(u, bare)
                             .h(pos.map_or(super::ROW_H, |r| r.pill[1] - r.pill[0]))
@@ -118,7 +119,7 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                 }
             }
             if let Some(tab) = s.tab(lead) {
-                let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, Look::Held, true, count, bare);
+                let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, Look::Held, true, count, group);
                 cards.push(
                     tab_card(lead, bare)
                         .h(lead_pos.pill[1] - lead_pos.pill[0])
@@ -160,9 +161,10 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                             continue;
                         }
                         let Some(tab) = s.tabs.get(tab_idx) else { continue };
-                        let bare = bare(&shown, u);
+                        let group = group_of(&shown, u);
+                        let bare = group.bare();
                         let look = if u == lead { Look::Held } else { Look::Still };
-                        let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, look, false, None, bare);
+                        let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, look, false, None, group);
                         let wrap = tab_card(u, bare)
                             .h(pos.pill[1] - pos.pill[0])
                             .opacity(1.0)
@@ -239,16 +241,17 @@ fn section_card(
         .transition(rune::Transition::none())
         .child(super::header::preview_header(s, p, section, &tab_indices));
     if !section.collapsed {
-        let grouped = model::is_group(id);
+        let group = super::look::Group::from_section(id);
+        let grouped = group.bare();
         let style = super::look::section_style(s);
         let rows = tab_indices.iter().filter_map(|&i| {
             let tab = s.tabs.get(i)?;
             Some(
                 with_prefixed_key("row-", tab.uid_str(), |k| el().key(k))
                     .w_full()
-                    .h(style.slot_h(tab.uid_str(), grouped))
+                    .h(style.slot_h(tab.uid_str(), Some(id)))
                     .py(super::REACH)
-                    .child(super::row::preview_tab(s, p, tab, nav_order, show_hints, Look::Still, false, None, grouped)),
+                    .child(super::row::preview_tab(s, p, tab, nav_order, show_hints, Look::Still, false, None, group)),
             )
         });
         block = block.child(super::rows_column(super::REACH, grouped.then_some(p.border_muted)).key("rows").children(rows));
@@ -259,15 +262,17 @@ fn section_card(
     Some(block)
 }
 
-/// Whether tab `uid` sits under a project's group in `items`, whose header already shows its avatar.
-fn bare(items: &[Item], uid: &str) -> bool {
-    let mut grouped = false;
+/// A tab's project-group context in `items`; under any project group the row leaves its avatar off.
+fn group_of(items: &[Item], uid: &str) -> super::look::Group {
+    let mut grouped = super::look::Group::None;
     for it in items {
         let Item::Section(s) = it else { continue };
         if s.members.iter().any(|m| m == uid) {
-            return model::is_group(&s.id);
+            return super::look::Group::from_section(&s.id);
         }
-        grouped |= model::is_group(&s.id);
+        if model::is_group(&s.id) {
+            grouped = super::look::Group::Project;
+        }
     }
     grouped
 }

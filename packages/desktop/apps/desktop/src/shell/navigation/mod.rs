@@ -145,6 +145,7 @@ pub(crate) enum DeferredFocus {
 #[derive(Default)]
 pub struct NavState {
     pub collapsed: model::Shared<HashSet<String>>,
+    pub project_show_all: model::Shared<HashSet<String>>,
     pub subagents: Vec<(String, model::SubagentView)>,
     pub layout_editor: Option<RowLayout>,
     pub(crate) reply_prune_stamp: std::cell::Cell<Option<ReplyPruneStamp>>,
@@ -287,9 +288,9 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
         .saturating_add(sec.id.capacity())
         .saturating_add(sec.vhdr_key.capacity())
         .saturating_add(sec.rows.capacity().saturating_mul(size_of::<model::Row>()))
-        .saturating_add(section_keys_rc_bytes(&sec.hidden_sessions, seen_bytes))
         .saturating_add(section_keys_rc_bytes(&sec.unread, seen_bytes))
-        .saturating_add(section_keys_rc_bytes(&sec.read, seen_bytes));
+        .saturating_add(section_keys_rc_bytes(&sec.read, seen_bytes))
+        .saturating_add(sec.more.as_ref().map_or(0, |m| size_of::<model::SectionMore>().saturating_add(m.key.len())));
     if let Some(h) = &sec.heading {
         total = total.saturating_add(match h {
             model::SectionHeading::Project { project_id, name, shelf, .. } => project_id
@@ -337,6 +338,7 @@ impl NavState {
             .try_borrow()
             .map_or(0, |cache| cache.estimated_bytes(seen_bytes))
             .saturating_add(collapsed_rc_bytes(self.collapsed.as_rc(), seen_bytes))
+            .saturating_add(collapsed_rc_bytes(self.project_show_all.as_rc(), seen_bytes))
             .saturating_add(self.subagents.capacity().saturating_mul(size_of::<(String, model::SubagentView)>()));
         for (k, _) in &self.subagents {
             total = total.saturating_add(k.capacity());
@@ -356,6 +358,7 @@ impl NavState {
                     .saturating_add(input.selected.as_ref().map_or(0, String::capacity))
                     .saturating_add(source::nav_projects_rc_bytes(Some(&input.projects), seen_bytes))
                     .saturating_add(collapsed_rc_bytes(&input.collapsed, seen_bytes))
+                    .saturating_add(collapsed_rc_bytes(&input.project_show_all, seen_bytes))
                     .saturating_add(subagents_rc_bytes(&input.subagents, seen_bytes));
                 if seen_bytes.insert(Rc::as_ptr(input.sessions.as_rc()).cast::<()>().addr()) {
                     total = total.saturating_add(input.sessions.len().saturating_mul(size_of::<Rc<model::NavSession>>()));
@@ -406,15 +409,10 @@ impl NavState {
     }
 }
 
+const PANE_KEY_STEMS: [&str; 6] = ["nav-row-", "nav-draft-", "nav-project-more-", "nav-sec-hdr-", "nav-sub-more-", "nav-sub-toggle-"];
+
 fn focus_in_panes(tx: &rune::Tx) -> bool {
-    tx.focused().is_none_or(|f| {
-        f == "nav-sessions-panes"
-            || f.starts_with("nav-row-")
-            || f.starts_with("nav-draft-")
-            || f.starts_with("nav-sec-hdr-")
-            || f.starts_with("nav-sub-more-")
-            || f.starts_with("nav-sub-toggle-")
-    })
+    tx.focused().is_none_or(|f| f == "nav-sessions-panes" || PANE_KEY_STEMS.iter().any(|stem| f.starts_with(stem)))
 }
 
 /// Cancels any pending `DeferredFocus` in the root capture-phase preview before native list

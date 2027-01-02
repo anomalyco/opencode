@@ -83,7 +83,7 @@ pub(super) fn render_section_rows(
     shortcuts: &[&str],
 ) -> El {
     let under_project = matches!(sec.heading, Some(SectionHeading::Project { .. }));
-    let under_server = matches!(sec.heading, Some(SectionHeading::Server { .. }));
+    let under_server = sec.heading.as_ref().is_some_and(SectionHeading::names_server);
     let size = sec.rows.len();
     let mut list = col().w_full().gap(ROW_GAP).growth(GrowthSpec { spring: GLIDE, ..GrowthSpec::default() });
     for (idx, r) in sec.rows.iter().enumerate() {

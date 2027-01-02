@@ -4,14 +4,45 @@
 
 use super::*;
 use crate::shell::navigation::row::{Design, Shown};
+use crate::tabs::sections as sec;
 use crate::tabs::sections::model::{Lines, SectionStyle};
 
 /// Settled section style: 18 pt clear spacing around quiet section headers, and rows one or two lines
 /// tall as Show on row asks (Recent's designs, `navigation/row/design.rs`).
 pub(crate) fn section_style(s: &App) -> SectionStyle {
     let shown = shown(s);
-    let lines = |under_project| if Design::of(shown, under_project, false).two_line() { Lines::Two } else { Lines::One };
-    SectionStyle { loose: lines(false), grouped: lines(true) }
+    let lines = |under_project, under_server| {
+        if Design::of(shown, under_project, under_server).two_line() { Lines::Two } else { Lines::One }
+    };
+    SectionStyle { loose: lines(false, false), grouped: lines(true, true), projectless: lines(true, false) }
+}
+
+/// A tab's project-group context. The projectless group's header cannot name a server, so its
+/// rows keep their server label.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Group {
+    #[default]
+    None,
+    Project,
+    Projectless,
+}
+
+impl Group {
+    pub fn from_section(id: &str) -> Self {
+        if id == sec::model::GROUP {
+            Self::Projectless
+        } else if sec::model::is_group(id) {
+            Self::Project
+        } else {
+            Self::None
+        }
+    }
+
+    /// Under a project header, whose avatar and title replace the row's own.
+    pub fn bare(self) -> bool { self != Self::None }
+
+    /// The header accounts for the server, so the row leaves its server label off.
+    pub fn under_server(self) -> bool { self == Self::Project }
 }
 
 /// What the Show on row menu turns on, Server only while more than one server is connected.
@@ -28,6 +59,8 @@ pub(super) struct Place {
     pub over: bool,
     pub hidden: bool,
     pub bare: bool,
+    /// The group header names the row's server, so the row leaves it off.
+    pub under_server: bool,
     pub moved: bool,
 }
 
