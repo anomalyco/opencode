@@ -1,0 +1,704 @@
+---
+title: "Πάροχοι"
+description: "Συνδέστε το OpenCode με παρόχους μοντέλων όπως OpenCode Go, ChatGPT, Amazon Bedrock, Google Vertex, GitHub Copilot και Ollama, ή προσθέστε έναν προσαρμοσμένο πάροχο."
+---
+
+Το OpenCode περιλαμβάνει έναν κατάλογο παρόχων και μοντέλων από το [models.dev](https://models.dev). Για τους περισσότερους παρόχους, συνδέστε πρώτα έναν
+λογαριασμό και έπειτα επιλέξτε ένα μοντέλο.
+
+## Εγκατάσταση
+
+Εκτελέστε `/connect`, επιλέξτε έναν πάροχο και εισαγάγετε τα διαπιστευτήριά του. Έπειτα εκτελέστε `/models` για να επιλέξετε ένα από τα μοντέλα του.
+
+```text
+/connect
+/models
+```
+
+## Go
+
+Το [OpenCode Go](/console/go) είναι μια προαιρετική συνδρομή για μοντέλα προγραμματισμού δοκιμασμένα από την ομάδα του OpenCode. Εγγραφείτε στην
+[Console](https://opencode.ai/console) και έπειτα συνδέστε τον λογαριασμό σας **OpenCode**.
+
+```text
+/connect
+# Select OpenCode, then sign in with your OpenCode account.
+/models
+```
+
+Δείτε τον [οδηγό Go](/console/go) για όρια χρήσης, endpoints και λεπτομέρειες απορρήτου.
+
+## ChatGPT
+
+Χρησιμοποιήστε ένα πρόγραμμα ChatGPT Plus ή Pro αντί για κλειδί API της OpenAI. Συνδέστε το **OpenAI** και έπειτα επιλέξτε **Sign in with ChatGPT**
+ή μία από τις παλαιότερες μεθόδους σύνδεσης **Codex**. Η χρήση μετράει στο πρόγραμμά σας, οπότε αυτά τα μοντέλα δεν εμφανίζουν κόστος.
+
+```text
+/connect
+/models
+```
+
+### Όρια context
+
+Από προεπιλογή, το OpenCode περιορίζει το παράθυρο context για αυτές τις συνδέσεις κάτω από το πραγματικό όριο κάθε μοντέλου. Τα όρια ταιριάζουν με τις
+προεπιλογές στο Codex, ώστε η χρήση του προγράμματός σας να καταναλώνεται με παρόμοιο ρυθμό όπως σε άλλα προϊόντα της OpenAI.
+
+| Μοντέλο                  | Όριο εισόδου |
+| ------------------------ | ------------ |
+| GPT-6.1 Sol και νεότερα  | 500,000      |
+| Παλαιότερα μοντέλα       | 272,000      |
+
+Για να εξαιρεθείτε, απενεργοποιήστε το plugin ορίου στη ρύθμισή σας. Το πρόθεμα `-` απενεργοποιεί ένα ενσωματωμένο plugin· όλα τα υπόλοιπα plugins παραμένουν
+ενεργοποιημένα.
+
+```jsonc title="opencode.jsonc"
+{
+  "plugins": ["-opencode.provider.openai-context-caps"],
+}
+```
+
+## Claude Agent
+
+Χρησιμοποιήστε το πρόγραμμά σας Claude ή άλλη σύνδεση Claude Code. Το Claude Agent εκτελεί το Claude Code στον υπολογιστή σας, οπότε εγκαταστήστε το Claude Code
+2.1.248 ή νεότερο και συνδεθείτε πρώτα.
+
+```bash
+claude auth login
+```
+
+Έπειτα συνδέστε το **Claude Agent** και επιλέξτε ένα μοντέλο. Η λίστα μοντέλων προέρχεται από το Claude Code. Τα επίπεδα προσπάθειας είναι παραλλαγές, όπως
+`claude-agent/opus#high`.
+
+```text
+/connect
+# Select Claude Agent.
+/models
+```
+
+Δείτε [Claude Agent](/claude-agent) για λεπτομέρειες.
+
+## Προσαρμοσμένος πάροχος
+
+Προσθέστε έναν πάροχο όταν το API του δεν βρίσκεται ήδη στον κατάλογο. Αυτό το παράδειγμα συμβατό με OpenAI ορίζει μαζί το διαπιστευτήριο,
+το πακέτο runtime, το endpoint και το πρώτο μοντέλο.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "acme": {
+      "name": "Acme",
+      "env": ["ACME_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://llm.acme.example/v1",
+      },
+      "models": {
+        "qwen3-coder": {
+          "name": "Qwen 3 Coder",
+        },
+      },
+    },
+  },
+}
+```
+
+Το αντικείμενο `providers` έχει ως κλειδί το αναγνωριστικό παρόχου που χρησιμοποιείται στις αναφορές μοντέλων, όπως `acme/qwen3-coder`.
+
+| Πεδίο | Σκοπός |
+| --- | --- |
+| `name` | Εμφανιζόμενο όνομα. |
+| `env` | Διατεταγμένα ονόματα μεταβλητών περιβάλλοντος που μπορούν να παρέχουν το διαπιστευτήριο. |
+| `package` | Πακέτο παρόχου runtime. |
+| `canonical` | Αναγνωριστικό ενσωματωμένου παρόχου του οποίου τις προεπιλογές καταλόγου κληρονομεί αυτός ο πάροχος. |
+| `compatibility` | Ιδιορρυθμίες API που μοιράζεται κάθε μοντέλο αυτού του παρόχου. Δείτε [Συμβατότητα](/models#compatibility). |
+| `settings` | Τυποποιημένοι έλεγχοι OpenCode και επιλογές JSON που περνούν στο πακέτο runtime. |
+| `headers` | Κεφαλίδες HTTP συμβολοσειριακής τιμής που προστίθενται στα αιτήματα. |
+| `body` | Πεδία JSON που συγχωνεύονται στα σώματα αιτημάτων. |
+| `models` | Μοντέλα προς προσθήκη ή παράκαμψη, με κλειδί το αναγνωριστικό μοντέλου OpenCode. |
+
+## Endpoint
+
+Παρακάμψτε το `settings.baseURL` για να στείλετε έναν πάροχο καταλόγου μέσω proxy ή συμβατού endpoint. Το υπάρχον πακέτο,
+τα μοντέλα και η σύνδεσή του εξακολουθούν να ισχύουν.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "anthropic": {
+      "settings": {
+        "baseURL": "https://llm-proxy.example.com/anthropic",
+      },
+    },
+  },
+}
+```
+
+Το `settings` είναι ειδικό για κάθε πακέτο. Ένα πεδίο έχει αποτέλεσμα μόνο όταν το επιλεγμένο πακέτο το υποστηρίζει.
+
+## Αιτήματα
+
+Χρησιμοποιήστε `headers` για πρόσθετες κεφαλίδες HTTP και `body` για πεδία JSON που πρέπει να συγχωνεύονται σε κάθε σώμα αιτήματος.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "openai": {
+      "headers": {
+        "X-Gateway-Tenant": "engineering",
+      },
+      "body": {
+        "metadata": {
+          "application": "opencode",
+        },
+      },
+    },
+  },
+}
+```
+
+Και τα δύο πεδία μπορούν επίσης να οριστούν σε ένα μοντέλο ή μια παραλλαγή όταν μόνο μέρος της κίνησης ενός παρόχου χρειάζεται την παράκαμψη.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "openai": {
+      "models": {
+        "gpt-6.1-sol": {
+          "headers": { "X-Model-Tier": "coding" },
+          "variants": [
+            {
+              "id": "batch",
+              "body": { "service_tier": "flex" },
+            },
+          ],
+        },
+      },
+    },
+  },
+}
+```
+
+## Χρονικά όρια
+
+Τα αιτήματα HTTP περιμένουν έως πέντε λεπτά για κεφαλίδες απάντησης (δέκα λεπτά για μοντέλα Gemini και DeepSeek) και έως
+δεκαπέντε λεπτά μεταξύ μεταδιδόμενων τμημάτων απάντησης.
+Ορίστε το `settings.headerTimeout` ή `settings.chunkTimeout` του παρόχου σε έναν αριθμό χιλιοστών του δευτερολέπτου για να αλλάξετε ένα όριο,
+ή σε `false` για να το απενεργοποιήσετε. Το `settings.timeout` περιορίζει επιπλέον ολόκληρο το αίτημα από την αποστολή έως ότου ολοκληρωθεί η
+απάντηση· δεν έχει προεπιλογή. Αυτές οι ρυθμίσεις ισχύουν για ολόκληρο τον πάροχο, όχι ανά μοντέλο ή παραλλαγή. Σε
+μεταφορά WebSocket, το `chunkTimeout` περιορίζει αντ' αυτού το κενό μεταξύ πλαισίων και έχει προεπιλογή τριάντα λεπτά.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "anthropic": {
+      "settings": {
+        "headerTimeout": 600000,
+        "chunkTimeout": false,
+      },
+    },
+  },
+}
+```
+
+Ένα αίτημα που υπερβαίνει οποιοδήποτε όριο αποτυγχάνει με σφάλμα μεταφοράς. Το OpenCode επαναλαμβάνει ένα αίτημα που έληξε έως τρεις
+φορές πριν εγκαταλείψει.
+
+## Κωδικοποίηση αιτημάτων
+
+Το `settings.encoding` συμπιέζει τα σώματα αιτημάτων HTTP με `"zstd"` ή `"gzip"`, ή στέλνει απλό JSON με `"none"`. Ορίστε το
+σε έναν πάροχο, μοντέλο ή παραλλαγή· υπερισχύει η πιο συγκεκριμένη τιμή. Ενεργοποιήστε μόνο μια κωδικοποίηση που αποκωδικοποιεί το endpoint: οι περισσότεροι
+πάροχοι και gateways απορρίπτουν συμπιεσμένα σώματα. Το OpenAI χρησιμοποιεί από προεπιλογή `"zstd"` όταν είστε συνδεδεμένοι με ChatGPT και δεν έχει ρυθμιστεί προσαρμοσμένο
+`baseURL`· τα κλειδιά API στέλνουν απλό JSON. Τα μηνύματα WebSocket δεν επηρεάζονται.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "openai": {
+      "settings": { "encoding": "none" },
+    },
+  },
+}
+```
+
+## Πακέτα
+
+Το πεδίο `package` επιλέγει το runtime που επικοινωνεί με έναν πάροχο. Χρησιμοποιήστε το συμβατό runtime για APIs που
+υλοποιούν τη μορφή αιτημάτων OpenAI.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "acme": {
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://llm.acme.example/v1",
+      },
+      "models": {
+        "qwen3-coder": {},
+      },
+    },
+  },
+}
+```
+
+Οι εγγενείς επιλογές πακέτων περιλαμβάνουν:
+
+- `@opencode/ai/providers/openai`
+- `@opencode/ai/providers/openai/chat`
+- `@opencode/ai/providers/openai/responses`
+- `@opencode/ai/providers/openai-compatible`
+- `@opencode/ai/providers/openai-compatible/responses`
+- `@opencode/ai/providers/anthropic`
+- `@opencode/ai/providers/anthropic-compatible`
+- `@opencode/ai/providers/google`
+- `@opencode/ai/providers/google-vertex`
+- `@opencode/ai/providers/google-vertex/gemini`
+- `@opencode/ai/providers/google-vertex/chat`
+- `@opencode/ai/providers/google-vertex/responses`
+- `@opencode/ai/providers/google-vertex/messages`
+- `@opencode/ai/providers/azure`
+- `@opencode/ai/providers/azure/chat`
+- `@opencode/ai/providers/azure/responses`
+- `@opencode/ai/providers/amazon-bedrock`
+- `@opencode/ai/providers/amazon-bedrock/mantle`
+- `@opencode/ai/providers/amazon-bedrock/mantle/chat`
+- `@opencode/ai/providers/amazon-bedrock/mantle/messages`
+- `@opencode/ai/providers/amazon-bedrock/mantle/responses`
+- `@opencode/ai/providers/openrouter`
+- `@opencode/ai/providers/xai`
+
+Μπορείτε επίσης να χρησιμοποιήσετε ένα πακέτο npm όπως `@acme/opencode-provider` ή ένα απόλυτο URL `file://` για τοπικό πακέτο.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "acme": {
+      "package": "@acme/opencode-provider",
+      "models": { "acme-coder": {} },
+    },
+  },
+}
+```
+
+## Μοντέλα
+
+Προσθέστε ή παρακάμψτε μοντέλα στον χάρτη `models` ενός παρόχου. Το κλειδί του χάρτη είναι το αναγνωριστικό μοντέλου που χρησιμοποιεί το OpenCode· το `modelID` αλλάζει το
+αναγνωριστικό που αποστέλλεται στον πάροχο.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "openai/coding",
+  "providers": {
+    "openai": {
+      "models": {
+        "coding": {
+          "modelID": "gpt-6.1-sol",
+          "name": "GPT-6.1 Sol Coding",
+        },
+      },
+    },
+  },
+}
+```
+
+| Πεδίο | Σκοπός |
+| --- | --- |
+| `modelID` | Αναγνωριστικό μοντέλου ή ανάπτυξης που αποστέλλεται στον πάροχο. |
+| `name` | Εμφανιζόμενο όνομα. |
+| `family` | Οικογένεια μοντέλων που χρησιμοποιείται για ομαδοποίηση σχετικών μοντέλων. |
+| `type` | Τι παράγει το μοντέλο: `chat`, `decision`, `image`, `video`, `realtime`, `embedding` ή `transcription`. Προεπιλογή `chat`· μόνο τα μοντέλα chat προσφέρονται για συνεδρίες. Τα μοντέλα realtime που απαντούν με ομιλία προσφέρονται για φωνή, και όταν ορίζεται `disabled: true` δεν προσφέρονται. |
+| `releaseDate` | Ημερομηνία κυκλοφορίας ως `YYYY-MM-DD` ή `YYYY-MM`. |
+| `package` | Παράκαμψη runtime για αυτό το μοντέλο. Ένα μοντέλο μεταγραφής ορίζει το πρωτόκολλο μεταγραφής του, όπως `@opencode/ai/protocols/openai-transcription`· ένα μοντέλο realtime δεν δέχεται κανένα, καθώς οι φωνητικές συνεδρίες ξεκινούν μέσω του API του. |
+| `settings` | Έλεγχοι OpenCode σε επίπεδο μοντέλου και ρυθμίσεις JSON ειδικές για το πακέτο. |
+| `headers` | Πρόσθετες κεφαλίδες αιτήματος συμβολοσειριακής τιμής. |
+| `body` | Πρόσθετα πεδία JSON σώματος αιτήματος. |
+| `capabilities` | Υποστήριξη εργαλείων, αποδεκτοί τύποι μέσων εισόδου και εξόδου, υποστήριξη θερμοκρασίας και έλεγχοι συλλογισμού. |
+| `compatibility` | Ιδιορρυθμίες API για αυτό το μοντέλο, που υπερισχύουν εκείνων του παρόχου. Δείτε [Συμβατότητα](/models#compatibility). |
+| `variants` | Επώνυμες παραλλαγές με δικά τους `settings`, `headers` και `body`. |
+| `cost` | Τιμολόγηση εισόδου, εξόδου και προαιρετικής cache ανά εκατομμύριο tokens. |
+| `limit` | Όρια tokens για context, είσοδο και έξοδο. |
+| `disabled` | Αφαιρεί το μοντέλο από την επιλογή όταν είναι `true`. |
+
+Δείτε [Μοντέλα](/models) για επιλογή, προεπιλογές, δυνατότητες, όρια, κόστη και παραλλαγές.
+
+## Azure
+
+Το τυπικό endpoint καταλόγου του Azure χρειάζεται ένα όνομα πόρου επιπλέον του διαπιστευτηρίου του. Ορίστε το `settings.resourceName`
+μία φορά και έπειτα συνδέστε ένα κλειδί API ή χρησιμοποιήστε τη συνεδρία Microsoft Entra ID από το Azure CLI όπως περιγράφεται στους
+[Λογαριασμούς παρόχων](/cli/providers).
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "azure": {
+      "settings": {
+        "resourceName": "my-models",
+      },
+    },
+  },
+}
+```
+
+Βρείτε το **Resource name** στην [πύλη Azure](https://portal.azure.com/) ή στο
+[Microsoft Foundry](https://ai.azure.com/). Είναι επίσης το πρώτο τμήμα των endpoints όπως
+`https://my-models.openai.azure.com/` και `https://my-models.services.ai.azure.com/`.
+
+```bash
+az cognitiveservices account list \
+  --query "[].{name:name,resourceGroup:resourceGroup}" \
+  --output table
+```
+
+Για να χρησιμοποιήσετε Entra ID, εγκαταστήστε το [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli), συνδεθείτε και έπειτα
+επιλέξτε **Microsoft Entra ID (Azure CLI)** κατά τη σύνδεση του Azure.
+
+```bash
+az login
+```
+
+Εισαγάγετε το όνομα πόρου κατά τη σύνδεση εάν δεν παρέχεται ήδη από τη ρύθμιση ή το περιβάλλον. Ένα όνομα πόρου
+που αποθηκεύεται με μια σύνδεση υπερισχύει της ρύθμισης· συνδεθείτε ξανά για να το αλλάξετε.
+
+Οι συνδέσεις Azure CLI χρησιμοποιούν τον λογαριασμό που είναι επιλεγμένος στο Azure CLI. Για έναν πόρο σε άλλον tenant ή συνδρομή,
+επιλέξτε και τα δύο ρητά.
+
+```bash
+az login --tenant TENANT_ID
+az account set --subscription NAME_OR_ID
+```
+
+Αντί για ρύθμιση, το `AZURE_RESOURCE_NAME` παρέχει το όνομα πόρου στον διακομιστή OpenCode. Η παλαιότερη μεταβλητή
+`AZURE_COGNITIVE_SERVICES_RESOURCE_NAME` λειτουργεί επίσης.
+
+### Αναπτύξεις
+
+Το Azure εξυπηρετεί ένα μοντέλο μόνο μέσω μιας ανάπτυξης (deployment), οπότε το OpenCode παραθέτει τις αναπτύξεις του πόρου σας και εμφανίζει αυτές
+αντί για ολόκληρο τον κατάλογο Azure. Η λίστα φορτώνεται στο παρασκήνιο μετά την εκκίνηση, μετά τη σύνδεση και μετά την
+εναλλαγή λογαριασμών. Για να εντοπίσετε μια ανάπτυξη που προστέθηκε αργότερα, επανεκκινήστε το OpenCode ή συνδεθείτε ξανά.
+
+- Μέχρι να φορτώσει η λίστα για μια σύνδεση, ή αν αποτύχει, ολόκληρος ο κατάλογος παραμένει διαθέσιμος.
+- Μια αποτυχημένη επαναφόρτωση για την ίδια σύνδεση διατηρεί το τελευταίο πλήρες απόθεμά της.
+- Η εναλλαγή λογαριασμών δεν εμφανίζει ποτέ το απόθεμα του προηγούμενου λογαριασμού· ο νέος λογαριασμός ξεκινά από ολόκληρο τον κατάλογο.
+- Οι αναπτύξεις κληρονομούν όρια, κόστη και δυνατότητες από τα μοντέλα καταλόγου τους.
+
+Τα ονόματα ανάπτυξης είναι τα αναγνωριστικά μοντέλων τους, με πεζά γράμματα επειδή το Azure αγνοεί πεζά/κεφαλαία στα ονόματα, για παράδειγμα
+`azure/gpt-production`. Μια ανάπτυξη που ονομάζεται από το μοντέλο της, όπως `gpt-6-luna`, διατηρεί το αναγνωριστικό καταλόγου. Αυτά τα αναγνωριστικά παραμένουν
+σταθερά όταν προστίθενται ή αφαιρούνται άλλες αναπτύξεις.
+
+Το OpenCode αντιστοιχίζει μια ανάπτυξη στον κατάλογο βάσει του μοντέλου που αναπτύσσει ή βάσει του ονόματός της όταν το Azure γράφει το μοντέλο
+διαφορετικά, όπως με το `gpt-4` για το GPT-4 Turbo. Μια ανάπτυξη που φέρει το όνομα άλλου μοντέλου, όπως το `gpt-6.1-sol` που αναπτύσσει
+`gpt-6-luna`, εμφανίζει το όνομα, τα όρια και τα κόστη εκείνου του μοντέλου.
+
+Με το Azure CLI, το OpenCode παραθέτει αναπτύξεις μέσω του Azure management API, το οποίο χρειάζεται πρόσβαση ανάγνωσης στον
+πόρο. Εάν αυτό αποτύχει, και πάντα με κλειδί API, χρησιμοποιεί το παλαιότερο απόθεμα αναπτύξεων του πόρου. Η ανακάλυψη διαβάζει
+κάθε σελίδα πριν δημοσιεύσει τη λίστα. Ένα προσαρμοσμένο `settings.baseURL` διατηρεί τον κατάλογο.
+
+Ρυθμίστε μια ανάπτυξη ρητά όταν το μοντέλο της δεν βρίσκεται στον κατάλογο, όπως ένα fine-tuned μοντέλο, ή για να αντιστοιχίσετε μόνοι σας ένα αναγνωριστικό μοντέλου
+σε μια ανάπτυξη. Το OpenCode καταγράφει μια προειδοποίηση που κατονομάζει τέτοιες αναπτύξεις. Τα ρητά ρυθμισμένα μοντέλα διατηρούνται
+πάντα.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "azure": {
+      "models": {
+        "gpt-6-luna": {
+          "modelID": "gpt-production",
+        },
+      },
+    },
+  },
+}
+```
+
+Η ταυτότητά σας χρειάζεται έναν από αυτούς τους ρόλους:
+
+- **Cognitive Services OpenAI User** για μοντέλα Azure OpenAI.
+- **Cognitive Services User** για άλλα μοντέλα Foundry.
+
+Εάν ένα αίτημα χρησιμοποιεί token από λάθος tenant, συνδεθείτε ξανά με τον απαιτούμενο tenant.
+
+```bash
+az login --tenant TENANT_ID
+```
+
+## Bedrock
+
+Το Amazon Bedrock χρησιμοποιεί την προεπιλεγμένη αλυσίδα διαπιστευτηρίων AWS. Ένα επώνυμο προφίλ AWS είναι η απλούστερη μόνιμη ρύθμιση· το OpenCode επίσης
+αναγνωρίζει περιβάλλοντα access-key, web identity και διαπιστευτήρια container.
+
+```bash
+aws configure sso --profile work
+aws sso login --profile work
+```
+
+Επιλέξτε το προφίλ και την περιοχή στις ρυθμίσεις παρόχου. Ένα ρυθμισμένο `profile`, `AWS_PROFILE`, `AWS_ACCESS_KEY_ID`, αρχείο web
+identity token ή URI διαπιστευτηρίων container ενεργοποιεί τον πάροχο· μια περιοχή από μόνη της δεν τον ενεργοποιεί.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "amazon-bedrock": {
+      "settings": {
+        "profile": "work",
+        "region": "us-west-2",
+      },
+    },
+  },
+}
+```
+
+Χωρίς ρητή περιοχή, το OpenCode χρησιμοποιεί `AWS_REGION`, έπειτα `AWS_DEFAULT_REGION` και έπειτα `us-east-1`. Για ιδιωτικό ή
+VPC endpoint, ορίστε `baseURL` διατηρώντας το ίδιο προφίλ και περιοχή.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "amazon-bedrock": {
+      "settings": {
+        "profile": "work",
+        "region": "us-west-2",
+        "baseURL": "https://bedrock-runtime.vpce.example.com",
+      },
+    },
+  },
+}
+```
+
+Τα κλειδιά API του Bedrock χρησιμοποιούν `AWS_BEARER_TOKEN_BEDROCK`. Άλλες μεταβλητές AWS τροφοδοτούν το SigV4 και δεν αποθηκεύονται ως λογαριασμοί κλειδιών API
+του OpenCode.
+
+## Vertex
+
+Το Google Vertex χρησιμοποιεί Application Default Credentials (ADC) και χρειάζεται ένα έργο πριν γίνουν διαθέσιμα τα μοντέλα του.
+Δημιουργήστε τοπικό ADC και έπειτα ορίστε το έργο και την τοποθεσία στις ρυθμίσεις παρόχου.
+
+```bash
+gcloud auth application-default login
+```
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "google-vertex": {
+      "settings": {
+        "project": "my-project",
+        "location": "us-central1",
+      },
+    },
+  },
+}
+```
+
+Το OpenCode επιλύει επίσης το έργο από τα `GOOGLE_VERTEX_PROJECT`, `GOOGLE_CLOUD_PROJECT`, `GCP_PROJECT` ή
+`GCLOUD_PROJECT`, με αυτή τη σειρά. Επιλύει την τοποθεσία από τα `GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION` ή
+`VERTEX_LOCATION` και χρησιμοποιεί από προεπιλογή `us-central1`.
+
+```bash
+GOOGLE_CLOUD_PROJECT=my-project GOOGLE_VERTEX_LOCATION=europe-west4 opencode --standalone
+```
+
+Οι λογαριασμοί υπηρεσίας λειτουργούν μέσω της ίδιας διαδρομής ADC. Κατευθύνετε το `GOOGLE_APPLICATION_CREDENTIALS` στο αρχείο JSON του λογαριασμού
+υπηρεσίας και συνεχίστε να παρέχετε ένα έργο μέσω ρυθμίσεων ή μίας από τις παραπάνω μεταβλητές έργου.
+
+```bash
+GOOGLE_APPLICATION_CREDENTIALS=/secure/vertex.json \
+GOOGLE_CLOUD_PROJECT=my-project \
+opencode --standalone
+```
+
+Χρησιμοποιήστε το ενιαίο αναγνωριστικό παρόχου `google-vertex` για μοντέλα καταλόγου Gemini, Anthropic και συμβατά με OpenAI του Vertex. Το παλιό
+αναγνωριστικό παρόχου `google-vertex-anthropic` δεν είναι διαθέσιμο στη V2.
+
+## Copilot
+
+Το GitHub Copilot υποστηρίζει device OAuth αντί για χειροκίνητη εισαγωγή κλειδιού API. Συνδέστε το **GitHub Copilot**, επιλέξτε GitHub.com ή
+GitHub Enterprise, ολοκληρώστε τη ροή συσκευής και έπειτα ανοίξτε το `/models`.
+
+```text
+/connect
+# Select GitHub Copilot, then Login with GitHub Copilot.
+/models
+```
+
+Για GitHub Enterprise, εισαγάγετε το URL ή το domain ανάπτυξης όταν σας ζητηθεί. Το OpenCode χρησιμοποιεί ένα Copilot API endpoint που επιστρέφεται
+από το GitHub όταν είναι διαθέσιμο· διαφορετικά παράγει το endpoint από το enterprise domain.
+
+```text
+company.ghe.com
+```
+
+Ο συνδεδεμένος λογαριασμός χρειάζεται πρόσβαση στο Copilot Chat. Εάν το GitHub αναφέρει ότι δεν υπάρχει δικαίωμα, εγγραφείτε στο Copilot Free ή ζητήστε από τον
+οργανισμό να αναθέσει μια θέση Copilot και έπειτα συνδεθείτε ξανά. Το OpenCode ανακτά την τρέχουσα λίστα μοντέλων του λογαριασμού μετά τη σύνδεση
+και όποτε αλλάζει ο ενεργός λογαριασμός Copilot.
+
+## Ollama
+
+Εκκινήστε το Ollama και κατεβάστε ένα μοντέλο. Το OpenCode ελέγχει το `http://127.0.0.1:11434`, ανακαλύπτει μοντέλα completion και τα προσθέτει στο
+`/models` χωρίς σύνδεση λογαριασμού.
+
+```bash
+ollama serve
+ollama pull qwen3:8b
+```
+
+Κατευθύνετε το OpenCode σε έναν απομακρυσμένο ή μεσολαβούμενο διακομιστή Ollama με `settings.baseURL`. Συμπεριλάβετε το `/v1`· το OpenCode παράγει τις εγγενείς
+διαδρομές ανακάλυψης `/api/tags` και `/api/show` από αυτό. Το `apiKey` είναι προαιρετικό και αποστέλλεται ως bearer token στα αιτήματα ανακάλυψης και
+μοντέλου.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "ollama": {
+      "settings": {
+        "baseURL": "https://ollama.example.com/v1",
+        "apiKey": "{env:OLLAMA_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+Η ανακάλυψη ανανεώνεται περιοδικά και διατηρεί το τελευταίο επιτυχές απόθεμα κατά τη διάρκεια μιας προσωρινής διακοπής. Τα μοντέλα μόνο για embedding
+δεν εμφανίζονται επειδή το OpenCode προσθέτει μόνο μοντέλα των οποίων τα μεταδεδομένα Ollama περιλαμβάνουν τη δυνατότητα `completion`.
+
+## Runtimes
+
+Τα LM Studio και vLLM διαθέτουν επίσης ενσωματωμένη τοπική ανακάλυψη. Τα προεπιλεγμένα endpoints τους είναι
+`http://127.0.0.1:1234/v1` και `http://127.0.0.1:8000/v1`.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "lmstudio": {
+      "settings": { "baseURL": "http://gpu-host:1234/v1" },
+    },
+    "vllm": {
+      "settings": { "baseURL": "http://gpu-host:8000/v1" },
+    },
+  },
+}
+```
+
+Το LM Studio ανακαλύπτει γλωσσικά μοντέλα από το `/api/v1/models`. Το vLLM ελέγχει το `/health` πριν διαβάσει το `/v1/models`· η
+ανακάλυψή του δεν μπορεί να συμπεράνει υποστήριξη εργαλείων, οπότε τα ανακαλυφθέντα μοντέλα vLLM ξεκινούν με τα εργαλεία απενεργοποιημένα. Για άλλο runtime συμβατό με OpenAI,
+χρησιμοποιήστε τη συνταγή [προσαρμοσμένου παρόχου](#custom) και παραθέστε τα μοντέλα του ρητά.
+
+## Gateways
+
+Το OpenRouter χρησιμοποιεί το εγγενές runtime και τον κατάλογό του. Παρέχετε το `OPENROUTER_API_KEY` στον διακομιστή OpenCode ή συνδέστε έναν
+λογαριασμό OpenRouter και έπειτα αναφερθείτε στα μοντέλα με το πλήρες αναγνωριστικό μοντέλου OpenRouter μετά το πρόθεμα παρόχου.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "openrouter/anthropic/claude-sonnet-5.5",
+}
+```
+
+Διατηρήστε το εγγενές πακέτο OpenRouter όταν παρακάμπτετε το endpoint του ή δρομολογείτε μέσω ενός gateway συμβατού με OpenRouter.
+Αυτό διατηρεί τη συμπεριφορά αιτημάτων και συλλογισμού του OpenRouter.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "openrouter": {
+      "settings": {
+        "baseURL": "https://openrouter-gateway.example.com/api/v1",
+      },
+      "headers": {
+        "X-Gateway-Tenant": "engineering",
+      },
+    },
+  },
+}
+```
+
+Για ένα gateway που εκθέτει ένα API συμβατό με OpenAI αλλά διαθέτει το δικό του απόθεμα μοντέλων, ορίστε αντ' αυτού έναν προσαρμοσμένο πάροχο.
+Το κλειδί ρύθμισης γίνεται το πρόθεμα παρόχου και κάθε κλειδί `models` γίνεται ένα επιλέξιμο αναγνωριστικό μοντέλου.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "company/coder",
+  "providers": {
+    "company": {
+      "env": ["COMPANY_GATEWAY_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://gateway.example.com/v1",
+      },
+      "models": {
+        "coder": { "modelID": "upstream/coder-v2" },
+      },
+    },
+  },
+}
+```
+
+## Σφάλματα
+
+Τα σφάλματα παρόχων και μοντέλων συνήθως προσδιορίζουν το στάδιο που απέτυχε. Ελέγξτε το περιβάλλον της διεργασίας διακομιστή και το ακριβές αναγνωριστικό
+μοντέλου πριν αλλάξετε πακέτα.
+
+| Σφάλμα ή σύμπτωμα | Έλεγχος |
+| --- | --- |
+| `No model is available for session ...` | Κανένα ενεργοποιημένο μοντέλο δεν είναι επί του παρόντος επιλέξιμο. Ολοκληρώστε τη ρύθμιση για τον συγκεκριμένο πάροχο και έπειτα επιλέξτε μοντέλο στο `/models`. |
+| `Model unavailable: provider/model` | Ο πάροχος είναι ανενεργός, το αναγνωριστικό μοντέλου απουσιάζει ή είναι απενεργοποιημένο, ή η δυναμική ανακάλυψη δεν το επιστρέφει πλέον. Για προσαρμοσμένα ψευδώνυμα, ελέγξτε το κλειδί του χάρτη `models` αντί για το `modelID`. |
+| `Cannot initialize provider/model: NAME is required to resolve the provider endpoint` | Ένα σύμβολο υποκατάστασης `${NAME}` παραμένει στο `baseURL`. Ορίστε αυτή τη μεταβλητή στον διακομιστή OpenCode ή αντικαταστήστε το πρότυπο με ένα πλήρες endpoint. |
+| `Azure resource name is missing` | Ορίστε `providers.azure.settings.resourceName`, `AZURE_RESOURCE_NAME` ή ένα πλήρες `settings.baseURL`. |
+| Το Vertex δεν εμφανίζεται | Ορίστε ένα επιλύσιμο έργο στις ρυθμίσεις παρόχου ή μια υποστηριζόμενη μεταβλητή έργου. Το ADC από μόνο του δεν ενεργοποιεί τον πάροχο. |
+| Το Bedrock δεν εμφανίζεται | Παρέχετε ένα προφίλ ή άλλη υποστηριζόμενη είσοδο αλυσίδας διαπιστευτηρίων AWS. Το `AWS_REGION` από μόνο του επιλέγει μόνο μια περιοχή. |
+| Το Ollama δεν έχει μοντέλα | Επιβεβαιώστε ότι ο διακομιστής εκθέτει `/api/tags` και `/api/show` στη διαδρομή που παράγεται από το `baseURL` και ότι το `/api/show` αναφέρει τη δυνατότητα `completion`. |
+| Το Copilot δεν έχει μοντέλα | Επιβεβαιώστε ότι ο ενεργός λογαριασμός OAuth έχει πρόσβαση στο Copilot Chat. Ένας αποτυχημένος συγχρονισμός μοντέλων καταγράφεται ως `failed to sync GitHub Copilot models`. |
+| `Claude Code is not installed` | Εγκαταστήστε το Claude Code ή ορίστε το `OPENCODE_CLAUDE_PATH` στη διαδρομή του. |
+| `Claude Code is not logged in` | Εκτελέστε `claude auth login` και έπειτα συνδέστε ξανά το Claude Agent. Με `configDir`, εκτελέστε την εντολή που εμφανίζει το σφάλμα για αυτόν τον φάκελο. |
+| `Claude Code ... is too old` | Εκτελέστε `claude update`. |
+
+Η V2 απορρίπτει τα αποσυρμένα αναγνωριστικά παρόχων με άμεση αντικατάσταση. Χρησιμοποιήστε `azure/<model>` αντί για
+`azure-cognitive-services/<model>` και `google-vertex/<model>` αντί για `google-vertex-anthropic/<model>`.
+
+## WebSockets
+
+Τα μοντέλα OpenAI, xAI και τα υποστηριζόμενα μοντέλα Azure Responses μπορούν να διατηρούν ανοιχτή μία σύνδεση WebSocket ανά συνεδρία. Διαδοχικά βήματα
+επαναχρησιμοποιούν το αμετάβλητο πρόθεμα αιτήματος και στέλνουν μόνο το περιεχόμενο που προστέθηκε μετά την προηγούμενη απάντηση, μειώνοντας τις αποστολές σε μεγάλες
+συνεδρίες.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "openai": {
+      "settings": { "transport": "http" },
+    },
+  },
+}
+```
+
+Η συμπεριφορά WebSocket ακολουθεί αυτούς τους κανόνες:
+
+- Οι ενσωματωμένοι πάροχοι εντάσσουν τις υποστηριζόμενες διαδρομές σύμφωνα με τη δική τους πολιτική.
+- Το `settings.transport: "websocket"` στον πάροχο το ενεργοποιεί· το `"http"` το απενεργοποιεί.
+- Το `"websocket"` σε διαδρομή χωρίς κανάλι WebSocket καταγράφει προειδοποίηση και επιστρέφει σε HTTP.
+- Η συμπύκνωση του παρόχου OpenAI χρησιμοποιεί την ίδια σύνδεση.
+- Το xAI συνεχίζει μόνο από αποθηκευμένες απαντήσεις. Με την προεπιλογή του `store: false`, κάθε βήμα αποστέλλεται ολόκληρο μέσω της επαναχρησιμοποιούμενης
+  σύνδεσης.
+- Ένα κλειστό socket επανασυνδέεται στο επόμενο βήμα. Εάν η σύνδεση δεν μπορεί να ανοίξει, η συνεδρία συνεχίζει μέσω HTTP.
+- Τα plugins παρόχων με hooks `http.request` ή `http.response` παραμένουν σε HTTP ώστε κάθε αίτημα να παραμένει παρατηρήσιμο.

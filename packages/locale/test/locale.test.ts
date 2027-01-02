@@ -22,6 +22,9 @@ describe("locale metadata", () => {
       expect(["ltr", "rtl"]).toContain(dir(locale))
     }
     expect(label("de")).toBe("Deutsch")
+    expect(label("el")).toBe("Ελληνικά")
+    expect(tag("el")).toBe("el")
+    expect(dir("el")).toBe("ltr")
     expect(tag("zh")).toBe("zh-Hans")
     expect(tag("zht")).toBe("zh-Hant")
     expect(tag("br")).toBe("pt-BR")
@@ -64,6 +67,7 @@ describe("locale detection", () => {
     expect(detectFromAcceptLanguage("zh-TW,zh;q=0.9")).toBe("zht")
     expect(detectFromAcceptLanguage("pt-PT")).toBe("br")
     expect(detectFromAcceptLanguage("nb-NO")).toBe("no")
+    expect(detectFromAcceptLanguage("el-GR,el;q=0.9,en;q=0.8")).toBe("el")
     expect(detectFromAcceptLanguage("xx, *;q=0.1")).toBe("en")
     expect(detectFromLanguages(["xx", "ko-KR"])).toBe("ko")
     expect(detectFromLanguages(["xx"])).toBe("en")

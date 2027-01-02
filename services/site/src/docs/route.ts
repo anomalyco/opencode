@@ -97,6 +97,7 @@ const aliases: Record<string, string> = {
   en: "",
   root: "",
   uk: "",
+  el: "",
   zh: "zh-cn",
   zht: "zh-tw",
   br: "pt-br",

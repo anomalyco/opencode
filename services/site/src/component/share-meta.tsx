@@ -83,4 +83,5 @@ const OG_LOCALE = {
   br: "pt_BR",
   th: "th_TH",
   tr: "tr_TR",
+  el: "el_GR",
 } satisfies Record<Locale, string>

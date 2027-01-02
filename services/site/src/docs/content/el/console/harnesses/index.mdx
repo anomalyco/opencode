@@ -1,0 +1,116 @@
+---
+title: "Harnesses"
+description: "Χρησιμοποιήστε μοντέλα Console και Go από άλλους coding agents και εφαρμογές AI."
+---
+
+Η Console συνεργάζεται και με άλλους coding agents εκτός από το OpenCode. Συνδέστε ένα harness στο gateway της Console με ένα κλειδί API για να χρησιμοποιήσετε οποιοδήποτε
+μοντέλο επί πληρωμή ή Go, και η χρήση χρεώνεται στον χώρο εργασίας σας όπως κάθε άλλο αίτημα.
+
+| Harness                                       | Pay-as-you-go | Go          | MCP |
+| --------------------------------------------- | ------------- | ----------- | --- |
+| [Claude Code](/console/harnesses/claude-code) | Ναι           | Ναι         | Ναι |
+| [Codex](/console/harnesses/codex)             | Ναι           | Ναι         | Ναι |
+| [Hermes](/console/harnesses/hermes)           | Ενσωματωμένο  | Ενσωματωμένο| Ναι |
+| [OpenClaw](/console/harnesses/openclaw)       | Plugin        | Ενσωματωμένο| Ναι |
+| [Pi](/console/harnesses/pi)                   | Ενσωματωμένο  | Ενσωματωμένο| Ναι |
+| [Raycast](/console/harnesses/raycast)         | Επέκταση      | Επέκταση    | Ναι |
+
+Τα δωρεάν μοντέλα συνομιλίας είναι διαθέσιμα μόνο μέσα από το OpenCode. Άλλα harnesses λαμβάνουν HTTP `403` για αυτά τα μοντέλα,
+ακόμη και με κλειδί API της Console. Χρησιμοποιήστε μοντέλα επί πληρωμή ή συνδρομή Go.
+
+## Console CLI
+
+Το [Console CLI](https://github.com/anomalyco/opencode-console-cli) συνδέει ένα harness στον χώρο εργασίας σας με μία
+εντολή. Απαιτεί Node.js 22 ή νεότερο.
+
+| Harness          | Εντολή                                         |
+| ---------------- | ---------------------------------------------- |
+| Claude Code      | `npx @opencode/console setup claude-code`      |
+| Codex            | `npx @opencode/console setup codex`            |
+| Hermes           | `npx @opencode/console setup hermes`           |
+| OpenClaw         | `npx @opencode/console setup openclaw`         |
+| Pi               | `npx @opencode/console setup pi`               |
+| DeepSeek Harness | `npx @opencode/console setup deepseek-harness` |
+
+Ο browser σας ανοίγει την Console, όπου εγκρίνετε τη σύνδεση και επιλέγετε τον χώρο εργασίας. Στη συνέχεια, το harness λαμβάνει
+
+- τα μοντέλα του χώρου εργασίας, μέσω της Console
+- τις πολιτικές του χώρου εργασίας, που ελέγχονται πριν από κάθε κλήση εργαλείου
+- τους διακομιστές MCP, τα skills και τις οδηγίες του χώρου εργασίας
+
+Το CLI διατηρεί το harness συγχρονισμένο με τον χώρο εργασίας και ενημερώνεται αυτόματα.
+
+Για να διατηρήσετε τη δική του σύνδεση και τα μοντέλα ενός harness, όπως μια συνδρομή Claude ή ChatGPT, προσθέστε `--keep-provider`. Το harness
+εξακολουθεί να λαμβάνει τις πολιτικές, τους διακομιστές MCP, τα skills και τις οδηγίες του χώρου εργασίας. Λειτουργεί με Claude Code, Codex, Hermes και OpenClaw.
+
+```bash
+npx @opencode/console setup codex --keep-provider
+```
+
+Για να ρυθμίσετε ένα harness χειροκίνητα, ή κάποιο που δεν καλύπτεται από το CLI, χρησιμοποιήστε ένα κλειδί API και τα παρακάτω βασικά URLs.
+
+## Απόκτηση κλειδιού API
+
+Τα harnesses πραγματοποιούν έλεγχο ταυτότητας με ένα κλειδί API της Console. Η πιο γρήγορη επιλογή είναι ένα
+[προσωπικό κλειδί API](/console/api#personal-api-keys), το οποίο καλεί τα μοντέλα εκ μέρους σας.
+
+1. Ανοίξτε το **Account** από το μενού λογαριασμού στην [Console](https://opencode.ai/console).
+2. Στην ενότητα **Personal API keys**, κάντε κλικ στο **Add API key**.
+3. Επιλέξτε τον χώρο εργασίας, ονομάστε το κλειδί και κάντε κλικ στο **Create**.
+4. Αντιγράψτε το κλειδί. Εμφανίζεται μόνο μία φορά.
+
+```text
+oc_sk_1a2b3c4d5e6f_...
+```
+
+Η χρήση προσμετράται στον [προϋπολογισμό μέλους](/console/budgets#member-budgets) σας. Χρησιμοποιήστε ένα κλειδί από έναν χώρο εργασίας με πίστωση για
+pay-as-you-go, ή από έναν χώρο εργασίας με συνδρομή [Go](/console/go) για Go.
+
+Για κοινόχρηστα μηχανήματα ή CI, οι κάτοχοι και οι διαχειριστές μπορούν να δημιουργήσουν αντ' αυτού ένα κλειδί [λογαριασμού υπηρεσίας](/console/api#service-accounts),
+ώστε η χρήση να μη συνδέεται με ένα μόνο άτομο.
+
+## Βασικά URLs
+
+Το pay-as-you-go και το Go εξυπηρετούνται από διαφορετικά βασικά URLs. Χρησιμοποιήστε αυτό που αντιστοιχεί στο πρόγραμμά σας.
+
+| Πρόγραμμα     | Βασικό URL                         |
+| ------------- | ---------------------------------- |
+| Pay-as-you-go | `https://opencode.ai/inference`    |
+| Go            | `https://opencode.ai/inference/go` |
+
+Προσαρτήστε τη διαδρομή για το API που χρησιμοποιεί το harness σας. Κάθε API εξυπηρετεί κάθε μοντέλο κειμένου επί πληρωμή και Go: η Console στέλνει ένα αίτημα
+στο ίδιο το endpoint του μοντέλου όταν αυτό χρησιμοποιεί το συγκεκριμένο API, και το μεταφράζει σε διαφορετική περίπτωση.
+
+| API                     | Διαδρομή                                        |
+| ----------------------- | ----------------------------------------------- |
+| OpenAI Responses        | `/openai/v1/responses`                          |
+| OpenAI Chat Completions | `/openai/v1/chat/completions`                   |
+| Anthropic Messages      | `/anthropic/v1/messages`                        |
+| Gemini                  | `/google/v1beta/models/<model>:generateContent` |
+
+```text
+https://opencode.ai/inference/go/openai/v1/chat/completions
+```
+
+## Συνεδρίες
+
+Στείλτε ένα σταθερό αναγνωριστικό συνεδρίας με κάθε αίτημα, ώστε η Console να μπορεί να δρομολογεί μια συνομιλία με συνέπεια και να επαναχρησιμοποιεί την προσωρινή μνήμη prompt (prompt cache). Το Go [το απαιτεί](/console/go#where-can-i-use-it).
+
+```text
+x-opencode-session: ses_...
+```
+
+Η Console αναγνωρίζει επίσης τις εγγενείς κεφαλίδες συνεδρίας που στέλνουν τα Claude Code, Codex, Hermes και Pi, ενώ το OpenClaw στέλνει το ίδιο
+`x-opencode-session`, οπότε κανένα από αυτά δεν χρειάζεται επιπλέον διαμόρφωση.
+
+## Console MCP
+
+Τα harnesses με υποστήριξη MCP μπορούν να διαχειρίζονται τον χώρο εργασίας σας μέσω του διακομιστή Console MCP. Χρησιμοποιεί OAuth με δυναμική καταχώριση
+client, οπότε συνδέεστε από τον browser αντί να επικολλάτε ένα κλειδί.
+
+```text
+https://opencode.ai/console/mcp
+```
+
+Κάθε σελίδα harness δείχνει πώς να τον προσθέσετε. Το OpenCode προσθέτει τον διακομιστή αυτόματα ως `opencode_console` όταν τον ενεργοποιεί ο χώρος εργασίας σας,
+και σας ζητά να συνδεθείτε από τον browser την πρώτη φορά που τον χρησιμοποιεί.

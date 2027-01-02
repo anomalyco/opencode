@@ -1,0 +1,70 @@
+---
+title: "Pi"
+description: "Χρησιμοποιήστε μοντέλα Console και Go από το coding agent Pi."
+---
+
+Το [Pi](https://pi.dev) περιλαμβάνει παρόχους OpenCode για pay-as-you-go και Go. Επιλέγει το σωστό API για κάθε επί πληρωμή ή Go
+μοντέλο. Τα δωρεάν μοντέλα συνομιλίας απαιτούν το OpenCode και επιστρέφουν HTTP `403` από το Pi.
+
+<Callout>
+  Το [Console CLI](/console/harnesses#console-cli) ρυθμίζει το Pi με μία εντολή, συμπεριλαμβανομένων των πολιτικών, των MCP
+  servers, των skills και των οδηγιών του χώρου εργασίας. Εκτελέστε `npx @opencode/console setup pi`. Τα παρακάτω βήματα το ρυθμίζουν χειροκίνητα.
+</Callout>
+
+| Πάροχος       | Πρόγραμμα     |
+| ------------- | ------------- |
+| `opencode`    | Pay-as-you-go |
+| `opencode-go` | Go            |
+
+## Διαμόρφωση
+
+Και οι δύο πάροχοι διαβάζουν το κλειδί από το `OPENCODE_API_KEY`. Δημιουργήστε ένα [προσωπικό κλειδί API](/console/harnesses#get-an-api-key).
+
+```bash
+export OPENCODE_API_KEY="oc_sk_..."
+pi --model opencode/claude-sonnet-5-5
+```
+
+Μπορείτε επίσης να εκτελέσετε `/login` στο Pi και να επιλέξετε τον πάροχο. Το Pi αποθηκεύει το κλειδί στο `~/.pi/agent/auth.json`.
+
+```text
+/login opencode
+```
+
+## Go
+
+Χρησιμοποιήστε τον πάροχο `opencode-go` με ένα κλειδί από έναν χώρο εργασίας με συνδρομή [Go](/console/go).
+
+```bash
+pi --model opencode-go/kimi-k3
+```
+
+## Μοντέλα
+
+Επιλέξτε ένα μοντέλο ως `<provider>/<model-id>`, χρησιμοποιώντας IDs από τον πίνακα [Console](/console/models#endpoints) ή
+[Go](/console/go#endpoints). Εμφανίστε τα μοντέλα που γνωρίζει το Pi με `--list-models`.
+
+```bash
+pi --list-models opencode-go
+```
+
+Ορίστε μια προεπιλογή στο `~/.pi/agent/settings.json` ή πατήστε `Ctrl+S` στον επιλογέα `/model`.
+
+```json title="~/.pi/agent/settings.json"
+{
+  "defaultProvider": "opencode-go",
+  "defaultModel": "kimi-k3"
+}
+```
+
+Εκτελέστε `pi update --models` όταν ένα νέο μοντέλο Console δεν εμφανίζεται ακόμα.
+
+## Console MCP
+
+Το Pi v0.99.0 και νεότερο υποστηρίζει MCP. Προσθέστε τον server [Console MCP](/console/harnesses#console-mcp) και έπειτα συνδεθείτε από το
+πρόγραμμα περιήγησης.
+
+```bash
+pi mcp add opencode-console --url https://opencode.ai/console/mcp
+pi mcp login opencode-console
+```

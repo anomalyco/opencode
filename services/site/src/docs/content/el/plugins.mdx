@@ -1,0 +1,172 @@
+---
+title: "Plugins"
+description: "Προσθέστε πακέτα npm ή τοπικούς καταλόγους plugin στο OpenCode μέσω του opencode.json και ενεργοποιήστε ή απενεργοποιήστε plugins ανά ID ή wildcard."
+---
+
+Προσθέστε δημοσιευμένα πακέτα, πακέτα με έκδοση, scoped πακέτα ή τοπικούς καταλόγους plugin στο `opencode.json(c)`.
+
+## Ρύθμιση
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    "opencode-acme-plugin",
+    "opencode-acme-plugin@1.2.0",
+    "@acme/opencode-plugin",
+    "./plugins/local",
+    "../shared/plugin",
+    "/absolute/path/plugin",
+    "file:///home/me/plugins/local",
+    {
+      "package": "@acme/opencode-plugin",
+      "options": {
+        "agent": "reviewer",
+        "strict": true,
+      },
+    },
+  ],
+}
+```
+
+Οι σχετικές διαδρομές επιλύονται από το αρχείο ρύθμισης που περιέχει την καταχώρηση.
+
+Οι ρυθμισμένες τοπικές διαδρομές πρέπει να είναι κατάλογοι. Μια διαδρομή προς ένα μεμονωμένο αρχείο παραλείπεται. Δείτε [Φόρτωση](/build/plugins#load) για
+τον τρόπο με τον οποίο το OpenCode βρίσκει κάθε τμήμα σε έναν κατάλογο.
+
+Οι πίνακες plugin από τα ισχύοντα αρχεία ρύθμισης εφαρμόζονται από τη χαμηλότερη προς την υψηλότερη προτεραιότητα αντί να αντικαθιστούν ο ένας τον
+άλλον.
+
+```text
+~/.config/opencode/opencode.jsonc
+./opencode.jsonc
+./.opencode/opencode.jsonc
+```
+
+## Ανακάλυψη
+
+Το OpenCode φορτώνει επίσης άμεσα αρχεία `.ts` και `.js` και άμεσους καταλόγους πακέτων plugin από κάθε ανακαλυφθέντα
+κατάλογο `.opencode/plugins/`.
+
+```text
+.opencode/
+└── plugins/
+    ├── concise.ts
+    ├── reviewer.js
+    └── acme-package/
+```
+
+Τα καθολικά plugins χρησιμοποιούν την ίδια διάταξη ανακάλυψης κάτω από τον κατάλογο ρύθμισης του OpenCode.
+
+```text
+~/.config/opencode/plugins/
+```
+
+Ένας κατάλογος `plugins/` δίπλα στο `opencode.json(c)` στη ρίζα του έργου δεν ανακαλύπτεται αυτόματα· ρυθμίστε τους καταλόγους
+plugin του ρητά ή μετακινήστε τον κάτω από το `.opencode/`.
+
+```jsonc title="opencode.jsonc"
+{
+  "plugins": ["./plugins/local"]
+}
+```
+
+## Έλεγχος
+
+Οι καταχωρήσεις plugin επεξεργάζονται με τη σειρά. Προσθέστε το πρόθεμα `-` σε ένα ID ή wildcard για να το απενεργοποιήσετε, χρησιμοποιήστε `*` για κάθε plugin και
+χρησιμοποιήστε `.*` για να αντιστοιχίσετε ένα πρόθεμα ID. Ένα μεταγενέστερο ID ενεργοποιεί ξανά ένα plugin.
+
+```jsonc title="opencode.jsonc"
+{
+  "plugins": ["*", "-opencode.provider.*", "opencode.provider.openai", "-acme.reviewer"]
+}
+```
+
+Για να απενεργοποιήσετε την ειδοποίηση που προστίθεται στα νέα forks, προσθέστε `"-opencode.fork-notice"` στο `plugins`.
+
+Δύο ενσωματωμένα plugins αγνοούν τις αφαιρέσεις ώστε ένα αποθετήριο να μην μπορεί να απενεργοποιήσει
+την επιβολή [πολιτικών](/policies): το `opencode.config.policy` και
+το `opencode.provider.opencode`, η σύνδεση Console που παραδίδει την πολιτική
+οργανισμού.
+
+## Διαχείριση
+
+Εγκαταστήστε, παραθέστε, ελέγξτε, ενημερώστε ή αφαιρέστε καθολικά πακέτα plugins με το CLI.
+
+```sh
+opencode plugin add opencode-acme-plugin@1.2.0
+opencode plugin list
+opencode plugin list --builtin
+opencode plugin check
+opencode plugin update
+opencode plugin update opencode-acme-plugin
+opencode plugin remove opencode-acme-plugin@1.2.0
+```
+
+Η εντολή `plugin check` ελέγχει τα πακέτα plugins διακομιστή, μόνο για GUI και μόνο για TUI για ενημερώσεις. Η εντολή `plugin update` ενημερώνει κάθε παρωχημένο πακέτο·
+περάστε έναν ρυθμισμένο στόχο πακέτου για να ελέγξετε ή να ενημερώσετε μόνο αυτό το πακέτο. Τα τοπικά plugins και οι ακριβείς αναθεωρήσεις πακέτων
+παραλείπονται.
+
+Ένα πακέτο ενημερώνεται αυτόματα όταν ορίζει τι να ακολουθεί: `name@latest`, ένα εύρος εκδόσεων όπως `name@^1.2.0`,
+`name@~1.2.0`, `name@1.x` ή `name@>=1.2.0 <2`, ένα branch Git όπως `github:acme/plugin#main`, ή ένα εύρος Git `semver:`.
+Το OpenCode το ελέγχει κατά την εκκίνηση και κάθε 24 ώρες, εγκαθιστά τη νεότερη έκδοση και την επαναφορτώνει. Ένα εύρος μετακινείται μόνο σε εκδόσεις
+εντός αυτού. Εάν η νέα έκδοση αποτύχει να φορτώσει, η προηγούμενη συνεχίζει να εκτελείται και παραμένει εγκατεστημένη.
+
+Ένα σκέτο όνομα (`name`) ή αποθετήριο (`github:acme/plugin`) παραμένει στην έκδοση που εγκατέστησε. Το ίδιο ισχύει και για άλλες ετικέτες npm όπως
+`name@next` και ετικέτες Git. Η εντολή `plugin check` εξακολουθεί να αναφέρει τις ενημερώσεις τους και η `plugin update` τις εγκαθιστά. Οι ακριβείς εκδόσεις και τα
+commit hashes είναι καρφιτσωμένα.
+
+Η εγκατάσταση πακέτων δέχεται ονόματα npm με εκδόσεις, ετικέτες ή εύρη, καθώς και προδιαγραφές πακέτων Git συμβατές με npm.
+Τα αποθετήρια Git μπορούν να χρησιμοποιούν συντομεύσεις φιλοξενίας, HTTPS ή SSH, συμπεριλαμβανομένων ιδιωτικών αποθετηρίων που είναι προσβάσιμα μέσω των υπαρχόντων
+διαπιστευτηρίων Git σας.
+
+```sh
+opencode plugin add @acme/opencode-plugin@latest
+opencode plugin add github:acme/opencode-plugin
+opencode plugin add git+ssh://git@github.com/acme/opencode-plugin.git#main
+opencode plugin add 'github:acme/plugins#main::path:packages/opencode-plugin'
+```
+
+Υποστηρίζονται branches, ετικέτες, πλήρη commit hashes και οι επιλογείς υποκαταλόγου αποθετηρίου `::path:` του npm. Ρυθμίστε
+τις τοπικές διαδρομές απευθείας· στόχοι tarball και npm alias δεν γίνονται δεκτοί από το `plugin add`.
+
+## Επαναφόρτωση
+
+Οι αλλαγές κάτω από παρακολουθούμενους καταλόγους ρύθμισης επαναφορτώνονται αυτόματα. Η εκκίνηση του διακομιστή φορτώνει αμέσως τα αποθηκευμένα πακέτα plugins στην cache,
+εγκαθιστά τα πακέτα που λείπουν στο παρασκήνιο και ελέγχει τα μη καρφιτσωμένα plugins npm και Git για ενημερώσεις. Οι ακριβείς εκδόσεις npm και τα
+πλήρη Git commit hashes παραμένουν καρφιτσωμένα. Αλλαγές σε μη παρακολουθούμενες τοπικές εξαρτήσεις
+ενδέχεται να απαιτούν επανεκκίνηση του OpenCode.
+
+```sh
+touch .opencode/plugins/concise/index.ts
+opencode service restart
+```
+
+## Desktop
+
+Ένα plugin που εξάγει `./gui-experimental` προσθέτει επίσης πίνακες, εντολές ή ρυθμίσεις στο OpenCode Desktop. Η εφαρμογή φορτώνει
+plugins από τον διακομιστή που εκτελεί, οπότε ρυθμίστε το plugin στο καθολικό σας `opencode.json(c)` για να το χρησιμοποιείτε σε κάθε παράθυρο.
+
+```jsonc title="~/.config/opencode/opencode.jsonc"
+{
+  "plugins": ["opencode-acme-plugin"],
+}
+```
+
+Το **Settings > Extensions > Plugins** τα παραθέτει όταν είναι επιλεγμένος ο ίδιος ο διακομιστής της εφαρμογής. Ο διακόπτης ενός plugin απενεργοποιεί μόνο
+τη διεπαφή desktop του, και το **Reload** το φορτώνει ξανά μετά από αποτυχία. Για να απενεργοποιήσετε ολόκληρο το plugin, προσθέστε `-` και το ID του στο
+`plugins`, για παράδειγμα `"-acme"`.
+
+## Τερματικό
+
+Τα plugins μόνο για TUI ρυθμίζονται ξεχωριστά και παραμένουν ενεργά κατά τη σύνδεση σε απομακρυσμένο διακομιστή.
+
+```json title="cli.json"
+{
+  "plugins": ["opencode-acme-cli"]
+}
+```
+
+<Card title="Build a plugin" href="/build/plugins">
+  Δημιουργήστε plugins που προσθέτουν εργαλεία, hooks, ενσωματώσεις, εντολές, agents και άλλη συμπεριφορά.
+</Card>

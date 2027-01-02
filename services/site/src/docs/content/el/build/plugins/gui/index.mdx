@@ -1,0 +1,3829 @@
+---
+title: "GUI"
+description: "Δημιουργήστε το τμήμα GUI ενός OpenCode plugin για το OpenCode Desktop με το @opencode/plugin/gui."
+---
+
+Ένα GUI plugin προσθέτει panels, εντολές, σελίδες ρυθμίσεων και εγγενείς ενσωματώσεις στο OpenCode Desktop με το GUI plugin SDK,
+`@opencode/plugin/gui`. Είναι το τμήμα `./gui-experimental` ενός [πακέτου plugin](/build/plugins), μόνο του ή δίπλα σε ένα
+[τμήμα server](/build/plugins/server) και ένα [τμήμα TUI](/build/plugins/cli).
+
+<Callout type="note">
+  Το GUI plugin API είναι πειραματικό και ενδέχεται να αλλάζει μεταξύ εκδόσεων. Η κατάληξη `-experimental` στο όνομα export το δηλώνει στο πακέτο σας.
+</Callout>
+
+Το αρχείο `./gui-experimental` κάνει default-export το `Plugin.define`, όπως τα τμήματα server και TUI:
+
+```tsx title="src/gui.tsx"
+import { Command, Plugin } from "@opencode/plugin/gui"
+import { Acme } from "./rpc"
+
+export default Plugin.define({
+  i18n: { en: { "command.open": "Open Acme" } },
+  setup(ctx) {
+    ctx.add(Command, () => ({
+      id: "open",
+      title: ctx.t("command.open"),
+      run: () => void ctx.client.rpc(Acme).open({}),
+    }))
+  },
+  main(ctx) {
+    ctx.log.write("info", "acme started")
+  },
+})
+```
+
+Ένα GUI plugin μπορεί να εκτελείται σε δύο διεργασίες:
+
+- Το **`setup`** εκτελείται σε κάθε παράθυρο της εφαρμογής desktop. Συνεισφέρει panels, εντολές, σελίδες ρυθμίσεων, slots, πηγές server,
+  link handlers και στυλ. Δείτε [Το παράθυρο](#το-παράθυρο).
+- Το **`main`** εκτελείται μία φορά, στη main διεργασία του Electron. Παρέχει typed συμβόλαια `Ipc`, εγγενή στοιχεία μενού,
+  ενσωματώσεις `WebContentsView` και ενσωματώσεις Node και Electron. Δείτε [Η διεργασία main](#η-διεργασία-main).
+
+## Πακέτο
+
+Ένα πακέτο plugin μπορεί να παρέχει κώδικα server, TUI και GUI από ένα πακέτο npm. Προσθέστε ένα export `./gui-experimental` δίπλα στο
+`./tui`, και το OpenCode Desktop το φορτώνει για κάθε plugin στον δικό του server παρασκηνίου.
+
+```json title="package.json"
+{
+  "name": "opencode-acme-plugin",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.tsx",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
+  },
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  },
+  "devDependencies": {
+    "solid-js": "^1.9.0",
+    "vite": "^7.0.0",
+    "vite-plugin-solid": "^2.11.0"
+  }
+}
+```
+
+Οι χρήστες το εγκαθιστούν όπως κάθε άλλο plugin· δεν υπάρχει ξεχωριστό βήμα εγκατάστασης GUI.
+
+```jsonc title="opencode.jsonc"
+{
+  "plugins": ["opencode-acme-plugin"],
+}
+```
+
+Το GUI δεν δηλώνει id: παίρνει το id του plugin, το `id` του τμήματος server ή, για ένα πακέτο χωρίς τμήμα server, το
+όνομα του πακέτου (ένας τοπικός κατάλογος χωρίς `name` χρησιμοποιεί το όνομα του καταλόγου). Διαβάστε το ως `ctx.id`.
+
+### Ένα αρχείο, δύο διεργασίες
+
+Κάθε διεργασία αξιολογεί ολόκληρο το αρχείο `./gui-experimental` και διαβάζει το default export του. Τα παράθυρα εκτελούν το `setup` και η
+main διεργασία της εφαρμογής desktop εκτελεί το `main`.
+
+```tsx title="src/gui.tsx"
+import { shell } from "electron"
+import { Plugin } from "@opencode/plugin/gui"
+
+export default Plugin.define({
+  setup(ctx) {
+    // Window code: Solid components, ctx.layout, ctx.add(Command, …).
+  },
+  main(ctx) {
+    // Main code: electron, Node built-ins, ctx.windows.
+    ctx.windows.on("open", () => shell.beep())
+  },
+})
+```
+
+Επειδή και οι δύο διεργασίες αξιολογούν το ίδιο αρχείο, καθεμία τοποθετεί αδρανή placeholders για τα modules της άλλης διεργασίας:
+
+- **Σε ένα παράθυρο,** τα `electron` και τα ενσωματωμένα modules του Node είναι αδρανή placeholders.
+- **Στη διεργασία main,** το Solid και τα modules μόνο για παράθυρα είναι αδρανή placeholders.
+
+Ένα placeholder δέχεται οποιαδήποτε ανάγνωση ιδιότητας, κλήση ή κατασκευή σε επίπεδο module, όπως τα hoisted templates του Solid ή τις
+hoisted κλήσεις `require` ενός bundler. Κρατήστε τον κώδικα κάθε διεργασίας μέσα στο δικό της setup: ο κώδικας που εκτελείται σε λάθος διεργασία
+λαμβάνει placeholders αντί για λειτουργικές τιμές.
+
+Το `Plugin.define` και τα βοηθητικά συμβολαίων προέρχονται από ένα SDK και στις δύο διεργασίες. Στη διεργασία main, το
+`@opencode/plugin/gui` επιλύεται στο main SDK, το οποίο εξάγει τα ίδια `Plugin`, `Store`, `Ipc`, `Contract` και
+`Registry`. Ένας ορισμός εξυπηρετεί και τις δύο διεργασίες. Τα exports του μόνο για παράθυρα, όπως `Command`, `bindPlugin` και
+`createKeyed`, είναι `undefined` στη διεργασία main, οπότε χρησιμοποιήστε τα μόνο μέσα στο `setup`.
+
+## Δημιουργία του bundle
+
+Το `./gui-experimental` πρέπει να είναι ένα προ-μεταγλωττισμένο αρχείο CommonJS. Δημιουργήστε το με το Vite preset από το `@opencode/plugin/gui/vite`:
+
+```ts title="vite.config.ts"
+import { defineConfig } from "vite"
+import { gui } from "@opencode/plugin/gui/vite"
+
+export default defineConfig({ plugins: [gui()] })
+```
+
+```bash
+vite build
+```
+
+Το preset κάνει τα εξής:
+
+- Μεταγλωττίζει Solid JSX με το `vite-plugin-solid`.
+- Εκπέμπει ένα αρχείο CommonJS και ενσωματώνει (inlines) κάθε δυναμικό `import()`, επειδή η εφαρμογή δεν μπορεί να φορτώσει δεύτερο chunk.
+- Διατηρεί τα [κοινόχρηστα modules](#κοινόχρηστα-modules) της εφαρμογής, το Electron και τα ενσωματωμένα modules του Node εξωτερικά, και ενσωματώνει στο bundle κάθε άλλη
+  εξάρτηση.
+- Αποτυγχάνει το build σε οποιοδήποτε άλλο module `effect/*`, `solid-js/*` ή `@opencode/*`. Η εφαρμογή δεν το παρέχει, και ένα
+  ενσωματωμένο αντίγραφο δεν θα μοιραζόταν το στιγμιότυπο της εφαρμογής.
+
+```text
+effect/Schema is not a module the OpenCode app provides to plugin GUIs: effect, @opencode/plugin/gui, …
+```
+
+Κάντε import από το κοινόχρηστο entry αντ' αυτού, για παράδειγμα `import { Schema } from "effect"`.
+
+### Επιλογές preset
+
+Περάστε επιλογές στο `gui()` για να αλλάξετε το entry ή το αρχείο εξόδου.
+
+```ts title="vite.config.ts"
+export default defineConfig({ plugins: [gui({ entry: "src/desktop.tsx", outFile: "dist/desktop.cjs" })] })
+```
+
+- `entry` είναι το αρχείο που κάνει default-export το `Plugin.define`. Από προεπιλογή είναι `src/gui.tsx`.
+- `outFile` είναι το bundle στο οποίο δείχνει το export `./gui-experimental`. Από προεπιλογή είναι `dist/gui-experimental.cjs`.
+
+#### Reference
+
+```ts
+function gui(options?: GuiOptions): Plugin[]
+
+interface GuiOptions {
+  entry?: string
+  outFile?: string
+}
+```
+
+### Εξαρτήσεις
+
+Προσθέστε τα εργαλεία build ως devDependencies. Η εφαρμογή παρέχει το `@opencode/plugin/gui` κατά την εκτέλεση, οπότε το bundle χρειάζεται μόνο τους
+τύπους του από την εξάρτηση `@opencode/plugin`.
+
+```bash
+bun add -d vite vite-plugin-solid solid-js
+```
+
+Για τους τύπους Electron και Node στο `main`, προσθέστε επίσης `electron` και `@types/node`:
+
+```bash
+bun add -d electron @types/node
+```
+
+### Κοινόχρηστα modules
+
+Κάθε διεργασία παρέχει αυτά τα modules στο bundle. Η απαίτηση ενός module που δεν παρέχει καμία διεργασία αποτυγχάνει το
+GUI του plugin.
+
+```ts
+import { Schema } from "effect" // Both processes
+import { createSignal } from "solid-js" // Windows; an inert placeholder in the main process
+import { readFile } from "node:fs/promises" // The main process; an inert placeholder in windows
+```
+
+- **Και οι δύο διεργασίες:** `effect`, `@opencode/plugin/gui`, `@opencode/plugin/gui/main`, `@opencode/plugin/rpc`,
+  `@opencode/schema/rpc`, `@opencode/client` και `@opencode/client/effect`.
+- **Μόνο παράθυρα:** `solid-js`, `solid-js/web`, `solid-js/store`, `@opencode/client/solid` και
+  `@opencode/plugin/gui/{file,review,browser}`. Η διεργασία main λαμβάνει αδρανή placeholders.
+- **Μόνο διεργασία main:** `electron` και ενσωματωμένα modules του Node όπως `node:fs`. Τα παράθυρα λαμβάνουν αδρανή placeholders.
+
+## Πού φορτώνονται οι καταχωρίσεις GUI
+
+Το OpenCode Desktop φορτώνει τις καταχωρίσεις GUI από τον δικό του server παρασκηνίου, ο οποίος φορτώνει ήδη τα plugins από τη ρύθμισή σας, οπότε
+δεν προσθέτουν ποτέ νέα πηγή κώδικα. Ρυθμίστε το plugin στο καθολικό `opencode.json(c)` για να καταστήσετε το GUI του διαθέσιμο σε
+κάθε παράθυρο.
+
+<Callout type="note">
+  Το TUI διαβάζει τα plugins του από το `cli.json`, αλλά η εφαρμογή desktop διαβάζει μόνο το `opencode.json(c)`. Ένα πακέτο που παρείχε
+  μόνο τμήμα TUI, και το οποίο οι χρήστες καταχωρίζουν στο `cli.json`, πρέπει επίσης να καταχωριστεί στο `opencode.json(c)` μόλις προσθέσει
+  `./gui-experimental`.
+</Callout>
+
+Η main διεργασία της εφαρμογής desktop καταχωρίζει τα plugins και διαβάζει τα bundles τους από τον δικό της server, με ένα διαπιστευτήριο που
+κατέχει μόνο αυτή, και στέλνει στα παράθυρα το ίδιο σύνολο. Ένα παράθυρο δεν μπορεί να παράσχει κώδικα main διεργασίας.
+
+Ένα plugin του οποίου το τμήμα server αποτυγχάνει να φορτωθεί δεν έχει GUI.
+
+## Επαναφόρτωση και ενημερώσεις
+
+Φορτώστε το plugin από τον τοπικό του κατάλογο και κάντε rebuild σε κάθε αλλαγή:
+
+```bash
+vite build --watch
+```
+
+- Ένας τοπικός κατάλογος του οποίου το `package.json` έχει `name` και `exports` επιλύει το `./gui-experimental` μέσω αυτών. Χωρίς
+  αυτά, φορτώνει το `gui-experimental.cjs` (ή `.js`) στη ρίζα του. Η καταχώριση πρέπει να είναι `.cjs` ή `.js`· οποιοδήποτε άλλο αρχείο
+  αγνοείται.
+- Κάθε rebuild επαναφορτώνει το GUI του plugin σε κάθε παράθυρο και στη διεργασία main. Η καταχώριση server δεν επανεκκινείται.
+- Το GUI ενός εγκατεστημένου πακέτου αλλάζει μόνο με την έκδοσή του.
+- Η αλλαγή των `options` του plugin στο `opencode.json(c)` επαναφορτώνει το plugin.
+- Το `opencode plugin update` αντικαθιστά το GUI ενός πακέτου μόλις ολοκληρωθεί η ενημέρωση.
+- Το [**Settings > Extensions > Plugins**](/plugins#desktop) παραθέτει το plugin με έναν διακόπτη που απενεργοποιεί το GUI του. Για να το
+  αφαιρέσετε, αφαιρέστε το από το `opencode.json(c)` ή εκτελέστε `opencode plugin remove <package>`.
+
+<Callout type="note">
+  Τα ίδια τα plugins της εφαρμογής δεσμεύουν τα ids τους. Εάν το id του plugin σας είναι ένα από αυτά, εμφωλεύεται κάτω από ένα με `.`, έχει ένα
+  εμφωλευμένο κάτω από αυτό ή βρίσκεται στο namespace `opencode`, το GUI του δεν φορτώνεται και το **Settings > Extensions > Plugins**
+  το εμφανίζει ως μη φορτωμένο.
+</Callout>
+
+## Ορισμός του GUI plugin
+
+Το `Plugin.define` δηλώνει τα συστήματα στα οποία εκτελείται το plugin, την αποθηκευμένη κατάσταση παραθύρου, τα εικονίδια και τα κείμενά του. Ο host
+διαβάζει αυτές τις δηλώσεις πριν εκτελεστεί οποιοδήποτε setup.
+
+```ts title="src/gui/definition.ts"
+import { Schema } from "effect"
+import { Plugin, Store } from "@opencode/plugin/gui"
+
+export const definition = Plugin.define({
+  os: ["macos", "linux"],
+  stores: {
+    prefs: Store.global(Schema.Struct({ enabled: Schema.Boolean }), { enabled: true }),
+  },
+  i18n: {
+    en: { title: "Acme", "command.open": "Open Acme" },
+    de: { title: "Acme", "command.open": "Acme öffnen" },
+  },
+})
+```
+
+- Ο host δίνει στο plugin το id του, `ctx.id`: το `id` του τμήματος server ή το όνομα του πακέτου για ένα πακέτο χωρίς
+  τμήμα server (το όνομα του καταλόγου για έναν τοπικό κατάλογο χωρίς `name`). Προτάσσεται σε κάθε id που δημιουργεί το plugin: εντολές (`<id>.<command>`), κλειδιά panel (`<id>:<tab>`), αποθηκευμένα
+  κλειδιά (`plugin.<id>.<key>`) και τα ids των [συμβολαίων και Ipcs](#συμβόλαια-και-tokens) που παρέχει.
+- Το `os` περιορίζει το plugin σε ορισμένα λειτουργικά συστήματα. Παραλείψτε το για να εκτελείται σε κάθε λειτουργικό σύστημα. Ένα plugin του οποίου το `os` παραλείπει αυτό το
+  σύστημα δεν εκτελείται, και το **Settings > Extensions > Plugins** διατηρεί τη γραμμή του με «Not available on this system.»
+- Το `stores` δηλώνει [αποθηκευμένη κατάσταση](#αποθηκευμένη-κατάσταση) για τα παράθυρα. Διαβάστε τη ως `ctx.stores.<key>`.
+- Το `icons` δηλώνει τα [δικά του εικονίδια](#εικονίδια) του plugin, καθένα το κείμενο ενός αρχείου SVG. Διαβάστε το όνομα ενός εικονιδίου ως
+  `ctx.icons.<name>`.
+- Το `i18n` περιέχει κείμενα ανά τοπική ρύθμιση (locale). Γράψτε κάθε τοπική ρύθμιση inline· τα Αγγλικά συμπληρώνουν κάθε κλειδί που λείπει από μια τοπική ρύθμιση. Διαβάστε το με
+  `ctx.t(key, params)` και `ctx.plural(key, count)`. Σε ένα παράθυρο, το `ctx.t` διαβάζει επίσης τα κοινόχρηστα κλειδιά της εφαρμογής, όπως `common.*`. Στο `main`, ένα κλειδί που λείπει επιστρέφει το ίδιο το κλειδί.
+- Ορίστε `setup`, `main` ή και τα δύο. Ένα GUI χωρίς κανένα από τα δύο αποτυγχάνει να φορτωθεί.
+- Χωρίς setups, το `Plugin.define` επιστρέφει τις δηλώσεις ως `Plugin.Declarations`, ώστε τα setups σε άλλα αρχεία να μπορούν να
+  λάβουν τύπους από αυτά. Το `Plugin.Definition` είναι ο τύπος του πλήρους ορισμού.
+- Ένα plugin δεν δηλώνει τα συμβόλαια που παρέχει ή χρησιμοποιεί. Τα παρέχει και τα διαβάζει κατά την εκτέλεση· δείτε
+  [Συμβόλαια και tokens](#συμβόλαια-και-tokens).
+
+#### Reference
+
+```ts
+interface Declarations {
+  os?: ("macos" | "windows" | "linux")[]
+  stores?: Record<string, StoreDeclaration>
+  icons?: Record<string, string>
+  i18n?: { en: Messages; [locale: string]: Messages }
+}
+
+interface Definition extends Declarations {
+  setup?(ctx: SetupContext<this>): Cleanup | void
+  main?(ctx: MainContext): Cleanup | void | Promise<Cleanup | void>
+}
+
+type Messages = Record<string, string>
+
+type Cleanup = () => void | Promise<void>
+```
+
+### Διαχωρισμός σε αρχεία
+
+Ένα μικρό GUI plugin χωράει στο `src/gui.tsx`. Για ένα μεγαλύτερο, δηλώστε το plugin στο `definition.ts`, βάλτε κοινόχρηστα tokens στο
+`contract.ts`, γράψτε κάθε setup στο δικό του αρχείο και συνδυάστε τα στο `src/gui.tsx`.
+
+```text
+src/
+├── index.ts            Server part: Plugin.define from @opencode/plugin
+├── rpc.ts              RPC contract between the server part and its clients
+├── gui.tsx             ./gui-experimental entry: export default Plugin.define({ ...definition, setup, main })
+└── gui/
+    ├── definition.ts   Plugin.define: os, stores, icons, i18n
+    ├── contract.ts     Tokens other code may import: Ipc, Contract, Registry
+    ├── window.tsx      Window setup: Plugin.Setup<typeof definition>
+    ├── main.ts         Main setup: Plugin.MainSetup (desktop only)
+    ├── page.tsx        Components that panels and pages render
+    ├── icons/logo.svg  The plugin's own icons
+    └── i18n/en.ts      English copy
+```
+
+Ολόκληρο το αρχείο `./gui-experimental` αξιολογείται όταν εκκινεί ένα παράθυρο, οπότε κρατήστε το επίπεδο module και το `setup` ελαφριά. Καταχωρίστε
+συνεισφορές εκεί και κάντε την απαιτητική εργασία μέσα σε components, `createKeyed` ή `createLatest`.
+
+Για ένα μεγαλύτερο plugin, δηλώστε πρώτα το plugin, δώστε τύπους σε κάθε setup από τις δηλώσεις και στη συνέχεια ορίστε το plugin με αυτά.
+
+```ts title="src/gui/definition.ts"
+import { Schema } from "effect"
+import { Plugin, Store } from "@opencode/plugin/gui"
+
+export const definition = Plugin.define({
+  stores: { notes: Store.global(Schema.Struct({ count: Schema.Number }), { count: 0 }) },
+})
+```
+
+```tsx title="src/gui/window.tsx"
+import type { Plugin } from "@opencode/plugin/gui"
+import { Notes } from "./contract"
+import type { definition } from "./definition"
+
+export const setup: Plugin.Setup<typeof definition> = (ctx) => {
+  ctx.provide(Notes, { count: () => ctx.stores.notes.value.count })
+}
+```
+
+```ts title="src/gui/main.ts"
+import type { Plugin } from "@opencode/plugin/gui"
+
+export const main: Plugin.MainSetup = (ctx) => {
+  ctx.log.write("info", "acme started")
+}
+```
+
+```tsx title="src/gui.tsx"
+import { Plugin } from "@opencode/plugin/gui"
+import { definition } from "./gui/definition"
+import { main } from "./gui/main"
+import { setup } from "./gui/window"
+
+export default Plugin.define({ ...definition, setup, main })
+```
+
+- Το `Plugin.Setup<typeof definition>` είναι ο τύπος ενός window setup. Δίνει τύπους στο `ctx.stores` από τα δηλωμένα stores και στο
+  `ctx.icons` από τα δηλωμένα εικονίδια.
+- Το `Plugin.MainSetup` είναι ο τύπος ενός main setup, και το `Plugin.Cleanup` ο τύπος της συνάρτησης εκκαθάρισης που μπορεί να επιστρέψει
+  οποιοδήποτε setup.
+- Κάντε import μητρώα, tokens και βοηθητικά όπως `Command`, `SettingsPage`, `Panel`, `Slot`, `Contract`, `Ipc`,
+  `Registry`, `Store`, `createKeyed`, `usePlugin` και `bindPlugin` από το `@opencode/plugin/gui`.
+- Κάντε import μητρώα μόνο για main όπως `MenubarItem` από το `@opencode/plugin/gui/main`.
+
+## Κοινόχρηστο context
+
+Και τα δύο setups λαμβάνουν τις επιλογές του plugin, έναν πελάτη για τον server του OpenCode και μεταδεδομένα εφαρμογής, όπως τα τμήματα server και TUI.
+
+### Επιλογές
+
+Το `ctx.options` περιέχει τα `options` από την καταχώριση `opencode.json(c)` του plugin: τις ίδιες τιμές που λαμβάνει το τμήμα server.
+
+```jsonc title="opencode.jsonc"
+{
+  "plugins": [{ "package": "opencode-acme-plugin", "options": { "team": "core" } }],
+}
+```
+
+```ts
+setup(ctx) {
+  const team = ctx.options.team
+}
+```
+
+- Η αλλαγή των επιλογών επαναφορτώνει το plugin.
+
+### Πελάτης server
+
+Το `ctx.client` είναι ο πελάτης OpenCode του server που εκτελεί το plugin: ο ίδιος ο server της εφαρμογής desktop. Χρησιμοποιήστε τον για να καλέσετε
+το τμήμα server σας μέσω του [RPC](/build/plugins/rpc) του.
+
+```ts
+import { Command } from "@opencode/plugin/gui"
+import { Acme } from "./rpc"
+
+ctx.add(Command, () => ({
+  id: "search",
+  title: ctx.t("command.search"),
+  run: async () => {
+    const result = await ctx.client.rpc(Acme).search({ query: "todo" })
+    console.log(result)
+  },
+}))
+```
+
+- Διαβάστε το `ctx.client` εκεί όπου το καλείτε. Αλλάζει μετά από επανεκκίνηση αυτού του server.
+- Όσο ο server είναι απρόσιτος, κάθε κλήση απορρίπτεται.
+
+### Μεταδεδομένα εφαρμογής
+
+Το `ctx.app` περιγράφει την εκτελούμενη εφαρμογή.
+
+```ts
+if (!ctx.app.packaged) console.log(`Acme on ${ctx.app.name} ${ctx.app.version} (${ctx.app.channel})`)
+```
+
+- Το `name` είναι `"opencode"`, όπως στο `ctx.app.name` ενός server plugin.
+- Το `platform` είναι `"desktop"` στην εφαρμογή Electron και στο `main`, και `"web"` σε μια καρτέλα προγράμματος περιήγησης.
+- Το `packaged` είναι `true` όταν η εφαρμογή desktop εκτελείται πακεταρισμένη. Είναι πάντα `false` στον ιστό.
+- Τα server plugins λαμβάνουν `name`, `version` και `channel`· τα TUI plugins λαμβάνουν `version` και `channel`.
+
+#### Reference
+
+```ts
+interface App {
+  name: string
+  version: string
+  channel: "local" | "dev" | "beta" | "prod"
+  platform: "web" | "desktop"
+  packaged: boolean
+}
+```
+
+## Συμβόλαια και tokens
+
+Τα tokens επιτρέπουν στα GUI plugins να επικοινωνούν μεταξύ διεργασιών και μεταξύ τους χωρίς να κάνουν import τον κώδικα χρόνου εκτέλεσης του άλλου. Βάλτε κάθε
+token στο `contract.ts`. Ένα token περιέχει μόνο το είδος και το id του, συν τα schemas ενός `Ipc`, ώστε άλλα plugins να μπορούν να το κάνουν import
+χωρίς τον κώδικα χρόνου εκτέλεσής σας.
+
+- Το `ctx.provide(token, impl)` παρέχει ένα από τα δικά σας tokens: ένα `Contract` από το window setup, ή ένα `Ipc` από το
+  `main`.
+- Το `ctx.use(token)` παρακολουθεί ένα συμβόλαιο ή ένα `Ipc` που παρέχει άλλο plugin. Επιστρέφει ένα
+  [`Live`](#ζωντανές-εξαρτήσεις-και-χειρισμός-αποτυχιών) accessor.
+- Το `ctx.main(ipc)` επιστρέφει έναν πελάτη για ένα `Ipc` που παρέχει το δικό σας `main`.
+
+Ένα plugin παρέχει μόνο tokens των οποίων το id είναι το δικό του id ή ξεκινά με αυτό, ως `<id>.<name>`. Το `ctx.provide` κάνει throw για οποιοδήποτε
+άλλο id, και το `ctx.main` κάνει throw για ένα `Ipc` εκτός του id σας. Τα παραδείγματα σε αυτή τη σελίδα χρησιμοποιούν το plugin id `acme`, οπότε
+τα token ids τους ξεκινούν με `acme.`.
+
+```ts
+Contract.define<AcmeBadge, "acme.badge">("acme.badge") // Plugin acme can provide it.
+Contract.define<AcmeBadge, "badge">("badge") // ctx.provide throws in plugin acme.
+```
+
+### Συμβόλαια
+
+Χρησιμοποιήστε το `Contract.define` όταν το window setup ενός plugin εκθέτει ένα API ή ένα Solid component στα window setups άλλων plugins.
+
+```ts title="src/gui/contract.ts"
+import type { JSX } from "solid-js"
+import { Contract } from "@opencode/plugin/gui"
+
+export interface AcmeBadge {
+  Badge(props: { readonly label: string }): JSX.Element
+  count(): number
+}
+
+export const AcmeBadge = Contract.define<AcmeBadge, "acme.badge">("acme.badge")
+```
+
+Παρέχετέ το από το window setup με `ctx.provide`. Όταν το συμβόλαιο περιέχει ένα component, τυλίξτε το με `bindPlugin`
+κατά το setup. Τότε το `usePlugin()` μέσα σε αυτό διαβάζει το context του παρόχου, όχι του καταναλωτή.
+
+```tsx title="src/gui.tsx"
+import { bindPlugin, Plugin } from "@opencode/plugin/gui"
+import { AcmeBadge } from "./gui/contract"
+
+export default Plugin.define({
+  i18n: { en: { title: "Acme" } },
+  setup(ctx) {
+    ctx.provide(AcmeBadge, {
+      Badge: bindPlugin((props: { readonly label: string }) => (
+        <span>
+          {ctx.t("title")}: {props.label}
+        </span>
+      )),
+      count: () => 42,
+    })
+  },
+})
+```
+
+- Σημειώστε τον τύπο των props ενός component που τυλίγετε με `bindPlugin`, όπως `bindPlugin((props: FileTreeProps) => ...)`.
+  Η TypeScript δεν μπορεί να τα συμπεράνει μέσα στο `ctx.provide`.
+- Αφήστε τις μεθόδους δεδομένων, όπως το `count`, χωρίς περιτύλιγμα.
+- Το `ctx.provide` επιστρέφει μια συνάρτηση που αποσύρει το συμβόλαιο νωρίς. Ο host το αποσύρει επίσης με τον τρέχοντα κάτοχο (owner),
+  αλλιώς όταν σταματήσει το plugin.
+
+### Χρήση συμβολαίου άλλου plugin
+
+Κάντε export το `contract.ts` από το πακέτο σας, για παράδειγμα ως `./contract`, ώστε άλλα plugins να μπορούν να κάνουν import τα tokens του. Ένα άλλο
+plugin παρακολουθεί το συμβόλαιο με `ctx.use(token)`. Η τιμή του accessor αλλάζει καθώς ο πάροχος ξεκινά, σταματά και
+επανεκκινείται, οπότε διαβάστε τη εκεί όπου τη χρησιμοποιείτε.
+
+```tsx title="src/gui.tsx"
+import { Plugin, Slot } from "@opencode/plugin/gui"
+import { AcmeBadge } from "opencode-acme-plugin/contract"
+
+export default Plugin.define({
+  setup(ctx) {
+    const badge = ctx.use(AcmeBadge)
+
+    const count = () => {
+      const live = badge()
+
+      return live.status === "active" ? live.value.count() : 0
+    }
+
+    ctx.add(Slot, { at: "window.bottom", render: () => <span>{count()}</span> })
+  },
+})
+```
+
+- Το `ctx.use` επιστρέφει το ίδιο accessor για κάθε κλήση με το token.
+- Ο καταναλωτής συνεχίζει να λειτουργεί όσο ο πάροχος είναι απενεργοποιημένος. Δείτε
+  [Ζωντανές εξαρτήσεις και χειρισμός αποτυχιών](#ζωντανές-εξαρτήσεις-και-χειρισμός-αποτυχιών).
+
+### IPC μεταξύ main και παραθύρων
+
+Χρησιμοποιήστε το `Ipc.define` με Effect `Schema` codecs για να ορίσετε μια typed γέφυρα μεταξύ `main` και `setup`. Το `main` την υλοποιεί
+με `ctx.provide`, και το παράθυρο την καλεί μέσω `ctx.main`.
+
+```ts title="src/gui/contract.ts"
+import { Schema } from "effect"
+import { Ipc } from "@opencode/plugin/gui"
+
+export const KeepAwake = Ipc.define({
+  id: "acme.awake",
+  methods: {
+    screenActive: { output: Schema.Boolean },
+    setScreenActive: { input: Schema.Boolean },
+  },
+})
+```
+
+```ts
+const awake = ctx.main(KeepAwake)
+
+await awake.setScreenActive(true)
+```
+
+- Άλλα plugins παρακολουθούν το `Ipc` σας με `ctx.use(KeepAwake)`, όπως ένα συμβόλαιο.
+- Δείτε [Ορισμός και παροχή ενός Ipc](#ορισμός-και-παροχή-ενός-ipc) για κατάσταση, συμβάντα και τον πάροχο.
+
+### Μητρώα που ανήκουν στο plugin σας
+
+Χρησιμοποιήστε το `Registry.define` για μια λίστα που ανήκει στο plugin σας. Άλλα plugins συνεισφέρουν στοιχεία με `ctx.add`, και το plugin σας τα διαβάζει
+με `ctx.list`.
+
+```ts title="src/gui/contract.ts"
+import { Registry } from "@opencode/plugin/gui"
+
+export interface Exporter {
+  readonly id: string
+  readonly title: string
+  run(text: string): void
+}
+
+export const Exporter = Registry.define<Exporter>("acme.exporter")
+```
+
+```tsx
+// Another plugin contributes an item.
+ctx.add(Exporter, () => ({ id: "gist", title: ctx.t("exporter.gist"), run: (text) => upload(text) }))
+
+// The owner lists every contribution. Reactive: read it in render or in a memo.
+const exporters = () => ctx.list(Exporter)
+```
+
+## Το παράθυρο
+
+Το `setup` ενός plugin εκτελείται σε κάθε παράθυρο της εφαρμογής desktop. Περάστε το στο `Plugin.define` από το `@opencode/plugin/gui` στο
+[αρχείο `./gui-experimental`](#ορισμός-του-gui-plugin) του plugin. Το `setup` είναι σύγχρονο και μπορεί να επιστρέψει μια
+συνάρτηση εκκαθάρισης· δείτε [Διάρκειες ζωής και εκκαθάριση](#διάρκειες-ζωής-και-εκκαθάριση).
+
+```tsx title="src/gui.tsx"
+import { Command, Plugin } from "@opencode/plugin/gui"
+
+export default Plugin.define({
+  i18n: { en: { open: "Open Acme" } },
+  setup(ctx) {
+    ctx.add(Command, () => ({
+      id: "open",
+      title: ctx.t("open"),
+      run: () => ctx.system.openExternal("https://acme.example"),
+    }))
+  },
+})
+```
+
+## Components
+
+Μέσα σε Solid components, καλέστε `usePlugin<typeof definition>()` για το ίδιο αντικείμενο context που λαμβάνει το `setup`. Δώστε του
+τύπους από τις δηλώσεις στο δικό τους αρχείο ([διαχωρισμός σε αρχεία](#διαχωρισμός-σε-αρχεία)), ώστε το
+component και ο ορισμός να μην κάνουν import το ένα το άλλο.
+
+```tsx title="src/gui/window.tsx"
+import { Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
+import type { definition } from "./definition"
+
+function StatusLabel() {
+  const ctx = usePlugin<typeof definition>()
+
+  return <span>{ctx.t("title")}</span>
+}
+
+export const setup: Plugin.Setup<typeof definition> = (ctx) => {
+  ctx.add(Slot, { at: "window.bottom", render: () => <StatusLabel /> })
+}
+```
+
+Το `usePlugin` κάνει throw εκτός μιας συνεισφοράς plugin. Σε ένα component που αποδίδει ένα άλλο plugin, επιστρέφει το context εκείνου του plugin,
+οπότε τυλίξτε ένα component που παρέχετε σε ένα συμβόλαιο με `bindPlugin`· δείτε [Συμβόλαια](#συμβόλαια).
+
+## Εικονίδια
+
+Κάθε πεδίο `icon` του SDK, και το `ctx.ui.Icon`, δέχεται ένα `IconName`: το όνομα ενός από τα ίδια τα εικονίδια της εφαρμογής, ή ενός
+εικονιδίου που δηλώνει το plugin σας. Οποιαδήποτε άλλη συμβολοσειρά αποτυγχάνει να μεταγλωττιστεί.
+
+```ts
+ctx.add(TitlebarItem, () => ({ id: "sync", label: ctx.t("sync"), icon: "server", run: () => sync() }))
+```
+
+### Δήλωση δικών σας εικονιδίων
+
+Για γραφικά που δεν διαθέτει η εφαρμογή, όπως το σήμα του προϊόντος σας, κρατήστε το αρχείο SVG στο πακέτο σας και δηλώστε το στο
+`icons`. Κάντε import το αρχείο με `?raw`, το οποίο το preset `gui()` ενσωματώνει ως κείμενο.
+
+```ts title="src/gui/definition.ts"
+import { Plugin } from "@opencode/plugin/gui"
+import logo from "./icons/logo.svg?raw"
+
+export const definition = Plugin.define({
+  icons: { logo },
+})
+```
+
+Στη συνέχεια περάστε το όνομα του εικονιδίου από το `ctx.icons` οπουδήποτε μπαίνει ένα `IconName`.
+
+```tsx title="src/gui/window.tsx"
+import { ComposerPill, Slot, type Plugin } from "@opencode/plugin/gui"
+import type { definition } from "./definition"
+
+export const setup: Plugin.Setup<typeof definition> = (ctx) => {
+  ctx.add(ComposerPill, {
+    id: "sync",
+    show: () => ({ label: ctx.t("synced"), icon: ctx.icons.logo, tone: "success" }),
+  })
+
+  ctx.add(Slot, { at: "window.bottom", render: () => <ctx.ui.Icon name={ctx.icons.logo} size="small" /> })
+}
+```
+
+- Το `ctx.icons` έχει ένα όνομα για κάθε εικονίδιο που δηλώνετε. Ένα όνομα που δεν δηλώσατε αποτυγχάνει να μεταγλωττιστεί.
+- Ο host καταχωρίζει τα εικονίδιά σας πριν εκτελεστεί το `setup` και τα αποσύρει όταν φύγει το plugin.
+- Μια τιμή που δεν είναι έγγραφο SVG αποτυγχάνει το plugin κατά την εκκίνηση.
+- Για να ελεγχθούν οι τύποι του import `?raw`, προσθέστε `"vite/client"` στο `types` στο `tsconfig.json` σας.
+
+### Σχεδίαση εικονιδίου
+
+Ο host σχεδιάζει το εικονίδιό σας όπως σχεδιάζει τα δικά του: στο μέγεθος και στο χρώμα του σημείου που το εμφανίζει.
+
+```xml title="src/gui/icons/logo.svg"
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <circle cx="8" cy="8" r="6.5" stroke="currentColor" />
+  <path d="M5 8.5 7 10.5 11 6" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" />
+</svg>
+```
+
+- Το `viewBox` πλαισιώνει το σχέδιο, ή τα `width` και `height` όταν δεν υπάρχει. Ο host το κλιμακώνει σε 14, 16 ή
+  20 pixels, οπότε σχεδιάστε σε πλέγμα 16 pixels.
+- Σχεδιάστε με `currentColor`. Το εικονίδιο παίρνει τότε το χρώμα της θέσης του, όπως το `tone` ενός pill ή το διακριτικό χρώμα εικονιδίου μιας γραμμής μενού.
+- Ένα `id` στο σχέδιο ανήκει σε ολόκληρο το παράθυρο. Διατηρήστε τα ids μοναδικά ή παραλείψτε τα.
+
+### Κίνηση εικονιδίου
+
+Ένα εικονίδιο μπορεί να κινείται, για παράδειγμα για να δείξει ότι εκτελείται εργασία. Χρησιμοποιήστε στοιχεία animation SVG, όπως `animate` και
+`animateTransform`, μέσα στο αρχείο.
+
+```xml title="src/gui/icons/working.svg"
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <circle cx="8" cy="8" r="6.5" stroke="currentColor" />
+  <circle cx="8" cy="8" r="2" fill="currentColor">
+    <animate attributeName="r" values="2;4.5;2" dur="2.4s" repeatCount="indefinite" />
+  </circle>
+</svg>
+```
+
+- Κάθε σημείο που εμφανίζει το εικονίδιο κινείται συγχρονισμένα.
+- Η κίνηση συνεχίζεται όσο ο host αποδίδει ξανά το σημείο, όπως όταν το `show` ενός pill εκτελείται ξανά.
+- Κάτω από τη ρύθμιση μειωμένης κίνησης του χρήστη, ο host κρατά κάθε εικονίδιο στο πρώτο του καρέ. Κάντε το πρώτο καρέ το
+  σχέδιο ηρεμίας.
+- Ένα εικονίδιο που δεν εμφανίζεται σε κανένα σημείο δεν κοστίζει τίποτα.
+
+### Αποθηκευμένα ονόματα εικονιδίων
+
+Το όνομα ενός εικονιδίου είναι μια συμβολοσειρά, `<plugin id>:<name>`, οπότε ο host το αποθηκεύει όπως το όνομα ενός από τα δικά του εικονίδια. Μια
+[σημείωση ή παράθεση composer](#επισύναψη-στον-composer) το διατηρεί μαζί με το πρόχειρο και το απεσταλμένο μήνυμα, και μια
+[κλειστή καρτέλα](#επαναφορά-κλειστών-καρτελών) το διατηρεί με τη διάταξη της συνεδρίας.
+
+```ts
+ctx.screen.current()?.composer.attach({
+  type: "note",
+  origin: ctx.id,
+  commentID: crypto.randomUUID(),
+  label: "button#submit",
+  icon: ctx.icons.logo,
+  subject: 'element <button id="submit">Save</button>',
+  comment: "",
+})
+```
+
+- Όσο το plugin σας δεν είναι ενεργό, το εικονίδιο δεν σχεδιάζει τίποτα και διατηρεί το μέγεθός του.
+- Διαβάστε το όνομα από το `ctx.icons` εκεί όπου το χρησιμοποιείτε. Ένα όνομα γραμμένο με το χέρι αποτυγχάνει να μεταγλωττιστεί.
+
+#### Reference
+
+```ts
+type IconName = AppIconName | PluginIconName
+
+// One of the app's own icons, such as "folder", "github" or "terminal".
+type AppIconName = string
+
+// The name of an icon the plugin declared, from ctx.icons.
+type PluginIconName = string
+
+interface Declarations {
+  icons?: Record<string, string>
+}
+
+interface SetupContext<D> extends Context {
+  icons: Record<string, PluginIconName>
+}
+```
+
+## Μητρώα
+
+Περάστε ένα token μητρώου και ένα στοιχείο στο `ctx.add` για να συνεισφέρετε στο κέλυφος του παραθύρου. Περάστε το στοιχείο ως συνάρτηση,
+`() => item | undefined`, όταν ακολουθεί αντιδραστική κατάσταση (reactive state) όπως η γλώσσα. Ο host εκτελεί ξανά τη συνάρτηση όταν
+αλλάζει αυτό που διαβάζει. Επιστρέψτε `undefined` για να αποσύρετε το στοιχείο μέχρι η συνάρτηση να επιστρέψει ξανά ένα.
+
+```ts
+ctx.add(Command, () => ({ id: "open", title: ctx.t("command.open"), run: () => open() }))
+```
+
+- Διαβάστε ετικέτες με `ctx.t` μέσα στη συνάρτηση. Μια ετικέτα που διαβάζεται μία φορά, σε ένα σταθερό στοιχείο, διατηρεί τη γλώσσα στην οποία διαβάστηκε.
+- Όταν το στοιχείο έχει πεδίο literal τύπου, όπως `hidden: true`, `section`, `icon` ή όνομα μενού, σημειώστε
+  τον τύπο επιστροφής της συνάρτησης: `(): Command => ({ ... })`. Χωρίς αυτόν, η TypeScript διευρύνει το πεδίο σε `string` ή
+  `boolean`, και κανένα overload δεν ταιριάζει.
+- Περάστε ένα σταθερό στοιχείο όταν δεν αλλάζει ποτέ, όπως ένα [στυλ](#στυλ).
+- Ο host διατηρεί ορισμένα αντικείμενα σταθερά: τις καρτέλες που επιστρέφει ένα panel από το `list`, και στοιχεία με `render`, όπως panels
+  και σελίδες ρυθμίσεων. Διαβάστε τις ετικέτες τους από getters, όπως `get title() { return ctx.t("title") }`.
+- Το `ctx.add` επιστρέφει μια συνάρτηση που αποσύρει το στοιχείο νωρίς.
+
+### Εντολές
+
+Το `Command` προσθέτει μια ενέργεια στην παλέτα εντολών, στο **Settings > Shortcuts** και προαιρετικά στο μενού `/` του composer. Ο
+host δημοσιεύει την εντολή ως `<plugin id>.<command id>`.
+
+```ts
+import { Command } from "@opencode/plugin/gui"
+
+ctx.add(
+  Command,
+  (): Command => ({
+    id: "toggle",
+    title: ctx.t("command.toggle"),
+    keywords: "notes scratch",
+    group: ctx.t("command.category.view"),
+    section: "terminal",
+    bind: "ctrl+`",
+    slash: { name: "notes", after: "open" },
+    featured: true,
+    enabled: !!ctx.sessions.current(),
+    run: () => {
+      const session = ctx.sessions.current()
+
+      if (session) ctx.layout.toggle(`${ctx.id}:main`, session)
+    },
+  }),
+)
+```
+
+- Το `title` είναι η ετικέτα της παλέτας, το `description` η δεύτερη γραμμή της και το `group` η κατηγορία της, ως μεταφρασμένο κείμενο.
+- Το `keywords` περιέχει επιπλέον λέξεις που ταιριάζει η παλέτα, χωρισμένες με κενά.
+- Το `section` είναι η ενότητα **Settings > Shortcuts**. Από προεπιλογή είναι `general`.
+- Το `bind` είναι η προεπιλεγμένη συντόμευση πλήκτρων, για παράδειγμα `mod+shift+t`. Οι χρήστες μπορούν να την αλλάξουν.
+- Το `slash` προσφέρει επίσης την εντολή στο μενού `/`. Με `arguments: true`, το κείμενο μετά το όνομα περνά στο
+  `run(input)`.
+- Το `hidden` κρατά την εντολή εκτός της παλέτας, αλλά η συντόμευση πλήκτρων της εξακολουθεί να λειτουργεί.
+- Το `suggested` καταχωρίζει επίσης την εντολή κάτω από το **Suggested** όσο είναι ενεργοποιημένη. Το `featured` την καταχωρίζει όταν ανοίγει η παλέτα
+  χωρίς ερώτημα.
+- Το `enabled: false` αφαιρεί την εντολή από την παλέτα και απενεργοποιεί τη συντόμευση πλήκτρων της. Είναι αντιδραστικό (reactive).
+- Το `scope` είναι ένας επιλογέας CSS μέσα στον οποίο πρέπει να βρίσκεται η εστίαση πληκτρολογίου για να ισχύει η συντόμευση. Με `editable`, η συντόμευση
+  ενεργοποιείται επίσης ενώ έχει εστίαση ένα πεδίο κειμένου.
+- Για να εκτελέσετε μια εντολή από τον δικό σας κώδικα, χρησιμοποιήστε το `ctx.commands.run`· δείτε [Εκτέλεση εντολών](#εκτέλεση-εντολών).
+
+Από μια συντόμευση πλήκτρων, το `run` μπορεί να επιστρέψει `false` για να απορρίψει το πλήκτρο. Το συμβάν συνεχίζει τότε στον προορισμό του, σαν η εντολή
+να μην είχε συντόμευση. Αυτή η εντολή συνεχίζει τη συνεδρία όταν ο χρήστης πατά Enter σε ένα κενό prompt, και αφήνει κάθε
+άλλο Enter στο prompt:
+
+```ts
+ctx.add(Command, () => ({
+  id: "continue",
+  title: ctx.t("command.continue"),
+  bind: "enter",
+  editable: true,
+  hidden: true,
+  run: () => {
+    const composer = ctx.screen.current()?.composer
+    const session = ctx.sessions.current()
+
+    if (!composer?.focused() || composer.text().trim() || !session) return false
+    void session.server.client.session.prompt({ sessionID: session.id, text: ctx.t("continue") })
+  },
+}))
+```
+
+- Επιστρέψτε `false` σύγχρονα· μια promise χειρίζεται το πλήκτρο.
+- Το `false` από την παλέτα ή μια slash command δεν κάνει τίποτα παραπάνω.
+
+#### Reference
+
+```ts
+interface Command {
+  id: string
+  title: string
+  description?: string
+  keywords?: string
+  group?: string
+  section?: "general" | "session" | "navigation" | "model" | "terminal" | "prompt"
+  bind?: string
+  slash?: { name: string; arguments?: true; after?: string }
+  hidden?: true
+  suggested?: boolean
+  featured?: true
+  enabled?: boolean
+  scope?: string
+  editable?: true
+  run(input?: string): void | false | Promise<void>
+}
+```
+
+### Panels
+
+Το `Panel` συνεισφέρει καρτέλες στην πλαϊνή περιοχή μιας συνεδρίας (`region: "side"`). Ο χρήστης μπορεί να σύρει μια καρτέλα σε ένα κάτω παράθυρο (bottom pane) κάτω από
+το timeline.
+
+```tsx
+import { Panel, type PanelTab } from "@opencode/plugin/gui"
+
+const mainTab: PanelTab = {
+  id: "main",
+  get title() {
+    return ctx.t("panel.title")
+  },
+  closable: "compact",
+  fallback: true,
+}
+
+ctx.add(Panel, {
+  id: "main",
+  region: "side",
+  mobile: {
+    get title() {
+      return ctx.t("panel.title")
+    },
+    order: 45,
+    kind: "menu",
+    icon: "file-tree",
+  },
+  list: (input) => (input.open.includes("main") ? [mainTab] : []),
+  render: (props) => <NotesView session={props.session} screen={props.screen} tab={props.tab} />,
+})
+```
+
+Όλα τα callbacks του panel (`list`, `render`, `focus`, `enter`, `close`, `closed`, `restore`, `normalize`) λαμβάνουν ένα ενιαίο
+αντικείμενο εισόδου:
+
+- Διαβάστε τα `props.session` και `props.tab` ως αντιδραστικούς getters εκεί όπου τα χρησιμοποιείτε. Ποτέ μην τα αποδομείτε (destructure) στην κορυφή του
+  `render`: όταν ο χρήστης μεταβαίνει από τη συνεδρία Α στη συνεδρία Β, το panel παραμένει προσαρτημένο (mounted) και το `props.session` ενημερώνεται επιτόπου.
+- Το `props.screen` είναι το σταθερό `SessionScreen` που το κατέχει (`file`, `comment`, `composer`). Οι ενέργειές του στοχεύουν πάντα τη
+  συνεδρία που είναι δρομολογημένη.
+- Επιστρέψτε το ίδιο αντικείμενο `PanelTab` από το `list` όσο μια καρτέλα είναι αμετάβλητη, ώστε ο host να μην επαναπροσαρτά το trigger της.
+  Διαβάστε τις ετικέτες της από getters, ώστε να ακολουθούν τη γλώσσα χωρίς νέο αντικείμενο.
+
+Τα callbacks ενός panel:
+
+- Το `list` επιστρέφει τις καρτέλες προς εμφάνιση. Το `input.open` περιέχει τα ids καρτελών αυτού του plugin που είναι αποθηκευμένα στη συνεδρία. Είναι αντιδραστικό.
+- Το `render` αποδίδει το περιεχόμενο μιας καρτέλας μία φορά.
+- Το `focus` εκτελείται όταν επιλέγεται μια καρτέλα. Το `restored` είναι `true` για την επιλογή με την οποία προσαρτάται η περιοχή.
+- Το `enter` εκτελείται όταν ο χρήστης ανοίγει την πλαϊνή περιοχή στην καρτέλα με τον διακόπτη της, μόλις η καρτέλα εμφανιστεί στην οθόνη. Μετακινήστε την εστίαση πληκτρολογίου
+  στον δικό του στόχο της καρτέλας, όπως ένα πεδίο κειμένου. Όταν η εστίαση παραμένει εκτός της περιοχής, ο host εστιάζει την
+  περιοχή.
+- Το `close` εκτελείται αφού ο host αφαιρέσει μια καρτέλα.
+- Τα `closed` και `restore` επιτρέπουν στον χρήστη να ανοίξει ξανά μια κλειστή καρτέλα· δείτε [Επαναφορά κλειστών καρτελών](#επαναφορά-κλειστών-καρτελών).
+- Το `normalize` επιστρέφει την κανονική μορφή ενός αποθηκευμένου id καρτέλας που μπορεί να αποθηκευτεί με περισσότερους από έναν τρόπους.
+
+Οι επιλογές ενός panel:
+
+- Το `mobile` προσθέτει μια προβολή στενής οθόνης του panel. Με `cached: true`, η προβολή παραμένει προσαρτημένη ενώ ο χρήστης εμφανίζει
+  μια άλλη προβολή. Από προεπιλογή, η προβολή προσαρτάται κάθε φορά που εμφανίζεται.
+- Το `wide` ζητά το ευρύτερο ελάχιστο πλάτος συνεδρίας όσο είναι ανοιχτή η πλαϊνή περιοχή.
+- Το `width` δίνει στο panel ένα δικό του πλάτος πλαϊνής περιοχής· δείτε [Πλάτος panel](#πλάτος-panel).
+- Οι καρτέλες των `transient` panels δεν επαναφέρονται.
+
+#### Πλάτος panel
+
+Από προεπιλογή, κάθε καρτέλα στην πλαϊνή περιοχή μοιράζεται το πλάτος της συνομιλίας. Ορίστε `width` όταν το panel σας χρειάζεται λιγότερο χώρο
+από μια ανασκόπηση ή ένα πρόγραμμα περιήγησης, ή περισσότερο. Περάστε CSS pixels, ή `"narrow"` για το στενότερο δυνατό πλάτος της περιοχής.
+
+```ts
+ctx.add(Panel, {
+  id: "quota",
+  region: "side",
+  width: "narrow",
+  list: (input) => (input.open.includes("quota") ? [tab] : []),
+  render: () => <Quota />,
+})
+```
+
+- Το πλάτος εφαρμόζεται όσο το πλαϊνό παράθυρο εμφανίζει μία από τις καρτέλες του panel. Οι άλλες καρτέλες διατηρούν το πλάτος της συνομιλίας.
+- Όταν ο χρήστης σύρει το διαχωριστικό σε μία από τις καρτέλες του panel, ο host διατηρεί αυτό το πλάτος για το panel, σε όλη την εφαρμογή, στη θέση
+  του `width`.
+- Ο host διατηρεί τη συνομιλία στο ελάχιστο πλάτος της και την περιοχή τουλάχιστον `"narrow"`.
+- Το `ctx.layout.side.width(panel)` διαβάζει το αποθηκευμένο πλάτος, και το `ctx.layout.side.resize(panel, width)` αποθηκεύει ένα, όπως κάνει
+  το σύρσιμο. Ένα αποθηκευμένο πλάτος εφαρμόζεται ακόμη και σε ένα panel χωρίς `width`.
+
+Οι επιλογές μιας καρτέλας:
+
+- Το `id` είναι το id της καρτέλας· το κλειδί της στον host είναι `<plugin id>:<id>`. Το `title` είναι το προσβάσιμο όνομά της, και το `label` αποδίδει προσαρμοσμένο
+  περιεχόμενο trigger.
+- Οι καρτέλες `pinned` καταχωρίζονται χωρίς να ανοιχτούν, έρχονται πρώτες και δεν κλείνουν ούτε σύρονται ποτέ.
+- Το `draggable` επιτρέπει στον χρήστη να αναδιατάξει την καρτέλα. Από προεπιλογή είναι `true`.
+- Το `closable` ορίζει την εμφάνιση του κουμπιού κλεισίματος: `"compact"`, `"hover"` ή `false` για κανένα.
+- Το `transient` επισημαίνει μια καρτέλα εκκίνησης, όπως **Open file**, την οποία αντικαθιστά η επόμενη προεπισκόπηση.
+- Το `fallback` επιλέγει εφεδρική επιλογή όταν λείπει η αποθηκευμένη επιλογή.
+- Οι καρτέλες σε ένα `group` μοιράζονται μία απόδοση που παραμένει προσαρτημένη.
+- Το `missing` διαγράφει με γραμμή την καρτέλα, για παράδειγμα για ένα αρχείο που δεν υπάρχει πλέον.
+- Το `hidden` διατηρεί μια επαναφερόμενη καρτέλα καταχωρισμένη και επιλέξιμη αλλά χωρίς σχεδίαση, όσο το περιεχόμενό της δεν είναι ακόμη γνωστό.
+- Το `file` είναι η διαδρομή χώρου εργασίας που εμφανίζει η καρτέλα, καταχωρισμένη ως ένα από τα ανοιχτά αρχεία της συνεδρίας.
+- Το `tabbable` τοποθετεί το tab panel στη σειρά tab, για περιεχόμενο χωρίς εστιάσιμα στοιχεία.
+
+#### Reference
+
+```ts
+interface Panel {
+  id: string
+  region: "side"
+  mobile?: MobileView
+  wide?: boolean
+  width?: number | "narrow"
+  transient?: boolean
+  list(input: { session: MountedSession; screen: SessionScreen; open: string[] }): PanelTab[]
+  render(props: PanelProps): JSX.Element
+  focus?(input: PanelProps & { restored: boolean }): void
+  enter?(input: PanelProps): void
+  close?(input: PanelProps): void
+  closed?(input: PanelProps): ClosedPanelTab | false | undefined
+  restore?(input: { session: MountedSession; screen: SessionScreen; id: string; data?: string }): void
+  normalize?(input: { id: string; session: MountedSession; screen: SessionScreen }): string
+}
+
+interface PanelProps {
+  tab: PanelTab
+  session: MountedSession
+  screen: SessionScreen
+}
+
+interface PanelTab {
+  id: string
+  title: string
+  label?(state: { active: boolean; preview: boolean; session: MountedSession }): JSX.Element
+  pinned?: boolean
+  draggable?: boolean
+  closable?: "compact" | "hover" | false
+  transient?: boolean
+  fallback?: boolean
+  group?: string
+  missing?: boolean
+  hidden?: boolean
+  file?: string
+  tabbable?: boolean
+}
+
+interface MobileView {
+  title: string
+  order: number
+  kind: "tab" | "menu" | "drawer"
+  icon?: IconName
+  cached?: boolean
+}
+```
+
+### Επαναφορά κλειστών καρτελών
+
+Ο host διατηρεί μια καταχώριση για κάθε πλαϊνή καρτέλα που κλείνει ο χρήστης. Ενώ η εστίαση βρίσκεται στην πλαϊνή περιοχή, το ⌘⇧T ανοίγει ξανά την πιο
+πρόσφατη. Η προβολή **New tab** της πλαϊνής περιοχής παραθέτει τις κλειστές καρτέλες που εμφανίζουν ένα `file` κάτω από το **Recently closed**. Προσθέστε `closed` και
+`restore` για να ελέγξετε πώς εμφανίζεται μια καρτέλα εκεί και πώς επανέρχεται.
+
+```tsx
+ctx.add(Panel, {
+  id: "page",
+  region: "side",
+  list: (input) => input.open.map(pageTab),
+  render: (props) => <PageView tab={props.tab} />,
+  closed: (input) => {
+    const url = pages.get(input.tab.id)
+
+    return url ? { icon: "globe", detail: new URL(url).host, data: url } : false
+  },
+  restore: (input) => {
+    if (input.data) openPage(input.session, input.data)
+  },
+})
+```
+
+- Το `closed` εκτελείται καθώς ο χρήστης κλείνει μια καρτέλα. Δεσμεύστε ό,τι χρειάζεται η επαναφορά τώρα: επιστρέψτε πώς διαβάζεται η γραμμή και τα `data`
+  που χρειάζεται το `restore`, ή `false` όταν η καρτέλα δεν μπορεί να επανέλθει.
+- Το `title` είναι από προεπιλογή ο τίτλος της καρτέλας, και το `icon` το εικονίδιο mobile του panel. Μια καρτέλα με `file` εμφανίζει το εικονίδιο αρχείου της,
+  και τον φάκελό της ως `detail`.
+- Ο host αποθηκεύει την καταχώριση, οπότε κρατήστε τα `data` μικρά, όπως ένα URL.
+- Το `restore` λαμβάνει το `id` της κλειστής καρτέλας και τα `data` που επέστρεψε το `closed`. Χωρίς `restore`, ο host ανοίγει ξανά το
+  ίδιο κλειδί.
+- Χωρίς `closed`, μια καρτέλα που δεν είναι `transient` καταχωρίζεται κάτω από τον τίτλο της και ανοίγει ξανά κάτω από το ίδιο κλειδί.
+
+#### Reference
+
+```ts
+interface ClosedPanelTab {
+  title?: string
+  icon?: IconName
+  detail?: string
+  data?: string
+}
+```
+
+### Σελίδες ρυθμίσεων
+
+Το `SettingsPage` συνεισφέρει μια σελίδα στις **Settings**, μια ενότητα σε μια σελίδα host (`page: "general"` ή `page: "servers"`), ή
+γραμμές στην ενότητα General του host (`page: "general", section: "general"`).
+
+```tsx
+import { SettingsPage } from "@opencode/plugin/gui"
+import { AcmeSettings } from "./settings"
+
+ctx.add(SettingsPage, {
+  id: "acme",
+  icon: "server",
+  get title() {
+    return ctx.t("title")
+  },
+  get entries() {
+    return [{ id: "sync", title: ctx.t("settings.sync"), keywords: "sync remote" }]
+  },
+  render: (input) => <AcmeSettings highlight={input.target} />,
+})
+```
+
+- Το `id` είναι η τιμή της καρτέλας ρυθμίσεων της σελίδας (`/settings?tab=<id>`) και το όρισμα στο `ctx.layout.settings`.
+- Το `page` προσθέτει μια ενότητα σε μια σελίδα host αντί για μια σελίδα. Με `section: "general"`, προσθέτει γραμμές στην ενότητα General
+  εκείνης της σελίδας.
+- Τα `title` και `icon` είναι η ετικέτα πλοήγησης και το εικονίδιο μιας σελίδας.
+- Το `entries` είναι μεταδεδομένα αναζήτησης, που ευρετηριάζονται χωρίς να προσαρτηθεί η σελίδα. Όταν η αναζήτηση αποκαλύπτει μια καταχώριση, το `render` λαμβάνει το
+  id της ως `target`.
+- Μια σελίδα ρυθμίσεων έχει `render`, οπότε ο host τη διατηρεί σταθερή. Διαβάστε τις ετικέτες και τις καταχωρίσεις της από getters.
+
+Αποδώστε τη σελίδα με τα settings components της εφαρμογής, ώστε να μοιάζει με τις δικές της σελίδες και η αναζήτηση να μπορεί να αποκαλύπτει τις
+γραμμές της:
+
+```tsx
+const ui = ctx.ui
+
+const AcmeSettings = () => (
+  <ui.SettingsLayout title={ctx.t("title")} description={ctx.t("description")}>
+    <ui.SettingsSection title={ctx.t("settings.section")}>
+      <ui.SettingsRow id="sync" title={ctx.t("settings.sync")} description={ctx.t("settings.sync.description")}>
+        <ui.Switch label={ctx.t("settings.sync")} hideLabel checked={sync()} onChange={setSync} />
+      </ui.SettingsRow>
+    </ui.SettingsSection>
+  </ui.SettingsLayout>
+)
+```
+
+- Μια δική σας σελίδα αποδίδει `SettingsLayout`, μια ενότητα σε μια σελίδα host (`page`) αποδίδει `SettingsSection`, και γραμμές
+  σε μια ενότητα host (`section`) αποδίδουν `SettingsRow`s.
+- Το `id` μιας γραμμής είναι το `SettingEntry.id` που την αποκαλύπτει: η αναζήτηση μετακινείται στη γραμμή και την επισημαίνει.
+- Δείτε [Settings components](#settings-components) για τα props τους.
+
+#### Reference
+
+```ts
+interface SettingsPage {
+  id: string
+  page?: "general" | "servers"
+  section?: "general"
+  title: string
+  icon?: IconName
+  entries?: SettingEntry[]
+  render(input: { target?: string }): JSX.Element
+}
+
+interface SettingEntry {
+  id: string
+  title: string
+  description?: string
+  keywords?: string
+}
+```
+
+### Slots
+
+Το `Slot` αποδίδει UI σε ένα από τα τέσσερα slots παραθύρου.
+
+```tsx
+import { Slot } from "@opencode/plugin/gui"
+
+ctx.add(Slot, {
+  at: "session.header",
+  order: 10,
+  render: (input) => <UsageRing session={input.session} active={input.active} />,
+})
+```
+
+- Το `window.bottom` είναι μια λωρίδα πλήρους πλάτους στο κάτω μέρος του παραθύρου, πάνω από τα toasts.
+- Το `session.header` είναι η γραμμή τίτλου του timeline της συνεδρίας. Ένα cached timeline παραμένει προσαρτημένο όσο είναι κρυφό, με `active`
+  `false`.
+- Το `session.location.menu` προσθέτει στοιχεία στο μενού έργου, μετά τις λεπτομέρειες τοποθεσίας του.
+- Το `session.panel.end` περιέχει ενέργειες στο τελικό άκρο της λωρίδας καρτελών της πλαϊνής περιοχής.
+- Το `order` ταξινομεί τα στοιχεία σε ένα slot.
+
+Το `session.location.menu` λαμβάνει `shown`, το οποίο είναι `true` όσο είναι ανοιχτό το μενού έργου. Εγγραφείτε στα δεδομένα τοποθεσίας
+μόνο όσο είναι `true`:
+
+```tsx
+ctx.add(Slot, {
+  at: "session.location.menu",
+  render: (input) => <BranchStatus session={input.session} screen={input.screen} shown={input.shown} />,
+})
+```
+
+Το μενού έργου είναι ένα μενού host: αποδώστε τις γραμμές του με `ctx.ui.MenuItem`, `MenuSub`, `MenuGroup` και `MenuSeparator`,
+ώστε να πλοηγούνται με το πληκτρολόγιο και να κλείνουν το μενού όπως οι γραμμές του host. Δείτε [Γραμμές μενού](#γραμμές-μενού).
+
+```tsx
+ctx.add(Slot, {
+  at: "session.location.menu",
+  render: (input) => <ctx.ui.MenuItem label={ctx.t("usage")} icon="status" onSelect={() => openUsage(input.session)} />,
+})
+```
+
+#### Reference
+
+```ts
+type Slot = {
+  [At in keyof SlotMap]: { at: At; order?: number; render(input: SlotMap[At]): JSX.Element }
+}[keyof SlotMap]
+
+interface SlotMap {
+  "window.bottom": Record<string, never>
+  "session.header": { screen: SessionScreen; session: MountedSession; active: boolean }
+  "session.location.menu": { screen: SessionScreen; session: MountedSession; shown: boolean }
+  "session.panel.end": { screen: SessionScreen; session: MountedSession }
+}
+```
+
+### Στοιχεία μενού
+
+Το `MenuItem` προσθέτει μια καταχώριση στο μενού **+** του πλαϊνού panel (`"session.panel"`), στο μενού **Add server** (`"server.add"`),
+ή στο μενού κάθε γραμμής server στις Settings (`"server.row"`).
+
+```ts
+import { MenuItem } from "@opencode/plugin/gui"
+
+ctx.add(MenuItem, (): MenuItem => {
+  const session = ctx.sessions.current()
+
+  return {
+    menu: "session.panel",
+    id: "open",
+    title: ctx.t("menu.open"),
+    icon: "folder",
+    keybind: `${ctx.id}.open`,
+    opened: !!session && ctx.layout.state(`${ctx.id}:main`, session) !== "closed",
+    run: () => {
+      if (session) ctx.layout.open(`${ctx.id}:main`, session)
+    },
+  }
+})
+```
+
+- Το `order` ταξινομεί τα στοιχεία σε αύξουσα σειρά. Από προεπιλογή είναι `0`.
+- Το `run` ενός στοιχείου `server.row` λαμβάνει το κλειδί server της γραμμής. Το `when` παραθέτει το στοιχείο μόνο σε ορισμένες γραμμές, και το `enabled`
+  το εμφανίζει απενεργοποιημένο σε άλλες.
+
+Ένα στοιχείο `session.panel` είναι επίσης ένα πρόγραμμα εκκίνησης (launcher). Όταν ο χρήστης ανοίγει την πλαϊνή περιοχή χωρίς καρτέλες, ή κάνει κλικ στο **+** ενώ κανένα
+στοιχείο δεν είναι `primary`, ο host εμφανίζει μια προβολή **New tab** που παραθέτει τους launchers.
+
+- Το `icon` είναι το εικονίδιο του στοιχείου, και το `keybind` ένα δημοσιευμένο id εντολής του οποίου τη συντόμευση εμφανίζει το στοιχείο.
+- Το `description` είναι μια σύντομη διακριτική λεπτομέρεια μετά τον τίτλο σε μια γραμμή launcher, όπως ένα πλήθος.
+- Το `opened: true` σημαίνει ότι η καρτέλα που ανοίγει το στοιχείο είναι ήδη ανοιχτή. Οι λίστες launcher παραλείπουν το στοιχείο, και το μενού **+**
+  εξακολουθεί να το παραθέτει.
+- Το `primary: true` κάνει το **+** να εκτελεί το στοιχείο απευθείας αντί να εμφανίζει τους launchers. Το πρώτο primary στοιχείο σε `order`
+  κερδίζει. Το άνοιγμα της πλαϊνής περιοχής χωρίς καρτέλες εξακολουθεί να εμφανίζει την προβολή **New tab**, η οποία παραθέτει τα στοιχεία που δεν είναι
+  primary και δεν είναι ανοιχτά.
+- Το `ctx.layout.side.menu()` παραθέτει τα στοιχεία `session.panel` κάθε plugin, για έναν δικό σας launcher· δείτε
+  [Διάταξη](#διάταξη).
+
+#### Reference
+
+```ts
+type MenuItem = SessionPanelMenuItem | ServerAddMenuItem | ServerRowMenuItem
+
+interface SessionPanelMenuItem {
+  menu: "session.panel"
+  id: string
+  title: string
+  order?: number
+  icon?: IconName
+  keybind?: string
+  description?: string
+  opened?: boolean
+  primary?: true
+  run(): void
+}
+
+interface ServerAddMenuItem {
+  menu: "server.add"
+  id: string
+  title: string
+  order?: number
+  run(): void
+}
+
+interface ServerRowMenuItem {
+  menu: "server.row"
+  id: string
+  title: string
+  order?: number
+  when?(server: string): boolean
+  enabled?(server: string): boolean
+  run(server: string): void
+}
+```
+
+### Στοιχεία γραμμής τίτλου
+
+Το `TitlebarItem` αποδίδει ένα κουμπί pill στη γραμμή τίτλου του παραθύρου ή στο υποσέλιδο καρτελών. Η ετικέτα του εμφανίζεται κατά την αιώρηση (hover).
+
+```ts
+import { TitlebarItem } from "@opencode/plugin/gui"
+
+ctx.add(TitlebarItem, (): TitlebarItem | undefined =>
+  syncing() ? { id: "sync", label: ctx.t("syncing"), icon: "server", busy: true, run: () => sync() } : undefined,
+)
+```
+
+- Το `title` είναι το προσβάσιμο όνομα όταν διαφέρει από το `label`.
+- Το `busy` εμφανίζει ένα spinner και απενεργοποιεί το pill. Το `pressed` το εμφανίζει πατημένο.
+- Το `run` εκτελείται με κλικ. Παραλείψτε το για ένα στοιχείο που μόνο προβάλλεται.
+
+#### Reference
+
+```ts
+interface TitlebarItem {
+  id: string
+  label: string
+  title?: string
+  icon?: IconName
+  busy?: boolean
+  pressed?: boolean
+  run?(): void
+}
+```
+
+### Composer pills
+
+Το `ComposerPill` προσθέτει ένα pill στη γραμμή πάνω από τον composer μιας συνεδρίας, δίπλα στα pills εργασίας παρασκηνίου και todo της εφαρμογής.
+Χρησιμοποιήστε το για κατάσταση που ανήκει στη συνεδρία στην οποία εργάζεται ο χρήστης, όπως τα pull requests του branch της. Τα pills
+αιωρούνται πάνω από το timeline, οπότε ένα pill που έρχεται ή φεύγει δεν αλλάζει ποτέ το μέγεθος του composer. Η γραμμή ακολουθεί τη στοίχιση
+δραστηριότητας παρασκηνίου του χρήστη και δεν εμφανίζεται στη συνεδρία ενός subagent.
+
+Το `show` επιστρέφει το pill για μία συνεδρία, ή `undefined` για να μην εμφανίσει κανένα εκεί. Ο host το εκτελεί για κάθε προσαρτημένο
+composer, και ξανά όταν αλλάζει αυτό που διαβάζει. Αυτό το plugin παραθέτει τα ανοιχτά pull requests του καταλόγου κάθε συνεδρίας
+μέσω του [RPC](/build/plugins/rpc) του τμήματος server του, και τα εμφανίζει ως ένα pill:
+
+```tsx
+import { createStore } from "solid-js/store"
+import { ComposerPill, createKeyed } from "@opencode/plugin/gui"
+import { GitHub, type Pull } from "./rpc"
+
+const [pulls, setPulls] = createStore<Record<string, readonly Pull[]>>({})
+
+createKeyed(
+  () => ctx.sessions.current()?.directory,
+  (directory) =>
+    void ctx.client
+      .rpc(GitHub)
+      .pulls({ directory })
+      .then((list) => setPulls(directory, list)),
+)
+
+ctx.add(ComposerPill, {
+  id: "pulls",
+  show: (input) => {
+    const list = pulls[input.session.directory] ?? []
+
+    if (list.length === 0) return undefined
+
+    return {
+      icon: "github",
+      label: ctx.plural("pulls", list.length),
+      tone: list.some((pull) => pull.checks === "failure") ? "danger" : undefined,
+      title: ctx.t("pulls.title"),
+      rows: list.map((pull) => ({
+        id: String(pull.number),
+        label: `#${pull.number} ${pull.title}`,
+        icon: pull.checks === "failure" ? "circle-x" : "circle-check",
+        tone: pull.checks === "failure" ? "danger" : "success",
+        detail: pull.branch,
+        run: () => ctx.system.openExternal(pull.url),
+      })),
+    }
+  },
+})
+```
+
+- Το `label` είναι το κείμενο του pill και περικόπτεται όταν είναι μακρύ. Το `icon` είναι προαιρετικό.
+- Το `tone` χρωματίζει το εικονίδιο: `"success"`, `"warning"` ή `"danger"`.
+- Για ένα γλυπτό (glyph) που δεν διαθέτει η εφαρμογή, όπως ένα σύμβολο κατάστασης που κινείται, [δηλώστε το δικό σας εικονίδιο](#εικονίδια) και περάστε
+  `ctx.icons.<name>`. Λαμβάνει το `tone` όπως κάθε εικονίδιο, και η κίνησή του συνεχίζεται όσο το `show` εκτελείται ξανά.
+- Τα `rows` κάνουν το pill να ανοίγει ένα μενού κάτω από την επικεφαλίδα `title`, ή `label` χωρίς αυτό. Κάθε γραμμή έχει το δικό της `icon`,
+  `tone` και διακριτικό `detail`, και εκτελεί `run` όταν επιλεγεί· μια γραμμή χωρίς `run` μόνο προβάλλεται.
+- Χωρίς `rows`, το pill εκτελεί `run` με κλικ.
+- Το `title` είναι επίσης το προσβάσιμο όνομα του pill όταν διαφέρει από το `label`.
+- Το `order` ταξινομεί τα pills σας μεταξύ των pills άλλων plugins, με το μικρότερο πρώτο. Τα ίδια τα pills της εφαρμογής έρχονται πρώτα.
+- Ένα `show` που κάνει throw αποτυγχάνει μόνο τη συνεισφορά του plugin σας.
+
+#### Reference
+
+```ts
+interface ComposerPill {
+  id: string
+  order?: number
+  show(input: ComposerPillProps): ComposerPillView | undefined
+}
+
+interface ComposerPillProps {
+  session: MountedSession
+  screen: SessionScreen
+}
+
+interface ComposerPillView {
+  label: string
+  icon?: IconName
+  tone?: ComposerPillTone
+  title?: string
+  rows?: ComposerPillRow[]
+  run?(): void
+}
+
+interface ComposerPillRow {
+  id: string
+  label: string
+  icon?: IconName
+  tone?: ComposerPillTone
+  detail?: string
+  run?(): void
+}
+
+type ComposerPillTone = "success" | "warning" | "danger"
+```
+
+### Μπλοκ κώδικα
+
+Το `CodeBlock` αποδίδει τα περιφραγμένα μπλοκ κώδικα (fenced code blocks) των γλωσσών που παραθέτετε ως δικό σας UI, στη θέση του επισημασμένου κώδικα.
+Χρησιμοποιήστε το για περιεχόμενο που διαβάζεται καλύτερα σχεδιασμένο παρά ως πηγαίος κώδικας, όπως ένας πίνακας ` ```csv ` ή ένας
+μαθηματικός τύπος ` ```latex `:
+
+```tsx
+import { For } from "solid-js"
+import { CodeBlock } from "@opencode/plugin/gui"
+
+ctx.add(CodeBlock, {
+  languages: ["csv"],
+  render: (props) => {
+    const rows = props.code.split("\n").map((line) => line.split(","))
+
+    if (rows.length < 2) return undefined
+
+    return (
+      <table>
+        <tbody>
+          <For each={rows}>
+            {(row) => (
+              <tr>
+                <For each={row}>{(cell) => <td>{cell}</td>}</For>
+              </tr>
+            )}
+          </For>
+        </tbody>
+      </table>
+    )
+  },
+})
+```
+
+- Οι `languages` συγκρίνονται με την πρώτη λέξη του info string του φράχτη, με πεζά: το ` ```CSV title="Q3" `
+  ταιριάζει με `csv`. Ο host δεν επιλύει ψευδώνυμα (aliases), οπότε παραθέστε κάθε όνομα που αποδέχεστε.
+- Το `render` λαμβάνει το `code` του μπλοκ, τη `language` του και τη `session` που το εμφανίζει. Επιστρέψτε `undefined` ή `null` για να
+  διατηρήσετε τον επισημασμένο κώδικα, για παράδειγμα όταν η πηγή δεν αναλύεται.
+- Ένα render που κάνει throw καταγράφει το σφάλμα κάτω από το plugin σας και το μπλοκ εμφανίζει τον κώδικά του. Οι άλλες συνεισφορές σας
+  συνεχίζουν να λειτουργούν.
+- Όταν πολλά plugins παραθέτουν μια γλώσσα, το πρώτο που συνεισέφερε την αποδίδει. Ο renderer σας αντικαθιστά επίσης το δικό της
+  διάγραμμα Mermaid της εφαρμογής όταν παραθέτετε `mermaid`.
+
+#### Streaming
+
+Ο host αποδίδει ένα μπλοκ μόνο αφού φτάσει ο φράχτης κλεισίματος. Ενώ το μπλοκ κάνει stream, και σε ένα μήνυμα που σταμάτησε
+στη μέση του μπλοκ, ο χρήστης βλέπει τον επισημασμένο κώδικα· στη συνέχεια το UI σας τον αντικαθιστά επιτόπου. Το render σας δεν βλέπει ποτέ μισό μπλοκ.
+
+#### Πού εφαρμόζεται
+
+| Επιφάνεια                                                          | Περιεχόμενο μπλοκ κώδικα |
+| ------------------------------------------------------------------ | ------------------------ |
+| Timeline: κείμενο βοηθού και έξοδος εργαλείου                      | Ναι                      |
+| Πλαϊνά panels στην οθόνη συνεδρίας, π.χ. η προεπισκόπηση Markdown  | Ναι                      |
+| `ctx.ui.Markdown` αποδιδόμενο στην οθόνη συνεδρίας                 | Ναι                      |
+| `ctx.ui.Code`, και Markdown μέσα στο δικό σας `CodeBlock` render   | Όχι                      |
+| Σελίδες ρυθμίσεων, διάλογοι και άλλες επιφάνειες εκτός οθόνης      | Όχι                      |
+
+#### Διάταξη και απόδοση
+
+- Τα μπλοκ γλωσσών που δεν παραθέτει κανένα plugin δεν κοστίζουν τίποτα· μόνο ένα μπλοκ μιας καταχωρισμένης γλώσσας αποδίδει το UI σας, και μόνο όσο
+  η γραμμή του στο timeline βρίσκεται στην οθόνη.
+- Το μπλοκ μεγαλώνει και μικραίνει με το UI σας. Δώστε στο ασύγχρονο περιεχόμενο ένα ελάχιστο ύψος, ώστε το timeline να μετατοπίζεται λιγότερο
+  όταν φτάνει.
+- Το μπλοκ διατηρεί το κουμπί Copy, το οποίο αντιγράφει την πηγή, και τα κουμπιά `CodeBlockAction` σας στην επάνω τελική γωνία του.
+
+### Ενέργειες μπλοκ κώδικα
+
+Το `CodeBlockAction` προσθέτει ένα κουμπί δίπλα στο κουμπί Copy των μπλοκ κώδικα των γλωσσών που παραθέτετε. Το `run` λαμβάνει το
+ίδιο μπλοκ που λαμβάνει ένα render `CodeBlock`:
+
+```ts
+import { CodeBlockAction } from "@opencode/plugin/gui"
+
+ctx.add(CodeBlockAction, {
+  id: "run",
+  languages: ["sh", "bash", "shell", "zsh"],
+  icon: "terminal",
+  get title() {
+    return ctx.t("run")
+  },
+  run: (input) => runInTerminal(input.code, input.session),
+})
+```
+
+- Το κουμπί εμφανίζεται μόλις φτάσει ο φράχτης κλεισίματος του μπλοκ, οπότε δεν ενεργεί ποτέ σε μισή εντολή.
+- Τα κουμπιά αποκαλύπτονται με το Copy κατά την αιώρηση ή την εστίαση πληκτρολογίου, πριν από αυτό, σε αύξουσα σειρά `order`.
+- Διαβάστε το `title` από έναν getter ώστε να ακολουθεί την τοπική ρύθμιση.
+- Ένα `run` που κάνει throw ή απορρίπτεται καταγράφεται κάτω από το plugin σας και δεν αλλάζει τίποτα άλλο.
+
+#### Reference
+
+```ts
+interface CodeBlock {
+  languages: string[]
+  render(props: CodeBlockProps): JSX.Element | undefined
+}
+
+interface CodeBlockAction {
+  id: string
+  languages: string[]
+  icon: IconName
+  title: string
+  order?: number
+  run(input: CodeBlockProps): void | Promise<void>
+}
+
+interface CodeBlockProps {
+  code: string
+  language: string
+  session?: MountedSession
+}
+```
+
+### Link handlers
+
+Το `LinkHandler` ανοίγει τοπικούς συνδέσμους αρχείων ή προσαρμοσμένους συνδέσμους που κάνουν κλικ οι χρήστες σε μηνύματα ή chips του composer. Ο handler με την
+υψηλότερη `priority` του οποίου το `match` επιστρέφει true ανοίγει τον σύνδεσμο.
+
+```ts
+import { LinkHandler } from "@opencode/plugin/gui"
+
+ctx.add(LinkHandler, {
+  priority: 10,
+  match: (link) => link.href.endsWith(".acme"),
+  open: (link) => openAcmeFile(link.href, link.session),
+  exists: (link) => acmeFileExists(link.href),
+})
+```
+
+- Το `href` είναι ο στόχος: μια διαδρομή, ένα URL ή ένας σύνδεσμος `file://`.
+- Το `origin` είναι το plugin που παρήγαγε το συνδεδεμένο στοιχείο.
+- Το `exact` σημαίνει ότι η διαδρομή είναι ένα γνωστό αρχείο χώρου εργασίας, όχι μια εικασία από κείμενο.
+- Ένας σύνδεσμος `background` δεν πρέπει να αλλάζει την προβολή στενής οθόνης.
+- Το `base` είναι ο σχετικός με τον χώρο εργασίας κατάλογος στον οποίο γράφτηκε ο σύνδεσμος.
+- Χωρίς `exists`, το `ctx.links.exists` απαντά `false`, οπότε το κείμενο δεν μοιάζει ποτέ με σύνδεσμο που δεν μπορεί να ανοίξει ο handler.
+
+#### Reference
+
+```ts
+interface LinkHandler {
+  priority?: number
+  match(link: Link): boolean
+  open(link: Link): void
+  exists?(link: Link): boolean | Promise<boolean>
+}
+
+interface Link {
+  href: string
+  origin?: string
+  exact?: boolean
+  background?: boolean
+  base?: string
+  session?: SessionRef
+}
+```
+
+### Servers
+
+Το `Server` συνεισφέρει μια λίστα συνδέσεων server, όπως servers που ξεκινά το plugin σας σε άλλα μηχανήματα.
+
+```ts
+import { Server } from "@opencode/plugin/gui"
+
+ctx.add(
+  Server,
+  (): Server => ({
+    ready: loaded(),
+    entries: machines().map((machine) => ({
+      id: machine.id,
+      name: machine.name,
+      label: "Acme",
+      state: machine.url ? "ready" : "starting",
+      http: machine.url ? { url: machine.url } : undefined,
+    })),
+  }),
+)
+```
+
+- Η εκκίνηση περιμένει να είναι κάθε πηγή `ready`. Οι καταχωρίσεις μιας έτοιμης πηγής είναι το πλήρες απόθεμά της.
+- Το `order` ταξινομεί τις πηγές σε αύξουσα σειρά.
+- Το κλειδί κάθε καταχώρισης είναι `<plugin id>:<id>`. Το `label` είναι ένα σύντομο σήμα δίπλα στο `name` της.
+- Το `auth` σημαίνει ότι ο server περιμένει να συνδεθεί ο χρήστης, και το `incompatible` ότι εκτελεί μια έκδοση που δεν υποστηρίζει αυτή η εφαρμογή.
+- Το `listed: false` κρατά την καταχώριση εκτός της λίστας server της εφαρμογής. Οι Settings εξακολουθούν να την εμφανίζουν.
+- Το `http` είναι το endpoint, μόλις ο server είναι `ready`.
+- Το `reconnect` επιλύει ξανά ένα πεσμένο endpoint, το `connect` προετοιμάζει έναν server που δεν είναι έτοιμος, και το `remove` εκτελείται πριν
+  αφαιρεθεί η καταχώριση.
+- Το `row` αποδίδει τη γραμμή ρυθμίσεων του server, και το `cover` καλύπτει τη δρομολογημένη συνεδρία όσο ο server δεν είναι έτοιμος.
+- Ένα `row` λαμβάνει το `Indicator` κατάστασης του host, τον τελευταίο έλεγχο `health()`, και τα `Items` του μενού `server.row` της γραμμής.
+  Το `remove()` του εκτελεί το `remove` της καταχώρισης και στη συνέχεια κλείνει τις καρτέλες του server.
+
+#### Reference
+
+```ts
+interface Server {
+  ready: boolean
+  order?: number
+  entries: ServerEntry[]
+}
+
+interface ServerEntry {
+  id: string
+  name: string
+  label?: string
+  state: "stopped" | "starting" | "auth" | "ready" | "failed" | "incompatible"
+  listed?: boolean
+  http?: { url: string; password?: string }
+  reconnect?(signal: AbortSignal): Promise<{ url: string; password?: string }>
+  connect?(): Promise<boolean>
+  remove?(): Promise<void>
+  row?(row: ServerRow): JSX.Element
+  cover?(input: { tab: string }): JSX.Element
+}
+
+interface ServerRow {
+  key: string
+  health(): ServerHealth | undefined
+  Indicator(props: { health?: ServerHealth; connecting?: boolean; auth?: boolean }): JSX.Element
+  remove(): Promise<void>
+  Items(): JSX.Element
+}
+
+interface ServerHealth {
+  healthy: boolean
+  version?: string
+  incompatible?: boolean
+  checking?: boolean
+}
+```
+
+### Στυλ
+
+Το `Style` εισάγει μια συμβολοσειρά CSS στο έγγραφο όσο η συνεισφορά είναι ενεργή.
+
+```ts
+import { Style } from "@opencode/plugin/gui"
+import css from "./panel.css?inline"
+
+ctx.add(Style, css)
+```
+
+### Θέματα
+
+Το `Theme` προσθέτει ένα χρωματικό θέμα στο Settings › Appearance › Theme. Δέχεται την ίδια μορφή με τα δικά της αρχεία θεμάτων της εφαρμογής, οπότε
+ένα αρχείο θέματος γίνεται import ως έχει.
+
+```ts
+import { Theme } from "@opencode/plugin/gui"
+import midnight from "./midnight.json"
+
+ctx.add(Theme, midnight)
+```
+
+Ένα αρχείο θέματος ονομάζει τον εαυτό του και δίνει μια φωτεινή και μια σκοτεινή παραλλαγή. Κάθε παραλλαγή ξεκινά από ένα `palette` ή από `seeds`,
+ποτέ και τα δύο, και μπορεί να καρφιτσώσει μεμονωμένα tokens με `overrides`.
+
+```json
+{
+  "$schema": "https://opencode.ai/desktop-theme.json",
+  "name": "Midnight",
+  "id": "midnight",
+  "light": {
+    "palette": {
+      "neutral": "#eceff4",
+      "ink": "#2e3440",
+      "primary": "#5e81ac",
+      "success": "#8fbcbb",
+      "warning": "#d08770",
+      "error": "#bf616a",
+      "info": "#81a1c1"
+    }
+  },
+  "dark": {
+    "palette": {
+      "neutral": "#1b1f27",
+      "ink": "#e5e9f0",
+      "primary": "#88c0d0",
+      "success": "#a3be8c",
+      "warning": "#d08770",
+      "error": "#bf616a",
+      "info": "#81a1c1"
+    },
+    "overrides": { "syntax-keyword": "#88c0d0" }
+  }
+}
+```
+
+- Ο επιλογέας παραθέτει τα θέματα των plugins ανάμεσα στα θέματα της εφαρμογής, αλφαβητικά κατά `name`.
+- Ο host δίνει κλειδί σε κάθε θέμα ως `<plugin id>:<theme id>`, ώστε να μην αντικαθιστά ποτέ ένα θέμα εφαρμογής ή άλλου plugin.
+- Η απόσυρση του θέματος, ή η απενεργοποίηση του plugin, το αφαιρεί από τον επιλογέα. Ένας χρήστης που το επέλεξε διατηρεί την επιλογή: το
+  παράθυρο εμφανίζει το προεπιλεγμένο θέμα μέχρι να επιστρέψει το θέμα.
+- Κατά την εκκίνηση, το παράθυρο εμφανίζει τα χρώματα που αποθηκεύτηκαν στην cache από την τελευταία εκτέλεση μέχρι το plugin να συνεισφέρει ξανά το θέμα.
+
+## Host APIs
+
+Τα Host APIs είναι ιδιότητες του `ctx`. Κανένα από αυτά δεν κάνει throw πριν προσαρτηθεί η διεπαφή της εφαρμογής: οι αναγνώσεις επιστρέφουν τις τεκμηριωμένες
+προεπιλογές τους, και οι πρώιμες εγγραφές, όπως `ctx.layout.open`, `ctx.dialogs.open` και ενημερώσεις store, περιμένουν και εφαρμόζονται με σειρά
+κλήσης μόλις αποδοθεί το πρώτο route.
+
+```ts
+ctx.add(Command, () => ({
+  id: "copy-directory",
+  title: ctx.t("command.copyDirectory"),
+  run: () => {
+    const session = ctx.sessions.current()
+
+    if (session) void ctx.system.copy(session.directory)
+  },
+}))
+```
+
+Οι παρακάτω ενότητες καλύπτουν κάθε API. Τα `ctx.options`, `ctx.client` και `ctx.app` είναι το
+[κοινόχρηστο context](#κοινόχρηστο-context), τα `ctx.provide`, `ctx.use` και `ctx.main` λειτουργούν με
+[συμβόλαια και tokens](#συμβόλαια-και-tokens), το `ctx.stores` περιέχει τα stores που [δηλώνει](#ορισμός-του-gui-plugin) το plugin, και το `ctx.icons` περιέχει τα ονόματα των [εικονιδίων](#εικονίδια) που δηλώνει.
+
+#### Reference
+
+```ts
+interface SetupContext<D> extends Context {
+  stores: Record<string, Persisted<unknown> | ((session: SessionRef) => Persisted<unknown>)>
+  icons: Record<string, PluginIconName>
+}
+
+interface Context {
+  id: string
+  options: PluginOptions
+  client: OpenCodeClient
+  app: App
+  signal: AbortSignal
+  add<T>(registry: Registry<T>, item: () => T | undefined): Cleanup
+  add<T>(registry: Registry<T>, item: T): Cleanup
+  list<T>(registry: Registry<T>): T[]
+  provide<T>(token: Contract<T>, impl: T): Cleanup
+  use<T>(token: Contract<T>): () => Live<T>
+  use<S extends IpcSpec>(token: Ipc<S>): () => Live<IpcClient<S>>
+  main<S extends IpcSpec>(token: Ipc<S>): IpcClient<S>
+  t(key: string, params?: Record<string, string | number | boolean>): string
+  plural(key: string, count: number, params?: Record<string, string | number | boolean>): string
+  layout: Layout
+  sessions: Sessions
+  screen: Screen
+  servers: Servers
+  storage: Storage
+  dialogs: Dialogs
+  toast: Toasts
+  attention: Attention
+  tabs: Tabs
+  keybinds: Keybinds
+  commands: Commands
+  links: Links
+  embeds: Embeds
+  ui: Ui
+  system: System
+  desktop: Desktop | undefined
+  locale: Locale
+  appearance: Appearance
+  router: Router
+  workspaces: Workspaces
+}
+```
+
+### Διάταξη
+
+Το `ctx.layout.open(key, session, options?)` ανοίγει μια καρτέλα panel από το κλειδί της, `<plugin id>:<tab id>`. Λειτουργεί για συνεδρίες
+που δεν είναι προσαρτημένες.
+
+```ts
+const session = ctx.sessions.current()
+
+if (session) ctx.layout.open(`${ctx.id}:main`, session, { tab: "select", background: true })
+```
+
+- Το `tab: "open"`, η προεπιλογή, επιλέγει την καρτέλα στη θέση προεπισκόπησης. Το `"preview"` την καθιστά τη νέα προεπισκόπηση, το `"append"` την
+  προσθέτει χωρίς να την επιλέγει, και το `"select"` την προσθέτει και την επιλέγει, διατηρώντας την προεπισκόπηση.
+- Το `background: true` διατηρεί την τρέχουσα προβολή σε στενές οθόνες και ανοίγει την πλαϊνή περιοχή, για μια ενέργεια που ο χρήστης δεν
+  ξεκίνησε από το panel.
+- Το `close(key, session)` αφαιρεί την καρτέλα και καλεί το `close` του panel της. Το `toggle(key, session)` κλείνει μια ορατή καρτέλα, αλλιώς
+  την ανοίγει.
+- Το `hide(key, session)` κρύβει το παράθυρο (pane) που εμφανίζει μια ορατή καρτέλα, χωρίς να κλείσει την καρτέλα: την πλαϊνή περιοχή, ή το κάτω
+  παράθυρο για μια καρτέλα που ο χρήστης μετέφερε εκεί. Το άνοιγμα της καρτέλας ξανά εμφανίζει το παράθυρό της.
+- Το `state(key, session)` είναι `"closed"` όταν η καρτέλα δεν βρίσκεται στη λωρίδα, `"open"` όταν είναι αλλά το παράθυρό της εμφανίζει άλλη
+  καρτέλα, `"active"` όταν το παράθυρό της την εμφανίζει αλλά το παράθυρο είναι κρυφό (η πλαϊνή περιοχή είναι κλειστή, ή το κάτω παράθυρο είναι
+  κρυφό), και `"visible"` όταν βρίσκεται στην οθόνη.
+- Το `stored(session)` είναι τα ids καρτελών αυτού του plugin που είναι αποθηκευμένα στην πλαϊνή λωρίδα της συνεδρίας.
+- Το `ready()` είναι `true` μόλις φορτωθεί η αποθηκευμένη διάταξη, και το `narrow()` όσο το viewport είναι κάτω από 768px.
+- Το `side.opened(session)` είναι `true` όσο η πλαϊνή περιοχή είναι ανοιχτή, και το `side.toggle(session)` την ανοίγει ή την κλείνει.
+- Το `side.menu()` παραθέτει τα [στοιχεία μενού](#στοιχεία-μενού) `session.panel` κάθε plugin κατά `order`, για έναν δικό σας launcher.
+- Τα `side.width(panel)` και `side.resize(panel, width)` διαβάζουν και αποθηκεύουν το πλάτος πλαϊνής περιοχής ενός από τα panels σας· δείτε
+  [Πλάτος panel](#πλάτος-panel).
+- Το `sidebar.opened()` είναι η προτίμηση εσωτερικής πλαϊνής γραμμής που μοιράζεται κάθε πλαϊνό panel.
+- Το `scroll` αποθηκεύει μετατοπίσεις κύλισης ανά συνεδρία και κλειδί.
+- Το `settings(page?)` ανοίγει τις Settings. Το `project(server, title)` ανοίγει τον επιλογέα καταλόγου ενός έργου και ένα νέο πρόχειρο.
+- Το `draft({ server, directory, prompt })` ανοίγει μια νέα πρόχειρη συνεδρία στη δική της καρτέλα, με το prompt συμπληρωμένο για να το
+  ελέγξει και να το στείλει ο χρήστης.
+
+```ts
+const session = ctx.sessions.current()
+const launchers = () => ctx.layout.side.menu().filter((item) => !item.primary && !item.opened)
+
+if (session) {
+  ctx.layout.draft({ server: session.server.id, directory: session.directory, prompt: ctx.t("setup.prompt") })
+}
+```
+
+#### Reference
+
+```ts
+interface Layout {
+  open(key: string, session: SessionRef, options?: OpenOptions): void
+  close(key: string, session: SessionRef): void
+  toggle(key: string, session: SessionRef): void
+  hide(key: string, session: SessionRef): void
+  state(key: string, session: SessionRef): PanelState
+  stored(session: SessionRef): string[]
+  ready(): boolean
+  narrow(): boolean
+  side: {
+    opened(session: SessionRef): boolean
+    toggle(session: SessionRef): void
+    menu(): SessionPanelMenuItem[]
+    width(panel: string): number | undefined
+    resize(panel: string, width: number): void
+  }
+  sidebar: {
+    opened(): boolean
+  }
+  scroll: {
+    get(session: SessionRef, key: string): { x: number; y: number } | undefined
+    set(session: SessionRef, key: string, value: { x: number; y: number }): void
+  }
+  settings(page?: string): void
+  project(server: string, title: string): void
+  draft(input: { server: string; directory: string; prompt: string }): void
+}
+
+type PanelState = "closed" | "open" | "active" | "visible"
+
+interface OpenOptions {
+  tab?: "open" | "preview" | "append" | "select"
+  background?: boolean
+}
+```
+
+### Συνεδρίες και οθόνη συνεδρίας
+
+Το `ctx.sessions.current()` είναι η δρομολογημένη συνεδρία, και το `ctx.screen.current()` είναι η οθόνη της. Και τα δύο είναι `undefined` στην αρχική οθόνη (Home)
+και σε ένα πρόχειρο (draft). Διαβάστε τα εκεί όπου ενεργείτε, ποτέ μία φορά στο `setup`.
+
+```ts
+const session = ctx.sessions.current()
+const file = ctx.screen.current()?.file
+
+if (session && file) void file.sync("README.md")
+```
+
+- Το `key` είναι `<server id>\n<session id>`, μοναδικό μεταξύ servers. Χρησιμοποιήστε το ως κλειδί για κατάσταση ανά συνεδρία.
+- Το `tab` είναι το κλειδί της καρτέλας κελύφους που κατέχει τη συνεδρία. Το `pending` είναι `true` όσο ο server τη δημιουργεί ακόμη.
+- Το `directory` είναι ο κατάλογος χώρου εργασίας της συνεδρίας, και το `local` είναι `true` όταν αυτός είναι η ρίζα του έργου.
+- Το `listedProject` είναι το έργο της πλαϊνής γραμμής στο οποίο ανήκει η συνεδρία.
+- Το `visit` είναι ένα νέο αντικείμενο κάθε φορά που δρομολογείται η συνεδρία.
+- Το `background` παραθέτει τους εκτελούμενους subagents και τις εντολές shell της συνεδρίας.
+- Το `ctx.sessions.list()` επιστρέφει τις συνεδρίες των ανοιχτών καρτελών κελύφους.
+- Το `file` της οθόνης διαβάζει τα αρχεία του χώρου εργασίας, και το `comment` περιέχει τα σχόλια γραμμής του επόμενου prompt.
+  Το `composer` είναι το επόμενο prompt: το κείμενό του, τα συνημμένα τμήματα και το μοντέλο· δείτε
+  [Επισύναψη στον composer](#επισύναψη-στον-composer).
+- Το `file.sync(path)` φορτώνει ένα αρχείο και ζητά από τον server να το παρακολουθεί για αλλαγές. Καλέστε `file.unwatch(path)` όταν κλείνει η
+  καρτέλα του αρχείου.
+
+#### Reference
+
+```ts
+interface Sessions {
+  list(): SessionRef[]
+  current(): MountedSession | undefined
+}
+
+interface SessionRef {
+  key: string
+  id: string
+  tab: string
+  server: ServerRef
+  pending: boolean
+  location: LocationRef | undefined
+}
+
+interface MountedSession extends SessionRef {
+  visit: object
+  project: Project | undefined
+  listedProject: { worktree: string; name?: string; icon?: Project["icon"] } | undefined
+  directory: string
+  local: boolean
+  background: BackgroundTask[]
+}
+
+interface Screen {
+  current(): SessionScreen | undefined
+}
+
+interface SessionScreen {
+  file: Files
+  comment: Comments
+  composer: Composer
+}
+
+interface Files {
+  root: string
+  ready(): boolean
+  resolve(path: string): string
+  absolute(path: string): boolean
+  get(path: string): FileState | undefined
+  missing(path: string): boolean
+  sync(path: string, options?: { force?: boolean; silent?: boolean }): Promise<void>
+  unwatch(path: string): void
+  exists(path: string): Promise<boolean>
+  search(query: string, options?: { kind?: "file" | "any"; limit?: number; signal?: AbortSignal }): Promise<string[]>
+  selection: {
+    get(path: string): LineRange | null | undefined
+    set(path: string, range: LineRange | null): void
+  }
+  scroll: {
+    get(path: string): { top?: number; left?: number }
+    set(path: string, value: { top?: number; left?: number }): void
+  }
+  tree: {
+    list(path: string): FileNode[]
+    state(path: string): { expanded: boolean; loaded?: boolean; loading?: boolean; error?: string } | undefined
+    sync(path: string, options?: { force?: boolean }): Promise<void>
+    expand(path: string, options?: { list?: boolean }): void
+    collapse(path: string): void
+  }
+}
+
+interface Comments {
+  list(file?: string): Comment[]
+  add(input: Omit<Comment, "id" | "time">): Comment
+  update(id: string, comment: string): void
+  remove(id: string): void
+  focus: {
+    current(): { file: string; id: string } | null
+    set(value: { file: string; id: string } | null): void
+  }
+  active: {
+    current(): { file: string; id: string } | null
+    set(value: { file: string; id: string } | null): void
+  }
+}
+```
+
+### Επισύναψη στον composer
+
+Χρησιμοποιήστε `ctx.screen.current()?.composer` σε έναν χειριστή συμβάντων ή εντολή για να επισυνάψετε ένα αρχείο, μια σημείωση ή μια παράθεση στο
+επόμενο prompt του χρήστη.
+
+```ts
+const composer = ctx.screen.current()?.composer
+
+composer?.attach({
+  type: "note",
+  origin: ctx.id,
+  commentID: crypto.randomUUID(),
+  label: "button#submit",
+  icon: "globe",
+  subject: 'element <button id="submit">Save</button>',
+  comment: "Make this button primary and disable it while saving.",
+  href: "http://localhost:3000/settings",
+})
+```
+
+- Το `attach` αφήνει την εστίαση πληκτρολογίου εκεί που βρίσκεται. Καλέστε `focus()` για να τη μετακινήσετε στο prompt.
+- Το `update(commentID, { comment?, preview? })` αλλάζει ένα συνημμένο τμήμα· μια σημείωση ή μια παράθεση δέχεται μόνο ένα νέο `comment`.
+- Το `detach(commentID)` αφαιρεί ένα συνημμένο τμήμα.
+- Το `live` μιας σημείωσης αντικαθιστά τα `subject` και `href` της όσο η σημείωση παραμένει σε αυτή τη διεργασία εφαρμογής, για αναφορές που μόνο αυτή
+  η διεργασία μπορεί να επιλύσει, όπως ένα στοιχείο σελίδας. Ένα αποθηκευμένο πρόχειρο το απορρίπτει, όπως και ένα απεσταλμένο μήνυμα που επαναφέρει μια
+  επαναφορά (revert) ή ένα fork.
+
+Μια παράθεση (quote) είναι κείμενο που παρέθεσε ο χρήστης από κάτι που εμφανίζει το plugin σας, όπως έξοδος καταγραφής, με ένα προαιρετικό σχόλιο.
+Αποδίδεται όπως μια παράθεση από το timeline της συνεδρίας, κάτω από το εικονίδιο και την ετικέτα της πηγής. Ελέγξτε πρώτα το `quotable()`: είναι
+`false` στη συνεδρία ενός subagent, η οποία δεν έχει composer, και όσο ο composer εκτελεί εντολές shell.
+
+```ts
+const composer = ctx.screen.current()?.composer
+
+if (composer?.quotable()) {
+  const commentID = crypto.randomUUID()
+
+  composer.attach({
+    type: "quote",
+    commentID,
+    text: selection,
+    source: { label: ctx.t("source.label"), icon: "console", subject: "the Acme log" },
+  })
+  composer.focus(commentID)
+}
+```
+
+- Το `source.subject` ονομάζει την πηγή για το μοντέλο, για παράδειγμα `the terminal`. Δεν μεταφράζεται.
+- Παραλείψτε το `comment` για να επιτρέψετε στον χρήστη να προσθέσει ένα από το chip.
+- Το `focus(commentID)` ανοίγει τον επεξεργαστή σχολίων μιας συνημμένης παράθεσης. Όσο δεν εμφανίζεται ο composer, όπως σε μια στενή
+  οθόνη που εμφανίζει ένα panel, ο επεξεργαστής ανοίγει μόλις εμφανιστεί ο composer.
+- Το μοντέλο διαβάζει `The user quoted the following from <subject>:`, έπειτα το κείμενο με κάθε γραμμή να ξεκινά με `> `,
+  και έπειτα το σχόλιο, εάν υπάρχει.
+
+#### Reference
+
+```ts
+interface ComposerFile {
+  type: "file"
+  path: string
+  selection?: { startLine: number; endLine: number; startChar: number; endChar: number }
+  preview?: string
+  comment?: string
+  commentID?: string
+  commentOrigin?: "review" | "file"
+}
+
+interface ComposerNote {
+  type: "note"
+  origin: string
+  commentID: string
+  label: string
+  icon: IconName
+  subject: string
+  comment: string
+  href?: string
+  live?: { subject: string; href?: string }
+}
+
+interface ComposerQuote {
+  type: "quote"
+  commentID: string
+  text: string
+  comment?: string
+  source: { label: string; icon: IconName; subject: string }
+}
+```
+
+### Ανάγνωση και εγγραφή του prompt
+
+Διαβάστε τι πληκτρολόγησε ο χρήστης με `text()`, και αν πληκτρολογεί με `focused()`:
+
+```ts
+const composer = ctx.screen.current()?.composer
+const empty = !composer?.text().trim()
+```
+
+- Το `text()` είναι το prompt ως απλό κείμενο: μια αναφορά (mention) διαβάζεται ως το κείμενό της `@`, και τα συνημμένα και τα συνημμένα τμήματα
+  παραλείπονται. Σε λειτουργία shell, είναι η εντολή shell. Είναι `""` μέχρι να φορτωθεί το πρόχειρο της συνεδρίας, και στη συνεδρία ενός subagent,
+  η οποία δεν έχει composer. Είναι αντιδραστικό.
+- Το `focused()` είναι `true` όσο η εστίαση πληκτρολογίου βρίσκεται στο prompt. Δεν είναι αντιδραστικό, οπότε διαβάστε το εκεί όπου ενεργείτε, όπως στο
+  `run` μιας εντολής.
+
+Το `insert(text)` πληκτρολογεί κείμενο στο prompt για να το ελέγξει και να το στείλει ο χρήστης. Τίποτα στον composer δεν στέλνει το prompt.
+
+```ts
+const composer = ctx.screen.current()?.composer
+
+composer?.insert(`Explain ${path}`)
+composer?.focus()
+```
+
+- Το `insert` προσθέτει το κείμενο στον κέρσορα που άφησε τελευταία ο χρήστης στο prompt, αλλιώς στο τέλος, και μετακινεί τον κέρσορα μετά από
+  αυτό. Δεν αντικαθιστά επιλεγμένο κείμενο.
+- Το κείμενο δεν αναλύεται: το `@path` παραμένει κείμενο, όχι αναφορά.
+- Το `setText(text)` αντικαθιστά το κείμενο του prompt, συμπεριλαμβανομένων των αναφορών. Τα συνημμένα και τα συνημμένα τμήματα παραμένουν. Το `setText("")`
+  καθαρίζει το κείμενο.
+- Και τα δύο αφήνουν την εστίαση πληκτρολογίου εκεί που βρίσκεται. Καλέστε `focus()` για να τη μετακινήσετε στο prompt.
+- Μια εγγραφή που γίνεται πριν φορτωθεί το αποθηκευμένο πρόχειρο της συνεδρίας (`insert`, `setText`, `attach`, `update` ή `detach`) το περιμένει.
+  Στη συνέχεια εφαρμόζεται στη συνεδρία που ήταν δρομολογημένη όταν την καλέσατε, με σειρά κλήσης. Δεν αντικαθιστά ποτέ το αποθηκευμένο
+  πρόχειρο.
+- Στη συνεδρία ενός subagent, η οποία δεν έχει composer, οι εγγραφές δεν κάνουν τίποτα.
+
+### Επιλογή μοντέλου
+
+Το `model()` είναι το μοντέλο με το οποίο αποστέλλεται το επόμενο prompt, και το `setModel` επιλέγει ένα όπως κάνει ο επιλογέας μοντέλων:
+
+```ts
+const composer = ctx.screen.current()?.composer
+
+if (composer && !composer.setModel({ providerID: "anthropic", modelID: "claude-sonnet-4-5", variant: "high" })) {
+  ctx.toast.show({ variant: "error", title: ctx.t("model.unavailable") })
+}
+```
+
+- Το `model()` είναι η επιλογή του χρήστη για τη δρομολογημένη συνεδρία, αλλιώς η προεπιλογή του agent, αλλιώς η προεπιλογή της εφαρμογής. Είναι
+  `undefined` όσο φορτώνεται ο κατάλογος μοντέλων, όταν κανένας συνδεδεμένος πάροχος δεν προσφέρει το μοντέλο, και στη συνεδρία ενός subagent.
+  Είναι αντιδραστικό.
+- Το `setModel` καθιστά το μοντέλο επιλογή της συνεδρίας και το πρώτο πρόσφατο μοντέλο της. Χωρίς `variant`, το μοντέλο διατηρεί την
+  παραλλαγή που θα εμφάνιζε ο επιλογέας για αυτό.
+- Το `setVariant(variant)` επιλέγει μια παραλλαγή του τρέχοντος μοντέλου. Το `undefined` επιλέγει την προεπιλεγμένη παραλλαγή του μοντέλου.
+- Το `setModel` επιστρέφει `false`, και δεν αλλάζει τίποτα, όσο φορτώνεται ο κατάλογος, όταν κανένας συνδεδεμένος πάροχος δεν προσφέρει το
+  μοντέλο, ή όταν το μοντέλο δεν έχει τέτοια παραλλαγή.
+- Το `setVariant` επιστρέφει `false`, και δεν αλλάζει τίποτα, όταν δεν υπάρχει τρέχον μοντέλο ή το μοντέλο δεν έχει τέτοια παραλλαγή.
+- Και τα δύο επιστρέφουν `false` στη συνεδρία ενός subagent.
+
+#### Reference
+
+```ts
+interface Composer {
+  text(): string
+  insert(text: string): void
+  setText(text: string): void
+  model(): ComposerModel | undefined
+  setModel(model: ComposerModel): boolean
+  setVariant(variant: string | undefined): boolean
+  attach(part: ComposerFile | ComposerNote | ComposerQuote): void
+  quotable(): boolean
+  focus(commentID?: string): void
+  update(id: string, patch: { comment?: string; preview?: string }): void
+  detach(id: string): void
+  focused(): boolean
+}
+
+interface ComposerModel {
+  providerID: string
+  modelID: string
+  variant?: string
+}
+```
+
+### Servers και συμβάντα server
+
+Το `ctx.servers.get(id)` επιστρέφει ένα ζωντανό `ServerRef`. Ο ίδιος ο server της εφαρμογής desktop, ο οποίος εκτελεί το plugin σας, έχει το id
+`"sidecar"`. Αντιδράστε στα συμβάντα του με `data.on`:
+
+```ts
+import { onCleanup } from "solid-js"
+import { createKeyed } from "@opencode/plugin/gui"
+
+createKeyed(
+  () => ctx.servers.get("sidecar")?.data,
+  (data) => onCleanup(data.on("session.created", (event) => console.log(event))),
+)
+```
+
+- Το `id` είναι το κλειδί host: `"sidecar"`, ένα http URL, ή `<plugin id>:<id>` για έναν [συνεισφερόμενο server](#servers).
+- Το `data` είναι τα συγχρονισμένα δεδομένα του server, όπως συνεδρίες και έργα, και `on(type, handler)` για τα συμβάντα του. Είναι
+  αντιδραστικό.
+- Το `builtin` είναι `true` για τον δικό της server της εφαρμογής.
+- Το `compatible` είναι `true` όταν η έκδοση του server λειτουργεί με αυτή την εφαρμογή, και το `connected` όσο η σύνδεση συμβάντων του είναι
+  ενεργή.
+- Το `password` είναι ο κωδικός πρόσβασης HTTP basic που ρύθμισε ο χρήστης, εάν υπάρχει.
+- Διαβάστε τα `client`, `data` και `url` από το ζωντανό `ServerRef` κάθε φορά: ένας επανεκκινημένος server λαμβάνει νέο πελάτη υπό το
+  ίδιο id.
+- Το `ctx.servers.list()` επιστρέφει τα ids των servers που παραθέτει η εφαρμογή.
+
+#### Reference
+
+```ts
+interface Servers {
+  list(): string[]
+  get(id: string): ServerRef | undefined
+}
+
+interface ServerRef {
+  id: string
+  name: string
+  url: string
+  password?: string
+  client: OpenCodeClient
+  data: Data
+  local: boolean
+  builtin: boolean
+  compatible: boolean
+  connected: boolean
+}
+```
+
+### Διάλογοι
+
+Το `ctx.dialogs.open(render, { replace? })` ανοίγει έναν διάλογο πάνω από τους ανοιχτούς και επιστρέφει ένα handle του οποίου το `close()` τον
+κλείνει. Ο διάλογος κλείνει επίσης όταν τερματίζει το scope που τον κατέχει.
+
+```tsx
+const handle = ctx.dialogs.open((dialog) => <ConfirmDialog onDone={dialog.close} />)
+```
+
+- Το `replace: true` κλείνει πρώτα κάθε ανοιχτό διάλογο, συμπεριλαμβανομένων των διαλόγων του host και άλλων plugins.
+- Το `ctx.dialogs.active()` είναι `true` όσο είναι ανοιχτός οποιοσδήποτε διάλογος.
+- Αποδώστε το περιεχόμενο στο `ctx.ui.Dialog` για το πλαίσιο διαλόγου της εφαρμογής· δείτε [Components εφαρμογής](#components-εφαρμογής).
+
+### Ερώτηση στον χρήστη
+
+Τα `confirm`, `alert`, `prompt` και `select` ρωτούν στους δικούς της διαλόγους της εφαρμογής, ώστε το plugin σας να μη χρειάζεται δικό του UI διαλόγου.
+Καθένα επιστρέφει μια promise της απάντησης.
+
+```ts
+const ok = await ctx.dialogs.confirm({ title: ctx.t("end.title"), confirm: ctx.t("end"), danger: true })
+```
+
+- Το `confirm` επιλύεται σε `true` μόνο όταν ο χρήστης επιβεβαιώνει. Το `danger` διαμορφώνει το κουμπί επιβεβαίωσης ως καταστροφικό και ξεκινά
+  την εστίαση στο Cancel.
+- Κάθε διάλογος ανοίγει όπως το `open`, και κλείνει με τον κάτοχο (owner) που ρώτησε, αλλιώς με το plugin σας.
+- Η ακύρωση, το πάτημα Escape, το κλικ έξω, ένας διάλογος αντικατάστασης ή ο τερματισμός του κατόχου επιλύει `false` από το `confirm`
+  και `undefined` από τα `prompt` και `select`.
+
+Το `alert` ενημερώνει τον χρήστη για κάτι που πρέπει να επιβεβαιώσει, με ένα κουμπί. Επιλύεται μόλις κλείσει ο διάλογος, με όποιον τρόπο και αν
+κλείσει:
+
+```ts
+await ctx.dialogs.alert({ title: ctx.t("export.done"), description: path })
+```
+
+Το `prompt` ζητά μία γραμμή κειμένου. Η αρχική του τιμή `value` είναι επιλεγμένη, οπότε η πληκτρολόγηση την αντικαθιστά. Δεν επιλύει ποτέ κενή
+συμβολοσειρά: η υποβολή δεν κάνει τίποτα όσο το πεδίο είναι κενό. Το `secret: true` κρύβει ό,τι πληκτρολογεί ο χρήστης, για κωδικό πρόσβασης ή
+token:
+
+```ts
+const token = await ctx.dialogs.prompt({ title: ctx.t("token.title"), placeholder: "ghp_…", secret: true })
+```
+
+Το `select` παραθέτει επιλογές σε μια αναζητήσιμη λίστα, όπως η παλέτα εντολών, και επιλύει το `value` της επιλεγμένης επιλογής:
+
+```ts
+const url = await ctx.dialogs.select({
+  title: ctx.t("links.title"),
+  options: links.map((link) => ({ title: link.title, description: link.url, value: link.url, group: link.host })),
+})
+
+if (url) ctx.system.openExternal(url)
+```
+
+- Η αναζήτηση ταιριάζει με τα `title` και `description` κάθε επιλογής.
+- Οι επιλογές με το ίδιο `group` παρατίθενται μαζί κάτω από αυτή την επικεφαλίδα.
+- Το `current` είναι η τιμή της επιλογής που θα επισημανθεί πρώτη.
+
+#### Reference
+
+```ts
+interface Dialogs {
+  open(render: (dialog: DialogHandle) => JSX.Element, options?: { replace?: boolean }): DialogHandle
+  confirm(options: ConfirmOptions): Promise<boolean>
+  alert(options: AlertOptions): Promise<void>
+  prompt(options: PromptOptions): Promise<string | undefined>
+  select<T>(options: SelectOptions<T>): Promise<T | undefined>
+  active(): boolean
+}
+
+interface DialogHandle {
+  close(): void
+}
+
+interface ConfirmOptions {
+  title: string
+  description?: string
+  confirm?: string
+  cancel?: string
+  danger?: boolean
+}
+
+interface AlertOptions {
+  title: string
+  description?: string
+  ok?: string
+}
+
+interface PromptOptions {
+  title: string
+  description?: string
+  placeholder?: string
+  value?: string
+  secret?: boolean
+  submit?: string
+}
+
+interface SelectOptions<T> {
+  title: string
+  placeholder?: string
+  options: { title: string; value: T; description?: string; group?: string }[]
+  current?: T
+}
+```
+
+### Components εφαρμογής
+
+Ένα bundle plugin δεν μπορεί να κάνει import το `@opencode/ui`, οπότε το `ctx.ui` του δίνει τα δικά της components της εφαρμογής. Αποδίδονται με το
+θέμα, τις γραμματοσειρές και τη γλώσσα του χρήστη, ώστε το UI του plugin σας να φαίνεται και να συμπεριφέρεται όπως της εφαρμογής.
+
+```tsx
+import { Show } from "solid-js"
+import { createLatest, Panel } from "@opencode/plugin/gui"
+
+const ui = ctx.ui
+const summary = createLatest(
+  () => ctx.sessions.current()?.directory,
+  (directory, signal) => fetchSummary(directory, signal),
+)
+
+ctx.add(Panel, {
+  id: "summary",
+  region: "side",
+  list: () => [summaryTab],
+  render: () => (
+    <div>
+      <ui.Tooltip value={ctx.t("copy")}>
+        <ui.IconButton icon="copy" label={ctx.t("copy")} onClick={() => void ctx.system.copy(summary.latest ?? "")} />
+      </ui.Tooltip>
+      <Show when={summary.latest} fallback={<ui.Loader size="large" />}>
+        {(text) => <ui.Markdown text={text()} />}
+      </Show>
+    </div>
+  ),
+})
+```
+
+- Τα `Icon`, `Button` και `IconButton` δέχονται οποιοδήποτε `IconName`, όπως κάθε πεδίο `icon` του SDK: ένα από τα εικονίδια της εφαρμογής,
+  ή ένα από τα [δικά σας](#εικονίδια) από το `ctx.icons`. Το `label` ενός `IconButton` είναι το προσβάσιμο όνομά του· τυλίξτε το σε
+  `Tooltip` για να εμφανίζεται κατά την αιώρηση.
+- Το `busy` σε ένα κουμπί αντικαθιστά το εικονίδιό του με την ένδειξη φόρτωσης και το απενεργοποιεί μέχρι να γίνει ξανά `false`.
+- Χρησιμοποιήστε το `Loader` για κάθε κατάσταση φόρτωσης που δεν είναι εργασία του AI, όπως ένα παράθυρο, μια αναζήτηση ή μια σύνδεση που
+  φορτώνει.
+- Το `Menu` ανοίγει μια λίστα από `items`: ενέργειες, `{ type: "separator" }` και `{ type: "group", label, items }`.
+- Τα `Switch` και `TextInput` δεν διατηρούν κατάσταση: περάστε την τιμή από `onChange` ή `onInput` πίσω στο `checked` ή `value`.
+- Το `Keybind` εμφανίζει πλήκτρα ως chips, όπως `ctx.keybinds.keybind(command)`.
+- Το `Markdown` αποδίδει όπως αποδίδει το timeline ένα μήνυμα, και το `Code` εμφανίζει ένα επισημασμένο, μόνο για ανάγνωση μπλοκ κώδικα. Και τα δύο
+  συμπληρώνονται λίγο μετά την προσάρτησή τους.
+
+Το `Dialog` είναι το πλαίσιο διαλόγου της εφαρμογής: ένας τίτλος, περιεχόμενο και κουμπιά. Αποδώστε το από το `ctx.dialogs.open`· αλλού δεν
+αποδίδει τίποτα χρήσιμο.
+
+```tsx
+const ui = ctx.ui
+
+ctx.dialogs.open((dialog) => (
+  <ui.Dialog
+    title={ctx.t("rename.title")}
+    footer={
+      <ui.Button variant="contrast" onClick={dialog.close}>
+        {ctx.t("done")}
+      </ui.Button>
+    }
+  >
+    <ui.TextInput label={ctx.t("rename.label")} value={name()} onInput={setName} onSubmit={dialog.close} autofocus />
+  </ui.Dialog>
+))
+```
+
+- Το `size` είναι `"fit"` από προεπιλογή: πλάτος 480px και ύψος όσο το περιεχόμενό του. Τα `"normal"`, `"large"` και `"x-large"` είναι σταθερά
+  μεγέθη.
+- Το Escape και ένα κλικ έξω κλείνουν τον διάλογο. Το `closable: false` κρύβει το κουμπί κλεισίματος της κεφαλίδας.
+
+#### Γραμμές μενού
+
+Τα `MenuItem`, `MenuSub`, `MenuGroup` και `MenuSeparator` είναι γραμμές για ένα μενού που αποδίδει ο host, όπως το
+slot `session.location.menu`. Πλοηγούνται με το πληκτρολόγιο, εμφανίζουν τα διακριτικά εικονίδια και chips συντομεύσεων του host, και κλείνουν
+το μενού με μια επιλογή.
+
+```tsx
+import { For } from "solid-js"
+
+const ui = ctx.ui
+
+ctx.add(Slot, {
+  at: "session.location.menu",
+  render: (input) => (
+    <>
+      <ui.MenuItem
+        label={ctx.t("usage")}
+        icon="status"
+        keys={["Ctrl", "U"]}
+        onSelect={() => openUsage(input.session)}
+      />
+      <ui.MenuSub label={ctx.t("openIn")} icon="outline-share">
+        <For each={apps()}>{(app) => <ui.MenuItem label={app.name} onSelect={() => launch(app, input.session)} />}</For>
+      </ui.MenuSub>
+    </>
+  ),
+})
+```
+
+- Το `MenuItem` δέχεται τα ίδια πεδία με μια καταχώριση του `items` του `Menu`.
+- Το `MenuSub` ανοίγει τα παιδιά του σε ένα υπομενού δίπλα στη γραμμή. Το `onOpenChange` σας ειδοποιεί πότε, ώστε να μπορείτε να φορτώνετε τις γραμμές του
+  μόνο όσο είναι ανοιχτό.
+- Το `MenuGroup` τοποθετεί γραμμές κάτω από μια επικεφαλίδα, και το `MenuSeparator` σχεδιάζει μια γραμμή μεταξύ γραμμών.
+- Τα `MenuItem`, `MenuSub` και `MenuGroup` κάνουν throw εκτός μενού: ο host καταγράφει το σφάλμα και δεν αποδίδει τίποτα από εκείνη τη
+  συνεισφορά.
+
+#### Selects
+
+Το `Select` επιλέγει μία από μια λίστα επιλογών, όπως οι γραμμές ρυθμίσεων της εφαρμογής επιλέγουν γλώσσα. Η τιμή του είναι συμβολοσειρά· ο τύπος του
+`options` την περιορίζει (narrows).
+
+```tsx
+const [period, setPeriod] = createSignal<"day" | "month">("day")
+
+<ui.Select
+  label={ctx.t("period")}
+  options={[
+    { value: "day", label: ctx.t("period.day") },
+    { value: "month", label: ctx.t("period.month") },
+  ]}
+  value={period()}
+  onChange={setPeriod}
+/>
+```
+
+- Το `label` είναι το προσβάσιμο όνομα του select· το `label` της επιλεγμένης επιλογής είναι αυτό που εμφανίζει.
+- Μια `value` που δεν έχει καμία επιλογή εμφανίζει το `placeholder`. Η εκ νέου επιλογή της ήδη επιλεγμένης επιλογής δεν καλεί το `onChange`.
+
+#### Settings components
+
+Τα `SettingsLayout`, `SettingsSection` και `SettingsRow` αποδίδουν μια [σελίδα ρυθμίσεων](#σελίδες-ρυθμίσεων) με τον τρόπο που η εφαρμογή αποδίδει
+τις δικές της: την κεφαλίδα σελίδας, ενότητες με επικεφαλίδες πάνω από λίστες με περίγραμμα, και γραμμές με τίτλο, περιγραφή και ένα
+στοιχείο ελέγχου στο τέλος.
+
+```tsx
+<ui.SettingsLayout title={ctx.t("title")} description={ctx.t("description")} actions={<HelpButton />}>
+  <ui.SettingsSection title={ctx.t("section.display")} footer={<Show when={error()}>{ctx.t("error")}</Show>}>
+    <ui.SettingsRow id="acme-period" title={ctx.t("period")} description={ctx.t("period.description")}>
+      <ui.Select label={ctx.t("period")} options={periods()} value={period()} onChange={setPeriod} />
+    </ui.SettingsRow>
+  </ui.SettingsSection>
+</ui.SettingsLayout>
+```
+
+- Χρησιμοποιήστε `SettingsLayout` για μια δική σας σελίδα, `SettingsSection` για μια ενότητα σε μια σελίδα host, και `SettingsRow` μόνο του
+  για γραμμές σε μια ενότητα host. Οι γραμμές ευθυγραμμίζονται με τις γραμμές του host σε κάθε περίπτωση.
+- Το `id` σε μια γραμμή είναι το `SettingEntry.id` που την αποκαλύπτει. Αναζήτηση που αποκαλύπτει το δικό της id της σελίδας επισημαίνει την κεφαλίδα.
+- Το `actions` βρίσκεται στο τέλος της γραμμής τίτλου. Το `footer` μιας ενότητας βρίσκεται κάτω από τη λίστα της, έξω από το περίγραμμα.
+- Παίρνουν την εμφάνισή τους από τα στυλ της οθόνης Settings, οπότε αποδώστε τα από μια `SettingsPage`.
+
+#### Reference
+
+```ts
+interface Ui {
+  Icon(props: UiIconProps): JSX.Element
+  Button(props: UiButtonProps): JSX.Element
+  IconButton(props: UiIconButtonProps): JSX.Element
+  Tooltip(props: UiTooltipProps): JSX.Element
+  Menu(props: UiMenuProps): JSX.Element
+  MenuItem(props: UiMenuItem): JSX.Element
+  MenuSeparator(): JSX.Element
+  MenuGroup(props: UiMenuGroupProps): JSX.Element
+  MenuSub(props: UiMenuSubProps): JSX.Element
+  Loader(props: UiLoaderProps): JSX.Element
+  Dialog(props: UiDialogProps): JSX.Element
+  Switch(props: UiSwitchProps): JSX.Element
+  TextInput(props: UiTextInputProps): JSX.Element
+  Select<T extends string>(props: UiSelectProps<T>): JSX.Element
+  Keybind(props: UiKeybindProps): JSX.Element
+  Markdown(props: UiMarkdownProps): JSX.Element
+  Code(props: UiCodeProps): JSX.Element
+  SettingsLayout(props: UiSettingsLayoutProps): JSX.Element
+  SettingsSection(props: UiSettingsSectionProps): JSX.Element
+  SettingsRow(props: UiSettingsRowProps): JSX.Element
+}
+
+interface UiIconProps {
+  name: IconName
+  size?: "small" | "normal" | "large"
+  class?: string
+}
+
+interface UiButtonProps {
+  children: JSX.Element
+  onClick?: (event: MouseEvent) => void
+  variant?: "neutral" | "contrast" | "ghost" | "ghost-muted" | "danger"
+  size?: "small" | "normal" | "large"
+  icon?: IconName
+  disabled?: boolean
+  busy?: boolean
+  type?: "button" | "submit"
+  autofocus?: boolean
+  class?: string
+}
+
+interface UiIconButtonProps {
+  icon: IconName
+  label: string
+  onClick?: (event: MouseEvent) => void
+  variant?: "neutral" | "ghost" | "ghost-muted"
+  size?: "small" | "normal" | "large"
+  disabled?: boolean
+  pressed?: boolean
+  busy?: boolean
+  class?: string
+}
+
+interface UiTooltipProps {
+  value: JSX.Element
+  keys?: string[]
+  placement?: "top" | "bottom" | "left" | "right"
+  children: JSX.Element
+}
+
+interface UiMenuProps {
+  label: string
+  items: UiMenuEntry[]
+  trigger?: "icon" | "button"
+  icon?: IconName
+  placement?: "bottom-start" | "bottom-end" | "top-start" | "top-end"
+  disabled?: boolean
+}
+
+type UiMenuEntry = UiMenuItem | UiMenuSeparator | UiMenuGroup
+
+interface UiMenuItem {
+  type?: "item"
+  label: string
+  icon?: IconName
+  keys?: string[]
+  disabled?: boolean
+  onSelect(): void
+}
+
+interface UiMenuSeparator {
+  type: "separator"
+}
+
+interface UiMenuGroup {
+  type: "group"
+  label: string
+  items: UiMenuItem[]
+}
+
+interface UiMenuGroupProps {
+  label: string
+  children: JSX.Element
+}
+
+interface UiMenuSubProps {
+  label: string
+  icon?: IconName
+  disabled?: boolean
+  onOpenChange?: (open: boolean) => void
+  children: JSX.Element
+}
+
+interface UiLoaderProps {
+  size?: "small" | "normal" | "large"
+  class?: string
+}
+
+interface UiDialogProps {
+  title: string
+  description?: string
+  children?: JSX.Element
+  footer?: JSX.Element
+  size?: "fit" | "normal" | "large" | "x-large"
+  closable?: boolean
+}
+
+interface UiSwitchProps {
+  checked: boolean
+  onChange: (checked: boolean) => void
+  label: string
+  hideLabel?: boolean
+  description?: string
+  disabled?: boolean
+}
+
+interface UiTextInputProps {
+  value: string
+  onInput: (value: string) => void
+  label: string
+  placeholder?: string
+  onSubmit?: (value: string) => void
+  type?: "text" | "password" | "search" | "url"
+  size?: "normal" | "large"
+  disabled?: boolean
+  invalid?: boolean
+  autofocus?: boolean
+  class?: string
+}
+
+interface UiKeybindProps {
+  keys: string[]
+  class?: string
+}
+
+interface UiMarkdownProps {
+  text: string
+  class?: string
+}
+
+interface UiCodeProps {
+  content: string
+  language?: string
+  class?: string
+}
+
+interface UiSelectProps<T extends string> {
+  options: UiSelectOption<T>[]
+  value: T | undefined
+  onChange: (value: T) => void
+  label: string
+  placeholder?: string
+  disabled?: boolean
+  invalid?: boolean
+  placement?: "bottom-start" | "bottom-end" | "top-start" | "top-end"
+  class?: string
+}
+
+interface UiSelectOption<T extends string> {
+  value: T
+  label: string
+}
+
+interface UiSettingsLayoutProps {
+  title: string
+  description?: string
+  actions?: JSX.Element
+  children: JSX.Element
+}
+
+interface UiSettingsSectionProps {
+  title?: string
+  children: JSX.Element
+  footer?: JSX.Element
+}
+
+interface UiSettingsRowProps {
+  title: JSX.Element
+  description?: JSX.Element
+  id?: string
+  children?: JSX.Element
+}
+```
+
+### Toasts
+
+Το `ctx.toast.show` εμφανίζει ένα σύντομο μήνυμα στη γωνία του παραθύρου και επιστρέφει ένα handle του οποίου το `dismiss()` το κλείνει.
+
+```ts
+ctx.toast.show({ variant: "success", title: ctx.t("invite.copied") })
+```
+
+- Το `variant` είναι `"default"`, `"success"`, `"error"` ή `"loading"`. Ένα `success` toast εμφανίζει εικονίδιο ελέγχου εκτός αν ορίσετε
+  `icon`.
+- Το `duration` είναι η διάρκεια εμφάνισης του toast, σε χιλιοστά του δευτερολέπτου. Από προεπιλογή είναι 5 δευτερόλεπτα.
+- Το `persistent: true` διατηρεί το toast μέχρι να το κλείσει ο χρήστης ή το `dismiss()`, και αγνοεί το `duration`.
+- Ένα toast ίσο με ένα που εμφανίζεται ακόμη το αντικαθιστά αντί να στοιβάζει αντίγραφο.
+- Τα toasts του plugin σας κλείνουν όταν αυτό σταματήσει, ώστε κανένα κουμπί να μην επιβιώνει περισσότερο από τον κώδικα που εκτελεί. Ένα toast δεν κλείνει με το
+  component ή την εκτέλεση `createKeyed` που το εμφάνισε.
+
+Εμφανίστε ένα `loading` toast όσο εκτελείται εργασία και απορρίψτε το όταν ολοκληρωθεί:
+
+```ts
+const saving = ctx.toast.show({ variant: "loading", title: ctx.t("saving"), persistent: true })
+await save()
+saving.dismiss()
+```
+
+Το `actions` προσθέτει κουμπιά. Ένα κλικ εκτελεί την ενέργεια και κλείνει το toast:
+
+```ts
+ctx.toast.show({
+  variant: "error",
+  title: ctx.t("sync.failed"),
+  actions: [{ label: ctx.t("retry"), run: () => void sync() }],
+})
+```
+
+#### Reference
+
+```ts
+interface Toasts {
+  show(options: ToastOptions): ToastHandle
+}
+
+interface ToastHandle {
+  dismiss(): void
+}
+
+interface ToastOptions {
+  title: string
+  description?: string
+  variant?: "default" | "success" | "error" | "loading"
+  icon?: IconName
+  duration?: number
+  persistent?: boolean
+  actions?: ToastAction[]
+}
+
+interface ToastAction {
+  label: string
+  run(): void
+}
+```
+
+### Ειδοποιήσεις
+
+Το `ctx.attention.notify` τραβά την προσοχή του χρήστη ενώ κοιτάζει αλλού: μια ειδοποίηση συστήματος και ένας ήχος, με
+τους ίδιους κανόνες όπως οι δικές της ειδοποιήσεις της εφαρμογής.
+
+```ts
+const session = ctx.sessions.current()
+
+if (session) {
+  void ctx.attention.notify({
+    title: ctx.t("tests.done"),
+    message: ctx.t("tests.summary", { failed: 0 }),
+    session: { server: session.server.id, id: session.id },
+    id: run.id,
+  })
+}
+```
+
+- Η ειδοποίηση συστήματος εμφανίζεται μόνο όσο κανένα παράθυρο εφαρμογής δεν έχει εστίαση. Ο ήχος παίζει ούτως ή άλλως.
+- Και τα δύο ακολουθούν το **Settings > Notifications**. Το `variant: "default"` ακολουθεί τις γραμμές **Agent**, και το `variant: "error"` τις
+  γραμμές **Errors**. Οι ειδοποιήσεις desktop και για τα δύο είναι απενεργοποιημένες από προεπιλογή· οι ήχοι τους είναι ενεργοποιημένοι.
+- Το `sound: false` δεν παίζει ποτέ ήχο.
+- Κάνοντας κλικ στην ειδοποίηση φέρνει την εφαρμογή στο προσκήνιο και ανοίγει το `session`, όταν δίνετε ένα.
+- Κάθε παράθυρο εφαρμογής εκτελεί το δικό του αντίγραφο του plugin σας. Περάστε ένα `id` του συμβάντος, όπως το id μιας εκτέλεσης, ώστε μόνο το πρώτο
+  παράθυρο που το στέλνει να ειδοποιεί και να παίζει τον ήχο. Χωρίς `id`, κάθε κλήση ειδοποιεί.
+- Πριν προσαρτηθεί η διεπαφή της εφαρμογής, το `notify` την περιμένει.
+
+Το `notify` δεν απορρίπτεται ποτέ. Επιλύει αυτό που έκανε: `notification` είναι `true` όταν η εφαρμογή ζήτησε από το σύστημα να εμφανίσει την
+ειδοποίηση, και `sound` είναι `true` όταν ξεκίνησε ο ήχος.
+
+```ts
+const result = await ctx.attention.notify({ title: ctx.t("deploy.failed"), variant: "error" })
+
+if (!result.notification) ctx.toast.show({ variant: "error", title: ctx.t("deploy.failed") })
+```
+
+- Το `notification` είναι `false` όταν ο χρήστης το απενεργοποίησε, ένα παράθυρο εφαρμογής έχει εστίαση, ή άλλο παράθυρο έστειλε ήδη το
+  `id`. Το σύστημα μπορεί ακόμα να κρύψει μια ειδοποίηση που η εφαρμογή του ζήτησε να εμφανίσει, για παράδειγμα όταν ο χρήστης αρνήθηκε την
+  άδεια ενός προγράμματος περιήγησης.
+
+#### Reference
+
+```ts
+interface Attention {
+  notify(options: NotifyOptions): Promise<NotifyResult>
+}
+
+interface NotifyOptions {
+  title: string
+  message?: string
+  variant?: "default" | "error"
+  session?: { server: string; id: string }
+  sound?: boolean
+  id?: string
+}
+
+interface NotifyResult {
+  notification: boolean
+  sound: boolean
+}
+```
+
+### Δεδομένα χρήσης
+
+Τα στοιχεία token, κόστους και πλάνου μιας συνεδρίας βρίσκονται στα δεδομένα του server της, στο ίδιο reactive store που διαβάζει η εφαρμογή για το
+«28k · $0.28» της κεφαλίδας. Διαβάστε τα εκεί αντί από τη βάση δεδομένων του opencode.
+
+```ts
+import { lastAssistantWithUsage } from "@opencode/client/solid"
+
+const data = session.server.data
+const info = () => data.session.get(session.id)
+
+const tokens = () => info()?.tokens // this session's tokens by kind
+const cost = () => data.session.cost(session.id) // USD, with subagent sessions
+const step = () => lastAssistantWithUsage(data.session.message.list(session.id), info()?.revert?.messageID)
+const limits = () => (session.location ? data.location.usage.limits(session.location) : undefined)
+```
+
+- Το `step()` είναι το βήμα βοηθού του οποίου τα tokens γεμίζουν το παράθυρο context τώρα, όπως χρησιμοποιεί ο δακτύλιος context της εφαρμογής. Συγκρίνετε τα
+  `tokens` του με το `limit.context` του μοντέλου από το `data.location.model.list`.
+- Το `limits()` περιέχει τους προϋπολογισμούς OpenCode Console και το όριο πλάνου Go μόλις τα φορτώσει το `data.location.usage.sync(location)`.
+  Είναι `null` όταν ο server δεν αναφέρει κανένα.
+
+### Καρτέλες
+
+Το `ctx.tabs` διαβάζει και αλλάζει τη λωρίδα καρτελών του κελύφους: τις συνεδρίες και τα πρόχειρα που είναι ανοιχτά ως καρτέλες. Αυτό μετακινεί την καρτέλα μιας συνεδρίας
+μπροστά όταν ολοκληρώνεται η εκτέλεσή της:
+
+```ts
+import { onCleanup } from "solid-js"
+import { createKeyed } from "@opencode/plugin/gui"
+
+createKeyed(
+  () => ctx.servers.get("sidecar")?.data,
+  (data) =>
+    onCleanup(
+      data.on("session.execution.succeeded", (event) => {
+        const tab = ctx.tabs.list().find((item) => item.session?.id === event.data.sessionID)
+
+        if (tab) ctx.tabs.move(tab.key, 0)
+      }),
+    ),
+)
+```
+
+- Το `list()` επιστρέφει τις ανοιχτές καρτέλες με σειρά λωρίδας. Είναι αντιδραστικό. Το `session` μιας καρτέλας είναι `undefined` για ένα πρόχειρο, και το
+  `active` είναι `true` για την καρτέλα στην οθόνη.
+- Το `open({ server, id }, { focus? })` ανοίγει μια συνεδρία ως καρτέλα στο τέλος της λωρίδας, στο παρασκήνιο εκτός αν το `focus`
+  είναι `true`. Μια συνεδρία που είναι ήδη ανοιχτή διατηρεί την καρτέλα της, όπως και ένας subagent που εμφανίζει η καρτέλα του γονέα του.
+- Το `focus(key)` εμφανίζει μια καρτέλα, το `move(key, index)` τη μετακινεί, και το `close(key)` την κλείνει όπως κάνει ο χρήστης.
+- Ένα κλειδί που δεν έχει καμία ανοιχτή καρτέλα δεν κάνει τίποτα. Οι εγγραφές που γίνονται πριν προσαρτηθεί η διεπαφή της εφαρμογής την περιμένουν.
+
+#### Reference
+
+```ts
+interface Tabs {
+  list(): ShellTab[]
+  open(session: { server: string; id: string }, options?: { focus?: boolean }): void
+  focus(key: string): void
+  move(key: string, index: number): void
+  close(key: string): void
+}
+
+interface ShellTab {
+  key: string
+  session: SessionRef | undefined
+  active: boolean
+}
+```
+
+### Συντομεύσεις πλήκτρων
+
+Το `ctx.keybinds` διαβάζει τη συντόμευση του χρήστη για ένα δημοσιευμένο id εντολής.
+
+```ts
+const label = ctx.keybinds.keybind(`${ctx.id}.open`)
+const chord = ctx.keybinds.keys("mod+k")
+const pressed = (event: KeyboardEvent) => ctx.keybinds.matches(`${ctx.id}.open`, event)
+```
+
+- Το `keybind(command)` επιστρέφει τα τμήματα εμφάνισης της ενεργής συντόμευσης της εντολής, για παράδειγμα `["Ctrl", "K"]`. Είναι
+  κενό όταν η εντολή δεν έχει συντόμευση.
+- Το `keys(bind)` επιστρέφει τα τμήματα εμφάνισης ενός συνδυασμού που δεν ανήκει στην εφαρμογή, όπως έναν που χειρίζεται η ίδια μια σελίδα.
+- Το `matches(command, event)` είναι `true` όταν το συμβάν ταιριάζει με την ενεργή συντόμευση της εντολής.
+
+#### Reference
+
+```ts
+interface Keybinds {
+  keybind(command: string): string[]
+  keys(bind: string): string[]
+  matches(command: string, event: KeyboardEvent): boolean
+}
+```
+
+### Εκτέλεση εντολών
+
+Το `ctx.commands.run(id)` εκτελεί μια εντολή όπως η επιλογή της στην παλέτα εντολών. Επιστρέφει `false` όταν η εντολή
+δεν μπορεί να εκτελεστεί:
+
+```ts
+if (!ctx.commands.run("terminal.toggle")) ctx.toast.show({ title: ctx.t("terminal.unavailable") })
+```
+
+- Το `id` είναι μια δημοσιευμένη εντολή plugin, `<plugin id>.<command id>`, οποιουδήποτε plugin, ή μία από τις δικές της εντολές της εφαρμογής,
+  όπως `command.palette`.
+- Τα ids εντολών της εφαρμογής δεν είναι σταθερό API και μπορεί να αλλάζουν μεταξύ εκδόσεων.
+- Το `run` επιστρέφει `false` όταν καμία ενεργοποιημένη εντολή δεν έχει το id. Μια καταχωρισμένη αλλά απενεργοποιημένη εντολή δεν εκτελείται.
+- Πριν προσαρτηθεί η διεπαφή της εφαρμογής, καμία εντολή δεν είναι καταχωρισμένη, οπότε το `run` επιστρέφει `false`.
+- Το `run` δεν περιμένει την ασύγχρονη εργασία μιας εντολής.
+
+#### Reference
+
+```ts
+interface Commands {
+  run(id: string): boolean
+}
+```
+
+### Σύστημα και περιβάλλον
+
+Το `ctx.system` λειτουργεί σε κάθε πλατφόρμα. Το `ctx.desktop` προσθέτει δυνατότητες μόνο για desktop και είναι `undefined` στον ιστό.
+
+```ts
+const show = async (path: string) => {
+  if (ctx.desktop && (await ctx.desktop.reveal(path))) return
+  await ctx.system.copy(path)
+}
+```
+
+- Το `system.save` εμφανίζει διάλογο αποθήκευσης στο desktop και κάνει λήψη στον ιστό. Επιστρέφει `false` όταν ο χρήστης ακυρώνει τον
+  διάλογο.
+- Το `system.openExternal` ανοίγει ένα URL στο πρόγραμμα περιήγησης συστήματος. Για συνδέσμους μέσα στην εφαρμογή, χρησιμοποιήστε το `ctx.links.open`, το οποίο δρομολογεί
+  ένα `Link` στον [link handler](#link-handlers) του.
+- Το `desktop.launch(path, app?)` ανοίγει μια διαδρομή με μια εφαρμογή, ή με την προεπιλεγμένη εφαρμογή. Το `desktop.reveal(path)` την εμφανίζει στον
+  διαχειριστή αρχείων.
+- Το `ctx.embeds` αποδίδει μια προβολή ιστού main διεργασίας σε ένα παράθυρο· δείτε
+  [Ενσωματωμένες προβολές ιστού](#ενσωματωμένες-προβολές-ιστού).
+- Το `ctx.locale` διαβάζει τη γλώσσα διεπαφής και την κατεύθυνση γραφής της. Το `ctx.appearance.font("mono")` είναι η οικογένεια γραμματοσειρών CSS
+  της γραμματοσειράς τερματικού του χρήστη.
+- Το `ctx.router` διαβάζει την τρέχουσα διαδρομή route και αν βρίσκεται σε εξέλιξη μια μετάβαση route.
+- Το `ctx.workspaces.on("remove", handler)` εκτελείται όταν ο χρήστης αφαιρεί έναν κατάλογο χώρου εργασίας από έναν server, ώστε να μπορείτε να
+  εκκαθαρίσετε stores που οριοθετούνται σε αυτόν.
+
+Το `desktop.pick(options)` ζητά από τον χρήστη αρχεία ή φακέλους με τον διάλογο ανοίγματος του συστήματος και επιλύει τις απόλυτες
+διαδρομές τους:
+
+```ts
+const [folder] = (await ctx.desktop?.pick({ directory: true, title: ctx.t("pick.folder") })) ?? []
+
+if (folder) await ctx.client.rpc(Acme).index({ directory: folder })
+```
+
+- Το `directory: true` επιλέγει φακέλους αντί για αρχεία, και το `multiple: true` επιτρέπει στον χρήστη να επιλέξει περισσότερα από ένα.
+- Το `extensions` περιορίζει τα προσφερόμενα αρχεία, χωρίς την τελεία, όπως `["json"]`. Οι φάκελοι το αγνοούν.
+- Το `title` είναι ο τίτλος του διαλόγου. Δεν τον εμφανίζει κάθε σύστημα.
+- Οι διαδρομές είναι κενές όταν ο χρήστης ακυρώνει. Το `pick` απορρίπτεται όταν ο διάλογος δεν μπορεί να ανοίξει.
+- Το `pick` είναι μόνο για desktop: ένα πρόγραμμα περιήγησης δεν λέει ποτέ στη σελίδα πού βρίσκεται ένα επιλεγμένο αρχείο.
+
+Το `ctx.appearance.mode()` είναι το χρωματικό σχήμα που εμφανίζει η διεπαφή, `"light"` ή `"dark"`. Είναι αντιδραστικό:
+
+```ts
+const background = () => (ctx.appearance.mode() === "dark" ? "#000" : "#fff")
+```
+
+- Ακολουθεί την επιλογή του χρήστη στο **Settings > Appearance**, με το **System** να επιλύεται στο τρέχον σχήμα του συστήματος.
+- Πριν προσαρτηθεί η διεπαφή της εφαρμογής, είναι το σχήμα του συστήματος.
+
+#### Reference
+
+```ts
+interface System {
+  copy(text: string): Promise<void>
+  save(file: { name: string; content: string }): Promise<boolean>
+  openExternal(url: string): void
+}
+
+interface Desktop {
+  os: "macos" | "windows" | "linux"
+  zoom(): number
+  launch(path: string, app?: string): Promise<void>
+  reveal(path: string): Promise<boolean>
+  installed(app: string): Promise<boolean>
+  pick(options?: PickOptions): Promise<string[]>
+}
+
+interface PickOptions {
+  directory?: boolean
+  multiple?: boolean
+  title?: string
+  extensions?: string[]
+}
+
+interface Links {
+  open(link: Link): boolean
+  exists(link: Link): boolean | Promise<boolean>
+}
+
+interface Locale {
+  locale(): string
+  direction(): "ltr" | "rtl"
+}
+
+interface Appearance {
+  font(kind: "mono"): string
+  mode(): "light" | "dark"
+}
+
+interface Router {
+  path(): string
+  routing(): boolean
+}
+
+interface Workspaces {
+  on(event: "remove", handler: (value: { server: string; directory: string }) => void): Cleanup
+}
+```
+
+## Αποθηκευμένη κατάσταση
+
+Τα παράθυρα desktop φορτώνουν αποθηκευμένη κατάσταση μέσω IPC, ενώ ο ιστός διαβάζει το `localStorage` αμέσως. Δηλώστε stores στο
+`Plugin.define({ stores })`, ώστε ο host να τα φορτώνει για εσάς.
+
+- Το **`Store.global`** διατηρεί μία τιμή για την εφαρμογή. Φορτώνεται πριν εκτελεστεί το `setup`, οπότε το `ctx.stores.name.value` δεν είναι ποτέ
+  `undefined`.
+- Το **`Store.session`** διατηρεί μία τιμή ανά συνεδρία. Φορτώνεται όταν προσαρτάται η συνεδρία· το `ctx.stores.name(session).value`
+  είναι `undefined` μέχρι τότε.
+
+Τα δηλωμένα stores είναι για παράθυρα. Το `main` ανοίγει την κατάστασή του με `ctx.storage.store`, το οποίο διαβάζει σύγχρονα· δείτε
+[Main context](#main-context).
+
+Τροποποιήστε μια τιμή επιτόπου με `update(draft => …)`, το οποίο δεν πρέπει να επιστρέφει τίποτα, ή αντικαταστήστε τη με `set(next)`:
+
+```ts
+const enabled = ctx.stores.prefs.value.enabled
+
+ctx.stores.prefs.update((draft) => {
+  draft.enabled = !draft.enabled
+})
+```
+
+- Το `ready()` είναι `true` μόλις φορτωθεί η τιμή. Οι εγγραφές που γίνονται πριν από αυτό περιμένουν και εφαρμόζονται με σειρά κλήσης.
+- Το `from` ονομάζει άλλα αποθηκευμένα κλειδιά από τα οποία θα εισαχθεί η τιμή μία φορά, όσο το store δεν περιέχει καμία, όπως το κλειδί ενός
+  store που μετονομάσατε: `"plugin.acme.settings"`. Περάστε μια λίστα για να δοκιμάσετε πολλά κλειδιά, από το νεότερο προς το παλαιότερο. Το άλλο κλειδί διατηρεί το
+  αντίγραφό του μέχρι να αφαιρεθεί το store.
+
+```ts
+stores: {
+  prefs: Store.global(Prefs, { enabled: true }, ["plugin.acme.settings.v2", "plugin.acme.settings"]),
+}
+```
+
+#### Reference
+
+```ts
+const Store: {
+  global(schema: Schema, initial: T, from?: string | string[]): StoreDeclaration
+  session(schema: Schema, initial: T, from?: string | string[]): StoreDeclaration
+}
+
+interface Persisted<T, V = T | undefined> {
+  value: V
+  ready(): boolean
+  update(mutate: (draft: T) => undefined): void
+  set(next: T): void
+}
+```
+
+### Runtime stores
+
+Το `ctx.storage.store(key, options)` ανοίγει ένα store για ένα κλειδί γνωστό μόνο κατά την εκτέλεση. Το `scope` διατηρεί μία τιμή ανά server,
+κατάλογο ή συνεδρία.
+
+```tsx
+import { Schema } from "effect"
+import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
+import type { definition } from "./definition"
+
+function DraftView(props: { readonly session: MountedSession }) {
+  const ctx = usePlugin<typeof definition>()
+
+  const draft = ctx.storage.store("draft", {
+    schema: Schema.Struct({ text: Schema.String }),
+    initial: { text: "" },
+    scope: { server: props.session.server.id, directory: props.session.directory },
+  })
+
+  return <p>{draft.value?.text}</p>
+}
+```
+
+- Το `scope: "global"`, η προεπιλογή, διατηρεί μία τιμή για την εφαρμογή.
+- Το `scope: { server, directory? }` διατηρεί μία τιμή ανά server, ή ανά κατάλογο χώρου εργασίας σε αυτόν.
+- Το `scope: { session }` διατηρεί μία τιμή ανά συνεδρία, που ανοίγει ξανά όταν η συνεδρία μετακινείται σε νέο κατάλογο.
+- Το `value` ενός runtime store είναι `undefined` μέχρι να φορτωθεί.
+- Το `ctx.storage.memory(key, { initial })` διατηρεί τοπική κατάσταση παραθύρου που επιβιώνει από επαναφορτώσεις plugin αλλά όχι από επαναφορτώσεις παραθύρου.
+- Το `ctx.storage.remove(key, { scope, from })` διαγράφει την τιμή, ώστε το κλειδί να διαβάζεται ξανά ως `initial`.
+
+#### Reference
+
+```ts
+interface Storage {
+  store(key: string, options: StoreOptions): Persisted<T>
+  memory(key: string, options: { initial: T }): [Store<T>, (mutation: (draft: T) => void) => void]
+  remove(key: string, options?: { scope?: StorageScope; from?: string | string[] }): void
+}
+
+interface StoreOptions {
+  schema: Schema
+  initial: T
+  scope?: StorageScope
+  from?: string | string[]
+}
+
+type StorageScope = "global" | { server: string; directory?: string } | { session: SessionRef }
+```
+
+## Reactive primitives
+
+Προτιμήστε αυτά τα βοηθητικά από τα ακατέργαστα `createEffect`, `createRenderEffect` και `createComputed`. Ακολουθούν τη διάρκεια ζωής ενός plugin
+και τις επανεκκινήσεις των εξαρτήσεών του, κάτι που τα χειροποίητα effects τείνουν να κάνουν λάθος.
+
+### createKeyed
+
+Το `createKeyed(source, fn, { otherwise?, equals? })` εκτελεί τη `fn` σε έναν νέο κάτοχο (owner) για κάθε κλειδί: κάθε ενεργή γενιά ενός
+`ctx.use` accessor, ή κάθε τιμή ενός απλού accessor. Οτιδήποτε καταχωρίζεται μέσα στη `fn` τερματίζει με εκείνη την εκτέλεση.
+
+```tsx
+import { onCleanup } from "solid-js"
+import { createKeyed, usePlugin, type SessionScreen } from "@opencode/plugin/gui"
+import { Changes } from "@opencode/plugin/gui/review"
+
+function ChangedFiles(props: { readonly screen: SessionScreen }) {
+  const ctx = usePlugin()
+
+  // Each active generation of Changes keeps this view's changes loaded; the watch ends with it.
+  createKeyed(ctx.use(Changes), (changes) => onCleanup(changes.watch(props.screen, "files")))
+
+  return <FileMarkers screen={props.screen} />
+}
+```
+
+- Το `otherwise` εκτελείται όσο η πηγή δεν έχει κλειδί: ένα `Live` accessor που δεν είναι ενεργό, ή ένα απλό accessor του οποίου η τιμή
+  είναι `undefined`, `null` ή `false`.
+- Το `equals` αποφασίζει αν η νέα τιμή ενός απλού accessor είναι το ίδιο κλειδί, ώστε η `fn` να μην εκτελεστεί ξανά. Χρησιμοποιήστε το όταν η
+  πηγή κατασκευάζει νέο αντικείμενο κάθε φορά. Ένα `Live` accessor χρησιμοποιεί πάντα ως κλειδί τη γενιά.
+
+#### Reference
+
+```ts
+function createKeyed<T>(
+  source: () => Live<T> | T,
+  fn: (value: T) => void,
+  options?: { otherwise?(): void; equals?(previous: T, next: T): boolean },
+): void
+```
+
+### createLatest
+
+Το `createLatest(source, (value, signal) => promise)` ανακτά δεδομένα όποτε αλλάζει το `source`, ακυρώνει παρωχημένα αιτήματα και δεν
+αναστέλλει (suspends) ποτέ.
+
+```ts
+const summary = createLatest(
+  () => ctx.sessions.current()?.directory,
+  (directory, signal) => fetchSummary(directory, signal),
+)
+const text = () => summary.latest ?? ""
+```
+
+- Το `latest` είναι το τελευταίο αποτέλεσμα, που διατηρείται όσο εκτελείται ένα νεότερο αίτημα. Είναι `undefined` πριν από το πρώτο.
+- Το `loading` είναι `true` όσο ένα αίτημα για την τρέχουσα τιμή βρίσκεται σε εξέλιξη.
+- Το `error` είναι η απόρριψη του τρέχοντος αιτήματος, εάν υπάρχει.
+
+#### Reference
+
+```ts
+function createLatest<S, T>(
+  source: () => Live<S> | S,
+  fetch: (value: S, signal: AbortSignal) => Promise<T>,
+): { latest: T | undefined; loading: boolean; error: unknown }
+```
+
+### createVisitState
+
+Το `createVisitState(initial)` δημιουργεί ένα σήμα `[value, setValue]` που επαναφέρεται όποτε ο χρήστης φεύγει από τη συνεδρία και
+επιστρέφει.
+
+```ts
+const [expanded, setExpanded] = createVisitState(false)
+```
+
+#### Reference
+
+```ts
+function createVisitState<T>(initial: T): [value: () => T, set: (next: T) => void]
+```
+
+### usePanel και useDrawer
+
+Το `usePanel()` διαβάζει το περιβάλλον πλαίσιο του panel και κάνει throw εκτός ενός panel render. Το `useDrawer()` επιστρέφει το mobile
+drawer γύρω από μια συνεισφορά, ή `undefined` εκτός αυτής.
+
+```ts
+const panel = usePanel()
+const drawer = useDrawer()
+const compact = () => panel.placement() === "mobile"
+const close = () => drawer?.close()
+```
+
+- Το `placement()` είναι `"side"` στην πλαϊνή περιοχή και `"mobile"` σε προβολή στενής οθόνης.
+- Το `visible()` είναι `true` όσο η περιοχή είναι ανοιχτή και αυτή η καρτέλα είναι επιλεγμένη. Το `present()` παραμένει `true` όσο η περιοχή
+  κλείνει με κίνηση.
+- Το `reserve()` σας ζητά να αφήσετε χώρο στο τέλος μιας κεφαλίδας για τον διακόπτη περιοχής του host.
+- Το `sidebar` είναι η προτίμηση εσωτερικής πλαϊνής γραμμής που μοιράζεται κάθε πλαϊνό panel. Ένα panel με πλαϊνή γραμμή αποδίδει τον δικό του
+  διακόπτη.
+- Το `drawer.open(view)` εμφανίζει περιεχόμενο στη θέση της προβολής του drawer, με ένα στοιχείο ελέγχου επιστροφής.
+
+#### Reference
+
+```ts
+function usePanel(): PanelFrame
+function useDrawer(): { close(): void; open(view: DrawerView): void } | undefined
+
+interface PanelFrame {
+  visible(): boolean
+  present(): boolean
+  placement(): "side" | "mobile"
+  reserve(): boolean
+  animate(): boolean
+  open(): string[]
+  sidebar: {
+    opened(): boolean
+    width(): number
+    transition(): boolean
+    resize(width: number): void
+    toggle(): void
+  }
+}
+
+interface DrawerView {
+  title: string
+  content: JSX.Element
+  trigger: HTMLElement
+}
+```
+
+## Συμβόλαια εφαρμογής
+
+Η εφαρμογή παρέχει αυτά τα συμβόλαια σε κάθε plugin. Παρακολουθήστε ένα με `ctx.use(token)` και χειριστείτε το όσο δεν είναι
+`active`, όπως για κάθε άλλο συμβόλαιο plugin. Για παράδειγμα, το `Browser` είναι `inactive` στον ιστό.
+
+### Αρχεία
+
+Το `@opencode/plugin/gui/file` εξάγει το δέντρο αρχείων της εφαρμογής, το κουμπί **Open in** και το μητρώο `FileViewer`.
+
+```tsx
+import { bindPlugin } from "@opencode/plugin/gui"
+import { FileViewer, type FileViewerProps } from "@opencode/plugin/gui/file"
+
+// A viewer for a kind of file the file view does not render itself.
+ctx.add(FileViewer, {
+  kinds: ["document"],
+  View: bindPlugin((props: FileViewerProps) => <AcmeDoc bytes={props.bytes} onError={props.onError} />),
+})
+```
+
+- Το **`FileTree`** είναι ένα συμβόλαιο. Τα `Tree` και `List` αποδίδουν ένα εικονικοποιημένο δέντρο ή λίστα αρχείων χώρου εργασίας με δείκτες
+  αλλαγών. Διαβάστε το με `ctx.use(FileTree)`. Το `labels` ενός δέντρου προσθέτει κείμενο μετά το όνομα ενός φακέλου, όπως πόσες
+  καταχωρίσεις έχει.
+- Το **`OpenInApp`** είναι ένα συμβόλαιο. Το `Button` είναι το κουμπί **Open in** του desktop για τον χώρο εργασίας μιας συνεδρίας.
+- Το **`FileViewer`** είναι ένα μητρώο. Ένας viewer παραθέτει τα `kinds` που αποδίδει, μπορεί να απορρίψει bytes με `problem` και αποδίδει ένα
+  `View` που αναφέρει `onDetails` και `onError`.
+
+#### Reference
+
+```ts
+interface FileTree {
+  Tree(props: FileTreeProps): JSX.Element
+  List(props: FileListProps): JSX.Element
+}
+
+interface FileTreeProps {
+  screen: SessionScreen
+  session: MountedSession
+  allowed: string[]
+  kinds?: Map<string, ChangeKind>
+  labels?: Map<string, string>
+  active?: string
+  onFileClick(path: string): void
+}
+
+interface FileListProps {
+  screen: SessionScreen
+  session: MountedSession
+  files: string[]
+  kinds?: Map<string, ChangeKind>
+  active?: string
+  highlighted?: string
+  onFileClick(path: string): void
+}
+
+interface OpenInApp {
+  Button(props: { screen: SessionScreen; session: MountedSession }): JSX.Element
+}
+
+interface FileViewer {
+  kinds: ArtifactKind[]
+  problem?(bytes: Uint8Array): string | undefined
+  View: Component<FileViewerProps>
+}
+
+interface FileViewerProps {
+  bytes: Uint8Array
+  onDetails(details: string[]): void
+  onError(reason?: string): void
+}
+```
+
+### Έλεγχος αλλαγών
+
+Το `@opencode/plugin/gui/review` εξάγει το `Changes`, την προβολή της εφαρμογής για τις αλλαγές μιας συνεδρίας, και το `ChangeKind`
+(`"add"`, `"del"` ή `"mix"`).
+
+```ts
+import { Changes } from "@opencode/plugin/gui/review"
+
+const changes = ctx.use(Changes)
+
+const count = () => {
+  const live = changes()
+  const session = ctx.sessions.current()
+
+  return live.status === "active" && session ? live.value.diffs(session).length : 0
+}
+```
+
+- Το `diffs(session)` είναι τα diffs της τρέχουσας λειτουργίας ανασκόπησης, και το `ready(session)` είναι `true` μόλις φορτωθούν. Και τα δύο είναι
+  αντιδραστικά. Μόνο η δρομολογημένη συνεδρία έχει αλλαγές· οι άλλες συνεδρίες διαβάζονται ως κενές.
+- Το `kinds(session)` αντιστοιχίζει κάθε αλλαγμένο αρχείο και κατάλογο στο `ChangeKind` του.
+- Το `active(session)` είναι το αρχείο που εμφανίζει το panel ανασκόπησης.
+- Το `details(session)` είναι οι μη δεσμευμένες αλλαγές του καταλόγου της συνεδρίας, ανεξάρτητα από τη λειτουργία ανασκόπησης.
+- Το `focus(session, path)` εμφανίζει ένα αρχείο στο panel ανασκόπησης, και το `open(session)` εμφανίζει όλες τις αλλαγές.
+- Το `watch(screen, source)` διατηρεί φορτωμένες τις αλλαγές μιας προβολής όσο τις εμφανίζει, κατά τις εναλλαγές συνεδριών της προβολής.
+  Περάστε την οθόνη που το κατέχει από την είσοδο του panel ή του slot. Επιστρέφει μια συνάρτηση που σταματά την παρακολούθηση· δείτε
+  [createKeyed](#createkeyed).
+- Ένα watch `tree` είναι μια μόνιμη λίστα αλλαγών: το άνοιγμα της πλαϊνής περιοχής την ανανεώνει. Ένα watch `details` φορτώνει
+  το `details(session)`.
+
+#### Reference
+
+```ts
+interface Changes {
+  diffs(session: SessionRef): FileDiffInfo[]
+  ready(session: SessionRef): boolean
+  kinds(session: SessionRef): Map<string, ChangeKind>
+  active(session: SessionRef): string | undefined
+  details(session: SessionRef): FileDiffInfo[] | undefined
+  focus(session: SessionRef, path: string): void
+  open(session: SessionRef): void
+  watch(screen: SessionScreen, source: "tree" | "files" | "details"): () => void
+}
+
+type ChangeKind = "add" | "del" | "mix"
+```
+
+### Πρόγραμμα περιήγησης
+
+Το `@opencode/plugin/gui/browser` εξάγει το `Browser`, το παράθυρο προγράμματος περιήγησης desktop μιας συνεδρίας.
+
+```ts
+import { Browser } from "@opencode/plugin/gui/browser"
+
+const session = ctx.sessions.current()
+const live = ctx.use(Browser)()
+const url = "http://localhost:3000"
+
+if (session && live.status === "active" && live.value.canOpen(session, url)) live.value.open(session, url)
+```
+
+- Το `attached(session)` είναι `true` όταν η συνεδρία έχει παράθυρο προγράμματος περιήγησης.
+- Το `canOpen(session, path?)` είναι `true` όταν ένα αρχείο χώρου εργασίας ή ένα URL http(s) μπορεί να ανοίξει στο παράθυρο.
+- Το `open(session, url)` ανοίγει ένα URL ως καρτέλα προγράμματος περιήγησης στο πλαϊνό panel της συνεδρίας.
+- Το `openFile(session, path)` ανοίγει ένα αρχείο χώρου εργασίας ως καρτέλα `file://`.
+
+#### Reference
+
+```ts
+interface Browser {
+  attached(session: SessionRef): boolean
+  canOpen(session: SessionRef, path?: string): boolean
+  open(session: SessionRef, url: string): void
+  openFile(session: SessionRef, path: string): void
+}
+```
+
+## Η διεργασία main
+
+Στο OpenCode Desktop, το `main` setup ενός plugin εκτελείται μία φορά στη main διεργασία του Electron ως singleton σε επίπεδο εφαρμογής. Έχει
+πλήρη πρόσβαση στα ενσωματωμένα modules του Node.js, στο `electron` και στα main host APIs. Περάστε το στο `Plugin.define` στο
+[αρχείο `./gui-experimental`](#ορισμός-του-gui-plugin) του plugin, δίπλα στο `setup` παραθύρου ή μόνο του.
+
+```tsx title="src/gui.tsx"
+import { Schema } from "effect"
+import { powerSaveBlocker } from "electron"
+import { Plugin } from "@opencode/plugin/gui"
+import { KeepAwake } from "./gui/contract"
+
+export default Plugin.define({
+  main(ctx) {
+    const stored = ctx.storage.store("keepScreenActive", { schema: Schema.Boolean, initial: false })
+    let blockerId: number | undefined
+
+    const release = () => {
+      if (blockerId === undefined) return
+      powerSaveBlocker.stop(blockerId)
+      blockerId = undefined
+    }
+
+    const setActive = (enabled: boolean) => {
+      if (enabled && blockerId === undefined) blockerId = powerSaveBlocker.start("prevent-display-sleep")
+      if (!enabled) release()
+      stored.set(enabled)
+    }
+
+    if (stored.value) setActive(true)
+
+    ctx.provide(KeepAwake, {
+      screenActive: () => blockerId !== undefined && powerSaveBlocker.isStarted(blockerId),
+      setScreenActive: (enabled) => setActive(enabled),
+    })
+
+    return release
+  },
+})
+```
+
+Σε ένα παράθυρο, το `electron` είναι ένα αδρανές placeholder, οπότε το import είναι ασφαλές στο κοινόχρηστο αρχείο `./gui-experimental`. Δείτε
+[Ένα αρχείο, δύο διεργασίες](#ένα-αρχείο-δύο-διεργασίες).
+
+## Main context
+
+Το `main` λαμβάνει ένα `MainContext`. Σε αντίθεση με το `setup` παραθύρου, το `main` μπορεί να είναι `async`, και μπορεί να επιστρέψει, ή να επιλυθεί σε, μια
+συνάρτηση εκκαθάρισης.
+
+```ts
+main(ctx) {
+  ctx.log.write("info", "acme started", { version: ctx.app.version })
+}
+```
+
+- Τα `ctx.options`, `ctx.client` και `ctx.app` είναι το [κοινόχρηστο context](#κοινόχρηστο-context). Στο `main`, το
+  `ctx.app.platform` είναι πάντα `"desktop"`.
+- Το `ctx.storage.store(key, { schema, initial })` ανοίγει ένα store σύγχρονα στο namespace του plugin. Το `value` του είναι
+  πάντα ορισμένο, και κάθε `set` ή `update` φτάνει στη βάση δεδομένων πριν επιστρέψει. Το `ctx.storage.remove(key)` διαγράφει
+  την τιμή.
+- Το `ctx.signal` ακυρώνεται όταν το plugin απενεργοποιείται, επαναφορτώνεται ή αφαιρείται, ή όταν τερματίζει η εφαρμογή. Το `ctx.onCleanup(fn)` εκτελεί την `fn`
+  τότε· δείτε [Διάρκειες ζωής και εκκαθάριση](#διάρκειες-ζωής-και-εκκαθάριση).
+- Το `ctx.provide` υλοποιεί ένα `Ipc` υπό το id του plugin· δείτε [Ορισμός και παροχή ενός Ipc](#ορισμός-και-παροχή-ενός-ipc).
+- Το `ctx.add` συνεισφέρει σε μητρώα της διεργασίας main όπως το [`MenubarItem`](#εγγενές-μενού-εφαρμογής).
+- Το `ctx.windows` παραθέτει τα παράθυρα της εφαρμογής και αναφέρει πότε ανοίγει ή κλείνει κάποιο.
+- Το `ctx.embeds` τοποθετεί ένα `WebContentsView` στη διάταξη ενός παραθύρου· δείτε [Ενσωματωμένες προβολές ιστού](#ενσωματωμένες-προβολές-ιστού).
+- Το `ctx.serverEndpoints.get(id)` επιστρέφει το URL και τα διαπιστευτήρια ενός server. Ο δικός της server της εφαρμογής desktop είναι `"sidecar"`.
+- Το `ctx.cli` περιγράφει το OpenCode CLI που εκτελεί η εφαρμογή desktop.
+- Το `ctx.log.write` γράφει στο αρχείο καταγραφής του desktop.
+
+#### Reference
+
+Το `@opencode/plugin/gui/main` εξάγει τα `MainStorage` και `MainEmbeds` παρακάτω ως `Storage` και `Embeds`.
+
+```ts
+interface MainContext {
+  id: string
+  options: PluginOptions
+  client: OpenCodeClient
+  app: App
+  signal: AbortSignal
+  onCleanup(fn: Cleanup): void
+  storage: MainStorage
+  provide<S extends IpcSpec>(token: Ipc<S>, impl: IpcImpl<S>): IpcProvider<S>
+  add<T>(registry: Registry<T>, item: () => T | undefined): Cleanup
+  add<T>(registry: Registry<T>, item: T): Cleanup
+  list<T>(registry: Registry<T>): T[]
+  t(key: string, params?: Record<string, string | number | boolean>): string
+  plural(key: string, count: number, params?: Record<string, string | number | boolean>): string
+  windows: Windows
+  embeds: MainEmbeds
+  serverEndpoints: { get(id: string): ServerEndpoint | undefined }
+  cli: { version: string; command: string[]; binary?: string; development: boolean }
+  log: { write(level: "debug" | "info" | "warn" | "error", message: string, data?: Record<string, unknown>): void }
+}
+
+interface MainStorage {
+  store(key: string, options: { schema: Schema; initial: T }): Persisted<T, T>
+  remove(key: string): void
+}
+
+interface Windows {
+  get(id: number): BrowserWindow | undefined
+  list(): BrowserWindow[]
+  focused(): BrowserWindow | undefined
+  on(event: "open" | "close", handler: (window: BrowserWindow) => void): Cleanup
+}
+
+interface ServerEndpoint {
+  id: string
+  url: string
+  headers: Record<string, string>
+  sameMachine: boolean
+  password?: string
+}
+```
+
+## Ορισμός και παροχή ενός Ipc
+
+Μια προδιαγραφή `Ipc` μπορεί να δηλώσει `state` ανά παράθυρο, κλήσιμες `methods` και ωθούμενα `events`. Το Effect `Schema` επικυρώνει και
+κωδικοποιεί κάθε τιμή που διασχίζει τη γέφυρα.
+
+```ts title="src/gui/contract.ts"
+import { Schema } from "effect"
+import { Ipc } from "@opencode/plugin/gui"
+
+export const Counter = Ipc.define({
+  id: "acme.counter",
+  state: Schema.Struct({ count: Schema.Number }),
+  methods: {
+    increment: {
+      input: Schema.Number,
+      output: Schema.Number,
+    },
+    reset: {},
+  },
+  events: {
+    overflow: Schema.Struct({ limit: Schema.Number }),
+  },
+})
+```
+
+- Το id είναι το id του plugin σας ή ξεκινά με αυτό, όπως `acme.counter`. Το `ctx.provide` στο `main` και το `ctx.main` σε ένα παράθυρο
+  κάνουν throw για οποιοδήποτε άλλο id.
+- Παραλείψτε το `input` για μια μέθοδο που δεν δέχεται όρισμα, και το `output` για μια μέθοδο που δεν επιστρέφει τίποτα.
+
+#### Reference
+
+```ts
+interface IpcSpec {
+  id: string
+  state?: Schema
+  methods: Record<string, { input?: Schema; output?: Schema }>
+  events?: Record<string, Schema>
+}
+```
+
+### Υλοποίηση του παρόχου στο main
+
+Κάθε μέθοδος λαμβάνει την αποκωδικοποιημένη είσοδο και ένα `Caller` (`{ window, signal }`). Καλέστε `provider.changed(window?)` όταν
+αλλάζει το `state` για να προωθήσετε το νέο στιγμιότυπο στα συνδρομητικά παράθυρα, ή `provider.emit(name, payload, window?)` για να στείλετε ένα
+συμβάν.
+
+```ts title="src/gui/main.ts"
+import type { Plugin } from "@opencode/plugin/gui"
+import { Counter } from "./contract"
+
+export const main: Plugin.MainSetup = (ctx) => {
+  const counts = new Map<number, number>()
+
+  const provider = ctx.provide(Counter, {
+    state: (window: number) => ({ count: counts.get(window) ?? 0 }),
+    increment: (step, caller) => {
+      const next = (counts.get(caller.window) ?? 0) + step
+      counts.set(caller.window, next)
+      provider.changed(caller.window)
+
+      if (next > 100) provider.emit("overflow", { limit: 100 }, caller.window)
+
+      return next
+    },
+    reset: (_input, caller) => {
+      counts.set(caller.window, 0)
+      provider.changed(caller.window)
+    },
+  })
+}
+```
+
+- Μια προδιαγραφή με `state` χρειάζεται επίσης `state(window)` στην υλοποίηση. Το `main` το διαβάζει όταν εγγράφεται ένα παράθυρο και σε
+  κάθε `changed`.
+- Μια μέθοδος που κάνει throw απορρίπτει την κλήση του παραθύρου.
+- Τα `changed` και `emit` φτάνουν σε κάθε παράθυρο όταν παραλείπετε το `window`.
+- Το `dispose()` αποσύρει το `Ipc` νωρίς. Τα παράθυρα το βλέπουν `pending` και οι κλήσεις `ctx.main` περιμένουν, μέχρι το plugin να το παράσχει
+  ξανά ή να σταματήσει. Ο host το αποσύρει επίσης όταν σταματά το plugin.
+
+#### Reference
+
+```ts
+type IpcImpl<S extends IpcSpec> = {
+  [Name in keyof S["methods"]]: (input: Input<Name>, caller: Caller) => Output<Name> | Promise<Output<Name>>
+} & { state(window: number): State }
+
+interface Caller {
+  window: number
+  signal: AbortSignal
+}
+
+interface IpcProvider<S extends IpcSpec> {
+  changed(window?: number): void
+  emit(name: keyof S["events"], data: EventData, window?: number): void
+  dispose(): void
+}
+```
+
+### Χρήση του Ipc σε ένα παράθυρο
+
+Σε ένα παράθυρο, το `ctx.main(Counter)` επιστρέφει τον πελάτη του `Ipc` που παρέχει το δικό σας `main`. Μια μέθοδος χωρίς schema `input`
+δέχεται μόνο προαιρετικές επιλογές κλήσης `{ signal }`. Μην περνάτε `undefined` ως πρώτο όρισμά της.
+
+```tsx title="src/gui/window.tsx"
+import { Command, type Plugin } from "@opencode/plugin/gui"
+import { Counter } from "./contract"
+import type { definition } from "./definition"
+
+export const setup: Plugin.Setup<typeof definition> = (ctx) => {
+  const counter = ctx.main(Counter)
+
+  // Follows main across restarts; removed when the plugin stops.
+  counter.on("overflow", (data) => console.log(`Counter exceeded ${data.limit}`))
+
+  ctx.add(Command, () => ({
+    id: "increment",
+    title: ctx.t("command.increment"),
+    enabled: ctx.app.platform === "desktop",
+    run: async () => {
+      await counter.increment(1, { signal: ctx.signal })
+      await counter.reset({ signal: ctx.signal })
+    },
+  }))
+}
+```
+
+- Μια κλήση περιμένει όσο ξεκινά το `main`. Απορρίπτεται όταν το `main` δεν μπορεί να απαντήσει: στον ιστό, όσο το `main` του plugin είναι ανενεργό
+  ή απέτυχε, ή όταν η μέθοδος κάνει throw. Πιάστε την απόρριψη εκεί όπου ο χρήστης χρειάζεται ανατροφοδότηση.
+- Τα `state()` και `on()` ακολουθούν το `main` κατά τις επανεκκινήσεις. Ένας ακροατής τερματίζει με τον τρέχοντα κάτοχο, αλλιώς με το plugin.
+- Το `ctx.main` επιστρέφει τον ίδιο πελάτη για κάθε κλήση με το token.
+
+Διαβάστε το `state` αυτού του παραθύρου με `client.state()`. Είναι `undefined` μέχρι να φτάσει το πρώτο στιγμιότυπο και ενημερώνεται κάθε
+φορά που το `main` καλεί `changed`.
+
+```tsx
+const count = () => ctx.main(Counter).state()?.count ?? 0
+```
+
+#### Reference
+
+```ts
+type IpcClient<S extends IpcSpec> = {
+  [Name in keyof S["methods"]]: S["methods"][Name] extends { input: Schema }
+    ? (input: Input<Name>, options?: { signal?: AbortSignal }) => Promise<Output<Name>>
+    : (options?: { signal?: AbortSignal }) => Promise<Output<Name>>
+} & {
+  state(): State | undefined
+  on(name: keyof S["events"], listener: (data: EventData) => void): Cleanup
+}
+```
+
+Ορίστε το plugin και με τα δύο setups στο `src/gui.tsx`: `Plugin.define({ ...definition, setup, main })`.
+
+### Άλλα plugins
+
+Ένα άλλο plugin παρακολουθεί το `Ipc` σας με `ctx.use(Counter)`, όπως παρακολουθεί ένα συμβόλαιο. Όσο είναι `active`, η τιμή του είναι
+ο ίδιος `IpcClient`.
+
+```ts
+const counter = ctx.use(Counter)
+
+const count = () => {
+  const live = counter()
+
+  return live.status === "active" ? (live.value.state()?.count ?? 0) : 0
+}
+```
+
+- Κάθε `Ipc` είναι `inactive` στον ιστό, όπου δεν εκτελείται καμία διεργασία main.
+
+## Εγγενές μενού εφαρμογής
+
+Το `main` προσθέτει στοιχεία στα εγγενή μενού (το μενού εφαρμογής του macOS, File, Edit, View, Go, Window και Help) και στο ενσωματωμένο
+μενού σε Windows και Linux με το `MenubarItem` από το `@opencode/plugin/gui/main`:
+
+```ts
+import { MenubarItem } from "@opencode/plugin/gui/main"
+
+ctx.add(
+  MenubarItem,
+  (): MenubarItem => ({
+    menu: "help",
+    id: "diagnostics",
+    after: "logs.export",
+    label: ctx.t("menu.diagnostics"),
+    enabled: () => true,
+    run: (focusedWindow) => {
+      focusedWindow?.webContents.focus()
+    },
+  }),
+)
+```
+
+- Το `after` ονομάζει το στοιχείο που ακολουθεί: ένα από τα στοιχεία αυτού του plugin από το id του, ή ένα ενσωματωμένο στοιχείο από την εντολή του, αλλιώς τη
+  δράση του, αλλιώς τον ρόλο του, για παράδειγμα `logs.export`, `edit.copy` ή `about`. Όταν δεν ταιριάζει τίποτα, το στοιχείο πηγαίνει στο
+  τέλος του μενού.
+- Τα στοιχεία `app` εμφανίζονται μόνο στο macOS.
+- Το `run` λαμβάνει το εστιασμένο παράθυρο, εάν υπάρχει.
+- Το `main` διαβάζει τη συνάρτηση κάθε φορά που κατασκευάζει το μενού, οπότε η ετικέτα ακολουθεί τη γλώσσα.
+
+#### Reference
+
+```ts
+interface MenubarItem {
+  menu: "app" | "file" | "edit" | "view" | "go" | "window" | "help"
+  id: string
+  label: string
+  after?: string
+  enabled?(): boolean
+  run(window: BrowserWindow | undefined): void
+}
+```
+
+## Ενσωματωμένες προβολές ιστού
+
+Για να ενσωματώσετε ένα απομονωμένο `WebContentsView` σε ένα panel, δημιουργήστε το στο `main` και αποδώστε το πλαίσιό του από το παράθυρο.
+
+```ts title="src/gui/main.ts"
+import { type BrowserWindow, WebContentsView } from "electron"
+import type { Plugin } from "@opencode/plugin/gui"
+
+export const main: Plugin.MainSetup = (ctx) => {
+  const attach = (window: BrowserWindow) => {
+    const view = new WebContentsView()
+    const embed = ctx.embeds.create(view, window)
+    void view.webContents.loadURL("https://acme.example")
+    embed.show(true)
+    // Send embed.id to the window over your Ipc.
+  }
+  ctx.windows.list().forEach(attach)
+  ctx.windows.on("open", attach)
+}
+```
+
+```tsx title="src/gui/pane.tsx"
+<ctx.embeds.View id={embedId} visible radius={8} />
+```
+
+- Το `"open"` ενεργοποιείται μόνο για παράθυρα που ανοίγουν αργότερα, οπότε συνδεθείτε πρώτα στο `ctx.windows.list()`.
+- Ένα παράθυρο περνά το `id` της ενσωμάτωσης στα `ctx.embeds.View` και `ctx.embeds.capture`.
+- Το `show(visible)` είναι η πλευρά ορατότητας της σελίδας: η προβολή εμφανίζεται μόνο όσο το παράθυρο τη διατάσσει και ισχύει το `show(true)`.
+- Το `on("visible", handler)` εκτελείται όταν η προβολή μπαίνει ή βγαίνει από την οθόνη, συμπεριλαμβανομένου του πότε το παράθυρο σχεδιάζει μια στατική εικόνα στη
+  θέση της.
+- Το `capture()` επιστρέφει μια στατική εικόνα της σελίδας, ή `undefined` όσο είναι κρυφή.
+- Το `dispose()` αφαιρεί την προβολή από το παράθυρο, αλλά δεν κλείνει τη σελίδα της· καλέστε `view.webContents.close()` όταν
+  τελειώσετε με αυτήν. Ο host αποδεσμεύει επίσης την ενσωμάτωση όταν φύγει το plugin.
+- Στο παράθυρο, το `View` γεμίζει το πλαίσιό του με την ενσωμάτωση. Ο host διατηρεί τα όρια, το ζουμ, τις στρογγυλεμένες γωνίες και την
+  απόκρυψη διαλόγων της προβολής συγχρονισμένα, και την κρύβει όσο το παράθυρο είναι κρυφό ή είναι ανοιχτός ένας διάλογος.
+- Το `frozen` σχεδιάζει μια στατική εικόνα στη θέση της ζωντανής προβολής, ώστε το περιεχόμενο DOM να μπορεί να αιωρείται πάνω από αυτήν. Το `radius` στρογγυλεύει τις κάτω
+  γωνίες, και το `background` είναι το χρώμα που εμφανίζουν οι γωνίες.
+- Το `page` είναι αυτό που εμφανίζει η ενσωμάτωση, όπως το URL της. Όσο μετακινείται ένα panel, ο host σχεδιάζει μια στατική εικόνα της ενσωμάτωσης στη
+  θέση της, και απορρίπτει μια στατική εικόνα που λήφθηκε όσο το `page` είχε άλλη τιμή.
+- Το `capture(id)` του παραθύρου επιστρέφει μια στατική εικόνα JPEG, ή `undefined` όσο η ενσωμάτωση είναι κρυφή και πάντα στον ιστό.
+
+#### Reference
+
+```ts
+interface MainEmbeds {
+  create(view: WebContentsView, window: BrowserWindow): Embed
+}
+
+interface Embed {
+  id: string
+  show(visible: boolean): void
+  on(event: "visible", handler: (visible: boolean) => void): Cleanup
+  capture(): Promise<NativeImage | undefined>
+  dispose(): void
+}
+
+interface Embeds {
+  View(props: EmbedProps): JSX.Element
+  capture(id: string): Promise<Uint8Array | undefined>
+}
+
+interface EmbedProps {
+  id: string | undefined
+  visible: boolean
+  frozen?: boolean
+  page?: string
+  radius?: number
+  background?: string
+  class?: string
+  children?: JSX.Element
+}
+```
+
+## Ζωντανές εξαρτήσεις και χειρισμός αποτυχιών
+
+Το `ctx.use(token)` επιστρέφει ένα accessor ενός αντιδραστικού `Live<T>`: της κατάστασης του plugin που παρέχει το token. Το
+plugin σας συνεχίζει να εκτελείται όσο αυτός ο πάροχος είναι ανενεργός, οπότε χειριστείτε τις καταστάσεις που δεν είναι `active`. Κανένα στοιχείο ελέγχου δεν πρέπει να είναι νεκρό,
+και κανένα spinner δεν πρέπει να τρέχει για πάντα.
+
+```ts
+import { Browser } from "@opencode/plugin/gui/browser"
+
+const browser = ctx.use(Browser)
+
+ctx.add(Command, () => {
+  const live = browser()
+  const session = ctx.sessions.current()
+
+  return {
+    id: "preview",
+    title: ctx.t("command.preview"),
+    enabled: live.status === "active" && !!session,
+    run: () => {
+      if (live.status === "active" && session) live.value.open(session, "http://localhost:3000")
+    },
+  }
+})
+```
+
+- **`pending`:** ο πάροχος δεν έχει ξεκινήσει ακόμη, για παράδειγμα όσο το plugin του φορτώνει ή επανεκκινείται. Εμφανίστε μια κατάσταση
+  φόρτωσης, ή κρύψτε προαιρετικά στοιχεία ελέγχου.
+- **`active`:** ο πάροχος εκτελείται, και το `value` είναι το συμβόλαιο ή ο πελάτης `Ipc` του. Το `generation` μετρά τις ενεργοποιήσεις, οπότε ένας
+  πάροχος που επανεκκινείται επιστρέφει με ένα νέο.
+- **`inactive`, `disabled`:** ο πάροχος είναι απενεργοποιημένος, απών ή μη διαθέσιμος σε αυτή την πλατφόρμα, όπως κάθε
+  `Ipc` στον ιστό. Εμφανίστε μια κατάσταση μη διαθεσιμότητας, ή παραλείψτε το στοιχείο ελέγχου.
+- **`inactive`, `failed`:** το setup του παρόχου έκανε throw ένα σφάλμα. Εμφανίστε μια κατάσταση μη διαθεσιμότητας.
+- Το δικό σας `main` δεν έχει κατάσταση `Live`. Οι κλήσεις μέσω [`ctx.main`](#χρήση-του-ipc-σε-ένα-παράθυρο) περιμένουν όσο ξεκινά, και
+  απορρίπτονται όταν δεν μπορεί να απαντήσει.
+
+#### Reference
+
+```ts
+type Live<T> =
+  | { status: "pending" }
+  | { status: "active"; value: T; generation: number }
+  | { status: "inactive"; reason: "disabled" | "failed" }
+```
+
+## Διάρκειες ζωής και εκκαθάριση
+
+Οτιδήποτε καταχωρίζεται μέσω του `ctx` (`ctx.add`, `ctx.provide`, `ctx.dialogs.open`, `ctx.embeds.create` και ακροατές συμβάντων `Ipc`)
+αποσύρεται όταν τερματίζει το scope που το κατέχει:
+
+- Μέσα σε ένα component ή ένα callback `createKeyed`, οι καταχωρίσεις τερματίζουν όταν αποδεσμεύεται αυτό το component ή η εκτέλεση `createKeyed`.
+- Στο ανώτατο επίπεδο του `setup`, οι καταχωρίσεις τερματίζουν όταν το plugin απενεργοποιείται, επαναφορτώνεται ή αφαιρείται, ή όταν κλείνει το παράθυρό του.
+- Στο `main`, οι καταχωρίσεις τερματίζουν όταν το plugin απενεργοποιείται, επαναφορτώνεται ή αφαιρείται, ή όταν τερματίζει η εφαρμογή. Μια ενσωμάτωση τερματίζει επίσης
+  όταν κλείνει το παράθυρό της.
+
+Για άλλους πόρους, όπως timers ή sockets, επιστρέψτε μια συνάρτηση εκκαθάρισης από το setup. Εκτελείται ταυτόχρονα.
+
+- Το **Window `setup`** δεν μπορεί να είναι `async`, επειδή εκτελείται υπό έναν Solid owner. Επιστρέψτε μια συνάρτηση εκκαθάρισης, ή χρησιμοποιήστε
+  `onCleanup` ή `ctx.signal`.
+- Το **`main`** μπορεί να είναι `async`. Επιστρέψτε, ή επιλύστε σε, μια συνάρτηση εκκαθάρισης, ή χρησιμοποιήστε `ctx.onCleanup(fn)`.
+
+### Window setup
+
+Το window `setup` πρέπει να είναι σύγχρονο. Ξεκινήστε ασύγχρονη εργασία μέσα στο `createKeyed` ή `createLatest`.
+
+```tsx title="src/gui.tsx"
+import { Command, createKeyed, Plugin } from "@opencode/plugin/gui"
+import { Changes } from "@opencode/plugin/gui/review"
+
+export default Plugin.define({
+  i18n: { en: { changes: "Show changes" } },
+  setup(ctx) {
+    // Runs once per active generation of Changes; the command is withdrawn with it.
+    createKeyed(ctx.use(Changes), (changes) => {
+      ctx.add(Command, () => ({
+        id: "changes",
+        title: ctx.t("changes"),
+        run: () => {
+          const session = ctx.sessions.current()
+
+          if (session) changes.open(session)
+        },
+      }))
+    })
+
+    const timer = setInterval(() => console.log("still here"), 60_000)
+
+    return () => clearInterval(timer)
+  },
+})
+```
+
+### Main setup
+
+Το `main` μπορεί να είναι `async`. Επιστρέψτε, ή επιλύστε σε, μια συνάρτηση εκκαθάρισης για πόρους που ανοίγει, ή καταχωρίστε τη με
+`ctx.onCleanup(fn)`.
+
+```ts
+async main(ctx) {
+  const socket = await connect(ctx.options)
+
+  ctx.onCleanup(() => socket.close())
+}
+```
+
+- Το `ctx.onCleanup` εκτελεί τις συναρτήσεις του όταν το plugin απενεργοποιείται, επαναφορτώνεται ή αφαιρείται, ή όταν τερματίζει η εφαρμογή,
+  με σειρά LIFO (η τελευταία καταχωρισμένη εκτελείται πρώτη). Εκτελεί μια συνάρτηση αμέσως όταν το plugin έχει ήδη φύγει.
+- Μετά από ένα `await`, επιστρέψτε εάν το `ctx.signal` ακυρώθηκε, πριν καταχωρίσετε ή αλλάξετε οτιδήποτε.
+- Μια `async` εκκαθάριση καθυστερεί τον τερματισμό μέχρι να ολοκληρωθεί, για το πολύ 3 δευτερόλεπτα.

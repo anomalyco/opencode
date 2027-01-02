@@ -1,0 +1,100 @@
+---
+title: "Επισκόπηση SDK"
+description: "Φιλοξενήστε το OpenCode μέσα στην εφαρμογή σας με το @opencode/sdk, το οποίο εξυπηρετεί το API στη μνήμη χωρίς HTTP listener."
+---
+
+Το `@opencode/sdk` φιλοξενεί το OpenCode απευθείας μέσα στην εφαρμογή σας. Σε αντίθεση με το
+[network client](/build/client), συγκροτεί τον διακομιστή OpenCode και δρομολογεί τις κλήσεις API
+μέσω του HTTP router του στη μνήμη. Δεν ανοίγει HTTP listener και δεν προσθέτει
+δικτυακό άλμα μεταξύ client και διακομιστή.
+
+Για Cloudflare Durable Objects, δείτε τον [οδηγό Cloudflare](/build/sdk/cloudflare).
+
+Εγκαταστήστε το SDK:
+
+```sh
+bun add @opencode/sdk
+```
+
+## Δημιουργία host
+
+Η `OpenCode.create()` επιστρέφει ένα host με ρητή ιδιοκτησία. Χρησιμοποιήστε `await using` για να
+απελευθερώσετε το router, τις υπηρεσίες Location, τα fibers και τις scoped καταχωρίσεις plugin:
+
+```ts
+import { OpenCode } from "@opencode/sdk"
+
+await using opencode = await OpenCode.create()
+const session = await opencode.sessions.create({
+  location: { directory: "/workspace" },
+})
+
+await opencode.sessions.prompt({
+  sessionID: session.id,
+  text: "Review the current changes",
+})
+```
+
+Καλέστε ρητά `await opencode.close()` όταν δεν είναι διαθέσιμη η ρητή διαχείριση
+πόρων.
+
+Το ενσωματωμένο host χρησιμοποιεί τις ίδιες τιμές Promise, δηλωμένα σφάλματα, επιλογές
+αιτημάτων και ροές `AsyncIterable` με το `@opencode/client`. Εκθέτει το
+πλήρες παραγόμενο client και προσθέτει τα βολικά ψευδώνυμα `sessions` και `events`
+για τις ομάδες συνεδριών και συμβάντων.
+
+## Worktrees
+
+Οι λειτουργίες worktree απαιτούν `projectID`. Τα create και refresh φορτώνουν τη ρύθμιση και τα plugins από το αποθηκευμένο
+κανονικό checkout του έργου. Το list διαβάζει μόνο το αποθηκευμένο απόθεμα· το remove ενεργοποιεί τα κανονικά plugins και χρησιμοποιεί την καταγεγραμμένη στρατηγική,
+αποτυγχάνοντας αν αυτή η στρατηγική δεν είναι διαθέσιμη.
+
+```ts
+const projectID = session.projectID
+const worktree = await opencode.worktree.create({ projectID, name: "task" })
+await opencode.worktree.refresh({ projectID })
+await opencode.worktree.remove({ projectID, directory: worktree.directory, force: false })
+```
+
+Το refresh ανακαλύπτει worktrees σε γνωστές ρίζες checkout χρησιμοποιώντας όλες τις διαθέσιμες στρατηγικές. Καταχωρίστε μια προσαρμοσμένη στρατηγική
+μέσω του [worktree transform ενός plugin](/build/plugins/server#worktrees).
+
+## Ροή συμβάντων
+
+```ts
+for await (const event of opencode.events.subscribe()) {
+  console.log(event.type)
+}
+```
+
+Περάστε ένα `AbortSignal` μέσω των παραγόμενων επιλογών αιτήματος ή βγείτε από μια
+επανάληψη για να ακυρώσετε το σώμα της απάντησης.
+
+## Προσαρμογή
+
+Προσαρμόστε την παρουσία σας του OpenCode καταχωρίζοντας plugins. Περάστε plugins στην
+`OpenCode.create()` για να προσαρμόσετε agents, μοντέλα, εργαλεία και άλλη συμπεριφορά κατά την
+εκκίνηση του ενσωματωμένου host:
+
+```ts
+import { Plugin } from "@opencode/plugin"
+import { OpenCode } from "@opencode/sdk"
+
+const plugin = Plugin.define({
+  id: "customize-agent",
+  async setup(ctx) {
+    await ctx.agent.transform((agents) => {
+      agents.update("build", (agent) => {
+        agent.description = "Builds features and fixes bugs for our team"
+      })
+    })
+  },
+})
+
+await using opencode = await OpenCode.create({ plugins: [plugin] })
+```
+
+Καλέστε `await opencode.plugin(plugin)` για να καταχωρίσετε ένα άλλο plugin μετά την εκκίνηση.
+
+Δείτε την [πλήρη τεκμηρίωση για plugins](/build/plugins/server) για plugin hooks,
+transforms, εργαλεία και το πλήρες plugin context.

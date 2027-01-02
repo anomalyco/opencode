@@ -1,0 +1,634 @@
+---
+title: "Εντολές CLI"
+description: "Αναφορά για τη γραμμή εντολών opencode."
+---
+
+Κάθε εντολή δέχεται `--help` για την πλήρη λίστα flags, για παράδειγμα `opencode run --help`. Ορισμένες εντολές που βασίζονται σε διακομιστή δέχονται `--standalone` για να εκτελέσουν ιδιωτικό διακομιστή ή `--server <url>` για να στοχεύσουν έναν συγκεκριμένο· ελέγξτε τη βοήθεια της εντολής για τα υποστηριζόμενα flags.
+
+## run
+
+Στέλνει ένα μήνυμα και εκτυπώνει την απάντηση χωρίς να ανοίξει τη διαδραστική διεπαφή.
+
+```bash
+$ opencode run "Explain this repository"
+```
+
+### CI
+
+Στο CI, περάστε ένα κλειδί API παρόχου ως secret και χρησιμοποιήστε τη λειτουργία standalone ώστε να το λάβει ο ιδιωτικός διακομιστής. Για παράδειγμα, αυτή η εργασία GitHub Actions ελέγχει το αποθετήριο που έχει γίνει checkout:
+
+```yaml
+name: OpenCode review
+on: [pull_request]
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm install --global @opencode/cli
+      - run: opencode run --standalone --model anthropic/claude-sonnet-5-5 "Review this repository for correctness and summarize any issues."
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+```
+
+Επιλέξτε ένα μοντέλο.
+
+```bash
+$ opencode run --model anthropic/claude-sonnet-5-5 "Refactor parseToken"
+```
+
+Συνεχίστε την τελευταία συνεδρία.
+
+```bash
+$ opencode run --continue "Now handle the expired case"
+```
+
+Εκπέμψτε JSON οριοθετημένο με νέα γραμμή για scripts.
+
+```bash
+$ opencode run --format json "List the TODO comments"
+```
+
+Επισυνάψτε αρχεία στο μήνυμα.
+
+```bash
+$ opencode run --file src/server.ts --file src/client.ts "Review these for bugs"
+```
+
+Εκτελέστε με συγκεκριμένο agent.
+
+```bash
+$ opencode run --agent build "Fix the failing test"
+```
+
+Συνεχίστε μια συγκεκριμένη συνεδρία.
+
+```bash
+$ opencode run --session ses_4f2a1c "Check edge cases"
+```
+
+Εγκρίνετε αυτόματα δικαιώματα που δεν έχουν απορριφθεί ρητά.
+
+```bash
+$ opencode run --auto "Fix the failing test"
+```
+
+Δημιουργήστε τη συνεδρία αρχειοθετημένη ώστε οι εκτελέσεις script ή CI να μένουν εκτός λιστών συνεδριών και εισερχομένων. Η συνεδρία εξακολουθεί να υπάρχει: η `opencode session list` την περιλαμβάνει και μπορείτε να την ανοίξετε με ID.
+
+```bash
+$ opencode run --archived "Review this diff"
+```
+
+Δείτε όλες τις υποεντολές και τα flags.
+
+```bash
+$ opencode run --help
+```
+
+## mini
+
+Εκκινεί την ελάχιστη διαδραστική διεπαφή αντί για το TUI πλήρους οθόνης.
+
+```bash
+$ opencode mini
+```
+
+Συνεχίστε την τελευταία συνεδρία.
+
+```bash
+$ opencode mini --continue
+```
+
+Ξεκινήστε με ένα μοντέλο και ένα αρχικό prompt.
+
+```bash
+$ opencode mini --model anthropic/claude-sonnet-5-5 --prompt "Summarize this repository"
+```
+
+Συνεχίστε μια συγκεκριμένη συνεδρία.
+
+```bash
+$ opencode mini --session ses_4f2a1c
+```
+
+Δείτε όλες τις υποεντολές και τα flags.
+
+```bash
+$ opencode mini --help
+```
+
+## session
+
+Διαχειρίζεται συνεδρίες.
+
+```bash
+$ opencode session list
+```
+
+Περιορίστε τη λίστα και εκτυπώστε JSON.
+
+```bash
+$ opencode session list --max-count 20 --format json
+```
+
+Διαγράψτε μια συνεδρία και τις θυγατρικές της συνεδρίες.
+
+```bash
+$ opencode session delete ses_9c1b08
+```
+
+Εξαγάγετε δεδομένα συνεδρίας ως JSON.
+
+```bash
+$ opencode session export ses_4f2a1c
+```
+
+Αποκρύψτε ευαίσθητα δεδομένα μεταγραφής και αρχείων κατά την εξαγωγή.
+
+```bash
+$ opencode session export ses_4f2a1c --sanitize
+```
+
+Εισαγάγετε δεδομένα συνεδρίας από αρχείο JSON ή URL.
+
+```bash
+$ opencode session import session.json
+```
+
+Εισαγάγετε σε συγκεκριμένο κατάλογο.
+
+```bash
+$ opencode session import session.json --directory ~/code/project
+```
+
+Δείτε όλες τις υποεντολές και τα flags.
+
+```bash
+$ opencode session --help
+```
+
+## auth
+
+Διαχειρίζεται παρόχους AI και διαπιστευτήρια.
+
+```bash
+$ opencode auth list
+```
+
+Εμφανίστε τα ως JSON.
+
+```bash
+$ opencode auth list --format json
+```
+
+Συνδεθείτε σε έναν πάροχο.
+
+```bash
+$ opencode auth login anthropic
+```
+
+Συνδεθείτε με συγκεκριμένη μέθοδο ελέγχου ταυτότητας.
+
+```bash
+$ opencode auth login anthropic --method key
+```
+
+Αποσυνδεθείτε από έναν αποθηκευμένο λογαριασμό.
+
+```bash
+$ opencode auth logout anthropic work
+```
+
+Αλλάξτε τον ενεργό λογαριασμό για μια ενσωμάτωση.
+
+```bash
+$ opencode auth switch anthropic work
+```
+
+Εξαγάγετε αποθηκευμένα διαπιστευτήρια και εισαγάγετέ τα σε άλλον υπολογιστή. Το αρχείο περιέχει μυστικά.
+
+```bash
+$ opencode auth export anthropic > credentials.json
+$ opencode auth import credentials.json
+```
+
+Δείτε όλες τις υποεντολές και τα flags.
+
+```bash
+$ opencode auth --help
+```
+
+## models
+
+Παραθέτει κάθε διαθέσιμο μοντέλο.
+
+```bash
+$ opencode models
+```
+
+Δείτε όλες τις υποεντολές και τα flags.
+
+```bash
+$ opencode models --help
+```
+
+## mcp
+
+Διαχειρίζεται διακομιστές MCP (Model Context Protocol).
+
+```bash
+$ opencode mcp list
+```
+
+Προσθέστε έναν απομακρυσμένο διακομιστή.
+
+```bash
+$ opencode mcp add context7 --url https://mcp.context7.com/mcp
+```
+
+Προσθέστε έναν τοπικό διακομιστή στην καθολική ρύθμιση.
+
+```bash
+$ opencode mcp add everything --global -- npx -y @modelcontextprotocol/server-everything
+```
+
+Προσθέστε έναν τοπικό διακομιστή με μεταβλητή περιβάλλοντος.
+
+```bash
+$ opencode mcp add everything --env LOG_LEVEL=debug -- npx -y @modelcontextprotocol/server-everything
+```
+
+Προσθέστε έναν απομακρυσμένο διακομιστή με κεφαλίδα.
+
+```bash
+$ opencode mcp add context7 --url https://mcp.context7.com/mcp --header CONTEXT7_API_KEY=secret
+```
+
+Πραγματοποιήστε έλεγχο ταυτότητας με έναν απομακρυσμένο διακομιστή με δυνατότητα OAuth.
+
+```bash
+$ opencode mcp auth sentry
+```
+
+Αφαιρέστε τα αποθηκευμένα διαπιστευτήρια OAuth για έναν διακομιστή.
+
+```bash
+$ opencode mcp logout sentry
+```
+
+Δείτε όλες τις υποεντολές και τα flags.
+
+```bash
+$ opencode mcp --help
+```
+
+## plugin
+
+Διαχειρίζεται plugins.
+
+```bash
+$ opencode plugin list
+```
+
+Συμπεριλάβετε τα ενσωματωμένα plugins διακομιστή.
+
+```bash
+$ opencode plugin list --builtin
+```
+
+Εγκαταστήστε ένα plugin και προσθέστε το στην καθολική διαμόρφωση.
+
+```bash
+$ opencode plugin add @example/opencode-tui
+```
+
+Ελέγξτε τα πακέτα plugins για ενημερώσεις.
+
+```bash
+$ opencode plugin check
+```
+
+Ενημερώστε τα πακέτα plugins.
+
+```bash
+$ opencode plugin update
+```
+
+Αφαιρέστε ένα plugin από την καθολική διαμόρφωση.
+
+```bash
+$ opencode plugin remove @example/opencode-tui
+```
+
+Δείτε όλες τις υποεντολές και τα flags.
+
+```bash
+$ opencode plugin --help
+```
+
+## stats
+
+Εμφανίζει κοινόχρηστα στατιστικά χρήσης.
+
+```bash
+$ opencode stats
+```
+
+Εμφανίστε τις τελευταίες 7 ημέρες.
+
+```bash
+$ opencode stats --days 7
+```
+
+Εμφανίστε τη χρήση μοντέλων.
+
+```bash
+$ opencode stats --models
+```
+
+Εμφανίστε λεπτομέρειες κόστους και tokens.
+
+```bash
+$ opencode stats --cost
+```
+
+Εκτυπώστε JSON αντί για αναφορά.
+
+```bash
+$ opencode stats --json
+```
+
+Εμφανίστε μόνο το τρέχον έργο.
+
+```bash
+$ opencode stats --project .
+```
+
+Δείτε όλες τις υποεντολές και τα flags.
+
+```bash
+$ opencode stats --help
+```
+
+## serve
+
+Εκκινεί τον διακομιστή API και ιστού. Δείτε [Web](/cli/web).
+
+```bash
+$ opencode serve
+```
+
+Συνδεθείτε σε όλες τις διεπαφές σε σταθερή θύρα.
+
+```bash
+$ opencode serve --hostname 0.0.0.0 --port 4096
+```
+
+Επιτρέψτε έναν client προγράμματος περιήγησης από άλλη προέλευση.
+
+```bash
+$ opencode serve --cors https://app.example.com
+```
+
+Δείτε όλες τις υποεντολές και τα flags.
+
+```bash
+$ opencode serve --help
+```
+
+## pair
+
+Εκτυπώνει συνδέσμους μίας χρήσης, συν έναν κωδικό QR του πρώτου, που συνδέουν ένα πρόγραμμα περιήγησης ή
+μια εφαρμογή στον διακομιστή. Οι σύνδεσμοι λήγουν μετά από 5 λεπτά και λειτουργούν μία φορά.
+
+```bash
+$ opencode pair
+```
+
+Χρησιμοποιήστε ένα εξωτερικό URL στους συνδέσμους.
+
+```bash
+$ opencode pair --url https://dev.example.com
+```
+
+Πραγματοποιήστε σύζευξη από οπουδήποτε μέσω μιας απομακρυσμένης διεύθυνσης OpenTunnel. Αυτό εκθέτει τον
+διακομιστή στο διαδίκτυο, οπότε την πρώτη φορά που ενεργοποιεί την απομακρυσμένη πρόσβαση το εξηγεί
+και σας ζητά να αποδεχτείτε. Δείτε [Απομακρυσμένη πρόσβαση](/cli/web#remote-access).
+
+```bash
+$ opencode pair --remote
+```
+
+Αποδεχτείτε χωρίς ερώτηση, για παράδειγμα σε ένα script χωρίς τερματικό.
+
+```bash
+$ opencode pair --remote --yes
+```
+
+Δείτε όλες τις υποεντολές και τα flags.
+
+```bash
+$ opencode pair --help
+```
+
+## service
+
+Διαχειρίζεται τον διακομιστή παρασκηνίου. Δείτε [Web](/cli/web).
+
+```bash
+$ opencode service start
+```
+
+Επανεκκινήστε τον.
+
+```bash
+$ opencode service restart
+```
+
+Εμφανίστε την κατάστασή του.
+
+```bash
+$ opencode service status
+```
+
+Σταματήστε τον.
+
+```bash
+$ opencode service stop
+```
+
+Διαβάστε μια ρύθμιση.
+
+```bash
+$ opencode service get hostname
+```
+
+Ορίστε μια ρύθμιση.
+
+```bash
+$ opencode service set hostname 0.0.0.0
+```
+
+Επιτρέψτε μια επιπλέον προέλευση CORS.
+
+```bash
+$ opencode service set cors https://app.example.com
+```
+
+Περάστε μια μεταβλητή περιβάλλοντος στη διεργασία διακομιστή.
+
+```bash
+$ opencode service set env OPENCODE_LOG_LEVEL DEBUG
+```
+
+Επαναφέρετε μια ρύθμιση στην προεπιλογή της.
+
+```bash
+$ opencode service unset hostname
+```
+
+Δείτε όλες τις υποεντολές και τα flags.
+
+```bash
+$ opencode service --help
+```
+
+## reload
+
+Επαναφορτώνει τη διαμόρφωση χωρίς επανεκκίνηση του διακομιστή. Οι εκτελούμενες συνεδρίες συνεχίζουν με ανανεωμένες υπηρεσίες στο επόμενο όριο βήματος.
+
+```bash
+$ opencode reload
+```
+
+## api
+
+Κάνει ένα αίτημα στον εκτελούμενο διακομιστή.
+
+```bash
+$ opencode api GET /api/session
+```
+
+Καλέστε ένα operation ID με παράμετρο ερωτήματος.
+
+```bash
+$ opencode api session.list --param limit=10
+```
+
+Στείλτε σώμα JSON.
+
+```bash
+$ opencode api session.create --data '{"title": "New session"}'
+```
+
+Προσθέστε κεφαλίδα αιτήματος.
+
+```bash
+$ opencode api GET /api/session -H "accept: application/json"
+```
+
+Δείτε όλες τις υποεντολές και τα flags.
+
+```bash
+$ opencode api --help
+```
+
+## acp
+
+Εκκινεί έναν διακομιστή Agent Client Protocol μέσω stdin και stdout για ενσωματώσεις επεξεργαστών κώδικα. Εκτελείται μέχρι ο client να κλείσει τη σύνδεση.
+
+```bash
+$ opencode acp
+```
+
+Δείτε όλες τις υποεντολές και τα flags.
+
+```bash
+$ opencode acp --help
+```
+
+## debug
+
+Παρέχει εργαλεία αποσφαλμάτωσης και αντιμετώπισης προβλημάτων.
+
+```bash
+$ opencode debug agents
+```
+
+Εμφανίστε τις πηγές διαμόρφωσης.
+
+```bash
+$ opencode debug config
+```
+
+Γράψτε ένα στιγμιότυπο σωρού (heap snapshot) του εκτελούμενου διακομιστή παρασκηνίου και εκτυπώστε τη διαδρομή του.
+
+```bash
+$ opencode debug heap-dump
+```
+
+Γράψτε το στιγμιότυπο σε κατάλογο της επιλογής σας.
+
+```bash
+$ opencode debug heap-dump --directory ./snapshots
+```
+
+Εμφανίστε τις καθολικές διαδρομές.
+
+```bash
+$ opencode debug paths
+```
+
+Εκτυπώστε μία μόνο διαδρομή.
+
+```bash
+$ opencode debug paths db
+```
+
+Δείτε όλες τις υποεντολές και τα flags.
+
+```bash
+$ opencode debug --help
+```
+
+## upgrade
+
+Αναβαθμίζει το OpenCode στην πιο πρόσφατη ή σε συγκεκριμένη έκδοση. Ψευδώνυμο: `update`.
+
+```bash
+$ opencode upgrade
+```
+
+Αναβαθμίστε σε συγκεκριμένη έκδοση με συγκεκριμένο package manager.
+
+```bash
+$ opencode upgrade 2.0.21 --method bun
+```
+
+Δείτε όλες τις υποεντολές και τα flags.
+
+```bash
+$ opencode upgrade --help
+```
+
+## uninstall
+
+Σταματά τις υπηρεσίες παρασκηνίου, αφαιρεί την καθολική cache και απεγκαθιστά το OpenCode. Τα δεδομένα συνεδριών, η διαμόρφωση και
+η κατάσταση δεν αφαιρούνται.
+
+```bash
+$ opencode uninstall
+```
+
+Κάντε προεπισκόπηση του τι θα αφαιρεθεί.
+
+```bash
+$ opencode uninstall --dry-run
+```
+
+Δείτε όλες τις υποεντολές και τα flags.
+
+```bash
+$ opencode uninstall --help
+```
