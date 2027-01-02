@@ -18,12 +18,15 @@ mod handoff;
 mod landings;
 mod heading;
 mod ops;
+mod shell_wait;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 #[doc(hidden)]
 pub mod split_bridge;
 mod steady;
 mod sweep;
 pub use fade::{Fade, Fades};
+pub use shell_wait::poll as poll_shell_wait;
+pub(crate) use shell_wait::{Note as ShellNote, view as shell_note};
 use fade::{WakeEvent, WakeState, apply_wake};
 pub use handoff::{Handoff, LandingOwner};
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -80,6 +83,7 @@ pub struct Working {
     pub(crate) retry_wake: crate::line_reveal::wake::WakeCell,
     /// Last retry `(attempt, at_ms, countdown_secs)` drawn on this window's open session (`turn_errors::poll`).
     pub(crate) retry_shown: Option<(u32, i64, i64)>,
+    pub(crate) shell_wait: shell_wait::ShellWait,
     /// Monotonic counter incremented on global `relabel` transitions.
     transitions: u64,
     /// Per-session transition counters so background streaming never invalidates another tab's tail.
@@ -256,6 +260,7 @@ impl Working {
             is_shown.then(|| self.shown.as_ref().map(|(_, w)| *w)),
             is_shown.then_some(matches!(self.relabeled, Relabel::Finishing { .. })),
             is_shown.then_some(self.retry_shown),
+            self.shell_wait.note(session),
             self.last_activity.as_ref().filter(|(s, _)| s == session).map(|(_, a)| *a),
             handoff,
             self.steady.borrow().session_stamp(session),

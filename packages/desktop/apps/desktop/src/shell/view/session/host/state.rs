@@ -361,6 +361,21 @@ pub(super) fn shell_running(app: &App, shell: &str) -> bool {
         || session_view::TimelineHost::shell_job_running(app, shell)
 }
 
+/// The oldest running shell of `call` running `command`. A script's row may hold only the
+/// command's head, so a prefix matches.
+pub(super) fn shell_started(app: &App, session: &str, call: &str, command: &str) -> Option<i64> {
+    use opencode_feature_subagents::SubagentsHost;
+    let _paused = rune::tracked::Paused::new();
+    let shells = app.kernel.slots.untracked(&crate::subagents::SHELLS);
+    if shells.running().is_empty() { return None; }
+    let scope = SubagentsHost::server_scope(app);
+    shells.running_in(scope, |a, b| SubagentsHost::same_server_scope(app, a, b))
+        .filter(|sh| sh.session == session && (sh.call.is_empty() || sh.call == call))
+        .filter(|sh| sh.command == command || (!sh.call.is_empty() && sh.command.starts_with(command.trim_end_matches('…'))))
+        .map(|sh| sh.started)
+        .min()
+}
+
 #[inline]
 pub(super) fn subagent_hover(app: &App) -> Option<&str> {
     let active = active_displayed_session(app);
