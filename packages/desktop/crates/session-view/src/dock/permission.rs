@@ -717,7 +717,7 @@ fn card_inner(
         let label = if automation.is_some() { t!("rune.permission.allowAutomation") } else { t!("ui.permission.allowOnce") };
         answer("perm-once", label, Variant::Submit, "once")
     } else {
-        let main = answer("perm-always", t!("ui.permission.allowAlways"), Variant::Submit, "always");
+        let main = answer("perm-once", t!("ui.permission.allowOnce"), Variant::Submit, "once");
         let mut arrow = permission_split_arrow(p, live);
         if live {
             arrow = s.permission_menu(&id, arrow);
@@ -756,8 +756,9 @@ fn card_inner(
 }
 
 /// A nonempty `save` list in `packages/schema/src/permission.ts` offers a persistent choice.
-/// Rune groups the approvals into a split button under the scrolling details so a long script
-/// never pushes the controls away from the composer's bottom edge.
+/// Rune keeps Allow once as the split button's main action and puts Allow always in its menu
+/// under the scrolling details so a long script never pushes the controls away from the
+/// composer's bottom edge.
 #[inline]
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     face_inner(s, p)
