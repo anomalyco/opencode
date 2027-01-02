@@ -52,7 +52,7 @@ pub(super) fn run(hex: &Hex, cmds: &Receiver<Cmd>, warming: bool, heard: &mut dy
     drop(mic);
     heard(match finish(hex, &stream, &mut feed) {
         Ok(words) if words.trim().is_empty() => Heard::Failed(Problem::of("Hex heard nothing")),
-        Ok(words) => Heard::Words(words),
+        Ok(words) => Heard::Words(hex.process(&words).unwrap_or(words)),
         Err(p) => Heard::Failed(p),
     });
 }

@@ -74,7 +74,7 @@ pub(super) fn run(hex: &Hex, cmds: &Receiver<Cmd>, warming: bool, records: bool,
     std::thread::sleep(TAIL);
     heard(match hex.finish(&cap) {
         Ok(words) if words.trim().is_empty() => Heard::Failed(Problem::of("Hex heard nothing")),
-        Ok(words) => Heard::Words(words),
+        Ok(words) => Heard::Words(hex.process(&words).unwrap_or(words)),
         Err(why) => Heard::Failed(Problem::of(why)),
     });
 }
