@@ -40,9 +40,35 @@ describe("Repository", () => {
     })
   })
 
-  test("caches a host with a port under a directory per host part", () => {
+  test("caches a host with a port under a single percent-encoded directory", () => {
     expect(Repository.cachePath("/cache", Repository.parseRemote("ssh://git@example.com:2222/owner/repo"))).toBe(
-      path.join("/cache", "example.com", "2222", "owner", "repo"),
+      path.join("/cache", "example.com%3A2222", "owner", "repo"),
+    )
+  })
+
+  test("keeps port and IPv6 authorities distinct from numeric path namespaces", () => {
+    const port = Repository.parseRemote("https://git.example.com:8443/team/repo.git")
+    const scp = Repository.parseRemote("git@git.example.com:8443/team/repo.git")
+    const plain = Repository.parseRemote("https://git.example.com/8443/team/repo.git")
+    const ipv6Port = Repository.parseRemote("https://[::1]:8443/team/repo.git")
+    const ipv6 = Repository.parseRemote("https://[::1]/8443/team/repo.git")
+    const percentHost = Repository.parseRemote("git.example.com%3a8443/team/repo")
+
+    expect(Repository.same(port, scp)).toBe(false)
+    expect(Repository.same(port, plain)).toBe(false)
+    expect(Repository.cachePath("/cache", port)).toBe(path.join("/cache", "git.example.com%3A8443", "team", "repo"))
+    expect(Repository.cachePath("/cache", scp)).toBe(path.join("/cache", "git.example.com", "8443", "team", "repo"))
+    expect(Repository.cachePath("/cache", plain)).toBe(path.join("/cache", "git.example.com", "8443", "team", "repo"))
+    expect(Repository.cachePath("/cache", port, "feature/x")).toBe(
+      path.join("/cache", "git.example.com%3A8443", "team", "repo@feature%2Fx"),
+    )
+    expect(Repository.cachePath("/cache", scp, "feature/x")).toBe(
+      path.join("/cache", "git.example.com", "8443", "team", "repo@feature%2Fx"),
+    )
+    expect(Repository.cachePath("/cache", ipv6Port)).toBe(path.join("/cache", "%5B%3A%3A1%5D%3A8443", "team", "repo"))
+    expect(Repository.cachePath("/cache", ipv6)).toBe(path.join("/cache", "%5B%3A%3A1%5D", "8443", "team", "repo"))
+    expect(Repository.cachePath("/cache", percentHost)).toBe(
+      path.join("/cache", "git.example.com%253a8443", "team", "repo"),
     )
   })
 
