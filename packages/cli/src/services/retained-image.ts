@@ -12,7 +12,7 @@ import path from "node:path"
 const pattern = /^opencode-(?:service|upgrade|client)-(\d+)-[0-9a-f]+\.exe$/
 
 /** Hold a second link to the running image in `directory` for the lifetime of the scope. */
-export const retain = Effect.fnUntraced(function* (directory: string, role: "service" | "upgrade") {
+export const retain = Effect.fnUntraced(function* (directory: string, role: "service" | "upgrade" | "client") {
   const fs = yield* FileSystem.FileSystem
   return yield* Effect.acquireRelease(
     Effect.gen(function* () {

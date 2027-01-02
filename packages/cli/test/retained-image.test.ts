@@ -1,7 +1,7 @@
 import { NodeServices } from "@effect/platform-node"
 import { expect } from "bun:test"
 import { Effect, FileSystem, Logger } from "effect"
-import { realpathSync, statSync } from "node:fs"
+import { copyFileSync, linkSync, realpathSync, renameSync, rmSync, statSync } from "node:fs"
 import path from "node:path"
 import { RetainedImage } from "../src/services/retained-image"
 import { testEffect } from "../../core/test/lib/effect"
@@ -37,6 +37,58 @@ windows("retain hard-links the running image for the scope and sweeps only links
     )
     // The running test process does not lock the image's other links, so the release removes it.
     expect((yield* fs.readDirectory(directory)).sort()).toEqual(kept.sort())
+  }),
+)
+
+windows("retain accepts client role and releases its link on scope close", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "opencode-retained-client-" })
+    const image = statSync(realpathSync(process.execPath))
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const link = yield* RetainedImage.retain(directory, "client")
+        if (!link) return yield* Effect.die("Expected a link")
+        expect(path.basename(link)).toMatch(new RegExp(`^opencode-client-${process.pid}-[0-9a-f]{8}\\.exe$`))
+        expect(statSync(link).ino).toBe(image.ino)
+        expect(statSync(link).nlink).toBe(image.nlink + 1)
+      }),
+    )
+    expect(yield* fs.readDirectory(directory)).toEqual([])
+  }),
+)
+
+windows("a running installed binary's package directory can be renamed and deleted while retained", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "opencode-retained-unlink-" })
+    const scopeDir = path.join(root, "node_modules", "@opencode")
+    const pkg = path.join(scopeDir, "cli")
+    const bin = path.join(pkg, "bin")
+    const cache = path.join(root, "cache")
+    yield* fs.makeDirectory(bin, { recursive: true })
+    yield* fs.makeDirectory(cache, { recursive: true })
+    const exe = path.join(bin, "opencode.exe")
+    copyFileSync(realpathSync(process.execPath), exe)
+    const child = Bun.spawn([exe, "-e", "console.log('READY'); setInterval(() => {}, 1000)"], {
+      stdout: "pipe",
+      stderr: "ignore",
+    })
+    try {
+      const reader = child.stdout.getReader()
+      const ready = yield* Effect.promise(() => reader.read())
+      reader.releaseLock()
+      expect(new TextDecoder().decode(ready.value).trim()).toBe("READY")
+      const link = path.join(cache, `opencode-client-${child.pid}-deadbeef.exe`)
+      linkSync(exe, link)
+      const deleted = path.join(scopeDir, ".cli.DELETE")
+      renameSync(pkg, deleted)
+      rmSync(deleted, { recursive: true, force: true })
+      expect(yield* fs.exists(deleted)).toBe(false)
+    } finally {
+      child.kill("SIGKILL")
+      yield* Effect.promise(() => child.exited)
+    }
   }),
 )
 

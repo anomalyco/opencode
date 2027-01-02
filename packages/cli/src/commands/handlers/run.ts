@@ -1,6 +1,8 @@
 import { Effect, Option } from "effect"
+import { Global } from "@opencode/util/global"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
+import { RetainedImage } from "../../services/retained-image"
 import { ServerConnection } from "../../services/server-connection"
 
 export default Runtime.handler(Commands.commands.run, (input) =>
@@ -12,6 +14,9 @@ export default Runtime.handler(Commands.commands.run, (input) =>
       Effect.catch((error) => Effect.sync(() => reportRunError(input, error.message))),
     )
     if (!server) return
+    const global = yield* Global.Service
+    if (process.platform === "win32" && RetainedImage.installed(global.home))
+      yield* RetainedImage.retain(global.cache, "client")
     // SIGINT and SIGTERM interrupt this fiber. Interruption waits for the run to cancel its Session and
     // jobs, so the private server and the process shut down only after that.
     yield* Effect.callback<void>((resume) => {
