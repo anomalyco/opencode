@@ -140,6 +140,8 @@ export interface AgentInput {
   readonly output?: Output
   /** Extra attempts after a failure that is not a usage or rate limit. */
   readonly retries?: number
+  /** Return `{ value, tokens, durationMs }` instead of the bare result. */
+  readonly metrics?: boolean
 }
 
 /**
@@ -165,6 +167,7 @@ export interface AskInput {
   readonly message: string
   readonly output?: Output
   readonly retries?: number
+  readonly metrics?: boolean
 }
 
 export interface WorkerJob {
@@ -238,10 +241,10 @@ export const unavailable = Service.of({ register: () => Effect.void, current: Ef
 const guide = `## agent() and agent.start() in Code Mode
 
 Inside \`execute\`, these globals accept an optional options object. Unknown keys are errors.
-- \`await agent(prompt, { schema?, agent?, model?, label?, retries? })\` runs one child with tools and no parent history, waits for it, and returns its final text or a value checked against \`schema\` (a JSON Schema object). The child is a full subagent run; \`agent()\` waits for the child's background work to finish, then stops anything still running when the call ends.
-- \`const w = await agent.start({ agent?, model?, label? })\` starts a reusable worker that keeps its history for this script. \`await w.ask(message, { schema?, retries? })\` runs one turn and returns its reply, or a value checked against \`schema\`. \`w.id\` is its transcript ID. \`await w.jobs()\` lists its running background jobs as \`{ id, kind: "shell" | "codemode", title, command?, status: "running", startedAt }\`. \`await w.stop()\` interrupts active and queued work but leaves the handle open; \`await w.close()\` disposes of it.
+- \`await agent(prompt, { schema?, agent?, model?, label?, retries?, metrics? })\` runs one child with tools and no parent history, waits for it, and returns its final text or a value checked against \`schema\` (a JSON Schema object). The child is a full subagent run; \`agent()\` waits for the child's background work to finish, then stops anything still running when the call ends.
+- \`const w = await agent.start({ agent?, model?, label? })\` starts a reusable worker that keeps its history for this script. \`await w.ask(message, { schema?, retries?, metrics? })\` runs one turn and returns its reply, or a value checked against \`schema\`. \`w.id\` is its transcript ID. \`await w.jobs()\` lists its running background jobs as \`{ id, kind: "shell" | "codemode", title, command?, status: "running", startedAt }\`. \`await w.stop()\` interrupts active and queued work but leaves the handle open; \`await w.close()\` disposes of it.
 
-\`agent\` is the subagent role (\`"general"\` by default, \`"explore"\` for read-only work). \`model\` is \`"providerID/modelID"\` or \`"providerID/modelID#variant"\`; omit it to inherit, and find ids and variants with \`tools.opencode.models\`. \`label\` titles the call's progress row and any child session, not the prompt. \`retries\` allows 0–3 extra attempts on failure. Use it instead of a manual retry loop. After any usage or rate limit, no more calls start. Read a small shared file once and include it in worker prompts instead of having each worker read it.
+\`agent\` is the subagent role (\`"general"\` by default, \`"explore"\` for read-only work). \`model\` is \`"providerID/modelID"\` or \`"providerID/modelID#variant"\`; omit it to inherit, and find ids and variants with \`tools.opencode.models\`. \`label\` titles the call's progress row and any child session, not the prompt. \`retries\` allows 0–3 extra attempts on failure. Use it instead of a manual retry loop. Set \`metrics: true\` to return \`{ value, tokens, durationMs }\` instead of the bare result: \`tokens\` is \`{ input, output, reasoning, cache: { read, write } }\` for that child session across all attempts (excluding nested subagents; per-\`ask()\` delta on a worker), and \`durationMs\` is elapsed ms. After any usage or rate limit, no more calls start. Read a small shared file once and include it in worker prompts instead of having each worker read it.
 
 Reuse one worker when later turns need earlier context:
 \`\`\`js
@@ -514,11 +517,13 @@ const makeHandle = (run: RunState, worker: Worker) => ({
     const stopped = stoppedError(run)
     if (stopped !== undefined) return Effect.fail(stopped)
     const retries = parsed.success.options?.retries
+    const metrics = parsed.success.options?.metrics
     return worker
       .ask({
         message: parsed.success.prompt,
         ...(parsedOutput.success === undefined ? {} : { output: parsedOutput.success }),
         ...(retries === undefined ? {} : { retries }),
+        ...(metrics === undefined ? {} : { metrics }),
       })
       .pipe(recordLimit(run), toError)
   }),
@@ -538,6 +543,7 @@ const StartOptions = Schema.Struct({
 const AskOptions = Schema.Struct({
   schema: Schema.optional(Schema.Unknown),
   retries: Schema.optional(Retries),
+  metrics: Schema.optional(Schema.Boolean),
 })
 
 const AgentOptions = Schema.Struct({ ...StartOptions.fields, ...AskOptions.fields })
@@ -586,5 +592,6 @@ const parseAgent = (args: ReadonlyArray<unknown>) =>
       ...(input.options?.label === undefined ? {} : { label: input.options.label }),
       ...(output === undefined ? {} : { output }),
       retries: input.options?.retries ?? 0,
+      ...(input.options?.metrics === undefined ? {} : { metrics: input.options.metrics }),
     } satisfies AgentInput
   })

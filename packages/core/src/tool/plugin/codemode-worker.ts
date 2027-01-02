@@ -26,7 +26,6 @@ type Command = AskCommand | StopCommand | CloseCommand
 export interface Options {
   readonly id: SessionSchema.ID
   readonly scope: Scope.Closeable
-  readonly gate: CodeModeAgents.TurnGate
   readonly runAsk: (
     input: CodeModeAgents.AskInput,
     isClosing: () => boolean,
@@ -96,7 +95,7 @@ export const make = Effect.fn("CodeModeWorker.make")(function* (options: Options
       failActive = (error) => Deferred.doneUnsafe(command.done, Exit.fail(error))
       const outcome = yield* Effect.result(
         Effect.raceFirst(
-          options.gate(options.runAsk(command.input, isClosing), command.input.retries ?? 0),
+          options.runAsk(command.input, isClosing),
           Deferred.await(cancel).pipe(Effect.andThen(Effect.suspend(() => Effect.fail(stoppedError())))),
         ),
       )

@@ -868,9 +868,79 @@ describe("tools.generate.text()", () => {
       expect(allow.seen).toEqual(["low"])
     }),
   )
+
+  e2e.live("returns opt-in metrics across schema attempts and concurrent calls", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const extra = { reasoningTokens: 2, cacheReadInputTokens: 3, cacheWriteInputTokens: 1 }
+      const call = (id: string, ok: unknown, n: number) =>
+        TestLLM.complete(
+          { reason: "tool-calls", usage: { nonCachedInputTokens: n, outputTokens: n + 2, ...extra } },
+          StreamEvent.toolCall({ id, name: "respond", input: { ok } }),
+        )
+      const reply = (value: string, n: number) => TestLLM.textWithUsage(value, value, n)
+      const parsed = JSON.parse(
+        yield* h.run(
+          `const schema = { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"], additionalProperties: false }
+const retried = await tools.generate.text({ prompt: "s", schema, metrics: true })
+const plain = await tools.generate.text({ prompt: "p", metrics: false })
+const pair = await Promise.allSettled([tools.generate.text({ prompt: "c1", metrics: true }), tools.generate.text({ prompt: "c2", metrics: true })])
+return { retried, plain, pair: pair.map((r) => r.value.value + ":" + r.value.tokens.input).sort() }`,
+          { build: [call("1", "no", 10), call("2", true, 5), reply("bare", 9), reply("a", 11), reply("b", 23)] },
+        ),
+      )
+      expect(parsed.retried).toMatchObject({
+        value: { ok: true },
+        tokens: { input: 15, output: 15, reasoning: 4, cache: { read: 6, write: 2 } },
+      })
+      expect(Number.isInteger(parsed.retried.durationMs) && parsed.retried.durationMs >= 0).toBe(true)
+      expect(parsed.plain).toBe("bare")
+      expect(parsed.pair).toEqual(["a:11", "b:23"])
+    }),
+  )
 })
 
 describe("agent.start() worker handles", () => {
+  e2e.live("returns opt-in metrics for agent() and per-ask deltas across queued asks and retries", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const answer = (id: string, n: number, input: number, output: number) =>
+        TestLLM.complete(
+          { reason: "tool-calls", usage: { nonCachedInputTokens: input, outputTokens: output } },
+          StreamEvent.toolCall({ id, name: "structured_output", input: { n } }),
+        )
+      const tokens = (input: number, output = 0) => ({ input, output, reasoning: 0, cache: { read: 0, write: 0 } })
+      const parsed = JSON.parse(
+        yield* h.run(
+          `const schema = { type: "object", properties: { n: { type: "integer" } }, required: ["n"], additionalProperties: false }
+const one = await agent("go", { agent: "reviewer", schema, metrics: true })
+const bare = await agent("plain", { agent: "reviewer", metrics: false })
+const w = await agent.start({ agent: "reviewer" })
+const [first, second] = await Promise.all([w.ask("t1", { schema, retries: 1, metrics: true }), w.ask("t2", { metrics: true })])
+await w.close()
+return { one, bare, first, second }`,
+          {
+            reviewer: [
+              TestLLM.textWithUsage("forgot", "a1", 10),
+              answer("a2", 1, 7, 3),
+              TestLLM.textWithUsage("ok", "b1", 4),
+              TestLLM.textWithUsage("miss1", "w1a", 6),
+              TestLLM.textWithUsage("miss2", "w1b", 8),
+              answer("w1c", 2, 5, 2),
+              TestLLM.textWithUsage("two", "w2", 9),
+            ],
+          },
+        ),
+      )
+      expect(parsed.one).toMatchObject({ value: { n: 1 }, tokens: tokens(17, 3) })
+      expect(parsed.bare).toBe("ok")
+      expect(parsed.first).toMatchObject({ value: { n: 2 }, tokens: tokens(19, 2) })
+      expect(parsed.second).toMatchObject({ value: "two", tokens: tokens(9) })
+      for (const item of [parsed.one, parsed.first, parsed.second])
+        expect(Number.isInteger(item.durationMs) && item.durationMs >= 0).toBe(true)
+    }),
+  )
+
   e2e.live("runs FIFO ask() turns with isolated per-turn schema, wait permission, and zero parent reports", () =>
     Effect.gen(function* () {
       const h = yield* harness()
