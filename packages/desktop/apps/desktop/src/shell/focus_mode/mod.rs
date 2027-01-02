@@ -390,8 +390,7 @@ pub(crate) fn toggle_last_layout(s: &mut App, from_toggle: bool, tx: &mut Tx) ->
     }
     let before = s.kernel.slots.try_untracked(&FOCUS_MODE).map(|st| st.before_full.get()).unwrap_or_default();
     set_panel_layout_inner(s, before.toggle_target(cur, expand), from_toggle, tx);
-    if from_toggle && style == SwitcherStyle::HoverPill {
-        dispatch(s, Event::TraySuppress(SwitcherStyle::HoverPill), tx);
+    if from_toggle && style == SwitcherStyle::HoverPill && dispatch(s, Event::TraySuppress(SwitcherStyle::HoverPill), tx) {
         tx.animated();
     }
     true

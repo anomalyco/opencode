@@ -450,12 +450,15 @@ fn inline_pill(s: &App, p: &Pal, cx: &Cx<App>, top: f32, right: f32, open: bool,
     };
     let content = if style == SwitcherStyle::HoverPill {
         content.on_hover_change(|app: &mut App, inside: bool, tx: &mut Tx| {
-            let suppressed = app
-                .kernel
-                .slots
-                .try_untracked(&FOCUS_MODE)
-                .is_some_and(|st| st.tray.is_suppressed_for(SwitcherStyle::HoverPill));
-            if !inside && suppressed && super::dispatch(app, Event::TrayLeave, tx) {
+            let tray = app.kernel.slots.try_untracked(&FOCUS_MODE).map(|st| st.tray).unwrap_or_default();
+            if inside {
+                if tray == ToggleTray::Closed {
+                    let _ = super::dispatch(app, Event::TrayHover(SwitcherStyle::HoverPill), tx);
+                }
+                tx.live_only();
+            } else if matches!(tray, ToggleTray::Hovering(SwitcherStyle::HoverPill) | ToggleTray::Suppressed(SwitcherStyle::HoverPill))
+                && super::dispatch(app, Event::TrayLeave, tx)
+            {
                 tx.animated();
             } else {
                 tx.live_only();
@@ -513,7 +516,7 @@ fn inline_pill(s: &App, p: &Pal, cx: &Cx<App>, top: f32, right: f32, open: bool,
                         .kernel
                         .slots
                         .try_untracked(&FOCUS_MODE)
-                        .is_some_and(|st| st.tray == ToggleTray::Closed);
+                        .is_some_and(|st| matches!(st.tray, ToggleTray::Closed | ToggleTray::Hovering(SwitcherStyle::HoverPill)));
                     enter && super::dispatch(app, Event::TrayEnter(SwitcherStyle::HoverPill), tx)
                 } else {
                     let leave = app

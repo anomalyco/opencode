@@ -54,6 +54,8 @@ impl ReturnLayout {
 pub enum ToggleTray {
     #[default]
     Closed,
+    /// Pointer is over the closed toggle during the hover dwell window (before unfolding).
+    Hovering(SwitcherStyle),
     Open(SwitcherStyle),
     /// User clicked the toggle or picked an option while the pointer is still inside; wait for leave.
     Suppressed(SwitcherStyle),
@@ -68,14 +70,17 @@ impl ToggleTray {
         matches!(self, Self::Open(cur) if cur == style)
     }
 
-    pub fn is_suppressed_for(self, style: SwitcherStyle) -> bool {
-        matches!(self, Self::Suppressed(cur) if cur == style)
-    }
-
     pub fn style(self) -> Option<SwitcherStyle> {
         match self {
             Self::Closed => None,
-            Self::Open(style) | Self::Suppressed(style) => Some(style),
+            Self::Hovering(style) | Self::Open(style) | Self::Suppressed(style) => Some(style),
+        }
+    }
+
+    fn hover(self, style: SwitcherStyle) -> Self {
+        match self {
+            Self::Closed => Self::Hovering(style),
+            other => other,
         }
     }
 
@@ -87,10 +92,7 @@ impl ToggleTray {
     }
 
     fn leave(self) -> Self {
-        match self {
-            Self::Closed => Self::Closed,
-            Self::Open(_) | Self::Suppressed(_) => Self::Closed,
-        }
+        Self::Closed
     }
 
     fn dismiss(self) -> Self {
@@ -100,8 +102,11 @@ impl ToggleTray {
         }
     }
 
-    fn suppress(style: SwitcherStyle) -> Self {
-        Self::Suppressed(style)
+    fn suppress(self, style: SwitcherStyle) -> Self {
+        match self {
+            Self::Hovering(cur) | Self::Open(cur) if cur == style => Self::Suppressed(style),
+            other => other,
+        }
     }
 
     fn close(self) -> Self {
@@ -398,6 +403,7 @@ pub enum Event {
     Enter { restore_sidebar: bool, phase: OverlayPhase },
     Exit,
     SideClosed,
+    TrayHover(SwitcherStyle),
     TrayEnter(SwitcherStyle),
     TrayLeave,
     TrayDismiss,
@@ -499,10 +505,11 @@ pub fn step(state: &mut FocusState, ev: Event) -> Effects {
         }
         Event::Enter { restore_sidebar, phase } => enter(state, restore_sidebar, phase),
         Event::Exit | Event::SideClosed => exit(state),
+        Event::TrayHover(style) => set_tray(state, state.tray.hover(style)),
         Event::TrayEnter(style) => set_tray(state, state.tray.enter(style)),
         Event::TrayLeave => set_tray(state, state.tray.leave()),
         Event::TrayDismiss => set_tray(state, state.tray.dismiss()),
-        Event::TraySuppress(style) => set_tray(state, ToggleTray::suppress(style)),
+        Event::TraySuppress(style) => set_tray(state, state.tray.suppress(style)),
         Event::TrayClose => set_tray(state, state.tray.close()),
         other => step_active(state, other),
     }
@@ -560,6 +567,7 @@ fn step_active(state: &mut FocusState, ev: Event) -> Effects {
         | Event::Enter { .. }
         | Event::Exit
         | Event::SideClosed
+        | Event::TrayHover(_)
         | Event::TrayEnter(_)
         | Event::TrayLeave
         | Event::TrayDismiss
