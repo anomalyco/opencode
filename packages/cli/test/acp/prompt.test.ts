@@ -529,6 +529,74 @@ describe("acp prompt turns over the wire", () => {
     expect(await rpcError(acp.prompt(acp.sessionId, "hello"))).toMatchObject(expected)
   })
 
+  // https://github.com/anomalyco/opencode/issues/67009
+  test("sends usage_update before returning a failed turn error", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) => [
+        delivered(sessionID, id),
+        stepEnded(sessionID, "msg_1", {
+          tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+        }),
+        durableEvent("session.step.failed", {
+          sessionID,
+          assistantMessageID: "msg_2",
+          error: { type: "provider.rate-limit", message: "slow down", status: 429 },
+          tokens: { input: 120, output: 10, reasoning: 5, cache: { read: 0, write: 0 } },
+        }),
+        failed(sessionID, { type: "provider.rate-limit", message: "slow down", status: 429 }),
+      ],
+    })
+    await acp.request("session/set_config_option", {
+      sessionId: acp.sessionId,
+      configId: "model",
+      value: "test/second-model",
+    })
+    acp.server.sessions.set(acp.sessionId, makeSession(acp.sessionId, { cost: 1.25 }))
+
+    expect(await rpcError(acp.prompt(acp.sessionId, "hello"))).toMatchObject({
+      code: -32603,
+      message: expect.stringContaining("slow down"),
+    })
+    expect(acp.updates.filter((item) => item.update.sessionUpdate === "usage_update")).toEqual([
+      {
+        sessionId: acp.sessionId,
+        update: { sessionUpdate: "usage_update", used: 135, size: 200_000, cost: { amount: 1.25, currency: "USD" } },
+      },
+    ])
+  })
+
+  test("keeps the earlier step's context usage when a later step fails with zero tokens", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) => [
+        delivered(sessionID, id),
+        stepEnded(sessionID, "msg_1", {
+          tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+        }),
+        durableEvent("session.step.failed", {
+          sessionID,
+          assistantMessageID: "msg_2",
+          error: { type: "provider.unavailable", message: "Overloaded", status: 503 },
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        }),
+        failed(sessionID, { type: "provider.unavailable", message: "Overloaded", status: 503 }),
+      ],
+    })
+    await acp.request("session/set_config_option", {
+      sessionId: acp.sessionId,
+      configId: "model",
+      value: "test/second-model",
+    })
+    acp.server.sessions.set(acp.sessionId, makeSession(acp.sessionId, { cost: 0.5 }))
+
+    expect(await rpcError(acp.prompt(acp.sessionId, "hello"))).toMatchObject({ code: -32603 })
+    expect(acp.updates.filter((item) => item.update.sessionUpdate === "usage_update")).toEqual([
+      {
+        sessionId: acp.sessionId,
+        update: { sessionUpdate: "usage_update", used: 120, size: 200_000, cost: { amount: 0.5, currency: "USD" } },
+      },
+    ])
+  })
+
   test("session/cancel during prompt setup or before admission returns cancelled", async () => {
     await using dir = await tmpdir()
     await Bun.write(path.join(dir.path, "notes.md"), "# notes\n")

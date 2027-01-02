@@ -532,7 +532,8 @@ function recordStep(state: TurnState, tokens: TokenUsage.Info): TurnState {
             cache: { read: turn.cache.read + tokens.cache.read, write: turn.cache.write + tokens.cache.write },
           }
         : tokens,
-      last: tokens,
+      // A step that finishes without provider usage carries all-zero tokens; keep the last known occupancy.
+      last: TokenUsage.total(tokens) > 0 || !state.usage ? tokens : state.usage.last,
     },
   }
 }

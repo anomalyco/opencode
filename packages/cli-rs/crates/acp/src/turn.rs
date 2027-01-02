@@ -690,13 +690,14 @@ impl Turns {
             Exit::Done(terminal) => terminal,
             Exit::Interrupted => Terminal::Interrupted,
         };
+        // Error responses cannot carry PromptResponse.usage, so send usage_update before returning a turn failure.
+        if let Err(failure) = self.send_usage_update(attached, current).await {
+            log::warn!(cause = failure.tag(); "ACP usage update failed");
+        }
         if terminal != Terminal::Interrupted
             && let Some(failure) = translate::failure(current)
         {
             return Err(failure);
-        }
-        if let Err(failure) = self.send_usage_update(attached, current).await {
-            log::warn!(cause = failure.tag(); "ACP usage update failed");
         }
         let terminal = if cancel.is_cancelled() { Terminal::Interrupted } else { terminal };
         Ok(translate::response(current, &attached.id, terminal))
