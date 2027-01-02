@@ -163,6 +163,7 @@ const fakeIdentity = identity("fake", "fake-model")
 const replacementIdentity = identity("fake", "replacement")
 const gptIdentity = identity("openai", "gpt-5")
 const replacementModel = testModel("replacement")
+const pinnedModel = testModel("pinned")
 const compactModel = testModel("compact", { context: 4_000, output: 50 })
 const fullOutputModel = testModel("full-output", { context: 262_144, output: 262_144 })
 const unknownContextModel = testModel("unknown-context", { context: 0, output: 32_000 })
@@ -383,10 +384,16 @@ const layer = Layer.unwrap(
       ),
     )
     const echoNode = makeLocationNode({ name: "test/session-runner-tools", layer: echo, deps: [Tool.node] })
+    const fixtureModels = new Map<string, AIModel>([
+      ["replacement", replacementModel],
+      ["pinned", pinnedModel],
+    ])
+    const fixtureModel = (ref: { readonly id?: string } | undefined) =>
+      (ref?.id && fixtureModels.get(String(ref.id))) || state.currentModel
     const models = Layer.mock(SessionRunnerModel.Service)({
       select: (session) =>
         Effect.sync(() => {
-          const selected = session.model?.id === "replacement" ? replacementModel : state.currentModel
+          const selected = fixtureModel(session.model)
           return {
             info: Model.Info.default(Provider.ID.make(selected.provider), Model.ID.make(selected.id)),
             variant: session.model?.variant,
@@ -396,7 +403,7 @@ const layer = Layer.unwrap(
         Effect.sync(() => state.resolvedKinds.push(request.kind)).pipe(
           Effect.andThen(state.modelResolveHook),
           Effect.map(() => {
-            const selected = session.model?.id === "replacement" ? replacementModel : state.currentModel
+            const selected = fixtureModel(session.model)
             return SessionRunnerModel.resolved(selected, {
               capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
               cost: [],
@@ -3755,6 +3762,176 @@ describe("SessionRunnerLLM", () => {
     })
     expect(JSON.stringify(yield* s.messages)).not.toContain("discarded-draft")
     expect((yield* s.session.get(sessionID))?.tokens.input).toBe(40)
+  })
+
+  scenario("retries compaction on the model selected by the retry hook", function* (s) {
+    yield* s.llm.push(TestLLM.text("Earlier answer", "history"))
+    yield* s.runPrompt("Earlier question")
+    s.requests.length = 0
+    const hooks = yield* PluginHooks.Service
+    const switched = {
+      providerID: Provider.ID.make("fake"),
+      id: ID.make("replacement"),
+      variant: Model.VariantID.make("max"),
+    }
+    let retries = 0
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.gen(function* () {
+        if (event.model.id !== "fake-model") return
+        retries++
+        const current = yield* s.session.get(sessionID).pipe(Effect.orDie)
+        if (current.model?.id === "replacement") {
+          event.decision = { retry: false }
+          return
+        }
+        yield* s.session.switchModel({ sessionID, model: switched }).pipe(Effect.orDie)
+        const actual = yield* s.session.get(sessionID).pipe(Effect.orDie)
+        if (actual.model?.id === "replacement") event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.serve((request) =>
+      request.model.id === "replacement"
+        ? TestLLM.text("## Objective\n- Fallback summary", "fallback-summary")
+        : Stream.fail(rateLimited()),
+    )
+    const compaction = yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    expect(s.requests.map((request) => String(request.model.id))).toEqual(["fake-model", "replacement"])
+    expect(retries).toBe(1)
+    expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({
+      status: "completed",
+      summary: "## Objective\n- Fallback summary",
+      model: switched,
+    })
+  })
+
+  scenario("keeps an explicit compaction model pinned when the retry hook switches the session model", function* (s) {
+    const agents = yield* Agent.Service
+    yield* agents.transform((editor) =>
+      editor.update(Agent.ID.make("compaction"), (agent) => {
+        agent.model = { providerID: Provider.ID.make("fake"), id: ID.make("pinned") }
+      }),
+    )
+    yield* s.llm.push(TestLLM.text("Earlier answer", "pinned-history"))
+    yield* s.runPrompt("Earlier question")
+    s.requests.length = 0
+    s.resolvedKinds.length = 0
+    const hooks = yield* PluginHooks.Service
+    const switched = {
+      providerID: Provider.ID.make("fake"),
+      id: ID.make("replacement"),
+      variant: Model.VariantID.make("max"),
+    }
+    let retries = 0
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.gen(function* () {
+        if (event.model.id !== "pinned") return
+        retries++
+        const current = yield* s.session.get(sessionID).pipe(Effect.orDie)
+        if (current.model?.id === "replacement") {
+          event.decision = { retry: false }
+          return
+        }
+        yield* s.session.switchModel({ sessionID, model: switched }).pipe(Effect.orDie)
+        const actual = yield* s.session.get(sessionID).pipe(Effect.orDie)
+        if (actual.model?.id === "replacement") event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    let calls = 0
+    yield* s.llm.serve((request) => {
+      calls++
+      if (request.model.id === "pinned" && calls === 1) return Stream.fail(rateLimited())
+      if (request.model.id === "pinned") return TestLLM.text("## Objective\n- Pinned summary", "pinned-summary")
+      return TestLLM.text("## Objective\n- Wrong model summary", "wrong-summary")
+    })
+    const compaction = yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    expect(s.requests.map((request) => String(request.model.id))).toEqual(["pinned", "pinned"])
+    expect(retries).toBe(1)
+    expect(s.resolvedKinds).not.toContain("primary")
+    expect((yield* s.session.get(sessionID))?.model).toMatchObject({ id: "replacement", providerID: "fake" })
+    expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({
+      status: "completed",
+      summary: "## Objective\n- Pinned summary",
+      model: { providerID: "fake", id: "pinned" },
+    })
+  })
+
+  scenario("bounds compaction retries across model switches", function* (s) {
+    yield* s.llm.push(TestLLM.text("Earlier answer", "switch-budget-history"))
+    yield* s.runPrompt("Earlier question")
+    s.requests.length = 0
+    const hooks = yield* PluginHooks.Service
+    const attempts: number[] = []
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.gen(function* () {
+        attempts.push(event.attempt)
+        const current = yield* s.session.get(sessionID).pipe(Effect.orDie)
+        const next = current.model?.id === "replacement" ? "fake-model" : "replacement"
+        yield* s.session
+          .switchModel({
+            sessionID,
+            model: { providerID: Provider.ID.make("fake"), id: ID.make(next) },
+          })
+          .pipe(Effect.orDie)
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.always(Stream.fail(rateLimited()))
+    const compaction = yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    expect(attempts).toEqual(RETRY_ATTEMPTS)
+    expect(s.requests).toHaveLength(RETRY_ATTEMPTS.length + 1)
+    expect(s.requests.map((request) => String(request.model.id))).toEqual(
+      Array.from({ length: RETRY_ATTEMPTS.length + 1 }, (_, index) => (index % 2 === 0 ? "fake-model" : "replacement")),
+    )
+    expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({
+      status: "failed",
+      error: { type: "provider.rate-limit", message: "Rate limited" },
+    })
+  })
+
+  scenario("fails compaction without a stale retry when the switched model cannot resolve", function* (s) {
+    yield* s.llm.push(TestLLM.text("Earlier answer", "switch-resolution-history"))
+    yield* s.runPrompt("Earlier question")
+    s.requests.length = 0
+    const hooks = yield* PluginHooks.Service
+    let switches = 0
+    s.modelResolveHook = Effect.suspend(() => {
+      if (switches === 0) return Effect.void
+      return Effect.fail(
+        new SessionRunnerModel.ModelUnavailableError({
+          providerID: Provider.ID.make("test"),
+          modelID: Model.ID.make("missing"),
+        }),
+      )
+    })
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.gen(function* () {
+        if (event.model.id !== "fake-model") return
+        switches++
+        yield* s.session
+          .switchModel({
+            sessionID,
+            model: { providerID: Provider.ID.make("fake"), id: ID.make("replacement") },
+          })
+          .pipe(Effect.orDie)
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.always(Stream.fail(rateLimited()))
+    const compaction = yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    expect(switches).toBe(1)
+    expect(s.requests.map((request) => String(request.model.id))).toEqual(["fake-model"])
+    expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({
+      status: "failed",
+      error: { type: "provider.no-route", message: "Model unavailable: test/missing" },
+    })
   })
 
   scenario("bounds compaction network retries across a template correction", function* (s) {
