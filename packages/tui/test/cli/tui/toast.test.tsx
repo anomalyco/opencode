@@ -59,6 +59,52 @@ test("activation runs an action and keeps a queued toast paused", async () => {
   }
 })
 
+test.each(["replacing", "queued"])("a %s toast does not keep the previous title or action", async (mode) => {
+  let toast!: ToastContext
+  const Capture = captureToast((value) => (toast = value))
+  const app = await testRender(
+    () => (
+      <ConfigProvider config={createTuiResolvedConfig()}>
+        <ThemeProvider mode="dark" source={emptyThemeSource}>
+          <ToastProvider>
+            <Capture />
+            <Toast />
+          </ToastProvider>
+        </ThemeProvider>
+      </ConfigProvider>
+    ),
+    { width: 60, height: 12 },
+  )
+
+  try {
+    await app.renderOnce()
+    let activations = 0
+    toast.show({
+      title: "Plugin failed",
+      message: "Run /plugins",
+      variant: "error",
+      action: { label: "Open plugins", run: () => activations++ },
+    })
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Open plugins")
+
+    if (mode === "queued") toast.pause()
+    toast.show({ message: "Copied", variant: "success" })
+    if (mode === "queued") toast.dismiss()
+    await app.renderOnce()
+
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("Copied")
+    expect(frame).not.toContain("Plugin failed")
+    expect(frame).not.toContain("Open plugins")
+
+    toast.activate()
+    expect(activations).toBe(0)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("activation dismisses a toast without an action", async () => {
   let toast: ToastContext | undefined
   const Capture = captureToast((value) => (toast = value))

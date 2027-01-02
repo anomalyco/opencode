@@ -157,7 +157,7 @@ function init() {
     clear()
     const next = store.queue[0]
     setStore("queue", (queue) => queue.slice(1))
-    setStore("currentToast", next ?? null)
+    setStore({ currentToast: next ?? null })
     if (!next) {
       paused = false
       return
@@ -173,7 +173,8 @@ function init() {
         setStore("queue", (queue) => [...queue, toastOptions])
         return
       }
-      setStore("currentToast", toastOptions)
+      // setStore("currentToast", ...) would merge, keeping the title and action this toast omits.
+      setStore({ currentToast: toastOptions })
       start(toastOptions.duration)
     },
     error: (err: unknown) => {
