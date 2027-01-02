@@ -9,6 +9,7 @@ import {
 } from "@opencode/theme/tui"
 import {
   allThemes,
+  getOpenCodeTheme,
   hasTheme,
   parseTheme,
   setCustomThemes,
@@ -305,6 +306,7 @@ const themeContext = createSimpleContext({
     const has = (name: string) => Boolean(name) && available()[alias(name)] !== undefined
 
     const initStarted = performance.now()
+    let fallback: ThemeDocumentSource | undefined
     const selected = createMemo(() => {
       const sources = available()
       const active = alias(store.active)
@@ -312,10 +314,12 @@ const themeContext = createSimpleContext({
       try {
         return loadTheme(sources[name], name, store.mode, newDesigns())
       } catch (error) {
-        if (name === "opencode") throw error
-        themeErrors.emit(name, error)
+        // A custom theme can replace "opencode", so fall back to the built-in one. Selecting "opencode" reruns this memo:
+        // if its custom theme is broken too, keep the first error instead of reporting a second one.
+        if (sources[name] !== fallback) themeErrors.emit(name, error)
+        fallback = sources.opencode
         setStore("active", "opencode")
-        return loadTheme(sources.opencode, "opencode", store.mode, newDesigns())
+        return loadTheme(getOpenCodeTheme(), "opencode", store.mode, newDesigns())
       }
     })
     const modes = () => selected().modes
