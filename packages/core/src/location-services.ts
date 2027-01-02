@@ -331,7 +331,29 @@ export function buildLocationServiceMap(
                       return yield* Effect.flatMap(inner.contextEffect(at(target)), (ctx) =>
                         Context.get(ctx, modules.Config.Service).entries(),
                       )
-                    const resolved = yield* host
+                    // Avoid booting unrelated Stage-1 globals (such as ModelsDev) just to read cold config entries.
+                    const resolved: LayerNode.Host = deferred
+                      ? yield* host
+                      : closed
+                        ? yield* Effect.interrupt
+                        : {
+                            tag: Node.tags.values.global,
+                            context: yield* Layer.buildWithMemoMap(
+                              LayerNode.compile(
+                                LayerNode.group(
+                                  LayerNode.tagged(
+                                    LayerNode.group([modules.Config.node, ...Location.dependencies]),
+                                    Node.tags.values.global,
+                                    stage1,
+                                  ),
+                                ),
+                                { replacements: stage1 },
+                              ),
+                              memoMap,
+                              globalScope,
+                            ).pipe(withoutParentSpan, Effect.orDie),
+                            replacements,
+                          }
                     const envHost = Context.getOrUndefined(resolved.context, EnvironmentHost.Service)
                     const fs = Context.getOrUndefined(resolved.context, FSUtil.Service)
                     if (envHost?.available && fs) yield* modules.FileSystem.verifyDirectory(fs, target.directory)

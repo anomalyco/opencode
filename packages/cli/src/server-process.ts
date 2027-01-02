@@ -110,6 +110,8 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           port,
           cors: options.cors ?? config.cors,
           password,
+          // Ephemeral `--stdio` servers (ACP and `--standalone`) must not bind P2P and evict the main server.
+          p2p: options.mode !== "stdio",
           pty: { handoff },
           simulation: truthy(process.env.OPENCODE_SIMULATE),
           database: {

@@ -123,7 +123,7 @@ const isRelayAuthority = (authority: string) => {
 
 const isRelayUrl = (value: string) => {
   if (value.length === 0 || /[\x00-\x20\x7f\\]/.test(value)) return false
-  const prefix = ["wss://", "ws://", "https://", "http://"].find((p) => value.startsWith(p))
+  const prefix = ["wss://", "ws://"].find((p) => value.startsWith(p))
   if (prefix === undefined) return false
   const rest = value.slice(prefix.length)
   const end = rest.search(/[/?#]/)
@@ -131,12 +131,12 @@ const isRelayUrl = (value: string) => {
   return isRelayAuthority(authority) && URL.canParse(value)
 }
 
-/** A `wss://`, `ws://`, `https://`, or `http://` URL for a blood-p2p relay server. */
+/** A `wss://` or `ws://` URL for a blood-p2p relay server. */
 export const RelayUrl = Schema.String.check(
   Schema.makeFilter(isRelayUrl, {
     // Provide portable metadata for httpapi-codegen's `checksPortable`; `isRelayUrl` enforces the full rule set.
-    ...Schema.isPattern(/^(?:wss?|https?):\/\/[^/?#\\@\x00-\x20\x7f]+(?:[/?#][^\\\x00-\x20\x7f]*)?$/).annotations,
-    expected: "a wss://, ws://, https://, or http:// relay URL",
+    ...Schema.isPattern(/^wss?:\/\/[^/?#\\@\x00-\x20\x7f]+(?:[/?#][^\\\x00-\x20\x7f]*)?$/).annotations,
+    expected: "a wss:// or ws:// relay URL",
   }),
 )
 export type RelayUrl = typeof RelayUrl.Type

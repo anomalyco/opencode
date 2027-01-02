@@ -161,19 +161,20 @@ export interface BindClientKeyInput {
   readonly key: Uint8Array
   readonly name?: string | null
   readonly platform?: string | null
+  /** Allow replacing an existing `client_key` on the same device (e.g. an authenticated `client_token` rotating after restore). */
+  readonly allowRotate?: boolean
 }
 
 export interface BindClientKeyResult {
   readonly id: string
   readonly device: ClientDevice
   readonly alreadyBound: boolean
+  readonly replacedKey: string | null
 }
 
 export type BindClientKeyError = InvalidKey | ClientNotFound | KeyAlreadyPaired
 
 export interface Interface {
-  /** Whether the device registry is ready to serve queries (always true once constructed). */
-  readonly ready: () => boolean
   /** Creates a new token-authenticated client device (`dev_*`) and returns its one-time `ocdev_*` token. */
   readonly createTokenClient: (
     input?: CreateTokenClientInput,
@@ -184,10 +185,10 @@ export interface Interface {
    */
   readonly enrollP2pDevice: (input: EnrollP2pDeviceInput) => Effect.Effect<EnrollP2pDeviceResult, EnrollError>
   /**
-   * Binds a 32-byte Ed25519 P2P client public key onto an existing paired client device (`dev_*`),
-   * preserving its `token_hash` so HTTP fallback and single-row revocation both keep working.
-   * Idempotent when already bound to the same key; fails with `KeyAlreadyPaired` if the device is
-   * already bound to a different key or if the key is claimed by another client or worker.
+   * Binds (or, with `allowRotate`, rotates) a 32-byte Ed25519 P2P client public key onto an existing paired client
+   * device (`dev_*`), preserving its `token_hash` so HTTP fallback and single-row revocation both keep working.
+   * Idempotent when already bound to the same key; fails with `KeyAlreadyPaired` if the key is claimed by another
+   * client or worker, or if the device is already bound to a different key and `allowRotate` is not set.
    */
   readonly bindClientKey: (input: BindClientKeyInput) => Effect.Effect<BindClientKeyResult, BindClientKeyError>
   /**
@@ -207,7 +208,7 @@ export interface Interface {
   /** Records or updates a seen legacy password-derived token hash (`old_*`). */
   readonly recordLegacyToken: (tokenHash: string, userAgent?: string | null) => Effect.Effect<LegacyTokenDevice>
   /** Checks whether a legacy password-derived token hash has been revoked. */
-  readonly isLegacyTokenRevoked: (tokenHash: string) => boolean
+  readonly isLegacyTokenRevoked: (tokenHash: string) => Effect.Effect<boolean>
   /** Marks a legacy token (`old_*`) revoked in SQLite and fires revocation hooks. */
   readonly revokeLegacyToken: (id: string) => Effect.Effect<boolean>
   /** Returns the unified device list across standalone workers, clients (including linked workers), and active legacy tokens. */
@@ -221,11 +222,7 @@ export interface Interface {
   /** Registers a hook invoked whenever any device or legacy token is removed/revoked (or a worker key is rotated). */
   readonly onRevoke: (hook: RevocationHook) => () => void
   /** Looks up a client device by its `dev_*` ID. */
-  readonly getClient: (id: string) => ClientDevice | undefined
-  /** Looks up a client device by its linked `worker_name`. */
-  readonly getClientByWorkerId: (workerId: string) => ClientDevice | undefined
-  /** Looks up a legacy token record by its `old_*` ID. */
-  readonly getLegacyToken: (id: string) => LegacyTokenDevice | undefined
+  readonly getClient: (id: string) => Effect.Effect<ClientDevice | undefined>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Devices") {}
@@ -236,26 +233,6 @@ export function hashToken(token: string): string {
 
 export function encodePublicKey(key: Uint8Array): string {
   return Buffer.from(key).toString("base64url")
-}
-
-/**
- * Decodes a 32-byte Ed25519 public key from either 64-char hex or canonical base64url (43 chars, optional single `=`).
- * Returns `undefined` for malformed or wrong-length encodings.
- */
-export function decodePublicKey(input: string): Uint8Array | undefined {
-  const trimmed = input.trim()
-  if (/^[0-9a-fA-F]{64}$/.test(trimmed)) {
-    const bytes = Buffer.from(trimmed, "hex")
-    return bytes.byteLength === KEY_BYTES ? new Uint8Array(bytes) : undefined
-  }
-  const unpadded = trimmed.endsWith("=") && trimmed.length === 44 ? trimmed.slice(0, -1) : trimmed
-  if (/^[A-Za-z0-9_-]{43}$/.test(unpadded)) {
-    const bytes = Buffer.from(unpadded, "base64url")
-    if (bytes.byteLength === KEY_BYTES && bytes.toString("base64url") === unpadded) {
-      return new Uint8Array(bytes)
-    }
-  }
-  return undefined
 }
 
 export function generateDeviceId(): string {
@@ -415,8 +392,6 @@ const layer = Layer.effect(
       )
 
     return Service.of({
-      ready: () => true,
-
       createTokenClient: Effect.fn("Devices.createTokenClient")(function* (input) {
         const now = yield* Clock.currentTimeMillis
         const id = generateDeviceId()
@@ -684,7 +659,7 @@ const layer = Layer.effect(
 
             if (client.key === keyBase64Url) {
               if (nextName === client.name && nextPlatform === client.platform) {
-                return { id: client.id, device: client, alreadyBound: true } satisfies BindClientKeyResult
+                return { id: client.id, device: client, alreadyBound: true, replacedKey: null } satisfies BindClientKeyResult
               }
               const updatedRow = yield* db
                 .update(DeviceTable)
@@ -694,10 +669,10 @@ const layer = Layer.effect(
                 .get()
                 .pipe(Effect.orDie)
               const updated = updatedRow ? rowToClient(updatedRow) : { ...client, name: nextName, platform: nextPlatform }
-              return { id: updated.id, device: updated, alreadyBound: true } satisfies BindClientKeyResult
+              return { id: updated.id, device: updated, alreadyBound: true, replacedKey: null } satisfies BindClientKeyResult
             }
 
-            if (client.key !== null) {
+            if (client.key !== null && !input.allowRotate) {
               return yield* new KeyAlreadyPaired({ existingId: client.id, existingRole: "client" })
             }
 
@@ -752,7 +727,12 @@ const layer = Layer.effect(
             }
 
             const updated = rowToClient(updatedRow)
-            return { id: updated.id, device: updated, alreadyBound: false } satisfies BindClientKeyResult
+            return {
+              id: updated.id,
+              device: updated,
+              alreadyBound: false,
+              replacedKey: client.key,
+            } satisfies BindClientKeyResult
           }).pipe(Effect.uninterruptible),
         )
       }),
@@ -1011,17 +991,15 @@ const layer = Layer.effect(
         )
       }),
 
-      isLegacyTokenRevoked: (tokenHash: string) => {
-        const row = Effect.runSync(
-          db
-            .select({ time_revoked: DeviceTable.time_revoked })
-            .from(DeviceTable)
-            .where(and(eq(DeviceTable.token_hash, tokenHash), eq(DeviceTable.legacy, true)))
-            .get()
-            .pipe(Effect.orDie),
-        )
+      isLegacyTokenRevoked: Effect.fn("Devices.isLegacyTokenRevoked")(function* (tokenHash: string) {
+        const row = yield* db
+          .select({ time_revoked: DeviceTable.time_revoked })
+          .from(DeviceTable)
+          .where(and(eq(DeviceTable.token_hash, tokenHash), eq(DeviceTable.legacy, true)))
+          .get()
+          .pipe(Effect.orDie)
         return row !== undefined && row.time_revoked !== null
-      },
+      }),
 
       revokeLegacyToken: Effect.fn("Devices.revokeLegacyToken")(function* (id) {
         const revoked = yield* revokeLegacyInternal(id)
@@ -1161,36 +1139,10 @@ const layer = Layer.effect(
         }
       },
 
-      getClient: (id) => {
-        const row = Effect.runSync(
-          db.select().from(DeviceTable).where(eq(DeviceTable.id, id)).get().pipe(Effect.orDie),
-        )
+      getClient: Effect.fn("Devices.getClient")(function* (id) {
+        const row = yield* db.select().from(DeviceTable).where(eq(DeviceTable.id, id)).get().pipe(Effect.orDie)
         return row && isClientRow(row) ? rowToClient(row) : undefined
-      },
-
-      getClientByWorkerId: (workerId) => {
-        const row = Effect.runSync(
-          db
-            .select()
-            .from(DeviceTable)
-            .where(eq(DeviceTable.worker_name, Environment.ID.make(workerId)))
-            .get()
-            .pipe(Effect.orDie),
-        )
-        return row && isClientRow(row) ? rowToClient(row) : undefined
-      },
-
-      getLegacyToken: (id) => {
-        const row = Effect.runSync(
-          db
-            .select()
-            .from(DeviceTable)
-            .where(and(eq(DeviceTable.id, id), eq(DeviceTable.legacy, true)))
-            .get()
-            .pipe(Effect.orDie),
-        )
-        return row ? rowToLegacy(row) : undefined
-      },
+      }),
     })
   }),
 )

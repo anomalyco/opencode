@@ -9,9 +9,11 @@ import { Machines } from "@opencode/core/machine/machines"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { eq } from "drizzle-orm"
+import { Machine } from "@opencode/schema/machine"
 import { randomBytes } from "node:crypto"
+import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { Duration, Effect, Exit } from "effect"
+import { Duration, Effect, Exit, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { it } from "../lib/effect"
@@ -47,8 +49,6 @@ it.effect("creates, verifies, throttles last_seen, and removes token clients", (
     yield* Effect.gen(function* () {
       const devices = yield* Devices.Service
       const { db } = yield* Database.Service
-
-      expect(devices.ready()).toBe(true)
 
       const { device, token } = yield* devices.createTokenClient({
         name: "My Phone",
@@ -108,7 +108,7 @@ it.effect("creates, verifies, throttles last_seen, and removes token clients", (
         { id: device.id, kind: "client", key: null, tokenHash: device.tokenHash },
       ])
       expect(yield* devices.verifyClientToken(token)).toBeUndefined()
-      expect(devices.getClient(device.id)).toBeUndefined()
+      expect(yield* devices.getClient(device.id)).toBeUndefined()
       expect(yield* devices.remove(device.id)).toBe(false)
     }).pipe(Effect.provide(buildMemoryLayers(dir.path)))
   }),
@@ -240,7 +240,7 @@ it.effect("enforces key uniqueness across clients and workers and supports idemp
         .get()
         .pipe(Effect.orDie)
       expect(workerRow?.id.startsWith("dev_")).toBe(true)
-      expect(devices.getClient(workerRow!.id)).toBeUndefined()
+      expect(yield* devices.getClient(workerRow!.id)).toBeUndefined()
       expect(yield* devices.remove(workerRow!.id)).toBe(true)
       expect(events.at(-1)).toEqual({ id: "gpu-2", kind: "worker", key: Devices.encodePublicKey(workerKey2) })
     }).pipe(Effect.provide(buildMemoryLayers(dir.path)))
@@ -272,7 +272,7 @@ it.effect("persists legacy tokens, deny-lists them, and reloads caches across re
       legacyId = l1.id
       activeLegacyId = l2.id
       expect(l1.id.startsWith("old_")).toBe(true)
-      expect(devices.isLegacyTokenRevoked(revokedHash)).toBe(false)
+      expect(yield* devices.isLegacyTokenRevoked(revokedHash)).toBe(false)
 
       // Throttled last_seen update on legacy token.
       yield* TestClock.adjust(Duration.seconds(65))
@@ -310,8 +310,8 @@ it.effect("persists legacy tokens, deny-lists them, and reloads caches across re
         hooks.push(ev)
       })
       expect(yield* devices.remove(legacyId)).toBe(true)
-      expect(devices.isLegacyTokenRevoked(revokedHash)).toBe(true)
-      expect(devices.isLegacyTokenRevoked(activeHash)).toBe(false)
+      expect(yield* devices.isLegacyTokenRevoked(revokedHash)).toBe(true)
+      expect(yield* devices.isLegacyTokenRevoked(activeHash)).toBe(false)
       expect(hooks).toEqual([{ id: legacyId, kind: "legacy", tokenHash: revokedHash }])
 
       // Second revoke is idempotent (returns false).
@@ -325,10 +325,9 @@ it.effect("persists legacy tokens, deny-lists them, and reloads caches across re
     // Session 2: fresh Devices layer over the same SQLite DB restores all caches + deny-list.
     yield* Effect.gen(function* () {
       const devices = yield* Devices.Service
-      expect(devices.ready()).toBe(true)
       expect((yield* devices.verifyClientToken(clientToken))?.id).toBe(clientId)
-      expect(devices.isLegacyTokenRevoked(revokedHash)).toBe(true)
-      expect(devices.isLegacyTokenRevoked(activeHash)).toBe(false)
+      expect(yield* devices.isLegacyTokenRevoked(revokedHash)).toBe(true)
+      expect(yield* devices.isLegacyTokenRevoked(activeHash)).toBe(false)
       const list = yield* devices.list()
       expect(list.map((d) => d.id)).toEqual(["gpu", clientId, activeLegacyId])
     }).pipe(Effect.provide(buildFileLayers(dir.path)))
@@ -346,16 +345,6 @@ it.effect("enforces key conflicts on linkWorker and supports idempotent linking 
       const otherClientKey = new Uint8Array(randomBytes(32))
       const workerKey = new Uint8Array(randomBytes(32))
       const standaloneWorkerKey = new Uint8Array(randomBytes(32))
-
-      // decodePublicKey accepts canonical base64url (unpadded/padded) and 64-char hex, rejecting malformed input.
-      const b64 = Devices.encodePublicKey(workerKey)
-      const hex = Buffer.from(workerKey).toString("hex")
-      expect(Devices.decodePublicKey(b64)).toEqual(workerKey)
-      expect(Devices.decodePublicKey(`${b64}=`)).toEqual(workerKey)
-      expect(Devices.decodePublicKey(hex)).toEqual(workerKey)
-      expect(Devices.decodePublicKey(hex.toUpperCase())).toEqual(workerKey)
-      expect(Devices.decodePublicKey("not-a-key")).toBeUndefined()
-      expect(Devices.decodePublicKey(Buffer.from(randomBytes(16)).toString("base64url"))).toBeUndefined()
 
       const desktop = yield* devices.enrollP2pDevice({
         key: clientKey,
@@ -431,8 +420,7 @@ it.effect("persists linked worker state across restart and folds into unified li
     yield* Effect.gen(function* () {
       const devices = yield* Devices.Service
       const machines = yield* Machines.Service
-      expect(devices.getClient(desktopId)?.workerId).toBe("mac-studio")
-      expect(devices.getClientByWorkerId("mac-studio")?.id).toBe(desktopId)
+      expect((yield* devices.getClient(desktopId))?.workerId).toBe("mac-studio")
       expect(yield* machines.identify(workerKey)).toBe(Environment.ID.make("mac-studio"))
 
       yield* devices.enrollP2pDevice({
@@ -489,7 +477,7 @@ it.effect("rotates, unlinks, and atomically removes a dual-key device with real 
       const unlinked = yield* devices.unlinkWorker(desktop.id)
       expect(unlinked.unlinked).toBe(true)
       expect(revoked).toEqual([{ id: "mac-studio", kind: "worker", key: Devices.encodePublicKey(workerKey2) }])
-      expect(devices.getClient(desktop.id)?.workerId).toBeNull()
+      expect((yield* devices.getClient(desktop.id))?.workerId).toBeNull()
       expect(yield* machines.list()).toEqual([])
 
       // Re-link and atomically remove the unified device: removes both client and backing machine.
@@ -510,8 +498,83 @@ it.effect("rotates, unlinks, and atomically removes a dual-key device with real 
           workerKey: Devices.encodePublicKey(workerKey2),
         },
       ])
-      expect(devices.getClient(desktop.id)).toBeUndefined()
+      expect(yield* devices.getClient(desktop.id)).toBeUndefined()
       expect(yield* machines.list()).toEqual([])
+    }).pipe(Effect.provide(buildMemoryLayers(dir.path)))
+  }),
+)
+
+it.live("scopes Identity home key to the database and only migrates legacy home-key into default opencode.db", () =>
+  Effect.gen(function* () {
+    const dir = yield* tmpdirScoped()
+    const legacySeed = new Uint8Array(randomBytes(32))
+    const legacyDir = path.join(dir.path, "machine")
+    yield* Effect.promise(async () => {
+      await mkdir(legacyDir, { recursive: true, mode: 0o700 })
+      await writeFile(path.join(legacyDir, "home-key"), legacySeed, { mode: 0o600 })
+    })
+
+    const buildForDb = (dbPath: string) =>
+      AppNodeBuilder.build(LayerNode.group([Database.node, KV.node, Identity.node]), [
+        tempGlobal(dir.path),
+        Database.node.replace(Database.configured({ path: dbPath })),
+      ])
+
+    const defaultSeed = yield* Identity.Service.use((id) => id.seed()).pipe(
+      Effect.provide(buildForDb(path.join(dir.path, "opencode.db"))),
+    )
+    expect(defaultSeed).toEqual(legacySeed)
+
+    const devDb = path.join(dir.path, "opencode-local.db")
+    const devSeed1 = yield* Identity.Service.use((id) => id.seed()).pipe(Effect.provide(buildForDb(devDb)))
+    const devSeed2 = yield* Identity.Service.use((id) => id.seed()).pipe(Effect.provide(buildForDb(devDb)))
+    expect(devSeed1).not.toEqual(legacySeed)
+    expect(devSeed2).toEqual(devSeed1)
+
+    const memSeed = yield* Identity.Service.use((id) => id.seed()).pipe(Effect.provide(buildForDb(":memory:")))
+    expect(memSeed).not.toEqual(legacySeed)
+    expect(memSeed).not.toEqual(devSeed1)
+  }),
+)
+
+it.effect("allows bindClientKey rotation only with allowRotate and rejects keys owned by other devices", () =>
+  Effect.gen(function* () {
+    const dir = yield* tmpdirScoped()
+    yield* Effect.gen(function* () {
+      const devices = yield* Devices.Service
+      const a = yield* devices.createTokenClient({ name: "Phone" })
+      const b = yield* devices.createTokenClient({ name: "Tablet" })
+      const k1 = new Uint8Array(randomBytes(32))
+      const k2 = new Uint8Array(randomBytes(32))
+      const k3 = new Uint8Array(randomBytes(32))
+
+      const first = yield* devices.bindClientKey({ deviceId: a.device.id, key: k1 })
+      expect(first.alreadyBound).toBe(false)
+      expect(first.replacedKey).toBeNull()
+
+      expect(Exit.isFailure(yield* devices.bindClientKey({ deviceId: a.device.id, key: k2 }).pipe(Effect.exit))).toBe(
+        true,
+      )
+
+      const rotated = yield* devices.bindClientKey({ deviceId: a.device.id, key: k2, allowRotate: true })
+      expect(rotated.alreadyBound).toBe(false)
+      expect(rotated.replacedKey).toBe(Devices.encodePublicKey(k1))
+      expect(yield* devices.lookupByKey(k1)).toBeUndefined()
+      expect((yield* devices.lookupByKey(k2))?.id).toBe(a.device.id)
+
+      yield* devices.bindClientKey({ deviceId: b.device.id, key: k3 })
+      expect(
+        Exit.isFailure(
+          yield* devices.bindClientKey({ deviceId: a.device.id, key: k3, allowRotate: true }).pipe(Effect.exit),
+        ),
+      ).toBe(true)
+
+      // Machine.RelayUrl accepts only wss:// and ws://.
+      const isRelay = Schema.is(Machine.RelayUrl)
+      expect(isRelay("wss://p2p.anoma.ly/ws")).toBe(true)
+      expect(isRelay("ws://127.0.0.1:8080/ws")).toBe(true)
+      expect(isRelay("https://p2p.anoma.ly/ws")).toBe(false)
+      expect(isRelay("http://127.0.0.1:8080/ws")).toBe(false)
     }).pipe(Effect.provide(buildMemoryLayers(dir.path)))
   }),
 )

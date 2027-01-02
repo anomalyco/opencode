@@ -79,7 +79,7 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
     }),
   device_relays: Schema.Array(Machine.RelayUrl).pipe(optional).annotate({
     description:
-      "Custom blood-p2p relay server URLs (`wss://` or `ws://`) for device P2P connections. Omit to use the default relay, set to `[]` to disable relays (direct UDP only), or provide one or more custom relay URLs.",
+      "Custom blood-p2p relay server URLs (`wss://` or `ws://`) for device P2P connections. Omit to use the default relay, set to `[]` to disable P2P relay signaling and pairing, or provide one or more custom relay URLs.",
   }),
   policies: ConfigPolicy.Info.pipe(Schema.Array, optional).annotate({
     description: "Deprecated: use top-level policies. Ordered policies controlling access to configured resources",

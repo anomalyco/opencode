@@ -53,7 +53,7 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
             experimental: {
               devices: {
                 management: true,
-                p2pPairing: deviceP2p.isAvailable() && (yield* denied) === undefined,
+                p2pPairing: deviceP2p.isAvailable() && relays.length > 0 && (yield* denied) === undefined,
                 relays,
               },
             },
