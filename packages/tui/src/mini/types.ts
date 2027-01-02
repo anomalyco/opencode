@@ -14,6 +14,7 @@
 import type {
   FormAnswer,
   FormInfo,
+  ModelRef,
   OpenCodeClient,
   LocationGetOutput,
   LocationRef,
@@ -100,6 +101,7 @@ export type FooterQueuedPrompt = {
 export type QueuedPromptAction = "steer" | "queue" | "cancel"
 
 export type RunAgent = {
+  model?: ModelRef
   id: string
   name: string
   description?: string

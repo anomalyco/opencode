@@ -50,7 +50,7 @@ afterEach(() => {
 })
 
 describe("run interactive runtime", () => {
-  test("resolves the default model reactively without blocking catalog startup", async () => {
+  test("updates the default model as agents load and preserves explicit selections", async () => {
     const sdk = OpenCode.make({ baseUrl: "https://opencode.test" })
     const events: FooterEvent[] = []
     const ui = createFooterApiFixture({ events })
@@ -70,9 +70,9 @@ describe("run interactive runtime", () => {
     let turnAgent: string | undefined
     let turnModel: { providerID: string; modelID: string } | undefined
     let refreshCatalog: (() => Promise<unknown>) | undefined
-    stubCatalogLists(sdk, {
+    const catalog = stubCatalogLists(sdk, {
       providers: [catalogProvider("test", "Test Provider")],
-      models: [model],
+      models: [model, catalogModel({ id: "custom", providerID: "test", name: "Agent Model", variants: ["high"] })],
     })
     let defaultModelCalls = 0
     const defaultModel = spyOn(sdk.model, "default").mockImplementation(() => {
@@ -156,6 +156,30 @@ describe("run interactive runtime", () => {
       model: "Resolved Model · Test Provider",
       selection: { providerID: "test", modelID: "resolved" },
     })
+    catalog.agent.mockResolvedValue({
+      location: { directory: "/tmp" },
+      data: [
+        {
+          id: "build",
+          name: "Build",
+          mode: "primary",
+          hidden: false,
+          model: { providerID: "test", id: "custom", variant: "high" },
+          request: { settings: {}, headers: {}, body: {} },
+          permissions: [],
+        },
+      ],
+    })
+    await refreshCatalog?.()
+    expect(events.findLast((event) => event.type === "model")).toEqual({
+      type: "model",
+      model: "Agent Model · Test Provider · high",
+      selection: { providerID: "test", modelID: "custom" },
+    })
+
+    await lifecycle.onModelSelect?.({ providerID: "test", modelID: "resolved" })
+    await refreshCatalog?.()
+    expect(events.findLast((event) => event.type === "model")?.model).toBe("Resolved Model · Test Provider")
     expect(lifecycle.onCycleVariant?.()).toMatchObject({ status: "variant low", variant: "low" })
     lifecycle.onAgentSelect?.("review")
     await ui.promptReady
