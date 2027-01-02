@@ -1475,6 +1475,8 @@ function App() {
       flexDirection="column"
       backgroundColor={theme.background.base}
       onMouseDown={(evt) => {
+        // Mouse input proves the user is interacting with this TUI even before the terminal reports focus.
+        sessionTabs.interact()
         if (copyOnSelectEnabled()) return
         if (evt.button !== MouseButton.RIGHT) return
 
