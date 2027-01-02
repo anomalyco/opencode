@@ -63,10 +63,9 @@ pub enum ComposerClearance {
     /// No composer on screen: stay at the standard bottom offset (32 pt desktop, 16 pt narrow).
     #[default]
     None,
-    /// Active session view: lift 8 pt above `"dock"` / `"composer"` when horizontally overlapping.
+    /// Active session view: lift 8 pt above `"dock"` / `"composer"` when overlapping.
     Session,
-    /// Draft view: lift 8 pt above `"composer"` only when both horizontally and vertically
-    /// overlapping.
+    /// Draft view: lift 8 pt above `"composer"` when overlapping.
     Draft,
 }
 
