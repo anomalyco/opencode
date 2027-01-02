@@ -1,4 +1,4 @@
-// Lazily loaded Pair a device dialog (QR code, links, four-word code, countdown, address editor,
+// Lazily loaded Pair a device dialog (QR code, links, pairing code, countdown, address editor,
 // paired/cancelled states, and retry states). Deferred until the user opens the Pair a device dialog.
 
 const ui = require("@opencode/ui");
@@ -238,7 +238,7 @@ function render(v, ctrl) {
     if (d.status === "ready") {
         if (devicesMode) {
             // CLI layout: links (tunnel first, LAN, then loopback), QR code (reachable URLs if any,
-            // else loopback), four words prominently below the QR with copy button, and inline note
+            // else loopback), pairing code prominently below the QR with copy button, and inline note
             // when only loopback URLs exist.
             const orderedUrls = Array.isArray(d.urls) ? d.urls : d.address ? [d.address] : [];
             const links = Array.isArray(d.links) && d.links.length > 0 ? d.links : d.url ? [d.url] : [];
@@ -285,7 +285,7 @@ function render(v, ctrl) {
                     ]),
                 ])
             );
-            // Prominent four-word pairing code below the QR with a dedicated Copy button.
+            // Prominent pairing code below the QR with a dedicated Copy button.
             body.push(
                 ui.row(
                     {

@@ -341,7 +341,7 @@ fn general<H: ProjectHost>(s: &H, p: &Pal, x: &Project) -> El {
     let name_failed = st.failed.contains(&Field::Name);
     let server_link = multi_server_name_op(host).map(|name| {
         server_link_face(p, name)
-            .on_press(|s: &mut H, tx: &mut Tx| <H as ProjectHost>::with_host_mut(s, |h| open_page_op(h, Page::Servers, tx)))
+            .on_press(|s: &mut H, tx: &mut Tx| <H as ProjectHost>::with_host_mut(s, |h| open_page_op(h, Page::Link, tx)))
     });
     let mut name_builder = rune_kit::TextInput::new(&st.name)
         .placeholder(folder)

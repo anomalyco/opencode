@@ -174,6 +174,11 @@ impl Default for Runtime {
 static FRESH_HEALTHY_SEQ: AtomicU64 = AtomicU64::new(0);
 thread_local! { static HEALTH: RefCell<Runtime> = RefCell::default(); }
 
+/// Seeds settled probe entries for a `--scene` without probing the network.
+pub(super) fn seed_for_story(entries: Vec<(ServerKey, health::Slot)>) {
+    HEALTH.with_borrow_mut(|h| { h.state.entries = entries; h.version = h.version.wrapping_add(1); });
+}
+
 /// Server `key`'s health; None while nothing is known.
 pub fn get(key: &ServerKey) -> Option<Health> { HEALTH.with_borrow(|h| h.state.health(h.resolve(key))) }
 
@@ -633,16 +638,13 @@ fn infer_home_dir(dir: Option<&str>, project_dir: Option<&str>) -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn probe_http(server: &opencode_kit::client::Server, conn: &ServerConn) -> (ProbeResult, Option<u32>) {
+    if server.is_p2p() {
+        let p = opencode_kit::servers::probe::probe_server_conn(server, HEALTH_PROBE_TIMEOUT, opencode_kit::servers::probe::PROBE_RETRIES, opencode_kit::servers::probe::PROBE_RETRY_DELAY);
+        return (opencode_kit::async_task::block_on_fast(p), None);
+    }
     if let Some(http) = conn.http().filter(|_| !conn.builtin()) {
-        return (
-            opencode_kit::async_task::block_on_fast(opencode_kit::servers::probe::probe_with(
-                http,
-                HEALTH_PROBE_TIMEOUT,
-                opencode_kit::servers::probe::PROBE_RETRIES,
-                opencode_kit::servers::probe::PROBE_RETRY_DELAY,
-            )),
-            None,
-        );
+        let p = opencode_kit::servers::probe::probe_with(http, HEALTH_PROBE_TIMEOUT, opencode_kit::servers::probe::PROBE_RETRIES, opencode_kit::servers::probe::PROBE_RETRY_DELAY);
+        return (opencode_kit::async_task::block_on_fast(p), None);
     }
     // Sidecar carries its resolved Basic auth header on `server`, so probe with the same
     // 2-retry / 100 ms linear backoff policy on transport errors as `checkServerHealth`.

@@ -21,15 +21,55 @@ use crate::plugin_server::PluginStatus;
 pub enum ServerConn {
     /// The app's own local service (`ServerConnection.Sidecar`, `variant: "base"`).
     Sidecar { http: HttpBase, display_name: Option<String>, label: Option<String> },
-    /// A server added by address (`ServerConnection.Http`, `persistence.ts:11-17`).
-    Http { http: HttpBase, auth_token: Option<bool>, display_name: Option<String>, label: Option<String> },
+    /// A server added by address or paired over `blood-p2p` (`ServerConnection.Http`, `persistence.ts:11-17`).
+    Http {
+        http: HttpBase,
+        auth_token: Option<bool>,
+        display_name: Option<String>,
+        label: Option<String>,
+        worker_enabled: Option<bool>,
+        relays: Option<Vec<String>>,
+        p2p_device_id: Option<String>,
+        worker_server_pub: Option<String>,
+    },
     /// A server a plugin contributes (`ServerConnection.Plugin`, `registry.tsx:168-183`).
     Plugin { key: ServerKey, plugin: String, status: PluginStatus, managed: bool, display_name: Option<String>, label: Option<String> },
 }
 
 impl ServerConn {
     pub fn http_server(url: &str) -> Option<ServerConn> {
-        Some(ServerConn::Http { http: HttpBase::new(normalize_server_url(url)?), auth_token: None, display_name: None, label: None })
+        Some(ServerConn::Http {
+            http: HttpBase::new(normalize_server_url(url)?),
+            auth_token: None,
+            display_name: None,
+            label: None,
+            worker_enabled: None,
+            relays: None,
+            p2p_device_id: None,
+            worker_server_pub: None,
+        })
+    }
+
+    pub fn is_p2p(&self) -> bool {
+        self.p2p_pub().is_some()
+    }
+
+    pub fn p2p_pub(&self) -> Option<[u8; 32]> {
+        self.http().and_then(|h| opencode_kit::client::parse_p2p_url(&h.url))
+    }
+
+    pub fn relays(&self) -> &[String] {
+        match self {
+            ServerConn::Http { relays: Some(r), .. } => r.as_slice(),
+            _ => &[],
+        }
+    }
+
+    pub fn p2p_device_id(&self) -> Option<&str> {
+        match self {
+            ServerConn::Http { p2p_device_id, .. } => p2p_device_id.as_deref(),
+            _ => None,
+        }
     }
 
     /// `ServerConnection.key` (`registry.tsx:190-199`).
@@ -102,7 +142,14 @@ impl ServerConn {
     pub fn credentials(&self) -> Credentials {
         match self {
             ServerConn::Plugin { status, .. } => Credentials { controller: String::new(), auth: status.http().map(HttpBase::credentials) },
-            ServerConn::Http { http, .. } => Credentials { controller: http.credentials(), auth: Some(http.credentials()) },
+            ServerConn::Http { http, relays, .. } => {
+                let mut cred = http.credentials();
+                if let Some(list) = relays.as_deref().filter(|r| !r.is_empty()) {
+                    cred.push('\0');
+                    cred.push_str(&list.join(","));
+                }
+                Credentials { controller: cred.clone(), auth: Some(cred) }
+            }
             ServerConn::Sidecar { http, .. } => Credentials { controller: String::new(), auth: Some(http.credentials()) },
         }
     }
@@ -158,6 +205,10 @@ pub fn server_name(conn: &ServerConn, ignore_display_name: bool) -> String {
             key.as_str()
         }
     };
+    if let Some(hex) = raw.strip_prefix("p2p://") {
+        let short = hex.get(..8).unwrap_or(hex);
+        return format!("p2p · {short}");
+    }
     let redacted = redact_url_userinfo(raw);
     let stripped: &str = match redacted.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") => rest,
@@ -191,8 +242,8 @@ pub fn server_hint(current: bool, label: &str, this_computer: &str) -> Option<St
     (current && label != this_computer).then(|| this_computer.to_owned())
 }
 
-/// A saved HTTP server as `server.list` keeps it (`ServerHttp`, `persistence.ts:11-30`): a bare
-/// address and a bare `{ url, password }` from older builds read as one too.
+/// A saved HTTP or `p2p://` server as `server.list` keeps it (`ServerHttp`, `persistence.ts:11-30`):
+/// a bare address and a bare `{ url, password }` from older builds read as one too.
 pub fn http_from_json(v: &Value) -> Option<ServerConn> {
     if let Some(url) = v.as_str() {
         return ServerConn::http_server(url);
@@ -202,17 +253,69 @@ pub fn http_from_json(v: &Value) -> Option<ServerConn> {
     let http = if v.get("http").is_some() { &v["http"] } else { v };
     let url = normalize_server_url(http["url"].as_str()?)?;
     let http = HttpBase { url, username: nonempty(&http["username"]), password: text(&http["password"]) };
-    Some(ServerConn::Http { http, auth_token: v["authToken"].as_bool(), display_name: text(&v["displayName"]), label: text(&v["label"]) })
+    let relays = v.get("relays").and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    }).filter(|r| !r.is_empty());
+    Some(ServerConn::Http {
+        http,
+        auth_token: v["authToken"].as_bool(),
+        display_name: text(&v["displayName"]),
+        label: text(&v["label"]),
+        worker_enabled: v["workerEnabled"].as_bool(),
+        relays,
+        p2p_device_id: nonempty(&v["p2pDeviceId"]),
+        worker_server_pub: nonempty(&v["workerServerPub"]),
+    })
 }
 
-/// The inverse of [`http_from_json`] for an HTTP server; None for the others, which no file keeps.
+/// The inverse of [`http_from_json`] for an HTTP or `p2p://` server; None for the others, which no file keeps.
 pub fn http_to_json(conn: &ServerConn) -> Option<Value> {
-    let ServerConn::Http { http, auth_token, display_name, label } = conn else { return None };
-    Some(saved_http_json(&http.url, http.username.as_deref(), http.password.as_deref(), display_name.as_deref(), label.as_deref(), *auth_token))
+    let ServerConn::Http {
+        http,
+        auth_token,
+        display_name,
+        label,
+        worker_enabled,
+        relays,
+        p2p_device_id,
+        worker_server_pub,
+    } = conn
+    else {
+        return None;
+    };
+    Some(saved_http_json(
+        &http.url,
+        http.username.as_deref(),
+        http.password.as_deref(),
+        display_name.as_deref(),
+        label.as_deref(),
+        *auth_token,
+        *worker_enabled,
+        relays.as_deref(),
+        p2p_device_id.as_deref(),
+        worker_server_pub.as_deref(),
+    ))
 }
 
-/// The saved HTTP record shared by the desktop list and the connection registry.
-pub fn saved_http_json(url: &str, username: Option<&str>, password: Option<&str>, display_name: Option<&str>, label: Option<&str>, auth_token: Option<bool>) -> Value {
+/// The saved HTTP / `p2p://` record shared by the desktop list and the connection registry.
+#[allow(clippy::too_many_arguments)]
+pub fn saved_http_json(
+    url: &str,
+    username: Option<&str>,
+    password: Option<&str>,
+    display_name: Option<&str>,
+    label: Option<&str>,
+    auth_token: Option<bool>,
+    worker_enabled: Option<bool>,
+    relays: Option<&[String]>,
+    p2p_device_id: Option<&str>,
+    worker_server_pub: Option<&str>,
+) -> Value {
     let mut base = json!({ "url": url });
     if let Some(u) = username.map(str::trim).filter(|u| !u.is_empty()) {
         base["username"] = json!(u);
@@ -229,6 +332,18 @@ pub fn saved_http_json(url: &str, username: Option<&str>, password: Option<&str>
     }
     if let Some(l) = label {
         v["label"] = json!(l);
+    }
+    if let Some(w) = worker_enabled {
+        v["workerEnabled"] = json!(w);
+    }
+    if let Some(r) = relays.filter(|r| !r.is_empty()) {
+        v["relays"] = json!(r);
+    }
+    if let Some(id) = p2p_device_id.map(str::trim).filter(|s| !s.is_empty()) {
+        v["p2pDeviceId"] = json!(id);
+    }
+    if let Some(pub_hex) = worker_server_pub.map(str::trim).filter(|s| !s.is_empty()) {
+        v["workerServerPub"] = json!(pub_hex);
     }
     v
 }
@@ -270,6 +385,31 @@ impl<'de> Deserialize<'de> for StrictOptHttpBase {
     }
 }
 
+struct StrictOptStringVec(Option<Vec<String>>);
+
+impl<'de> Deserialize<'de> for StrictOptStringVec {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(StrictOptStringVec, StrictOptStringVec(None));
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                strict_drain_map(map)?;
+                Ok(StrictOptStringVec(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(item) = seq.next_element::<StrictLenientString>()? {
+                    if let Some(s) = item.0.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        out.push(s.to_owned());
+                    }
+                }
+                Ok(StrictOptStringVec((!out.is_empty()).then_some(out)))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
 struct WireHttpServer(Option<ServerConn>);
 
 impl<'de> Deserialize<'de> for WireHttpServer {
@@ -298,6 +438,10 @@ impl<'de> Deserialize<'de> for WireHttpServer {
                 let mut auth_token = None;
                 let mut display_name = None;
                 let mut label = None;
+                let mut worker_enabled = None;
+                let mut relays = None;
+                let mut p2p_device_id = None;
+                let mut worker_server_pub = None;
                 while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
                     match &*key {
                         "http" => {
@@ -310,6 +454,10 @@ impl<'de> Deserialize<'de> for WireHttpServer {
                         "authToken" => auth_token = map.next_value::<StrictLenientBool>()?.0,
                         "displayName" => display_name = map.next_value::<StrictLenientString>()?.0,
                         "label" => label = map.next_value::<StrictLenientString>()?.0,
+                        "workerEnabled" => worker_enabled = map.next_value::<StrictLenientBool>()?.0,
+                        "relays" => relays = map.next_value::<StrictOptStringVec>()?.0,
+                        "p2pDeviceId" => p2p_device_id = map.next_value::<StrictLenientString>()?.0,
+                        "workerServerPub" => worker_server_pub = map.next_value::<StrictLenientString>()?.0,
                         _ => {
                             map.next_value::<StrictIgnored>()?;
                         }
@@ -332,8 +480,27 @@ impl<'de> Deserialize<'de> for WireHttpServer {
                     .map(str::trim)
                     .filter(|t| !t.is_empty())
                     .map(str::to_owned);
+                let p2p_device_id = p2p_device_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_owned);
+                let worker_server_pub = worker_server_pub
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_owned);
                 let http = HttpBase { url, username, password: base.password };
-                Ok(WireHttpServer(Some(ServerConn::Http { http, auth_token, display_name, label })))
+                Ok(WireHttpServer(Some(ServerConn::Http {
+                    http,
+                    auth_token,
+                    display_name,
+                    label,
+                    worker_enabled,
+                    relays,
+                    p2p_device_id,
+                    worker_server_pub,
+                })))
             }
         }
         d.deserialize_any(V)

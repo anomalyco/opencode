@@ -206,6 +206,40 @@ function devicesSection(ctrl) {
     return nodes;
 }
 
+function deprecationBanner(ctrl) {
+    const I18n = ctrl.I18n;
+    return ui.row({ key: "pairing-deprecated-banner", w: "full", gap: 2, align: "stretch" }, [
+        ui.box({ w: 2, fill: "status-warning" }),
+        ui.row(
+            {
+                grow: 1,
+                shrink: true,
+                minW: 0,
+                gap: 12,
+                pad: 12,
+                align: "center",
+                corners: [0, 6, 6, 0],
+                fill: "status-warning-bg",
+            },
+            [
+                ui.icon("warning", { size: 16, color: "status-warning" }),
+                ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
+                    ui.text(I18n.T("deprecated.title"), ROW_TITLE),
+                    ui.text(I18n.T("deprecated.description"), ROW_SUBLINE),
+                ]),
+                ui.button({
+                    key: "pairing-open-link",
+                    text: I18n.T("deprecated.openLink"),
+                    variant: "neutral",
+                    onPress: () => {
+                        ctrl.openLink();
+                    },
+                }),
+            ]
+        ),
+    ]);
+}
+
 function pairRow(v, disabled, ctrl) {
     const I18n = ctrl.I18n;
     return ui.settingsRow(
@@ -280,7 +314,9 @@ function render(v, ctrl) {
             )
         );
     }
-    const section = [ui.settingsList({ key: "pairing-list" }, rows)];
+    const section = view.devicesEnabled
+        ? [deprecationBanner(ctrl), ui.settingsList({ key: "pairing-list" }, rows)]
+        : [ui.settingsList({ key: "pairing-list" }, rows)];
     if (view.remoteError) {
         section.push(ui.text(I18n.T("remote.error"), ALERT));
     }

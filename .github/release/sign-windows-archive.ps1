@@ -8,6 +8,7 @@ param(
   [string]$InputArchive = '',
   [ValidateSet('', 'x64', 'arm64')][string]$Arch = '',
   [string[]]$AllowPE = @(),
+  [string[]]$OptionalPE = @(),
   [string[]]$AllowData = @(),
   [switch]$AllowLocales,
   [switch]$AllowI18n,
@@ -89,7 +90,7 @@ if ($Mode -eq 'UnpackDesktop') {
     $stage = Join-Path $env:RUNNER_TEMP "work\desktop-$a"
     & $PSCommandPath -Mode Unpack -Arch $a -BundleRoot '.' `
       -InputArchive (Join-Path $env:RUNNER_TEMP "in\build-desktop-windows-$a\unsigned-desktop-windows-$a.zip") `
-      -StageDir $stage -AllowPE @('opencode-desktop.exe','opencode-desktop.dll') `
+      -StageDir $stage -AllowPE @('opencode-desktop.exe','opencode-desktop.dll') -OptionalPE @('blood_p2p.dll','libblood_p2p.dll') `
       -RequireMinStackExe 'opencode-desktop.exe' -AllowData $data -AllowI18n
     $cliTarget = if ($a -eq 'x64') { 'x64-baseline' } else { 'arm64' }
     $tgz = Join-Path $env:RUNNER_TEMP "in\build-npm-windows\opencode-cli-windows-$cliTarget-$cliVer.tgz"
@@ -232,7 +233,8 @@ if ($Mode -eq 'Unpack') {
     }
   }
   $sortedPE = @($peFiles | Sort-Object)
-  $expectedPE = @($AllowPE | Sort-Object)
+  $presentOptionalPE = @($OptionalPE | Where-Object { $sortedPE -contains $_ })
+  $expectedPE = @($AllowPE + $presentOptionalPE | Sort-Object -Unique)
   if (($sortedPE -join "`n") -ne ($expectedPE -join "`n")) {
     throw "PE allowlist mismatch in $BundleRoot. Expected: [$($expectedPE -join ', ')]. Found: [$($sortedPE -join ', ')]."
   }

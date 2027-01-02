@@ -312,7 +312,7 @@ fn visit_visible_diff_sessions(s: &App, mut visit: impl FnMut(&str) -> bool) -> 
                     contribs.settings_pages.iter().any(|c| {
                         c.spec.id == page_id
                             && match &c.spec.page {
-                                Some(host) => host.as_str() == page.id(),
+                                Some(host) => crate::settings::pages::Page::parse(host.as_str()) == *page,
                                 None => matches!(
                                     page,
                                     crate::settings::pages::Page::Plugin(k) if k == c.key

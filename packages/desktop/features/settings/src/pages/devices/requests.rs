@@ -34,7 +34,7 @@ pub async fn pair_device(srv: &Server, server: ServerKey, seq: u64) -> SettingsR
         .map(|v| parse_server_pair_info(&v))
         .unwrap_or_else(|_| ServerPairInfo::default());
     let result = match srv.write("POST", "/api/pair", None).await {
-        Ok(v) => parse_pair_response(&v, info).ok_or_else(|| "Unexpected pairing response from server".to_owned()),
+        Ok(v) => parse_pair_response(&v, info).ok_or_else(|| "Unexpected response from server".to_owned()),
         Err(e) => Err(format_err(&e)),
     };
     SettingsReply::DevicePairIssued { server, seq, result }

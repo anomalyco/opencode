@@ -376,6 +376,9 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
 
     // ── Servers ───────────────────────────────────────────────────────────────────────────────
 
+    fn servers_inventory_stamp(&self) -> [u64; 6] {
+        [0; 6]
+    }
     fn servers_inventory(&self) -> Vec<ServerEntry> {
         vec![pages::servers::inventory::fallback_own()]
     }
@@ -387,6 +390,10 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     fn active_server_key(&self) -> ServerKey {
         ServerKey::sidecar()
+    }
+    /// Whether this window can dispatch a ForServer job. Changes must invalidate servers_inventory_stamp.
+    fn is_server_attached(&self, key: &ServerKey) -> bool {
+        self.is_server_listed(key)
     }
     fn is_server_listed(&self, key: &ServerKey) -> bool {
         key.is_sidecar()
@@ -427,10 +434,6 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     /// Disables or re-enables the local "This computer" server at runtime.
     fn set_disable_local_server(&mut self, _disabled: bool, _tx: &mut Tx) {}
-    fn server_add_menu_items(&self) -> Vec<(String, String)> {
-        Vec::new()
-    }
-    fn run_server_add_menu_item(&mut self, _key: &str, _tx: &mut Tx) {}
     fn server_row_menu_items(&self, _server_key: &str) -> Vec<(String, String, bool)> {
         Vec::new()
     }

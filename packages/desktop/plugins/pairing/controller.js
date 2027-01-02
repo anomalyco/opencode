@@ -76,6 +76,7 @@ function create(deps) {
     const {
         I18n,
         Dialog,
+        Layout,
         Server,
         Servers,
         System,
@@ -833,7 +834,7 @@ function create(deps) {
                     type: "code.loaded",
                     attempt,
                     id: typeof pairing.id === "string" ? pairing.id : null,
-                    words: pairing.words === true,
+                    p2p: Boolean(pairing.id),
                     code: pairing.code,
                     urls: Array.isArray(infoAfter.urls) ? infoAfter.urls : [],
                     hostname: typeof infoAfter.hostname === "string" ? infoAfter.hostname : null,
@@ -1067,6 +1068,9 @@ function create(deps) {
             uiState.invalid = false;
             dispatch({ type: "dialog.closed" });
             resetCopies();
+        },
+        openLink() {
+            Layout.OpenSettings("link");
         },
         renderPage(v) {
             return getView().render(v, ctrl);

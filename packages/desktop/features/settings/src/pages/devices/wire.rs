@@ -10,6 +10,14 @@ pub enum DeviceKind {
     Legacy,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CapabilityBadge {
+    Desktop,
+    Worker,
+    Mobile,
+    Client,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DeviceConnection {
     BloodP2p { path: Option<String>, rtt: Option<u32> },
@@ -39,6 +47,7 @@ pub struct DeviceInfo {
     pub name: Option<String>,
     pub role: String,
     pub kind: DeviceKind,
+    pub capabilities: Vec<String>,
     pub platform: Option<String>,
     pub paired_at: Option<i64>,
     pub last_seen: Option<i64>,
@@ -47,12 +56,58 @@ pub struct DeviceInfo {
     pub status: DeviceStatus,
 }
 
+impl DeviceInfo {
+    pub fn has_capability(&self, cap: &str) -> bool {
+        self.capabilities.iter().any(|c| c.eq_ignore_ascii_case(cap))
+    }
+
+    pub fn is_worker(&self) -> bool {
+        self.has_capability("worker")
+            || self.kind == DeviceKind::Worker
+            || self.role.eq_ignore_ascii_case("worker")
+            || (self.capabilities.is_empty() && self.role.eq_ignore_ascii_case("desktop"))
+    }
+
+    pub fn badges(&self) -> Vec<CapabilityBadge> {
+        capability_badges(&self.capabilities, &self.role, self.kind, self.platform.as_deref())
+    }
+}
+
+pub fn capability_badges(
+    capabilities: &[String],
+    role: &str,
+    kind: DeviceKind,
+    platform: Option<&str>,
+) -> Vec<CapabilityBadge> {
+    let has_client = capabilities.iter().any(|c| c.eq_ignore_ascii_case("client"));
+    let has_worker = capabilities.iter().any(|c| c.eq_ignore_ascii_case("worker"));
+    if (has_client && has_worker) || (capabilities.is_empty() && role.eq_ignore_ascii_case("desktop")) {
+        return vec![CapabilityBadge::Desktop, CapabilityBadge::Worker];
+    }
+    if role.eq_ignore_ascii_case("desktop") && has_client {
+        return vec![CapabilityBadge::Desktop];
+    }
+    if has_worker || kind == DeviceKind::Worker || role.eq_ignore_ascii_case("worker") {
+        return vec![CapabilityBadge::Worker];
+    }
+    if kind == DeviceKind::Legacy {
+        return Vec::new();
+    }
+    if has_client || role.eq_ignore_ascii_case("client") {
+        let mobile = platform.is_some_and(|p| {
+            let lower = p.to_ascii_lowercase();
+            lower.contains("ios") || lower.contains("android")
+        });
+        return vec![if mobile { CapabilityBadge::Mobile } else { CapabilityBadge::Client }];
+    }
+    Vec::new()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairIssued {
     pub id: Option<String>,
     pub code: String,
     pub expires_in: u64,
-    pub words: bool,
     pub urls: Vec<String>,
     pub hostname: Option<String>,
     pub version: Option<String>,
@@ -76,8 +131,14 @@ pub enum DevicesLoadOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PairPollOutcome {
     Pending,
-    Paired { device_name: Option<String> },
-    Ended { reason: String },
+    Paired {
+        device_name: Option<String>,
+        capabilities: Vec<String>,
+        platform: Option<String>,
+    },
+    Ended {
+        reason: String,
+    },
 }
 
 fn non_empty_str(v: Option<&Value>) -> Option<String> {
@@ -85,6 +146,33 @@ fn non_empty_str(v: Option<&Value>) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
+}
+
+fn parse_capabilities(v: Option<&Value>) -> Vec<String> {
+    let Some(arr) = v.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let Some(raw) = entry.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let lower = raw.to_ascii_lowercase();
+        if !out.contains(&lower) {
+            out.push(lower);
+        }
+    }
+    out
+}
+
+fn fallback_capabilities(role: &str, kind: DeviceKind) -> Vec<String> {
+    if role.eq_ignore_ascii_case("desktop") {
+        vec!["client".to_owned(), "worker".to_owned()]
+    } else if role.eq_ignore_ascii_case("worker") || kind == DeviceKind::Worker {
+        vec!["worker".to_owned()]
+    } else {
+        vec!["client".to_owned()]
+    }
 }
 
 fn parse_connection(v: Option<&Value>) -> Option<DeviceConnection> {
@@ -167,11 +255,18 @@ pub fn parse_devices_response(value: &Value) -> Vec<DeviceInfo> {
             DeviceKind::Worker => "worker".to_owned(),
             DeviceKind::Client | DeviceKind::Legacy => "client".to_owned(),
         });
+        let parsed_caps = parse_capabilities(obj.get("capabilities"));
+        let capabilities = if parsed_caps.is_empty() {
+            fallback_capabilities(&role, kind)
+        } else {
+            parsed_caps
+        };
         out.push(DeviceInfo {
             id,
             name: non_empty_str(obj.get("name")),
             role,
             kind,
+            capabilities,
             platform: non_empty_str(obj.get("platform")),
             paired_at: obj.get("pairedAt").and_then(Value::as_i64),
             last_seen: obj.get("lastSeen").and_then(Value::as_i64),
@@ -188,19 +283,13 @@ pub fn parse_devices_response(value: &Value) -> Vec<DeviceInfo> {
 
 pub fn parse_pair_response(value: &Value, info: ServerPairInfo) -> Option<PairIssued> {
     let obj = value.get("data").and_then(Value::as_object).or_else(|| value.as_object())?;
-    let code = non_empty_str(obj.get("code"))?;
+    let code = non_empty_str(obj.get("code")).filter(|c| opencode_kit::pairing::is_pair_token(c))?;
     let expires_in = obj.get("expires_in").and_then(Value::as_u64).unwrap_or(300);
     let id = non_empty_str(obj.get("id"));
-    let words = obj.get("words").and_then(Value::as_bool).unwrap_or(false)
-        || (code.split('-').count() == 4
-            && code
-                .split('-')
-                .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase())));
     Some(PairIssued {
         id,
         code,
         expires_in,
-        words,
         urls: info.urls,
         hostname: info.hostname,
         version: info.version,
@@ -232,16 +321,21 @@ pub fn parse_pair_status(value: &Value) -> PairPollOutcome {
     };
     match obj.get("status").and_then(Value::as_str) {
         Some("paired") => {
-            let device_name = obj
-                .get("device")
-                .and_then(Value::as_object)
-                .and_then(|d| non_empty_str(d.get("name")).or_else(|| non_empty_str(d.get("id"))));
-            PairPollOutcome::Paired { device_name }
+            let dev = obj.get("device").and_then(Value::as_object);
+            let device_name = dev.and_then(|d| non_empty_str(d.get("name")).or_else(|| non_empty_str(d.get("id"))));
+            let platform = dev.and_then(|d| non_empty_str(d.get("platform")));
+            let mut capabilities = dev.map(|d| parse_capabilities(d.get("capabilities"))).unwrap_or_default();
+            if capabilities.is_empty()
+                && let Some(role) = dev.and_then(|d| non_empty_str(d.get("role")))
+            {
+                capabilities = fallback_capabilities(&role, DeviceKind::Client);
+            }
+            PairPollOutcome::Paired { device_name, capabilities, platform }
         }
         Some("expired") => PairPollOutcome::Ended { reason: "Code expired.".to_owned() },
         Some("guess_limit") => PairPollOutcome::Ended { reason: "Code cancelled after too many invalid attempts.".to_owned() },
         Some("policy") => PairPollOutcome::Ended {
-            reason: non_empty_str(obj.get("message")).unwrap_or_else(|| "Pairing was disabled by policy.".to_owned()),
+            reason: non_empty_str(obj.get("message")).unwrap_or_else(|| "Linking was disabled by policy.".to_owned()),
         },
         Some("cancelled") => PairPollOutcome::Ended { reason: "Code cancelled.".to_owned() },
         _ => PairPollOutcome::Pending,

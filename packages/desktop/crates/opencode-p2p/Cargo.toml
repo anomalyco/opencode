@@ -1,7 +1,7 @@
 [package]
 name = "opencode-p2p"
 version = "0.0.1"
-description = "Native blood-p2p client transport and four-word pairing for OpenCode Desktop"
+description = "Native blood-p2p client transport and token pairing for OpenCode Desktop"
 edition.workspace = true
 license.workspace = true
 publish = false
