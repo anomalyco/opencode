@@ -59,41 +59,36 @@ const findOccurrences = (content: string, search: string) => {
 
 const findLineOccurrences = (content: string, search: string) => {
   const trailingNewline = search.endsWith("\n")
-  const expected = search.split("\n")
+  const key = (line: string) => normalizeForMatch(line.trimEnd())
+  const expected = search.split("\n").map(key)
   if (trailingNewline) expected.pop()
-  const lines = [...content.matchAll(/[^\n]*(?:\n|$)/g)].flatMap((match) => {
-    if (match[0] === "") return []
-    const newline = match[0].endsWith("\n")
-    const text = newline ? match[0].slice(0, -1) : match[0]
-    return [
-      {
-        start: match.index,
-        end: match.index + match[0].length,
-        text,
-        contentEnd: match.index + text.length - (text.endsWith("\r") ? 1 : 0),
-        newline,
-      },
-    ]
-  })
-  const candidates = lines.flatMap((line, index) => {
-    const actual = lines.slice(index, index + expected.length)
-    if (actual.length !== expected.length) return []
-    if (
-      !actual.every(
-        (item, lineIndex) =>
-          normalizeForMatch(item.text.trimEnd()) === normalizeForMatch(expected[lineIndex].trimEnd()),
-      )
-    )
-      return []
-    const last = actual.at(-1)!
-    if (trailingNewline && !last.newline) return []
-    return [{ start: line.start, end: trailingNewline ? last.end : last.contentEnd }]
-  })
-  return candidates.reduce<Match[]>((result, candidate) => {
-    if (result.some((match) => match.end > candidate.start && match.start < candidate.end)) return result
-    result.push(candidate)
-    return result
-  }, [])
+
+  // KMP: after a mismatch, reuse the longest prefix that also ends at the previous line.
+  const prefix = new Uint32Array(expected.length)
+  const advance = (matched: number, line: string) => {
+    while (matched > 0 && expected[matched] !== line) matched = prefix[matched - 1]
+    return expected[matched] === line ? matched + 1 : 0
+  }
+  for (let i = 1; i < expected.length; i++) prefix[i] = advance(prefix[i - 1], expected[i])
+
+  const result: Match[] = []
+  const starts: number[] = []
+  let matched = 0
+  for (const match of content.matchAll(/([^\n]*)(?:\n|$)/g)) {
+    const line = match[0]
+    if (!line) break
+    starts.push(match.index)
+    matched = advance(matched, key(line))
+    if (matched !== expected.length) continue
+    matched = prefix[matched - 1]
+    if (trailingNewline && !line.endsWith("\n")) break
+    const start = starts[starts.length - expected.length]
+    if (start < (result.at(-1)?.end ?? 0)) continue
+    const text = match[1]
+    const length = trailingNewline ? line.length : text.length - (text.endsWith("\r") ? 1 : 0)
+    result.push({ start, end: match.index + length })
+  }
+  return result
 }
 
 const hasBareLf = (text: string) => {
