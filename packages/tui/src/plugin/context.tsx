@@ -28,6 +28,7 @@ import { useClient } from "../context/client"
 import { useData } from "../context/data"
 import { errorMessage } from "../util/error"
 import {
+  createPluginClient,
   createPluginContext,
   INLINE_MATH,
   usePluginHost,
@@ -174,7 +175,7 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     })
     const owned: Dispose[] = []
     const context = createPluginContext({
-      host,
+      host: { ...host, client: createPluginClient(host.client, owned) },
       id,
       options: item.options,
       owned,

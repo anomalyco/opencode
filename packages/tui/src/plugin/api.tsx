@@ -1,3 +1,4 @@
+import type { RpcApi } from "@opencode/client"
 import { PluginContextProvider } from "@opencode/plugin/tui"
 import {
   children,
@@ -80,13 +81,16 @@ export type Registry = {
   active(): boolean
 }
 
+type PluginClient = { readonly api: Context["client"] }
+
 // The host services a plugin context adapts. Collected once by the provider
 // (hooks must run during component setup) and shared by every activation.
 export function usePluginHost() {
+  const client: PluginClient = useClient()
   return {
     owner: getOwner(),
     renderer: useRenderer(),
-    client: useClient(),
+    client,
     data: useData(),
     route: useRoute(),
     keymap: Keymap.use(),
@@ -347,6 +351,37 @@ export function createPluginContext(input: {
     },
   }
   return context
+}
+
+// Every client used during one activation shares its lifetime, even across reconnects.
+export function createPluginClient(host: PluginClient, owned: Dispose[]): PluginClient {
+  const controller = new AbortController()
+  owned.push(async () => controller.abort())
+  let current: { api: Context["client"]; scoped: Context["client"] } | undefined
+  return {
+    get api() {
+      const api = host.api
+      if (current?.api !== api) current = { api, scoped: scopedApi(api, controller.signal) }
+      return current.scoped
+    },
+  }
+}
+
+function scopedApi(api: Context["client"], signal: AbortSignal): Context["client"] {
+  const scope = (options?: { signal?: AbortSignal }) => ({
+    signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal,
+  })
+  const rpc: RpcApi = (definition) => {
+    const client = api.rpc(definition)
+    return {
+      ...client,
+      events: {
+        on: (name, handler, options) => client.events.on(name, handler, scope(options)),
+        subscribe: (name, options) => client.events.subscribe(name, scope(options)),
+      },
+    }
+  }
+  return { ...api, rpc: Object.assign(rpc, api.rpc) }
 }
 
 // A dialog promise must settle exactly once even when confirm and close
