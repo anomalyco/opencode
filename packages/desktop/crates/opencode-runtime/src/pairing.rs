@@ -128,10 +128,44 @@ pub fn bare_server_address(value: &str) -> Option<String> {
     parse_server_address(value, is_bare_host)
 }
 
+const MAX_RELAYS: usize = 16;
+
+/// Validates a `ws://` or `wss://` relay URL without credentials, whitespace, or fragment.
+pub fn relay_url(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_URI_LEN
+        || trimmed.contains('#')
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    let (raw_scheme, rest) = trimmed.split_once("://")?;
+    let scheme = if raw_scheme.eq_ignore_ascii_case("ws") {
+        "ws"
+    } else if raw_scheme.eq_ignore_ascii_case("wss") {
+        "wss"
+    } else {
+        return None;
+    };
+    let (authority, path_and_query) = rest.split_at_checked(parse_authority(rest.as_bytes())?)?;
+    if authority.contains('@') || authority_host(authority).is_empty() {
+        return None;
+    }
+    let (raw_path, query) = path_and_query.split_once('?').map_or((path_and_query, None), |(p, q)| (p, Some(q)));
+    if raw_path.bytes().any(|b| b.is_ascii() && (!b.is_ascii_graphic() || matches!(b, b'<' | b'>' | b'`')))
+        || query.is_some_and(|q| q.bytes().any(|b| b.is_ascii() && (!b.is_ascii_graphic() || matches!(b, b'"' | b'<' | b'>'))))
+    {
+        return None;
+    }
+    Some([scheme, "://", rest].concat())
+}
+
 /// A pairing link's code and every address it names.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Link {
     pub urls: Vec<String>,
+    pub relays: Vec<String>,
     pub code: String,
     pub name: Option<String>,
 }
@@ -139,6 +173,7 @@ pub struct Link {
 impl std::fmt::Debug for Link {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Link").field("addresses", &self.urls.len())
+            .field("relays", &self.relays.len())
             .field("code", &"[REDACTED]").field("name", &self.name).finish()
     }
 }
@@ -147,32 +182,56 @@ fn valid_code(code: &str) -> bool {
     !code.is_empty() && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// `pairingLink`: `opencode pair`'s `<server>/auth/connect/<code>` link, or its QR code's
-/// `{"code","urls"}` JSON.
+pub use opencode_kit::pairing::{is_pair_token, parse_pair_token};
+
+/// `pairingLink`: `opencode pair`'s `<server>/auth/connect/<code>` link, its QR code's
+/// `{"code","urls"}` JSON, `opencode://link#<token>`, `https://opencode.ai/link#<token>`,
+/// or a bare 22-character canonical base64url pairing token.
 pub fn pairing_link(value: &str) -> Option<Link> {
     let trimmed = value.trim();
     if trimmed.starts_with('{') {
         let v: Value = serde_json::from_str(trimmed).ok()?;
         let code = v["code"].as_str()?;
-        let list = v["urls"].as_array()?;
-        if !valid_code(code) || list.iter().any(|u| !u.is_string()) {
+        let urls = match v.get("urls") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(raw) => {
+                let list = raw.as_array()?;
+                if list.iter().any(|u| !u.is_string()) {
+                    return None;
+                }
+                let mut seen: Vec<&str> = Vec::new();
+                for u in list.iter().filter_map(Value::as_str) {
+                    if !seen.contains(&u) {
+                        seen.push(u);
+                    }
+                }
+                seen.iter().map(|u| server_address(u)).collect::<Option<Vec<_>>>()?
+            }
+        };
+        if !valid_code(code) || (urls.is_empty() && parse_pair_token(code).is_none()) {
             return None;
         }
-        let mut seen: Vec<&str> = Vec::new();
-        for u in list.iter().filter_map(Value::as_str) {
-            if !seen.contains(&u) {
-                seen.push(u);
+        let mut relays = Vec::new();
+        if let Some(list) = v.get("relays").and_then(Value::as_array) {
+            for raw in list.iter().filter_map(Value::as_str) {
+                if relays.len() >= MAX_RELAYS {
+                    break;
+                }
+                if let Some(url) = relay_url(raw)
+                    && !relays.contains(&url)
+                {
+                    relays.push(url);
+                }
             }
         }
-        let urls: Vec<String> = seen.iter().map(|u| server_address(u)).collect::<Option<_>>()?;
-        if urls.is_empty() {
-            return None;
-        }
         let name = match v.get("name") {
-            None => None,
+            None | Some(Value::Null) => None,
             Some(name) => Some(name.as_str()?.to_owned()),
         };
-        return Some(Link { urls, code: code.to_owned(), name });
+        return Some(Link { urls, relays, code: code.to_owned(), name });
+    }
+    if let Some(code) = parse_pair_token(trimmed) {
+        return Some(Link { urls: Vec::new(), relays: Vec::new(), code, name: None });
     }
     let without_fragment = trimmed.split_once('#').map_or(trimmed, |(base, _)| base);
     let url = parse(without_fragment)?;
@@ -181,7 +240,7 @@ pub fn pairing_link(value: &str) -> Option<Link> {
         return None;
     }
     let address = [url.scheme, "://", url.authority].concat();
-    Some(Link { urls: vec![address], code: code.to_owned(), name: None })
+    Some(Link { urls: vec![address], relays: Vec::new(), code: code.to_owned(), name: None })
 }
 
 /// `legacyPairingLink`: servers before one-time links paired with `/connect#<credentials>` or

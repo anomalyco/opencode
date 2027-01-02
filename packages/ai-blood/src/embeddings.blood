@@ -29,7 +29,7 @@ pub enum EmbeddingProtocol {
     Vertex,
 }
 
-pub struct EmbeddingRequest {
+priv struct EmbeddingRequest {
     pub model: str,
     pub inputs: Vec<str>,
     pub dimensions: Option<u64> = .None,
@@ -44,7 +44,7 @@ pub struct EmbeddingRequest {
 /// `inputs` does not contain exactly one item, including empty `inputs`). Only
 /// `EmbeddingProtocol.Google` branches on this; `OpenAi`, `Cohere`, and `Vertex` ignore `batch`
 /// and use a single request shape.
-pub fn EmbeddingRequest.uses_batch(req: EmbeddingRequest) -> bool {
+priv fn embedding_req_uses_batch(req: EmbeddingRequest) -> bool {
     req.batch || req.inputs.len() != 1u64
 }
 
@@ -194,7 +194,7 @@ priv fn aiemb_encode_google(req: EmbeddingRequest) -> str {
         dimensions: req.dimensions,
     }
     let n = req.inputs.len()
-    if !req.uses_batch() {
+    if !embedding_req_uses_batch(req) {
         return aiemb_encode_google_item(item, req.inputs[0u64])
     }
     let items_b = std.bytes.Bytes.with_capacity(256u64)
@@ -258,7 +258,7 @@ priv fn aiemb_encode_vertex(req: EmbeddingRequest) -> str {
 /// `task_type` and `title` are omitted when empty.
 /// For `Google` and `Vertex`, an explicit `task_type` takes precedence over `input_type`
 /// (`"query"` -> `"RETRIEVAL_QUERY"`, `"document"` -> `"RETRIEVAL_DOCUMENT"`).
-pub fn embedding_encode_request(proto: EmbeddingProtocol, req: EmbeddingRequest) -> str {
+priv fn embedding_encode_request(proto: EmbeddingProtocol, req: EmbeddingRequest) -> str {
     match proto {
         .OpenAi => aiemb_encode_openai(req),
         .Google => aiemb_encode_google(req),
@@ -276,13 +276,13 @@ pub fn embedding_encode_request(proto: EmbeddingProtocol, req: EmbeddingRequest)
 /// - `Cohere`: `<base>/embed` (native v2 endpoint; pass `OpenAi` for `/compatibility/v1`)
 /// - `Vertex`: `<base>/models/<model>:predict`, or `<base>/endpoints/<id>:predict` for tuned
 ///   models (`req.batch` is ignored; single and batch requests share `:predict`)
-pub fn embedding_endpoint(proto: EmbeddingProtocol, base_url: str, req: EmbeddingRequest) -> str {
+priv fn embedding_endpoint(proto: EmbeddingProtocol, base_url: str, req: EmbeddingRequest) -> str {
     let root: str = ais_trim_trailing_slashes(base_url)
     match proto {
         .OpenAi => "${root}/embeddings",
         .Google => {
             let model_path: str = aim_encode_google_model_path(req.model, .ModelsOnly)
-            if req.uses_batch() {
+            if embedding_req_uses_batch(req) {
                 "${root}/${model_path}:batchEmbedContents"
             } else {
                 "${root}/${model_path}:embedContent"
@@ -299,7 +299,7 @@ pub fn embedding_endpoint(proto: EmbeddingProtocol, base_url: str, req: Embeddin
 /// Builds the paired outbound JSON `HttpPost` for `proto` and `req`, with `url` resolved by
 /// `embedding_endpoint`, a `Content-Type: application/json` header (callers attach auth headers),
 /// and `body` encoded by `embedding_encode_request`.
-pub fn build_embedding_request(
+priv fn build_embedding_request(
     proto: EmbeddingProtocol,
     base_url: str,
     req: EmbeddingRequest,
@@ -367,7 +367,7 @@ priv fn aiemb_parse_matrix(v: std.json.Value) -> Vec<EmbeddingVector> fails { Er
 }
 
 priv fn aiemb_opt_u64_3(v: std.json.Value, k1: str, k2: str, k3: str) -> Option<u64> {
-    let .Some(inner) = ai.internal.json_get(v, k1) else { return .None }
+    let .Some(inner) = json_get(v, k1) else { return .None }
     json_nested_u64(inner, k2, k3)
 }
 
@@ -379,16 +379,16 @@ priv fn aiemb_pick_u64(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 }
 
 priv fn aiemb_parse_openai_usage(root: std.json.Value) -> EmbeddingUsage {
-    let .Some(uv) = ai.internal.json_get(root, "usage") else { return EmbeddingUsage {} }
-    let inp: u64 = aiemb_pick_u64(ai.internal.json_u64(uv, "prompt_tokens"), ai.internal.json_u64(uv, "input_tokens")) ?? 0u64
-    let tot: u64 = ai.internal.json_u64(uv, "total_tokens") ?? 0u64
+    let .Some(uv) = json_get(root, "usage") else { return EmbeddingUsage {} }
+    let inp: u64 = aiemb_pick_u64(json_u64(uv, "prompt_tokens"), json_u64(uv, "input_tokens")) ?? 0u64
+    let tot: u64 = json_u64(uv, "total_tokens") ?? 0u64
     EmbeddingUsage { input_tokens: inp, total_tokens: tot }
 }
 
 priv fn aiemb_parse_google_usage(root: std.json.Value) -> EmbeddingUsage {
-    let .Some(um) = ai.internal.json_get(root, "usageMetadata") else { return EmbeddingUsage {} }
-    let inp: u64 = ai.internal.json_u64(um, "promptTokenCount") ?? 0u64
-    let tot: u64 = ai.internal.json_u64(um, "totalTokenCount") ?? 0u64
+    let .Some(um) = json_get(root, "usageMetadata") else { return EmbeddingUsage {} }
+    let inp: u64 = json_u64(um, "promptTokenCount") ?? 0u64
+    let tot: u64 = json_u64(um, "totalTokenCount") ?? 0u64
     EmbeddingUsage { input_tokens: inp, total_tokens: tot }
 }
 
@@ -415,14 +415,14 @@ priv fn aiemb_parse_openai_item(item: std.json.Value, fallback_index: u64) -> Em
     if !ais_is_object(item) {
         fail Error { kind: .InvalidOutput, message: "openai embedding item must be a JSON object" }
     }
-    let idx: u64 = match ai.internal.json_get(item, "index") {
+    let idx: u64 = match json_get(item, "index") {
         .None | .Some(.Null) => fallback_index,
         .Some(iv) => match iv.as_u64() {
             .Some(n) => n,
             .None => fail Error { kind: .InvalidOutput, message: "openai embedding index must be a non-negative integer" },
         },
     }
-    let .Some(ev) = ai.internal.json_get(item, "embedding") else {
+    let .Some(ev) = json_get(item, "embedding") else {
         fail Error { kind: .InvalidOutput, message: "openai embedding item missing embedding array" }
     }
     let values: Vec<f64> = aiemb_parse_vector(ev)?
@@ -430,7 +430,7 @@ priv fn aiemb_parse_openai_item(item: std.json.Value, fallback_index: u64) -> Em
 }
 
 priv fn aiemb_decode_openai(root: std.json.Value) -> EmbeddingResponse fails { Error } {
-    let .Some(data_v) = ai.internal.json_get(root, "data") else {
+    let .Some(data_v) = json_get(root, "data") else {
         fail Error { kind: .InvalidOutput, message: "openai embedding response missing data array" }
     }
     let vectors: Vec<EmbeddingVector> = []
@@ -446,7 +446,7 @@ priv fn aiemb_decode_openai(root: std.json.Value) -> EmbeddingResponse fails { E
         }
     }
     aiemb_sort_vectors(mut vectors)
-    let model: str = ai.internal.json_str(root, "model") ?? ""
+    let model: str = json_str(root, "model") ?? ""
     let usage: EmbeddingUsage = aiemb_parse_openai_usage(root)
     EmbeddingResponse { model, vectors, usage }
 }
@@ -455,7 +455,7 @@ priv fn aiemb_parse_google_item(item: std.json.Value, idx: u64) -> EmbeddingVect
     if !ais_is_object(item) {
         fail Error { kind: .InvalidOutput, message: "google embedding item must be a JSON object" }
     }
-    let .Some(vv) = ai.internal.json_get(item, "values") else {
+    let .Some(vv) = json_get(item, "values") else {
         fail Error { kind: .InvalidOutput, message: "google embedding item missing values array" }
     }
     let values: Vec<f64> = aiemb_parse_vector(vv)?
@@ -464,7 +464,7 @@ priv fn aiemb_parse_google_item(item: std.json.Value, idx: u64) -> EmbeddingVect
 
 priv fn aiemb_decode_google(root: std.json.Value) -> EmbeddingResponse fails { Error } {
     let vectors: Vec<EmbeddingVector> = []
-    match ai.internal.json_get(root, "embeddings") {
+    match json_get(root, "embeddings") {
         .Some(.List { items }) => {
             let n: u64 = items.len()
             for i: u64 in 0u64..n {
@@ -474,22 +474,22 @@ priv fn aiemb_decode_google(root: std.json.Value) -> EmbeddingResponse fails { E
         .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
             fail Error { kind: .InvalidOutput, message: "google embeddings must be a JSON array" }
         }
-        .None => match ai.internal.json_get(root, "embedding") {
+        .None => match json_get(root, "embedding") {
             .Some(emb_obj) => vectors.push(aiemb_parse_google_item(emb_obj, 0u64)?),
             .None => fail Error { kind: .InvalidOutput, message: "google embedding response missing embedding or embeddings" },
         },
     }
-    let model: str = ai.internal.json_str(root, "model") ?? ""
+    let model: str = json_str(root, "model") ?? ""
     let usage: EmbeddingUsage = aiemb_parse_google_usage(root)
     EmbeddingResponse { model, vectors, usage }
 }
 
 priv fn aiemb_decode_cohere(root: std.json.Value) -> EmbeddingResponse fails { Error } {
-    match ai.internal.json_get(root, "embeddings") {
+    match json_get(root, "embeddings") {
         .Some(embs) => {
             let vectors: Vec<EmbeddingVector> = match embs {
                 .Object => {
-                    let .Some(fv) = ai.internal.json_get(embs, "float") else {
+                    let .Some(fv) = json_get(embs, "float") else {
                         fail Error { kind: .InvalidOutput, message: "cohere embeddings object missing float array" }
                     }
                     aiemb_parse_matrix(fv)?
@@ -499,12 +499,12 @@ priv fn aiemb_decode_cohere(root: std.json.Value) -> EmbeddingResponse fails { E
                     fail Error { kind: .InvalidOutput, message: "cohere embeddings must be an object or JSON array" }
                 }
             }
-            let model: str = ai.internal.json_str(root, "model") ?? ""
+            let model: str = json_str(root, "model") ?? ""
             let usage: EmbeddingUsage = aiemb_parse_cohere_usage(root)
             EmbeddingResponse { model, vectors, usage }
         }
         .None => {
-            if ai.internal.json_get(root, "data").is_some() {
+            if json_get(root, "data").is_some() {
                 return aiemb_decode_openai(root)?
             }
             fail Error { kind: .InvalidOutput, message: "cohere embedding response missing embeddings" }
@@ -513,21 +513,21 @@ priv fn aiemb_decode_cohere(root: std.json.Value) -> EmbeddingResponse fails { E
 }
 
 priv fn aiemb_parse_vertex_stats(emb_obj: std.json.Value) -> AiembVertexStats fails { Error } {
-    let stats_v: std.json.Value = match ai.internal.json_get(emb_obj, "statistics") {
+    let stats_v: std.json.Value = match json_get(emb_obj, "statistics") {
         .None | .Some(.Null) => return AiembVertexStats {},
         .Some(.Object { keys, values }) => .Object { keys, values },
         .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.List) => {
             fail Error { kind: .InvalidOutput, message: "vertex embedding statistics must be a JSON object" }
         }
     }
-    let token_count: Option<u64> = match ai.internal.json_get(stats_v, "token_count") {
+    let token_count: Option<u64> = match json_get(stats_v, "token_count") {
         .None | .Some(.Null) => .None,
         .Some(tv) => match tv.as_u64() {
             .Some(n) => .Some(n),
             .None => fail Error { kind: .InvalidOutput, message: "vertex embedding token_count must be a non-negative integer" },
         },
     }
-    let truncated: bool = match ai.internal.json_get(stats_v, "truncated") {
+    let truncated: bool = match json_get(stats_v, "truncated") {
         .None | .Some(.Null) => false,
         .Some(.Bool { value }) => value,
         .Some(.Number) | .Some(.Str) | .Some(.List) | .Some(.Object) => {
@@ -541,13 +541,13 @@ priv fn aiemb_parse_vertex_item(item: std.json.Value, idx: u64) -> AiembVertexIt
     if !ais_is_object(item) {
         fail Error { kind: .InvalidOutput, message: "vertex prediction must be a JSON object" }
     }
-    let emb_obj: std.json.Value = match ai.internal.json_get(item, "embeddings") {
+    let emb_obj: std.json.Value = match json_get(item, "embeddings") {
         .Some(.Object { keys, values }) => .Object { keys, values },
         .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.List) => {
             fail Error { kind: .InvalidOutput, message: "vertex prediction missing embeddings object" }
         }
     }
-    let .Some(vv) = ai.internal.json_get(emb_obj, "values") else {
+    let .Some(vv) = json_get(emb_obj, "values") else {
         fail Error { kind: .InvalidOutput, message: "vertex embedding missing values array" }
     }
     let values: Vec<f64> = aiemb_parse_vector(vv)?
@@ -559,7 +559,7 @@ priv fn aiemb_parse_vertex_item(item: std.json.Value, idx: u64) -> AiembVertexIt
 }
 
 priv fn aiemb_decode_vertex(root: std.json.Value) -> EmbeddingResponse fails { Error } {
-    let .Some(preds_v) = ai.internal.json_get(root, "predictions") else {
+    let .Some(preds_v) = json_get(root, "predictions") else {
         fail Error { kind: .InvalidOutput, message: "vertex embedding response missing predictions array" }
     }
     let vectors: Vec<EmbeddingVector> = []
@@ -591,7 +591,7 @@ priv fn aiemb_decode_vertex(root: std.json.Value) -> EmbeddingResponse fails { E
             fail Error { kind: .InvalidOutput, message: "vertex predictions must be a JSON array" }
         }
     }
-    let model: str = ai.internal.json_str(root, "model") ?? ""
+    let model: str = json_str(root, "model") ?? ""
     let usage: EmbeddingUsage = if all_have_tokens {
         EmbeddingUsage { input_tokens: token_sum, total_tokens: 0u64 }
     } else {
@@ -609,7 +609,7 @@ priv fn aiemb_decode_vertex(root: std.json.Value) -> EmbeddingResponse fails { E
 /// types, invalid indices or statistics, token count overflow, or numbers overflowing to
 /// non-finite `f64`.
 /// OpenAI responses are stably sorted by `index` (defaulting to array position when omitted).
-pub fn embedding_decode_response(proto: EmbeddingProtocol, status: u16, json_text: str) -> EmbeddingResponse fails { std.json.Bad, Error } {
+priv fn embedding_decode_response(proto: EmbeddingProtocol, status: u16, json_text: str) -> EmbeddingResponse fails { std.json.Bad, Error } {
     if status < 200u16 || status >= 300u16 {
         fail classify_http_error(status, json_text, .None, .None)
     }
@@ -628,6 +628,6 @@ pub fn embedding_decode_response(proto: EmbeddingProtocol, status: u16, json_tex
 /// Decodes a Google Vertex `:predict` embedding JSON response body for HTTP `status`.
 ///
 /// Delegates to `embedding_decode_response(.Vertex, status, body)`.
-pub fn embedding_decode_vertex_predict(status: u16, body: str) -> EmbeddingResponse fails { std.json.Bad, Error } {
+priv fn embedding_decode_vertex_predict(status: u16, body: str) -> EmbeddingResponse fails { std.json.Bad, Error } {
     embedding_decode_response(.Vertex, status, body)?
 }

@@ -325,7 +325,7 @@ export const make = Effect.gen(function* () {
             : { "gen_ai.usage.cache_read.input_tokens": tokens.cacheReadInputTokens }),
           ...(tokens?.cacheWriteInputTokens === undefined
             ? {}
-            : { "gen_ai.usage.cache_creation.input_tokens": tokens.cacheWriteInputTokens }),
+            : { "gen_ai.usage.cache_write.input_tokens": tokens.cacheWriteInputTokens }),
           ...(llmFailure === undefined ? {} : { "error.type": legacyNames(llmFailure.reason).tag }),
         })
         if (

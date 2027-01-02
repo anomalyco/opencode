@@ -59,7 +59,7 @@ it.live("rejects API navigations and calls from other sites while other clients 
       yield* status(read, { "sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors", "sec-fetch-dest": "video" }),
     ).toBe(200)
 
-    // Pairing links and artifact pages are opened from elsewhere on purpose.
+    // Pairing links are opened from elsewhere on purpose.
     const pairRedirect = yield* Effect.promise(() =>
       fetch(new URL("/auth/connect/expired", server.base), {
         headers: { ...server.headers, ...navigate("cross-site"), accept: "text/html" },
@@ -69,25 +69,68 @@ it.live("rejects API navigations and calls from other sites while other clients 
     expect(pairRedirect.status).toBe(302)
     expect(pairRedirect.headers.get("location")).toBe("/#pair=expired")
     expect(yield* status("/auth/connect/expired", { ...navigate("cross-site"), accept: "application/json" })).toBe(401)
-    const artifact = new URL("/api/experimental/artifacts/art_missing/view/", server.base)
-    artifact.searchParams.set("location[directory]", tmp.path)
-    const opened = yield* Effect.promise(() =>
-      fetch(artifact, { headers: { ...server.headers, ...navigate("cross-site") } }).then((response) =>
-        response.json(),
-      ),
+
+    // Artifact views allow sandboxed links, iframes and subresources without an explicit location, and reject
+    // cross-site requests that pick a location or come from a disallowed origin.
+    const blocked = "Cross-site requests to the API are not allowed"
+    const artifact = new URL("/api/experimental/artifacts/art_missing/view/about.html", server.base)
+    const artifactWithLocation = new URL("/api/experimental/artifacts/art_missing/view/", server.base)
+    artifactWithLocation.searchParams.set("location[directory]", tmp.path)
+    const artifactResponse = (url: URL, headers: Record<string, string>) =>
+      Effect.promise(() =>
+        fetch(url, { headers: { ...server.headers, ...headers } }).then(async (response) => ({
+          status: response.status,
+          body: (await response.json()) as { message?: string },
+        })),
+      )
+    const iframeNav = { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" }
+    const noCors = { "sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors", "sec-fetch-dest": "image" }
+
+    expect(yield* artifactResponse(artifactWithLocation, navigate("cross-site"))).toMatchObject({
+      status: 403,
+      body: { message: blocked },
+    })
+    expect(yield* artifactResponse(artifactWithLocation, navigate("same-site"))).toMatchObject({
+      status: 403,
+      body: { message: blocked },
+    })
+    expect(yield* artifactResponse(artifactWithLocation, cors("null"))).toMatchObject({
+      status: 403,
+      body: { message: blocked },
+    })
+    expect(yield* artifactResponse(artifactWithLocation, noCors)).toMatchObject({
+      status: 403,
+      body: { message: blocked },
+    })
+    expect(yield* artifactResponse(artifact, cors("https://example.com"))).toMatchObject({
+      status: 403,
+      body: { message: blocked },
+    })
+    expect((yield* artifactResponse(artifact, navigate("cross-site"))).body.message).not.toBe(blocked)
+    expect((yield* artifactResponse(artifact, iframeNav)).body.message).not.toBe(blocked)
+    expect((yield* artifactResponse(artifact, cors("null"))).body.message).not.toBe(blocked)
+    expect((yield* artifactResponse(artifact, noCors)).body.message).not.toBe(blocked)
+    expect((yield* artifactResponse(artifactWithLocation, cors("https://app.opencode.ai"))).body.message).not.toBe(
+      blocked,
     )
-    expect(opened.message).not.toBe("Cross-site requests to the API are not allowed")
+    expect((yield* artifactResponse(artifactWithLocation, navigate("same-origin"))).body.message).not.toBe(blocked)
+    expect((yield* artifactResponse(artifactWithLocation, navigate("none"))).body.message).not.toBe(blocked)
   }),
 )
 
-test("RequestSite rejects duplicate slashes, case/percent-encoding variants, and traversal into artifact views without throwing", () => {
+test("RequestSite rejects duplicate slashes, case/percent-encoding variants, and traversal around artifact views without throwing", () => {
   const crossSiteNav = {
     "sec-fetch-site": "cross-site",
     "sec-fetch-mode": "navigate",
     "sec-fetch-dest": "document",
   }
-  const check = (url: string, headers: Record<string, string> = crossSiteNav) =>
-    RequestSite.rejected({ url, headers } as unknown as HttpServerRequest.HttpServerRequest)
+  const opaqueCors = {
+    "sec-fetch-site": "cross-site",
+    "sec-fetch-mode": "cors",
+    origin: "null",
+  }
+  const check = (url: string, headers: Record<string, string> = crossSiteNav, method = "GET") =>
+    RequestSite.rejected({ method, url, headers } as unknown as HttpServerRequest.HttpServerRequest)
 
   expect(check("//api/experimental/device/file/read")).toBe(true)
   expect(check("///api//path")).toBe(true)
@@ -97,4 +140,24 @@ test("RequestSite rejects duplicate slashes, case/percent-encoding variants, and
   expect(check("/api/fs/read/../../../api/experimental/artifacts/art_1/view/")).toBe(true)
   expect(check("//a:b/api/info")).toBe(false)
   expect(check("/api/experimental/artifacts/art_1/view/")).toBe(false)
+  expect(check("/api/experimental/artifacts/art_1/view/about.html?tab=2")).toBe(false)
+  expect(check("/api/experimental/artifacts/art_1/view/about.html", crossSiteNav, "HEAD")).toBe(false)
+  expect(check("/api/experimental/artifacts/art_1/view/", crossSiteNav, "POST")).toBe(true)
+  expect(check("/api/experimental/artifacts/art_1/view/", { ...crossSiteNav, origin: "https://example.com" })).toBe(
+    true,
+  )
+  expect(check("/api/experimental/artifacts/art_1/view/?location[directory]=/tmp/x")).toBe(true)
+  expect(check("/api/experimental/artifacts/art_1/view/?location%5bdirectory%5d=/tmp/x")).toBe(true)
+  expect(check("/api/experimental/artifacts/art_1/view/?location.directory=/tmp/x")).toBe(true)
+  expect(check("/api/experimental/artifacts/art_1/view/?location=%7B%7D")).toBe(true)
+  expect(check("/api/experimental/artifacts/art_1/view/", { ...crossSiteNav, "x-opencode-directory": "/tmp/x" })).toBe(
+    true,
+  )
+  expect(check("/api/experimental/artifacts/art_1/view/%2e%2e/%2e%2e/api/path")).toBe(true)
+  expect(check("/api/experimental/artifacts/art_1/view/", opaqueCors)).toBe(false)
+  expect(check("/api/experimental/artifacts/art_1/view/assets/app.js", opaqueCors)).toBe(false)
+  expect(check("/api/experimental/artifacts/art_1/view/assets/app.js?location[directory]=/tmp/x", opaqueCors)).toBe(true)
+  expect(check("/api/experimental/artifacts/art_1/view/../../../../api/path", opaqueCors)).toBe(true)
+  expect(check("/api/fs/read/../../../api/experimental/artifacts/art_1/view/", opaqueCors)).toBe(true)
+  expect(check("/api/experimental/artifacts/art_1/view/", { ...opaqueCors, origin: "https://example.com" })).toBe(true)
 })

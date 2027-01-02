@@ -15,7 +15,7 @@ use crate::error::{CloseReason, MAX_FRAME_BYTES, P2pError};
 /// Maximum buffered outbound bytes per stream before writers backpressure.
 const MAX_TX_QUEUE_BYTES: usize = 2 * 1024 * 1024;
 
-/// Batch threshold for reporting consumed RX bytes back to `bp_conn_stream_rx_consumed`.
+/// Batch threshold for reporting consumed RX bytes back to `bp_ep_stream_credit`.
 const RX_CREDIT_BATCH_BYTES: u64 = 32 * 1024;
 
 /// Callback invoked when new RX bytes, EOF, or an error becomes readable on a [`P2pStream`].
@@ -29,21 +29,7 @@ enum StreamFailure {
 
 impl StreamFailure {
     fn to_io_error(&self) -> io::Error {
-        match *self {
-            Self::Reset { stream_id, code } => io::Error::new(
-                ErrorKind::ConnectionReset,
-                format!("p2p stream {stream_id} reset (code {code})"),
-            ),
-            Self::ConnClosed { reason, .. } => {
-                let kind = match reason {
-                    CloseReason::Revoked
-                    | CloseReason::PolicyDenied
-                    | CloseReason::IdentityMismatch => ErrorKind::PermissionDenied,
-                    _ => ErrorKind::ConnectionReset,
-                };
-                io::Error::new(kind, format!("p2p connection closed ({reason})"))
-            }
-        }
+        self.to_p2p_error().to_io_error()
     }
 
     fn to_p2p_error(&self) -> P2pError {
@@ -63,6 +49,7 @@ struct StreamInner {
     tx_queue: VecDeque<Vec<u8>>,
     tx_queued_bytes: usize,
     fin_pending: bool,
+    fin_sent: bool,
     local_half_closed: bool,
     local_reset: bool,
     handle_dropped: bool,
@@ -84,6 +71,7 @@ impl StreamInner {
             tx_queue: VecDeque::new(),
             tx_queued_bytes: 0,
             fin_pending: false,
+            fin_sent: false,
             local_half_closed: false,
             local_reset: false,
             handle_dropped: false,
@@ -110,14 +98,30 @@ impl StreamShared {
         Self { inner: Mutex::new(StreamInner::new()), condvar: Condvar::new() }
     }
 
-    pub(crate) fn push_rx(&self, data: Vec<u8>) {
+    /// Buffers inbound `data` for the reader. Returns `true` when the handle was already dropped
+    /// and our FIN has gone out, meaning the driver should reset and evict the stream so a peer
+    /// that is still sending is released instead of blocking on a full RX window.
+    pub(crate) fn push_rx(&self, data: &[u8]) -> bool {
         let waker = {
             let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             if st.remote_eof || st.rx_error.is_some() || st.local_reset {
-                return;
+                return false;
+            }
+            if st.handle_dropped {
+                if data.is_empty() {
+                    return false;
+                }
+                if st.fin_sent {
+                    st.local_reset = true;
+                    return true;
+                }
+                // Defer returning credit until `mark_fin_sent` so queued TX + FIN go out first
+                // without letting a peer stall permanently at a zero RX window afterward.
+                st.pending_rx_credit = st.pending_rx_credit.saturating_add(data.len() as u64);
+                return false;
             }
             if !data.is_empty() {
-                st.rx_queue.push_back(data);
+                st.rx_queue.push_back(data.to_vec());
             }
             self.condvar.notify_all();
             st.waker.clone()
@@ -125,6 +129,21 @@ impl StreamShared {
         if let Some(w) = waker {
             w();
         }
+        false
+    }
+
+    /// Records that the driver submitted `ep_stream_close` (FIN). When the handle is already
+    /// dropped and the remote is still open, returns any deferred RX credit to release so a peer
+    /// already blocked on a full window can send again and trigger a stream reset.
+    pub(crate) fn mark_fin_sent(&self) -> u64 {
+        let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        st.fin_sent = true;
+        if st.handle_dropped && !st.remote_eof && st.rx_error.is_none() && !st.local_reset {
+            let credit = st.pending_rx_credit;
+            st.pending_rx_credit = 0;
+            return credit;
+        }
+        0
     }
 
     pub(crate) fn mark_remote_eof(&self) {
@@ -180,19 +199,33 @@ impl StreamShared {
     }
 
     /// Removes the front outbound frame after `bp_conn_send` returns `BP_OK` and returns whether
-    /// a deferred FIN (`bp_conn_close_stream`) should now be sent.
+    /// a deferred FIN (`bp_conn_close_stream`) should now be sent. Fires the readiness waker when
+    /// outbound queue space reopens below `MAX_TX_QUEUE_BYTES` so non-blocking writers recover
+    /// immediately from `WouldBlock`.
     pub(crate) fn pop_tx_front(&self) -> bool {
-        let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(frame) = st.tx_queue.pop_front() {
-            st.tx_queued_bytes = st.tx_queued_bytes.saturating_sub(frame.len());
-            self.condvar.notify_all();
+        let (send_fin, waker) = {
+            let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut wake = None;
+            if let Some(frame) = st.tx_queue.pop_front() {
+                let was_full = st.tx_queued_bytes >= MAX_TX_QUEUE_BYTES;
+                st.tx_queued_bytes = st.tx_queued_bytes.saturating_sub(frame.len());
+                self.condvar.notify_all();
+                if st.tx_queue.is_empty() || (was_full && st.tx_queued_bytes < MAX_TX_QUEUE_BYTES) {
+                    wake = st.waker.clone();
+                }
+            }
+            let send_fin = if st.tx_queue.is_empty() && st.fin_pending {
+                st.fin_pending = false;
+                true
+            } else {
+                false
+            };
+            (send_fin, wake)
+        };
+        if let Some(w) = waker {
+            w();
         }
-        if st.tx_queue.is_empty() && st.fin_pending {
-            st.fin_pending = false;
-            true
-        } else {
-            false
-        }
+        send_fin
     }
 
     pub(crate) fn has_tx_work(&self) -> bool {
@@ -343,19 +376,24 @@ impl P2pStream {
 
     /// Abruptly resets the stream in both directions with `code`.
     pub fn reset(&self, code: u16) {
-        {
+        let waker = {
             let mut st = self.shared.inner.lock().unwrap_or_else(PoisonError::into_inner);
             if st.local_reset {
                 return;
             }
             st.local_reset = true;
             st.local_half_closed = true;
+            st.rx_error.get_or_insert(StreamFailure::Reset { stream_id: self.stream_id, code });
             st.rx_queue.clear();
             st.rx_offset = 0;
             st.tx_queue.clear();
             st.tx_queued_bytes = 0;
             st.fin_pending = false;
             self.shared.condvar.notify_all();
+            st.waker.clone()
+        };
+        if let Some(w) = waker {
+            w();
         }
         self.cmd_tx
             .send(DriverCmd::ResetStream {
@@ -368,7 +406,7 @@ impl P2pStream {
         self.poller.notify().ok();
     }
 
-    /// Reads one discrete carrier frame (preserving frame boundaries for `opencode-pair/1`).
+    /// Reads one discrete carrier frame (preserving frame boundaries for `opencode-pair-token/2`).
     /// Returns `Ok(None)` on clean remote EOF.
     pub fn read_frame(&self, timeout: Option<Duration>) -> Result<Option<Vec<u8>>, P2pError> {
         let deadline = timeout.map(|d| Instant::now() + d);
@@ -384,11 +422,11 @@ impl P2pStream {
                 self.notify_rx_consumed(credit);
                 return Ok(Some(frame));
             }
-            if let Some(err) = &st.rx_error {
-                return Err(err.to_p2p_error());
-            }
             if st.remote_eof {
                 return Ok(None);
+            }
+            if let Some(err) = &st.rx_error {
+                return Err(err.to_p2p_error());
             }
             if st.cancelled {
                 return Err(P2pError::Io(io::Error::new(
@@ -492,7 +530,16 @@ impl P2pStream {
     fn wait_tx_drained(&self) -> io::Result<()> {
         let mut st = self.shared.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if st.nonblocking {
-            return Ok(());
+            if st.tx_queue.is_empty() {
+                return Ok(());
+            }
+            if let Some(err) = &st.rx_error {
+                return Err(err.to_io_error());
+            }
+            if st.cancelled {
+                return Err(io::Error::new(ErrorKind::Interrupted, "p2p stream cancelled"));
+            }
+            return Err(ErrorKind::WouldBlock.into());
         }
         let deadline = st.write_timeout.map(|d| Instant::now() + d);
         while !st.tx_queue.is_empty() {
@@ -558,11 +605,11 @@ impl Read for P2pStream {
                 }
                 return Ok(take);
             }
-            if let Some(err) = &st.rx_error {
-                return Err(err.to_io_error());
-            }
             if st.remote_eof {
                 return Ok(0);
+            }
+            if let Some(err) = &st.rx_error {
+                return Err(err.to_io_error());
             }
             if st.cancelled {
                 return Err(io::Error::new(ErrorKind::Interrupted, "p2p stream cancelled"));
@@ -615,17 +662,26 @@ impl Drop for P2pStream {
             Evict,
             None,
         }
-        let action = {
+        let (action, release_credit) = {
             let mut st = self.shared.inner.lock().unwrap_or_else(PoisonError::into_inner);
             st.handle_dropped = true;
             st.waker = None;
+            let unread: u64 = st
+                .rx_queue
+                .iter()
+                .map(|chunk| chunk.len() as u64)
+                .sum::<u64>()
+                .saturating_sub(st.rx_offset as u64);
             st.rx_queue.clear();
             st.rx_offset = 0;
-            if st.local_reset {
+            let remote_open = !st.remote_eof && st.rx_error.is_none();
+            let mut release_credit = 0u64;
+            let action = if st.local_reset {
                 DropAction::Evict
-            } else if !st.remote_eof && st.rx_error.is_none() {
-                // Abandoned while remote is still sending: reset both directions so the peer stops
-                // transmitting and buffered RX/TX state is reclaimed immediately.
+            } else if remote_open && !st.local_half_closed && st.tx_queue.is_empty() {
+                // Abandoned while remote is still sending with no pending outbound frames (such as
+                // a queued WS Close frame) or graceful half-close: reset both directions so the
+                // peer stops transmitting and buffered RX/TX state is reclaimed immediately.
                 st.local_reset = true;
                 st.local_half_closed = true;
                 st.tx_queue.clear();
@@ -638,15 +694,32 @@ impl Drop for P2pStream {
                 if st.tx_queue.is_empty() {
                     DropAction::CloseNow
                 } else {
+                    if remote_open {
+                        st.pending_rx_credit = st.pending_rx_credit.saturating_add(unread);
+                    }
                     st.fin_pending = true;
                     DropAction::FlushTx
                 }
-            } else if st.tx_queue.is_empty() && !st.fin_pending {
+            } else if !remote_open && st.tx_queue.is_empty() && !st.fin_pending {
                 DropAction::Evict
             } else {
+                // Keep tracked until remote EOF so further inbound data after FIN triggers a reset.
+                if remote_open {
+                    let total = st.pending_rx_credit.saturating_add(unread);
+                    if st.fin_sent {
+                        st.pending_rx_credit = 0;
+                        release_credit = total;
+                    } else {
+                        st.pending_rx_credit = total;
+                    }
+                }
                 DropAction::None
-            }
+            };
+            (action, release_credit)
         };
+        if release_credit > 0 {
+            self.notify_rx_consumed(release_credit);
+        }
         match action {
             DropAction::Reset => {
                 self.cmd_tx

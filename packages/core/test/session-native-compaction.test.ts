@@ -198,6 +198,7 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
       model,
       initial: history.initial,
       messages: history.messages,
+      attachmentPaths: undefined,
       agent: { id: Agent.defaultID, info: Agent.Info.default(Agent.defaultID) },
       tools: {
         definitions: [

@@ -6,6 +6,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
+import { Devices } from "@opencode/core/device"
 import { Machines } from "@opencode/core/machine/machines"
 import { Permission } from "@opencode/core/permission"
 import { Session } from "@opencode/core/session"
@@ -16,7 +17,7 @@ import { Global } from "@opencode/util/global"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { tempGlobalLayer } from "./fixture/global"
 import { tempLocationLayer } from "./fixture/location"
-import { makeWorker } from "./fixture/machine-worker"
+import { enrollWorker, makeWorker } from "./fixture/machine-worker"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
@@ -187,7 +188,7 @@ describe("FileAccess.resolve", () => {
   it.live("skips remote stat RPCs when resolving inside a paired machine's working directory", () =>
     Effect.gen(function* () {
       const machines = yield* Machines.Service
-      const id = yield* machines.add("gpu")
+      const id = yield* enrollWorker("gpu")
       const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) })
       yield* worker.restore
       const machine = yield* machines.get(id)
@@ -229,7 +230,7 @@ describe("FileAccess.resolve", () => {
       ).toEqual([["stat", "/work/outside"]])
     }).pipe(
       Effect.provide(
-        AppNodeBuilder.build(LayerNode.group([FileAccess.node, Machines.node]), [
+        AppNodeBuilder.build(LayerNode.group([FileAccess.node, Devices.node, Machines.node]), [
           Location.node.replace(tempLocationLayer),
           Permission.node.replace(permissionLayer()),
           Global.node.replace(tempGlobalLayer),

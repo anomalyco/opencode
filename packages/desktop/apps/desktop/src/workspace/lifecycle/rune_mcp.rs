@@ -80,6 +80,7 @@ struct SyncInputs {
     pending: (u64, u64),
     launch: (u64, u64),
     busy_live: bool,
+    signed_out: bool,
     force_enabled: bool,
     stage: bool,
 }
@@ -430,6 +431,7 @@ fn sync_inputs(s: &App) -> SyncInputs {
         pending: (Tracked::id(&s.pending), Tracked::version(&s.pending)),
         launch: (Tracked::id(&s.launch), Tracked::version(&s.launch)),
         busy_live: background_busy_ready(s),
+        signed_out: crate::servers::runtime::signed_out(s.checkout.active_untracked()),
         force_enabled: slots.untracked(mcp_slot).force_enabled(),
         stage: s.fixture_run.stage.is_some(),
     }

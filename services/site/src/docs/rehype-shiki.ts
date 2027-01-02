@@ -2,6 +2,7 @@ import type { Element, ElementContent, Root, RootContent } from "hast"
 import { toText } from "hast-util-to-text"
 import type { MdxJsxAttribute, MdxJsxFlowElementHast } from "mdast-util-mdx-jsx"
 import { bundledLanguages, createCssVariablesTheme, createHighlighter, isSpecialLang } from "shiki"
+import { blood } from "./blood"
 
 // Fenced code in the site's code frame (component/site/code-frame.tsx, docs-variants.css "Vercel
 // square"): a header with the block's label and a Copy button over the highlighted code. Shiki colours
@@ -47,6 +48,7 @@ const labels: Record<string, string> = {
   py: "Python",
   go: "Go",
   rust: "Rust",
+  blood: "Blood",
   dockerfile: "Dockerfile",
   sql: "SQL",
   http: "HTTP",
@@ -139,7 +141,9 @@ async function highlightOnce(text: string, requested: string) {
   const grammar = await bundledLanguages[requested as keyof typeof bundledLanguages]?.()
   const embedded = grammar?.default.flatMap((item) => item.embeddedLangsLazy ?? []) ?? []
   const lang = await shiki
-    .loadLanguage(...([requested, ...embedded] as Parameters<typeof shiki.loadLanguage>))
+    .loadLanguage(
+      ...([requested === "blood" ? blood : requested, ...embedded] as Parameters<typeof shiki.loadLanguage>),
+    )
     .then(() => requested)
     .catch(() => {
       if (isSpecialLang(requested)) return requested

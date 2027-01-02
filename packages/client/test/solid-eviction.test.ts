@@ -53,6 +53,42 @@ test("evicts a whole family while preserving metadata and attention", async () =
   }
 })
 
+test("storing the agent a session already ran as updates it without a notice", () => {
+  const setup = fixture()
+  try {
+    setup.emit({
+      id: "evt_agent",
+      created: 1,
+      type: "session.agent.selected",
+      durable: { aggregateID: "ses_parent", seq: 1, version: 1 },
+      data: { sessionID: "ses_parent", agent: "plan", previous: "plan" },
+    })
+    expect(setup.data.session.get("ses_parent")?.agent).toBe("plan")
+    expect(setup.data.session.message.list("ses_parent")).toEqual([])
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("switching from the agent a session ran as without a stored one names it in the live notice", () => {
+  const setup = fixture()
+  try {
+    expect(setup.data.session.get("ses_parent")?.agent).toBeUndefined()
+    setup.emit({
+      id: "evt_agent",
+      created: 1,
+      type: "session.agent.selected",
+      durable: { aggregateID: "ses_parent", seq: 1, version: 1 },
+      data: { sessionID: "ses_parent", agent: "plan", previous: "build" },
+    })
+    expect(setup.data.session.message.list("ses_parent")).toMatchObject([
+      { type: "agent-switched", agent: "plan", previous: "build" },
+    ])
+  } finally {
+    setup.dispose()
+  }
+})
+
 test("evicting a session retires both the active transcript read and its queued replacement", async () => {
   const requested = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()

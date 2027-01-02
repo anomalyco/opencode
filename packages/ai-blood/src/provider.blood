@@ -1,0 +1,1431 @@
+/// High-level `Provider`, `Model`, redacted `Auth`, and all 38 named provider constructors
+/// (`namespace ai`, prefix `aipr_`).
+///
+/// Constructors are pure and require no `std.sys.Env` capability. Call `.with_env()` on a
+/// `Provider` (or `Provider.from_env(id)`) to load credentials from `std.sys.Env` into
+/// `std.Redacted<str>`.
+namespace ai
+
+/// Wire protocol for text generation and streaming across all 8 built-in codecs.
+@derive(Copy, Eq, Show)
+pub enum TextProtocol {
+    OpenAiResponses,
+    OpenAiChat,
+    Anthropic,
+    Google,
+    GoogleInteractions,
+    BedrockConverse,
+    Cohere,
+    MistralChat,
+}
+
+priv fn aipr_to_codec_kind(p: TextProtocol) -> AidCodecKind {
+    match p {
+        .OpenAiResponses => .OpenAiResponses,
+        .OpenAiChat => .OpenAiChat,
+        .Anthropic => .Anthropic,
+        .Google => .Google,
+        .GoogleInteractions => .GoogleInteractions,
+        .BedrockConverse => .BedrockConverse,
+        .Cohere => .Cohere,
+        .MistralChat => .MistralChat,
+    }
+}
+
+priv fn aipr_to_core_protocol(p: TextProtocol) -> Option<Protocol> {
+    match p {
+        .OpenAiResponses => .Some(.OpenAiResponses),
+        .OpenAiChat | .MistralChat => .Some(.OpenAiChat),
+        .Anthropic => .Some(.Anthropic),
+        .Google => .Some(.Google),
+        .GoogleInteractions | .BedrockConverse | .Cohere => .None,
+    }
+}
+
+/// Authentication credentials for a `Provider`. Secret values are wrapped in `std.Redacted<str>`
+/// so `std.Show`, string interpolation, and `std.Json` emit `"<REDACTED>"`.
+@derive(Show)
+pub enum Auth {
+    /// No credentials configured yet. Call `Provider.with_env()` or pass an explicit `Auth`
+    /// variant (use `.Keyless` for unauthenticated endpoints); sending a request while `.Unset`
+    /// fails with `ErrorKind.Authentication` before any HTTP call.
+    Unset,
+    /// Explicitly unauthenticated: no authentication header is attached, and `Provider.with_env()`
+    /// leaves it untouched.
+    Keyless,
+    /// Provider-native API key header (for example `Authorization: Bearer`, `x-api-key`, or
+    /// `x-goog-api-key`).
+    ApiKey { key: std.Redacted<str> },
+    /// Explicit `Authorization: Bearer <token>` header.
+    Bearer { token: std.Redacted<str> },
+    /// Static AWS SigV4 credentials for `amazon_bedrock` (signed against `std.sys.Clock.wall()`).
+    Aws {
+        access_key_id: std.Redacted<str>,
+        secret_access_key: std.Redacted<str>,
+        session_token: Option<std.Redacted<str>> = .None,
+    },
+}
+
+priv fn aipr_clone_redacted(r: std.Redacted<str>) -> std.Redacted<str> {
+    std.Redacted.new(r.expose().to_owned())
+}
+
+priv fn aipr_clone_opt_redacted(r: Option<std.Redacted<str>>) -> Option<std.Redacted<str>> {
+    match r {
+        .Some(v) => .Some(aipr_clone_redacted(v)),
+        .None => .None,
+    }
+}
+
+priv fn aipr_clone_auth(auth: Auth) -> Auth {
+    match auth {
+        .Unset => .Unset,
+        .Keyless => .Keyless,
+        .ApiKey { key } => .ApiKey { key: aipr_clone_redacted(key) },
+        .Bearer { token } => .Bearer { token: aipr_clone_redacted(token) },
+        .Aws { access_key_id, secret_access_key, session_token } => .Aws {
+            access_key_id: aipr_clone_redacted(access_key_id),
+            secret_access_key: aipr_clone_redacted(secret_access_key),
+            session_token: aipr_clone_opt_redacted(session_token),
+        },
+    }
+}
+
+priv fn aipr_clone_headers(hs: Vec<Header>) -> Vec<Header> {
+    let out: Vec<Header> = Vec.with_capacity(hs.len())
+    for i in 0u64..hs.len() {
+        out.push(Header { name: hs[i].name.clone(), value: hs[i].value.clone() })
+    }
+    out
+}
+
+priv fn aipr_clone_query(qs: Vec<QueryParam>) -> Vec<QueryParam> {
+    let out: Vec<QueryParam> = Vec.with_capacity(qs.len())
+    for i in 0u64..qs.len() {
+        out.push(QueryParam { name: qs[i].name.clone(), value: qs[i].value.clone() })
+    }
+    out
+}
+
+/// Options shared by static built-in provider constructors.
+pub struct ProviderOptions {
+    pub auth: Auth = .Unset,
+    pub base_url: Option<str> = .None,
+    pub protocol: Option<TextProtocol> = .None,
+    pub headers: Vec<Header> = [],
+}
+
+/// Options for `openai_compatible` and `anthropic_compatible`.
+pub struct CompatibleOptions {
+    pub auth: Auth = .Unset,
+    pub provider: str = "",
+    pub protocol: Option<TextProtocol> = .None,
+    pub headers: Vec<Header> = [],
+}
+
+/// Options for `alibaba` (Alibaba Model Studio).
+pub struct AlibabaOptions {
+    pub auth: Auth = .Unset,
+    pub location: str = "",
+    pub workspace_id: str = "",
+    pub base_url: Option<str> = .None,
+    pub protocol: TextProtocol = .OpenAiChat,
+    pub headers: Vec<Header> = [],
+}
+
+/// Options for `amazon_bedrock` (ConverseStream by default, or Mantle with `.OpenAiResponses`,
+/// `.OpenAiChat`, or `.Anthropic`).
+pub struct BedrockOptions {
+    pub auth: Auth = .Unset,
+    /// AWS region. When empty, `Provider.with_env()` reads `AWS_REGION` / `AWS_DEFAULT_REGION`,
+    /// and request building falls back to `"us-east-1"`.
+    pub aws_region: str = "",
+    pub base_url: Option<str> = .None,
+    pub protocol: TextProtocol = .BedrockConverse,
+    pub headers: Vec<Header> = [],
+}
+
+/// Options for `azure` (Azure OpenAI and Azure AI Foundry).
+pub struct AzureOptions {
+    pub auth: Auth = .Unset,
+    pub resource_name: str = "",
+    pub base_url: Option<str> = .None,
+    pub protocol: TextProtocol = .OpenAiResponses,
+    pub api_version: str = "v1",
+    pub use_deployment_based_urls: bool = false,
+    pub query_params: Vec<QueryParam> = [],
+    pub headers: Vec<Header> = [],
+}
+
+/// Options for `cloudflare_ai_gateway`. When `protocol` is `.None`, models are routed
+/// automatically by their provider prefix (such as `openai/` or `anthropic/`).
+pub struct CloudflareAiGatewayOptions {
+    pub auth: Auth = .Unset,
+    pub gateway_api_key: Option<std.Redacted<str>> = .None,
+    pub account_id: str = "",
+    pub gateway_id: str = "default",
+    pub base_url: Option<str> = .None,
+    pub protocol: Option<TextProtocol> = .None,
+    pub metadata_json: Option<str> = .None,
+    pub cache_ttl: Option<u64> = .None,
+    pub cache_key: Option<str> = .None,
+    pub skip_cache: Option<bool> = .None,
+    pub collect_log: Option<bool> = .None,
+    pub headers: Vec<Header> = [],
+}
+
+/// Options for `cloudflare_workers_ai`.
+pub struct CloudflareWorkersAiOptions {
+    pub auth: Auth = .Unset,
+    pub account_id: str = "",
+    pub base_url: Option<str> = .None,
+    pub protocol: TextProtocol = .OpenAiChat,
+    pub headers: Vec<Header> = [],
+}
+
+/// Options for `google_vertex` (Google Cloud Vertex AI).
+pub struct VertexOptions {
+    pub auth: Auth = .Unset,
+    pub project: str = "",
+    /// Vertex location. When empty, `Provider.with_env()` reads `GOOGLE_VERTEX_LOCATION` /
+    /// `GOOGLE_CLOUD_LOCATION` / `VERTEX_LOCATION`, and request building falls back to `"global"`.
+    pub location: str = "",
+    pub base_url: Option<str> = .None,
+    pub protocol: TextProtocol = .Google,
+    pub headers: Vec<Header> = [],
+}
+
+priv enum AiprKind {
+    Static {
+        base_url: Option<str>,
+        protocol: Option<TextProtocol>,
+    },
+    MediaOnly {
+        base_url: Option<str>,
+    },
+    OpenAiCompatible {
+        base_url: str,
+        protocol: TextProtocol,
+    },
+    AnthropicCompatible {
+        base_url: str,
+    },
+    Alibaba {
+        location: str,
+        workspace_id: str,
+        base_url: str,
+        protocol: TextProtocol,
+    },
+    Bedrock {
+        aws_region: str,
+        base_url: str,
+        protocol: TextProtocol,
+    },
+    Azure {
+        resource_name: str,
+        base_url: str,
+        protocol: TextProtocol,
+        api_version: str,
+        use_deployment_based_urls: bool,
+        query_params: Vec<QueryParam>,
+    },
+    CloudflareGateway {
+        gateway_api_key: Option<std.Redacted<str>>,
+        account_id: str,
+        gateway_id: str,
+        base_url: str,
+        protocol: Option<TextProtocol>,
+        metadata_json: Option<str>,
+        cache_ttl: Option<u64>,
+        cache_key: Option<str>,
+        skip_cache: Option<bool>,
+        collect_log: Option<bool>,
+    },
+    CloudflareWorkers {
+        account_id: str,
+        base_url: str,
+        protocol: TextProtocol,
+    },
+    Vertex {
+        project: str,
+        location: str,
+        base_url: str,
+        protocol: TextProtocol,
+    },
+}
+
+priv fn aipr_clone_kind(kind: AiprKind) -> AiprKind {
+    match kind {
+        .Static { base_url, protocol } => .Static {
+            base_url: aial_clone_opt_str(base_url),
+            protocol,
+        },
+        .MediaOnly { base_url } => .MediaOnly {
+            base_url: aial_clone_opt_str(base_url),
+        },
+        .OpenAiCompatible { base_url, protocol } => .OpenAiCompatible {
+            base_url: base_url.clone(),
+            protocol,
+        },
+        .AnthropicCompatible { base_url } => .AnthropicCompatible {
+            base_url: base_url.clone(),
+        },
+        .Alibaba { location, workspace_id, base_url, protocol } => .Alibaba {
+            location: location.clone(),
+            workspace_id: workspace_id.clone(),
+            base_url: base_url.clone(),
+            protocol,
+        },
+        .Bedrock { aws_region, base_url, protocol } => .Bedrock {
+            aws_region: aws_region.clone(),
+            base_url: base_url.clone(),
+            protocol,
+        },
+        .Azure { resource_name, base_url, protocol, api_version, use_deployment_based_urls, query_params } => .Azure {
+            resource_name: resource_name.clone(),
+            base_url: base_url.clone(),
+            protocol,
+            api_version: api_version.clone(),
+            use_deployment_based_urls,
+            query_params: aipr_clone_query(query_params),
+        },
+        .CloudflareGateway {
+            gateway_api_key, account_id, gateway_id, base_url, protocol,
+            metadata_json, cache_ttl, cache_key, skip_cache, collect_log,
+        } => .CloudflareGateway {
+            gateway_api_key: aipr_clone_opt_redacted(gateway_api_key),
+            account_id: account_id.clone(),
+            gateway_id: gateway_id.clone(),
+            base_url: base_url.clone(),
+            protocol,
+            metadata_json: aial_clone_opt_str(metadata_json),
+            cache_ttl,
+            cache_key: aial_clone_opt_str(cache_key),
+            skip_cache,
+            collect_log,
+        },
+        .CloudflareWorkers { account_id, base_url, protocol } => .CloudflareWorkers {
+            account_id: account_id.clone(),
+            base_url: base_url.clone(),
+            protocol,
+        },
+        .Vertex { project, location, base_url, protocol } => .Vertex {
+            project: project.clone(),
+            location: location.clone(),
+            base_url: base_url.clone(),
+            protocol,
+        },
+    }
+}
+
+/// Configured AI provider holding endpoint routing, redacted credentials, and default headers.
+pub struct Provider {
+    priv provider_id: str,
+    priv auth: Auth,
+    priv headers: Vec<Header>,
+    priv kind: AiprKind,
+}
+
+impl std.Show for Provider {
+    fn show(x: Self, mut s: str) {
+        s.push("Provider(")
+        s.push(x.provider_id)
+        s.push(")")
+    }
+}
+
+priv fn aipr_clone_provider(p: Provider) -> Provider {
+    Provider {
+        provider_id: p.provider_id.clone(),
+        auth: aipr_clone_auth(p.auth),
+        headers: aipr_clone_headers(p.headers),
+        kind: aipr_clone_kind(p.kind),
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum AiprModelApi {
+    Default,
+    Image { proto: ImageProtocol },
+    Video { proto: VideoProtocol },
+    Speech { proto: SpeechProtocol },
+    Transcription { proto: TranscriptionProtocol },
+    Embedding { proto: EmbeddingProtocol },
+    Decision { proto: DecisionProtocol },
+}
+
+/// A model bound to a configured `Provider`.
+pub struct Model {
+    priv provider: Provider,
+    priv model_id: str,
+    priv api: AiprModelApi = .Default,
+}
+
+impl std.Show for Model {
+    fn show(x: Self, mut s: str) {
+        s.push(x.provider.provider_id)
+        s.push("/")
+        s.push(x.model_id)
+    }
+}
+
+/// Canonical provider identifier (for example `"anthropic"` or `"openai"`).
+pub fn Provider.id(provider: Provider) -> str {
+    provider.provider_id.clone()
+}
+
+/// Binds a model identifier to `provider` without consuming `provider`.
+pub fn Provider.model(provider: Provider, id: str) -> Model {
+    Model {
+        provider: aipr_clone_provider(provider),
+        model_id: id.clone(),
+    }
+}
+
+/// Model identifier passed to `Provider.model`.
+pub fn Model.id(model: Model) -> str {
+    model.model_id.clone()
+}
+
+/// Canonical identifier of the provider owning `model`.
+pub fn Model.provider_id(model: Model) -> str {
+    model.provider.provider_id.clone()
+}
+
+priv const AIPR_ALL_IDS: [str; 38] = [
+    "alibaba",
+    "amazon-bedrock",
+    "anthropic",
+    "anthropic-compatible",
+    "assemblyai",
+    "azure",
+    "baseten",
+    "byteplus",
+    "cartesia",
+    "cerebras",
+    "cloudflare-ai-gateway",
+    "cloudflare-workers-ai",
+    "cohere",
+    "deepgram",
+    "deepinfra",
+    "deepseek",
+    "digitalocean",
+    "elevenlabs",
+    "fireworks",
+    "google",
+    "google-vertex",
+    "groq",
+    "meta",
+    "minimax",
+    "mistral",
+    "moonshotai",
+    "openai",
+    "openai-compatible",
+    "opencode",
+    "openrouter",
+    "togetherai",
+    "typesafe-ai",
+    "venice",
+    "vercel-ai-gateway",
+    "volcengine",
+    "xai",
+    "zai",
+    "zai-coding-plan",
+]
+
+/// Returns all 38 canonical provider IDs in sorted order.
+pub fn Provider.ids() -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(AIPR_ALL_IDS.len())
+    for id in AIPR_ALL_IDS {
+        out.push(id.clone())
+    }
+    out
+}
+
+priv fn aipr_static(id: str, options: ProviderOptions) -> Provider {
+    Provider {
+        provider_id: id.clone(),
+        auth: aipr_clone_auth(options.auth),
+        headers: aipr_clone_headers(options.headers),
+        kind: .Static {
+            base_url: aial_clone_opt_str(options.base_url),
+            protocol: options.protocol,
+        },
+    }
+}
+
+priv fn aipr_media(id: str, options: ProviderOptions) -> Provider {
+    Provider {
+        provider_id: id.clone(),
+        auth: aipr_clone_auth(options.auth),
+        headers: aipr_clone_headers(options.headers),
+        kind: .MediaOnly {
+            base_url: aial_clone_opt_str(options.base_url),
+        },
+    }
+}
+
+priv fn aipr_canonical_id(id: str) -> str {
+    if id == "moonshot" { "moonshotai" } else { id.clone() }
+}
+
+/// Constructs a static built-in provider by canonical `id` with explicit `auth`.
+/// Cloud and compatible providers require their typed constructors (such as `amazon_bedrock`,
+/// `azure`, `google_vertex`, or `openai_compatible`).
+pub fn Provider.new(id: str, move auth: Auth, options: ProviderOptions = ProviderOptions {}) -> Provider fails { Error } {
+    let canon = aipr_canonical_id(id)
+    let merged = ProviderOptions {
+        auth: move auth,
+        base_url: aial_clone_opt_str(options.base_url),
+        protocol: options.protocol,
+        headers: aipr_clone_headers(options.headers),
+    }
+    if provider_preset(canon).is_some() {
+        return aipr_static(canon, merged)
+    }
+    if media_provider_preset(canon).is_some() {
+        return aipr_media(canon, merged)
+    }
+    match canon {
+        "alibaba" => alibaba(AlibabaOptions {
+            auth: merged.auth,
+            base_url: merged.base_url,
+            protocol: merged.protocol ?? .OpenAiChat,
+            headers: merged.headers,
+        }),
+        "amazon-bedrock" => amazon_bedrock(BedrockOptions {
+            auth: merged.auth,
+            base_url: merged.base_url,
+            protocol: merged.protocol ?? .BedrockConverse,
+            headers: merged.headers,
+        }),
+        "azure" => azure(AzureOptions {
+            auth: merged.auth,
+            base_url: merged.base_url,
+            protocol: merged.protocol ?? .OpenAiResponses,
+            headers: merged.headers,
+        }),
+        "cloudflare-ai-gateway" => cloudflare_ai_gateway(CloudflareAiGatewayOptions {
+            auth: merged.auth,
+            base_url: merged.base_url,
+            protocol: merged.protocol,
+            headers: merged.headers,
+        }),
+        "cloudflare-workers-ai" => cloudflare_workers_ai(CloudflareWorkersAiOptions {
+            auth: merged.auth,
+            base_url: merged.base_url,
+            protocol: merged.protocol ?? .OpenAiChat,
+            headers: merged.headers,
+        }),
+        "google-vertex" => google_vertex(VertexOptions {
+            auth: merged.auth,
+            base_url: merged.base_url,
+            protocol: merged.protocol ?? .Google,
+            headers: merged.headers,
+        }),
+        "openai-compatible" => {
+            let .Some(base) = merged.base_url else {
+                fail ais_invalid_req("openai-compatible requires base_url")
+            }
+            openai_compatible(base, CompatibleOptions {
+                auth: merged.auth,
+                protocol: merged.protocol,
+                headers: merged.headers,
+            })
+        },
+        "anthropic-compatible" => {
+            let .Some(base) = merged.base_url else {
+                fail ais_invalid_req("anthropic-compatible requires base_url")
+            }
+            anthropic_compatible(base, CompatibleOptions {
+                auth: merged.auth,
+                protocol: merged.protocol,
+                headers: merged.headers,
+            })
+        },
+        _ => fail ais_invalid_req("unknown provider: ${id}"),
+    }
+}
+
+priv fn aipr_first_env(names: [str]) -> Option<std.Redacted<str>> needs { std.sys.Env } {
+    for name in names {
+        if std.sys.Env.var_non_empty(name) is .Some(val) {
+            return .Some(std.Redacted.new(move val))
+        }
+    }
+    .None
+}
+
+priv fn aipr_missing_env(provider_id: str, expected: str) -> Error {
+    Error {
+        kind: .Authentication,
+        message: "missing credentials for provider ${provider_id} (set ${expected})",
+    }
+}
+
+priv fn aipr_require_env_key(provider_id: str, names: [str], label: str) -> Auth needs { std.sys.Env } fails { Error } {
+    let .Some(key) = aipr_first_env(names) else {
+        fail aipr_missing_env(provider_id, label)
+    }
+    .ApiKey { key }
+}
+
+priv fn aipr_env_auth(provider_id: str) -> Auth needs { std.sys.Env } fails { Error } {
+    match provider_id {
+        "anthropic" => {
+            if std.sys.Env.var_non_empty("ANTHROPIC_API_KEY") is .Some(k) {
+                return .ApiKey { key: std.Redacted.new(move k) }
+            }
+            if std.sys.Env.var_non_empty("ANTHROPIC_AUTH_TOKEN") is .Some(t) {
+                return .Bearer { token: std.Redacted.new(move t) }
+            }
+            fail aipr_missing_env(provider_id, "ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN")
+        },
+        "google" => aipr_require_env_key(
+            provider_id,
+            ["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"],
+            "GOOGLE_GENERATIVE_AI_API_KEY, GEMINI_API_KEY, or GOOGLE_API_KEY",
+        )?,
+        "digitalocean" => aipr_require_env_key(
+            provider_id,
+            ["DIGITALOCEAN_ACCESS_TOKEN", "DIGITALOCEAN_API_KEY", "DO_INFERENCE_API_KEY"],
+            "DIGITALOCEAN_ACCESS_TOKEN, DIGITALOCEAN_API_KEY, or DO_INFERENCE_API_KEY",
+        )?,
+        "moonshotai" => aipr_require_env_key(
+            provider_id,
+            ["MOONSHOT_API_KEY", "MOONSHOTAI_API_KEY"],
+            "MOONSHOT_API_KEY or MOONSHOTAI_API_KEY",
+        )?,
+        "togetherai" => aipr_require_env_key(
+            provider_id,
+            ["TOGETHER_API_KEY", "TOGETHER_AI_API_KEY"],
+            "TOGETHER_API_KEY or TOGETHER_AI_API_KEY",
+        )?,
+        "vercel-ai-gateway" => aipr_require_env_key(
+            provider_id,
+            ["AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"],
+            "AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN",
+        )?,
+        "alibaba" => aipr_require_env_key(
+            provider_id,
+            ["DASHSCOPE_API_KEY", "ALIBABA_API_KEY"],
+            "DASHSCOPE_API_KEY or ALIBABA_API_KEY",
+        )?,
+        "azure" => aipr_require_env_key(provider_id, ["AZURE_OPENAI_API_KEY"], "AZURE_OPENAI_API_KEY")?,
+        "cloudflare-ai-gateway" => aipr_require_env_key(
+            provider_id,
+            ["CLOUDFLARE_API_TOKEN", "CF_AIG_TOKEN"],
+            "CLOUDFLARE_API_TOKEN or CF_AIG_TOKEN",
+        )?,
+        "cloudflare-workers-ai" => aipr_require_env_key(
+            provider_id,
+            ["CLOUDFLARE_API_KEY", "CLOUDFLARE_WORKERS_AI_TOKEN", "CLOUDFLARE_API_TOKEN"],
+            "CLOUDFLARE_API_KEY, CLOUDFLARE_WORKERS_AI_TOKEN, or CLOUDFLARE_API_TOKEN",
+        )?,
+        "amazon-bedrock" => {
+            if std.sys.Env.var_non_empty("AWS_BEARER_TOKEN_BEDROCK") is .Some(tok) {
+                return .Bearer { token: std.Redacted.new(move tok) }
+            }
+            let ak = std.sys.Env.var_non_empty("AWS_ACCESS_KEY_ID")
+            let sk = std.sys.Env.var_non_empty("AWS_SECRET_ACCESS_KEY")
+            match (ak, sk) {
+                (.Some(a), .Some(s)) => {
+                    let st: Option<std.Redacted<str>> = match std.sys.Env.var_non_empty("AWS_SESSION_TOKEN") {
+                        .Some(t) => .Some(std.Redacted.new(move t)),
+                        .None => .None,
+                    }
+                    .Aws {
+                        access_key_id: std.Redacted.new(move a),
+                        secret_access_key: std.Redacted.new(move s),
+                        session_token: st,
+                    }
+                },
+                _ => fail aipr_missing_env(
+                    provider_id,
+                    "AWS_BEARER_TOKEN_BEDROCK or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY",
+                ),
+            }
+        },
+        "google-vertex" => {
+            if std.sys.Env.var_non_empty("GOOGLE_VERTEX_API_KEY") is .Some(k) {
+                return .ApiKey { key: std.Redacted.new(move k) }
+            }
+            if std.sys.Env.var_non_empty("GOOGLE_ACCESS_TOKEN") is .Some(t) {
+                return .Bearer { token: std.Redacted.new(move t) }
+            }
+            fail aipr_missing_env(provider_id, "GOOGLE_VERTEX_API_KEY or GOOGLE_ACCESS_TOKEN")
+        },
+        _ => {
+            if provider_preset(provider_id) is .Some(preset) {
+                return aipr_require_env_key(provider_id, [preset.env_key.clone()], preset.env_key)?
+            }
+            if media_provider_preset(provider_id) is .Some(preset) {
+                return aipr_require_env_key(provider_id, [preset.env_key.clone()], preset.env_key)?
+            }
+            fail Error {
+                kind: .Authentication,
+                message: "provider ${provider_id} has no default environment variable; pass auth explicitly",
+            }
+        },
+    }
+}
+
+priv fn aipr_first_env_str(names: [str]) -> Option<str> needs { std.sys.Env } {
+    for name in names {
+        if std.sys.Env.var_non_empty(name) is .Some(val) {
+            return .Some(val)
+        }
+    }
+    .None
+}
+
+/// Populates `provider`'s unset credentials and cloud routing fields (Bedrock region, Vertex
+/// project and location) from `std.sys.Env`. Leaves any explicit `Auth` (including `.Keyless`,
+/// `.ApiKey`, `.Bearer`, and `.Aws`) and any explicit non-empty region/project/location untouched.
+pub fn Provider.with_env(move provider: Provider) -> Provider needs { std.sys.Env } fails { Error } {
+    let vertex_needs_oauth = false
+    let has_cf_gateway_key = false
+    provider.kind = match move provider.kind {
+        .Bedrock { aws_region, base_url, protocol } => {
+            let reg = if aws_region.trim().len() == 0u64 {
+                aipr_first_env_str(["AWS_REGION", "AWS_DEFAULT_REGION"]) ?? ""
+            } else {
+                aws_region
+            }
+            .Bedrock { aws_region: reg, base_url, protocol }
+        },
+        .Vertex { project, location, base_url, protocol } => {
+            vertex_needs_oauth = project.trim().len() > 0u64
+                || location.trim().len() > 0u64
+                || (protocol != .Google && protocol != .GoogleInteractions)
+            let proj = if project.trim().len() == 0u64 {
+                aipr_first_env_str([
+                    "GOOGLE_VERTEX_PROJECT",
+                    "GOOGLE_CLOUD_PROJECT",
+                    "GCP_PROJECT",
+                    "GCLOUD_PROJECT",
+                ]) ?? ""
+            } else {
+                project
+            }
+            let loc = if location.trim().len() == 0u64 {
+                aipr_first_env_str([
+                    "GOOGLE_VERTEX_LOCATION",
+                    "GOOGLE_CLOUD_LOCATION",
+                    "VERTEX_LOCATION",
+                ]) ?? ""
+            } else {
+                location
+            }
+            .Vertex { project: proj, location: loc, base_url, protocol }
+        },
+        .CloudflareGateway {
+            gateway_api_key, account_id, gateway_id, base_url, protocol,
+            metadata_json, cache_ttl, cache_key, skip_cache, collect_log,
+        } => {
+            has_cf_gateway_key = gateway_api_key.is_some()
+            .CloudflareGateway {
+                gateway_api_key, account_id, gateway_id, base_url, protocol,
+                metadata_json, cache_ttl, cache_key, skip_cache, collect_log,
+            }
+        },
+        other => other,
+    }
+    if provider.auth is .Unset && !has_cf_gateway_key {
+        if vertex_needs_oauth {
+            // Matches google-vertex.ts: an explicit project/location or an OAuth-only protocol
+            // selects Google credentials so an ambient GOOGLE_VERTEX_API_KEY cannot replace them.
+            let .Some(t) = std.sys.Env.var_non_empty("GOOGLE_ACCESS_TOKEN") else {
+                fail aipr_missing_env("google-vertex", "GOOGLE_ACCESS_TOKEN")
+            }
+            provider.auth = .Bearer { token: std.Redacted.new(move t) }
+        } else {
+            provider.auth = aipr_env_auth(provider.provider_id)?
+        }
+    }
+    provider
+}
+
+/// Constructs a provider by canonical `id` and loads its credentials from `std.sys.Env`
+/// (unless `options.auth` is already set).
+pub fn Provider.from_env(
+    id: str,
+    options: ProviderOptions = ProviderOptions {},
+) -> Provider needs { std.sys.Env } fails { Error } {
+    let auth = aipr_clone_auth(options.auth)
+    let p = Provider.new(id, move auth, options)?
+    p.with_env()?
+}
+
+// ---------------------------------------------------------------------------
+// 38 named provider constructors (matching @opencode/ai and opencode-ai)
+// ---------------------------------------------------------------------------
+
+/// Alibaba Model Studio provider.
+pub fn alibaba(options: AlibabaOptions = AlibabaOptions {}) -> Provider {
+    Provider {
+        provider_id: "alibaba",
+        auth: aipr_clone_auth(options.auth),
+        headers: aipr_clone_headers(options.headers),
+        kind: .Alibaba {
+            location: options.location.clone(),
+            workspace_id: options.workspace_id.clone(),
+            base_url: options.base_url.clone() ?? "",
+            protocol: options.protocol,
+        },
+    }
+}
+
+/// Amazon Bedrock provider (ConverseStream by default, or Mantle).
+pub fn amazon_bedrock(options: BedrockOptions = BedrockOptions {}) -> Provider {
+    Provider {
+        provider_id: "amazon-bedrock",
+        auth: aipr_clone_auth(options.auth),
+        headers: aipr_clone_headers(options.headers),
+        kind: .Bedrock {
+            aws_region: options.aws_region.clone(),
+            base_url: options.base_url.clone() ?? "",
+            protocol: options.protocol,
+        },
+    }
+}
+
+/// Anthropic provider.
+pub fn anthropic(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("anthropic", options) }
+
+/// Generic Anthropic Messages-compatible endpoint.
+pub fn anthropic_compatible(base_url: str, options: CompatibleOptions = CompatibleOptions {}) -> Provider {
+    let id = if options.provider.trim().len() == 0u64 { "anthropic-compatible" } else { options.provider.trim() }
+    Provider {
+        provider_id: id,
+        auth: aipr_clone_auth(options.auth),
+        headers: aipr_clone_headers(options.headers),
+        kind: .AnthropicCompatible { base_url: base_url.clone() },
+    }
+}
+
+/// AssemblyAI provider (transcription).
+pub fn assemblyai(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_media("assemblyai", options) }
+
+/// Azure OpenAI and Azure AI Foundry provider.
+pub fn azure(options: AzureOptions = AzureOptions {}) -> Provider {
+    Provider {
+        provider_id: "azure",
+        auth: aipr_clone_auth(options.auth),
+        headers: aipr_clone_headers(options.headers),
+        kind: .Azure {
+            resource_name: options.resource_name.clone(),
+            base_url: options.base_url.clone() ?? "",
+            protocol: options.protocol,
+            api_version: options.api_version.clone(),
+            use_deployment_based_urls: options.use_deployment_based_urls,
+            query_params: aipr_clone_query(options.query_params),
+        },
+    }
+}
+
+/// Baseten provider.
+pub fn baseten(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("baseten", options) }
+
+/// BytePlus provider (video).
+pub fn byteplus(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_media("byteplus", options) }
+
+/// Cartesia provider (speech).
+pub fn cartesia(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_media("cartesia", options) }
+
+/// Cerebras provider.
+pub fn cerebras(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("cerebras", options) }
+
+/// Cloudflare AI Gateway provider.
+pub fn cloudflare_ai_gateway(options: CloudflareAiGatewayOptions = CloudflareAiGatewayOptions {}) -> Provider {
+    Provider {
+        provider_id: "cloudflare-ai-gateway",
+        auth: aipr_clone_auth(options.auth),
+        headers: aipr_clone_headers(options.headers),
+        kind: .CloudflareGateway {
+            gateway_api_key: aipr_clone_opt_redacted(options.gateway_api_key),
+            account_id: options.account_id.clone(),
+            gateway_id: options.gateway_id.clone(),
+            base_url: options.base_url.clone() ?? "",
+            protocol: options.protocol,
+            metadata_json: aial_clone_opt_str(options.metadata_json),
+            cache_ttl: options.cache_ttl,
+            cache_key: aial_clone_opt_str(options.cache_key),
+            skip_cache: options.skip_cache,
+            collect_log: options.collect_log,
+        },
+    }
+}
+
+/// Cloudflare Workers AI provider.
+pub fn cloudflare_workers_ai(options: CloudflareWorkersAiOptions = CloudflareWorkersAiOptions {}) -> Provider {
+    Provider {
+        provider_id: "cloudflare-workers-ai",
+        auth: aipr_clone_auth(options.auth),
+        headers: aipr_clone_headers(options.headers),
+        kind: .CloudflareWorkers {
+            account_id: options.account_id.clone(),
+            base_url: options.base_url.clone() ?? "",
+            protocol: options.protocol,
+        },
+    }
+}
+
+/// Cohere provider (native v2 `/v2/chat` by default; pass `protocol: .Some(.OpenAiChat)` for compatibility).
+pub fn cohere(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("cohere", options) }
+
+/// Deepgram provider (speech and transcription).
+pub fn deepgram(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_media("deepgram", options) }
+
+/// DeepInfra provider.
+pub fn deepinfra(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("deepinfra", options) }
+
+/// DeepSeek provider.
+pub fn deepseek(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("deepseek", options) }
+
+/// DigitalOcean Gradient AI provider.
+pub fn digitalocean(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("digitalocean", options) }
+
+/// ElevenLabs provider (speech and transcription).
+pub fn elevenlabs(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_media("elevenlabs", options) }
+
+/// Fireworks AI provider.
+pub fn fireworks(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("fireworks", options) }
+
+/// Google Gemini Developer API provider (pass `protocol: .Some(.GoogleInteractions)` for Interactions).
+pub fn google(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("google", options) }
+
+/// Google Cloud Vertex AI provider.
+pub fn google_vertex(options: VertexOptions = VertexOptions {}) -> Provider {
+    Provider {
+        provider_id: "google-vertex",
+        auth: aipr_clone_auth(options.auth),
+        headers: aipr_clone_headers(options.headers),
+        kind: .Vertex {
+            project: options.project.clone(),
+            location: options.location.clone(),
+            base_url: options.base_url.clone() ?? "",
+            protocol: options.protocol,
+        },
+    }
+}
+
+/// Groq provider.
+pub fn groq(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("groq", options) }
+
+/// Meta provider.
+pub fn meta(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("meta", options) }
+
+/// MiniMax provider.
+pub fn minimax(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("minimax", options) }
+
+/// Mistral AI provider.
+pub fn mistral(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("mistral", options) }
+
+/// Moonshot AI provider (canonical ID `"moonshotai"`).
+pub fn moonshot(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("moonshotai", options) }
+
+/// OpenAI provider (Responses API by default; pass `protocol: .Some(.OpenAiChat)` for Chat Completions).
+pub fn openai(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("openai", options) }
+
+/// Generic OpenAI-compatible endpoint (Chat Completions by default, or `.OpenAiResponses`).
+pub fn openai_compatible(base_url: str, options: CompatibleOptions = CompatibleOptions {}) -> Provider {
+    let id = if options.provider.trim().len() == 0u64 { "openai-compatible" } else { options.provider.trim() }
+    Provider {
+        provider_id: id,
+        auth: aipr_clone_auth(options.auth),
+        headers: aipr_clone_headers(options.headers),
+        kind: .OpenAiCompatible {
+            base_url: base_url.clone(),
+            protocol: options.protocol ?? .OpenAiChat,
+        },
+    }
+}
+
+/// OpenCode provider.
+pub fn opencode(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("opencode", options) }
+
+/// OpenRouter provider.
+pub fn openrouter(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("openrouter", options) }
+
+/// Together AI provider.
+pub fn togetherai(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("togetherai", options) }
+
+/// TypeSafe AI provider (decisions).
+pub fn typesafe_ai(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_media("typesafe-ai", options) }
+
+/// Venice AI provider.
+pub fn venice(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("venice", options) }
+
+/// Vercel AI Gateway provider.
+pub fn vercel_ai_gateway(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("vercel-ai-gateway", options) }
+
+/// Volcengine provider (video).
+pub fn volcengine(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_media("volcengine", options) }
+
+/// xAI provider.
+pub fn xai(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("xai", options) }
+
+/// Z.ai provider.
+pub fn zai(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("zai", options) }
+
+/// Z.ai Coding Plan provider.
+pub fn zai_coding_plan(options: ProviderOptions = ProviderOptions {}) -> Provider { aipr_static("zai-coding-plan", options) }
+
+// ---------------------------------------------------------------------------
+// Internal request resolution across all 8 text protocols
+// ---------------------------------------------------------------------------
+
+priv struct AiprBuiltPost {
+    post: HttpPost,
+    kind: AidCodecKind,
+    provider_id: str,
+}
+
+priv fn aipr_missing_auth(provider_id: str) -> Error {
+    Error {
+        kind: .Authentication,
+        message: "missing credentials for ${provider_id}; call .with_env() or pass auth (use .Keyless for unauthenticated endpoints)",
+    }
+}
+
+priv fn aipr_require_secret(secret: std.Redacted<str>, provider_id: str, label: str) -> str fails { Error } {
+    let raw = secret.expose().to_owned()
+    if raw.len() == 0u64 {
+        fail Error {
+            kind: .Authentication,
+            message: "empty ${label} for ${provider_id}; pass a non-empty credential or use .Keyless",
+        }
+    }
+    raw
+}
+
+priv fn aipr_secret_str(auth: Auth, provider_id: str) -> str fails { Error } {
+    match auth {
+        .Unset => fail aipr_missing_auth(provider_id),
+        .Keyless => "",
+        .ApiKey { key } => aipr_require_secret(key, provider_id, "API key")?,
+        .Bearer { token } => aipr_require_secret(token, provider_id, "bearer token")?,
+        .Aws { .. } => fail ais_invalid_req("provider ${provider_id} does not accept AWS SigV4 credentials"),
+    }
+}
+
+priv fn aipr_azure_auth(auth: Auth) -> (AzureAuth, Option<str>) fails { Error } {
+    match auth {
+        .Unset => fail aipr_missing_auth("azure"),
+        .Keyless => (.Keyless, .None),
+        .ApiKey { key } => (.ApiKey { key: aipr_require_secret(key, "azure", "API key")? }, .None),
+        .Bearer { token } => (.Keyless, .Some(aipr_require_secret(token, "azure", "bearer token")?)),
+        .Aws { .. } => fail ais_invalid_req("azure does not accept AWS SigV4 credentials"),
+    }
+}
+
+priv fn aipr_cf_gateway_keys(
+    auth: Auth,
+    gateway_api_key: Option<std.Redacted<str>>,
+) -> (str, str) fails { Error } {
+    let gw_key = match gateway_api_key {
+        .Some(k) => aipr_require_secret(k, "cloudflare-ai-gateway", "gateway_api_key")?,
+        .None => "",
+    }
+    let key = if auth is .Unset && gw_key.len() > 0u64 {
+        ""
+    } else {
+        aipr_secret_str(auth, "cloudflare-ai-gateway")?
+    }
+    (key, gw_key)
+}
+
+priv fn aipr_vertex_location(location: str) -> str {
+    let trimmed = location.trim()
+    if trimmed.len() == 0u64 { "global" } else { trimmed }
+}
+
+priv fn aipr_vertex_auth(auth: Auth) -> VertexAuth fails { Error } {
+    match auth {
+        .Unset => fail aipr_missing_auth("google-vertex"),
+        .Keyless => .Keyless,
+        .ApiKey { key } => .ApiKey { key: aipr_require_secret(key, "google-vertex", "API key")? },
+        .Bearer { token } => .AccessToken { token: aipr_require_secret(token, "google-vertex", "bearer token")? },
+        .Aws { .. } => fail ais_invalid_req("google-vertex does not accept AWS SigV4 credentials"),
+    }
+}
+
+priv fn aipr_merge_headers(base: Vec<Header>, overlay: Vec<Header>) -> Vec<Header> {
+    let out = aipr_clone_headers(base)
+    ait_apply_header_overrides(mut out, overlay)
+    out
+}
+
+priv fn aipr_require_core(proto: TextProtocol, provider_id: str) -> Protocol fails { Error } {
+    let .Some(core) = aipr_to_core_protocol(proto) else {
+        fail ais_unsupported("provider ${provider_id} does not support protocol ${proto}")
+    }
+    if proto == .MistralChat && provider_id != "mistral" {
+        fail ais_unsupported("provider ${provider_id} does not support protocol ${proto}")
+    }
+    core
+}
+
+priv fn aipr_static_default_protocol(id: str) -> Option<TextProtocol> {
+    if id == "cohere" { return .Some(.Cohere) }
+    if id == "mistral" { return .Some(.MistralChat) }
+    let .Some(preset) = provider_preset(id) else { return .None }
+    match preset.protocol {
+        .OpenAiChat => .Some(.OpenAiChat),
+        .OpenAiResponses => .Some(.OpenAiResponses),
+        .Anthropic => .Some(.Anthropic),
+        .Google => .Some(.Google),
+    }
+}
+
+priv fn aipr_build_static_post(
+    id: str,
+    auth: Auth,
+    base_url: Option<str>,
+    proto_opt: Option<TextProtocol>,
+    provider_headers: Vec<Header>,
+    req: Request,
+) -> AiprBuiltPost fails { Error } {
+    let resolved_proto: Option<TextProtocol> = match proto_opt {
+        .Some(p) => .Some(p),
+        .None => aipr_static_default_protocol(id),
+    }
+    let .Some(proto) = resolved_proto else {
+        fail ais_invalid_req("unknown provider: ${id}")
+    }
+    let merged_req_headers = aipr_merge_headers(provider_headers, req.headers)
+
+    if id == "cohere" && proto == .Cohere {
+        let key = aipr_secret_str(auth, id)?
+        let base = match base_url {
+            .Some(u) => aicld_normalize_base_url(u, id)? ?? COHERE_DEFAULT_BASE_URL,
+            .None => COHERE_DEFAULT_BASE_URL,
+        }
+        let body = cohere_encode_request(req)?
+        let headers = cohere_http_headers(key)
+        ait_apply_header_overrides(mut headers, merged_req_headers)
+        return AiprBuiltPost {
+            post: HttpPost { url: cohere_http_endpoint(base), headers, body },
+            kind: .Cohere,
+            provider_id: id.clone(),
+        }
+    }
+
+    if id == "google" && proto == .GoogleInteractions {
+        let key = aipr_secret_str(auth, id)?
+        let base = match base_url {
+            .Some(u) => aicld_normalize_base_url(u, id)? ?? GOOGLE_INTERACTIONS_DEFAULT_BASE_URL,
+            .None => GOOGLE_INTERACTIONS_DEFAULT_BASE_URL,
+        }
+        let body = google_interactions_encode_request(
+            req,
+            GoogleInteractionsOptions { provider_id: "google" },
+        )?
+        let headers = google_interactions_http_headers(key)
+        if auth is .Bearer { token } {
+            remove_header_ci(mut headers, "x-goog-api-key")
+            set_header_ci(mut headers, "Authorization", "Bearer ${token.expose()}")
+        }
+        ait_apply_header_overrides(mut headers, merged_req_headers)
+        return AiprBuiltPost {
+            post: HttpPost { url: google_interactions_endpoint(base, false), headers, body },
+            kind: .GoogleInteractions,
+            provider_id: id.clone(),
+        }
+    }
+
+    let core = aipr_require_core(proto, id)?
+    let .Some(preset) = provider_preset_for(id, core) else {
+        fail ais_unsupported("provider ${id} does not support protocol ${proto}")
+    }
+    let key = aipr_secret_str(auth, id)?
+    let cfg = provider_preset_to_config(preset, key, req.model)
+    if auth is .Bearer { .. } {
+        cfg.auth_header = "Authorization"
+        cfg.auth_prefix = "Bearer "
+    }
+    if base_url is .Some(u) {
+        if aicld_normalize_base_url(u, id)? is .Some(norm) {
+            cfg.base_url = norm
+        }
+    }
+    let eff_req = req.clone()
+    eff_req.headers = merged_req_headers
+    let post = provider_config_build_post(cfg, eff_req)?
+    let kind = if id == "mistral" && core == .OpenAiChat {
+        AidCodecKind.MistralChat
+    } else {
+        aipr_to_codec_kind(proto)
+    }
+    AiprBuiltPost { post, kind, provider_id: id.clone() }
+}
+
+priv fn aipr_bedrock_auth(auth: Auth, now_unix_s: i64) -> BedrockAuth fails { Error } {
+    match auth {
+        .Unset => fail aipr_missing_auth("amazon-bedrock"),
+        .Keyless => .Keyless,
+        .ApiKey { key } => .Bearer { token: aipr_require_secret(key, "amazon-bedrock", "API key")? },
+        .Bearer { token } => .Bearer { token: aipr_require_secret(token, "amazon-bedrock", "bearer token")? },
+        .Aws { access_key_id, secret_access_key, session_token } => .SigV4 {
+            creds: AwsCredentials {
+                access_key_id: aipr_require_secret(access_key_id, "amazon-bedrock", "AWS access_key_id")?,
+                secret_access_key: aipr_require_secret(secret_access_key, "amazon-bedrock", "AWS secret_access_key")?,
+                session_token: match session_token {
+                    .Some(t) => .Some(t.expose().to_owned()),
+                    .None => .None,
+                },
+            },
+            timestamp_unix_s: now_unix_s,
+        },
+    }
+}
+
+priv fn aipr_build_text_post(model: Model, req: Request, now_unix_s: i64) -> AiprBuiltPost fails { Error } {
+    if model.api != .Default {
+        fail ais_unsupported("model ${model} is bound to a non-text modality")
+    }
+    let p = model.provider
+    let merged_headers = aipr_merge_headers(p.headers, req.headers)
+    match p.kind {
+        .Static { base_url, protocol } => {
+            aipr_build_static_post(p.provider_id, p.auth, base_url, protocol, p.headers, req)?
+        },
+        .MediaOnly { .. } => {
+            fail ais_unsupported("provider ${p.provider_id} does not support text generation")
+        },
+        .OpenAiCompatible { base_url, protocol } => {
+            let core = aipr_require_core(protocol, p.provider_id)?
+            let key = aipr_secret_str(p.auth, p.provider_id)?
+            let cfg = provider_openai_compatible(OpenAiCompatibleConfig {
+                base_url: base_url.clone(),
+                api_key: key,
+                provider: p.provider_id.clone(),
+                protocol: core,
+            })?
+            let eff = req.clone()
+            eff.headers = merged_headers
+            AiprBuiltPost {
+                post: provider_config_build_post(cfg, eff)?,
+                kind: aid_codec_kind(core),
+                provider_id: p.provider_id.clone(),
+            }
+        },
+        .AnthropicCompatible { base_url } => {
+            let (api_key, auth_token): (str, str) = match p.auth {
+                .Unset => fail aipr_missing_auth(p.provider_id),
+                .Keyless => ("", ""),
+                .ApiKey { key } => (aipr_require_secret(key, p.provider_id, "API key")?, ""),
+                .Bearer { token } => ("", aipr_require_secret(token, p.provider_id, "bearer token")?),
+                .Aws { .. } => fail ais_invalid_req("anthropic-compatible does not accept AWS SigV4 credentials"),
+            }
+            let cfg = provider_anthropic_compatible(AnthropicCompatibleConfig {
+                base_url: base_url.clone(),
+                api_key,
+                auth_token,
+                provider: p.provider_id.clone(),
+            })?
+            let eff = req.clone()
+            eff.headers = merged_headers
+            AiprBuiltPost {
+                post: provider_config_build_post(cfg, eff)?,
+                kind: .Anthropic,
+                provider_id: p.provider_id.clone(),
+            }
+        },
+        .Alibaba { location, workspace_id, base_url, protocol } => {
+            let core = aipr_require_core(protocol, "alibaba")?
+            let key = aipr_secret_str(p.auth, "alibaba")?
+            let cfg = AlibabaConfig {
+                api_key: key,
+                r#region: location.clone(),
+                workspace_id: workspace_id.clone(),
+                base_url: base_url.clone(),
+                protocol: core,
+            }
+            let eff = req.clone()
+            eff.headers = merged_headers
+            AiprBuiltPost {
+                post: alibaba_build_post(cfg, eff)?,
+                kind: aid_codec_kind(core),
+                provider_id: "alibaba",
+            }
+        },
+        .Bedrock { aws_region, base_url, protocol } => {
+            let bauth = aipr_bedrock_auth(p.auth, now_unix_s)?
+            let reg_trim = aws_region.trim()
+            let eff_region = if reg_trim.len() == 0u64 { "us-east-1" } else { reg_trim }
+            if protocol == .BedrockConverse {
+                let cfg = BedrockConverseConfig {
+                    auth: move bauth,
+                    r#region: eff_region,
+                    base_url: base_url.clone(),
+                    headers: merged_headers,
+                }
+                let post = bedrock_converse_build_post(cfg, req, BedrockConverseOptions {}, true)?
+                return AiprBuiltPost { post, kind: .BedrockConverse, provider_id: "amazon-bedrock" }
+            }
+            let core = aipr_require_core(protocol, "amazon-bedrock")?
+            let cfg = BedrockMantleConfig {
+                r#region: eff_region,
+                base_url: base_url.clone(),
+                protocol: core,
+                auth: .Some(move bauth),
+                headers: merged_headers,
+            }
+            let eff = req.clone()
+            eff.headers = []
+            AiprBuiltPost {
+                post: bedrock_mantle_build_post(cfg, eff)?,
+                kind: aid_codec_kind(core),
+                provider_id: "amazon-bedrock",
+            }
+        },
+        .Azure { resource_name, base_url, protocol, api_version, use_deployment_based_urls, query_params } => {
+            let core = aipr_require_core(protocol, "azure")?
+            let (aauth, bearer_tok) = aipr_azure_auth(p.auth)?
+            let cfg = AzureConfig {
+                auth: move aauth,
+                resource_name: resource_name.clone(),
+                base_url: base_url.clone(),
+                protocol: core,
+                api_version: api_version.clone(),
+                use_deployment_based_urls,
+                query_params: aipr_clone_query(query_params),
+            }
+            let eff = req.clone()
+            let hdrs = merged_headers
+            if bearer_tok is .Some(tok) {
+                let with_bearer: Vec<Header> = [Header { name: "Authorization", value: "Bearer ${tok}" }]
+                hdrs = aipr_merge_headers(with_bearer, hdrs)
+            }
+            eff.headers = hdrs
+            AiprBuiltPost {
+                post: azure_build_post(cfg, eff)?,
+                kind: aid_codec_kind(core),
+                provider_id: "azure",
+            }
+        },
+        .CloudflareGateway {
+            gateway_api_key, account_id, gateway_id, base_url, protocol,
+            metadata_json, cache_ttl, cache_key, skip_cache, collect_log,
+        } => {
+            let (key, gw_key) = aipr_cf_gateway_keys(p.auth, gateway_api_key)?
+            let cfg = CloudflareAiGatewayConfig {
+                account_id: account_id.clone(),
+                gateway_id: gateway_id.clone(),
+                base_url: base_url.clone(),
+                api_key: key,
+                gateway_api_key: gw_key,
+                protocol: match protocol {
+                    .Some(tp) => aipr_require_core(tp, "cloudflare-ai-gateway")?,
+                    .None => .OpenAiChat,
+                },
+                metadata_json: aial_clone_opt_str(metadata_json),
+                cache_ttl,
+                cache_key: aial_clone_opt_str(cache_key),
+                skip_cache,
+                collect_log,
+                headers: aipr_clone_headers(p.headers),
+            }
+            if protocol is .Some(tp) {
+                let core = aipr_require_core(tp, "cloudflare-ai-gateway")?
+                return AiprBuiltPost {
+                    post: cf_gateway_build_post(cfg, req)?,
+                    kind: aid_codec_kind(core),
+                    provider_id: "cloudflare-ai-gateway",
+                }
+            }
+            let route = cf_gateway_route_model(cfg, req.model)
+            AiprBuiltPost {
+                post: cf_gateway_build_routed_post(cfg, req)?,
+                kind: aid_codec_kind(route.protocol),
+                provider_id: "cloudflare-ai-gateway",
+            }
+        },
+        .CloudflareWorkers { account_id, base_url, protocol } => {
+            let core = aipr_require_core(protocol, "cloudflare-workers-ai")?
+            let key = aipr_secret_str(p.auth, "cloudflare-workers-ai")?
+            let cfg = CloudflareWorkersAiConfig {
+                account_id: account_id.clone(),
+                base_url: base_url.clone(),
+                api_key: key,
+                protocol: core,
+            }
+            let eff = req.clone()
+            eff.headers = merged_headers
+            AiprBuiltPost {
+                post: cf_workers_build_post(cfg, eff)?,
+                kind: aid_codec_kind(core),
+                provider_id: "cloudflare-workers-ai",
+            }
+        },
+        .Vertex { project, location, base_url, protocol } => {
+            let core = aipr_require_core(protocol, "google-vertex")?
+            let vauth = aipr_vertex_auth(p.auth)?
+            let cfg = VertexConfig {
+                auth: move vauth,
+                project: project.clone(),
+                r#region: aipr_vertex_location(location),
+                base_url: base_url.clone(),
+                protocol: core,
+            }
+            let eff = req.clone()
+            eff.headers = merged_headers
+            AiprBuiltPost {
+                post: vertex_build_post(cfg, eff)?,
+                kind: aid_codec_kind(core),
+                provider_id: "google-vertex",
+            }
+        },
+    }
+}
+
+priv fn aipr_resolved_text_protocol(model: Model) -> Option<TextProtocol> {
+    let p = model.provider
+    match p.kind {
+        .Static { protocol, .. } => match protocol {
+            .Some(tp) => .Some(tp),
+            .None => aipr_static_default_protocol(p.provider_id),
+        },
+        .MediaOnly { .. } => .None,
+        .OpenAiCompatible { protocol, .. } => .Some(protocol),
+        .AnthropicCompatible { .. } => .Some(.Anthropic),
+        .Alibaba { protocol, .. } => .Some(protocol),
+        .Bedrock { protocol, .. } => .Some(protocol),
+        .Azure { protocol, .. } => .Some(protocol),
+        .CloudflareGateway { protocol, .. } => match protocol {
+            .Some(tp) => .Some(tp),
+            .None => {
+                let cfg = CloudflareAiGatewayConfig {}
+                let route = cf_gateway_route_model(cfg, model.model_id)
+                match route.protocol {
+                    .OpenAiResponses => .Some(.OpenAiResponses),
+                    .OpenAiChat => .Some(.OpenAiChat),
+                    .Anthropic => .Some(.Anthropic),
+                    .Google => .Some(.Google),
+                }
+            },
+        },
+        .CloudflareWorkers { protocol, .. } => .Some(protocol),
+        .Vertex { protocol, .. } => .Some(protocol),
+    }
+}
+
+priv fn aipr_compact_url(responses_url: str) -> Option<str> {
+    let n = responses_url.len()
+    let q = n
+    for i in 0u64..n {
+        if responses_url.byte(i) == '?' {
+            q = i
+            break
+        }
+    }
+    let path = responses_url[0u64..q].clone()
+    if !path.ends_with("/responses") { return .None }
+    if q == n {
+        return .Some("${path}/compact")
+    }
+    let query = responses_url[q..n].clone()
+    .Some("${path}/compact${query}")
+}

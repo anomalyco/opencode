@@ -1,0 +1,533 @@
+/// Offline unit tests for the `http.Client`-backed media, embedding, decision, and experimental
+/// extraction APIs (`namespace ai`, prefix `aimct_`).
+namespace ai
+
+priv fn aimct_body_bytes(body: http.ClientBody) -> Vec<u8> {
+    match body {
+        .Empty => [],
+        .Bytes { data } => data.clone(),
+        .Text { data } => std.bytes.of_str(data),
+        .Json { data } => std.bytes.of_str(data),
+    }
+}
+
+priv fn aimct_body_str(body: http.ClientBody) -> str {
+    let b = aimct_body_bytes(body)
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn aimct_contains(haystack: str, needle: str) -> bool {
+    ais_find_from(haystack, needle, 0u64).is_some()
+}
+
+priv fn aimct_bytes_reply(status: u16, content_type: str, data: Vec<u8>) -> http.StubReply fails { http.InvalidHeader } {
+    let h = http.ClientHeaders.new()
+    h.set("Content-Type", content_type)?
+    http.StubReply.Ok { status, headers: move h, body: data.clone() }
+}
+
+priv fn aimct_json_reply(status: u16, body: str) -> http.StubReply fails { http.InvalidHeader } {
+    aict_reply_hdr(status, "Content-Type", "application/json", body)?
+}
+
+priv fn aimct_err_kind<T>(res: Result<T, Error>) -> Option<ErrorKind> {
+    match res {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e.kind),
+    }
+}
+
+priv fn aimct_fast_poll() -> PollPolicy {
+    PollPolicy { interval_ms: 10u64, max_interval_ms: 10u64, max_attempts: 4u64 }
+}
+
+test "multipart builder avoids boundary collisions deterministically" {
+    let payload = std.bytes.of_str("prefix ----ai-blood-boundary-0 suffix")
+    let parts: Vec<AimcFormPart> = [
+        aimc_file_part("file", "a\"b\r\n.mp3", "audio/mpeg", payload.view_of()),
+        aimc_text_part("model", "test-model"),
+    ]
+    let (ct, body) = aimc_encode_multipart(parts.view_of())
+    assert ct == "multipart/form-data; boundary=----ai-blood-boundary-1"
+    let text = std.text.from_utf8_lossy(body.view_of())
+    assert aimct_contains(text, "filename=\"a%22b%0D%0A.mp3\"")
+    assert aimct_contains(text, "------ai-blood-boundary-1--\r\n")
+}
+
+test "provider modality accessors validate support and api overrides" {
+    let ant = anthropic(auth: .ApiKey(std.Redacted.new("k")))
+    let r_img: Result<Model, Error> = try ant.image("m")
+    let r_vid: Result<Model, Error> = try ant.video("m")
+    let r_sp: Result<Model, Error> = try ant.speech("m")
+    let r_tx: Result<Model, Error> = try ant.transcription("m")
+    let r_emb: Result<Model, Error> = try ant.embedding("m")
+    let r_dec: Result<Model, Error> = try ant.decision("m")
+    assert aimct_err_kind(r_img) == .Some(.Unsupported)
+    assert aimct_err_kind(r_vid) == .Some(.Unsupported)
+    assert aimct_err_kind(r_sp) == .Some(.Unsupported)
+    assert aimct_err_kind(r_tx) == .Some(.Unsupported)
+    assert aimct_err_kind(r_emb) == .Some(.Unsupported)
+    assert aimct_err_kind(r_dec) == .Some(.Unsupported)
+
+    let g = google(auth: .ApiKey(std.Redacted.new("gk")))
+    let gi = g.image("m", .Some(.GoogleInteractions))?
+    let bad_api: Result<Model, Error> = try g.image("m", .Some(.OpenAi))
+    assert aimct_err_kind(bad_api) == .Some(.Unsupported)
+
+    let oc = opencode(auth: .ApiKey(std.Redacted.new("ok")))
+    let _ = oc.video("m", .Some(.Xai))?
+    let _ = oc.decision("m", .Some(.OpenAi))?
+
+    let vx = google_vertex(project: "p", location: "us-central1", auth: .Bearer(std.Redacted.new("tok")))
+    let _ = vx.embedding("m", .Some(.Google))?
+
+    // Cross-modality model usage fails cleanly without issuing HTTP requests.
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        let wrong_vid: Result<VideoJobSnapshot, Error> = try ai.video.generate(gi, "waves")
+        assert aimct_err_kind(wrong_vid) == .Some(.Unsupported)
+        let wrong_txt: Result<str, Error> = try text(gi, "hi")
+        assert aimct_err_kind(wrong_txt) == .Some(.Unsupported)
+        assert http.ClientStubCtrl.request_count() == 0u64
+    }
+}
+
+test "ai.image inline, multipart edit, binary response, and queued polling" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let oa = openai(auth: .ApiKey(std.Redacted.new("sk-test"))).image("test-image")?
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"data\":[{\"b64_json\":\"${AII_TEST_PNG_B64}\"}]}")?)
+        let res = ai.image.generate(oa, "a red fox", size: .Some("1024x1024"))?
+        assert res.images.len() == 1u64
+        assert res.images[0u64].b64_json == AII_TEST_PNG_B64
+
+        // All-inline OpenAI edit switches to multipart/form-data with image[].
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"data\":[{\"url\":\"https://cdn.example/out.png\"}]}")?)
+        let edited = ai.image.generate(
+            oa,
+            "add snow",
+            images: [MediaPart { media_type: "image/png", data_base64: AII_TEST_PNG_B64 }],
+        )?
+        assert edited.images[0u64].url == "https://cdn.example/out.png"
+
+        // Raw non-UTF-8 binary PNG from Cloudflare Workers AI.
+        let png_bytes: Vec<u8> = [0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8, 0xFFu8]
+        AictSeqCtrl.push(aimct_bytes_reply(200u16, "image/png", png_bytes)?)
+        let cf = cloudflare_workers_ai(account_id: "acc1", auth: .ApiKey(std.Redacted.new("cfk")))
+            .image("@cf/org/img")?
+        let bin_res = ai.image.generate(cf, "cat")?
+        assert bin_res.images[0u64].media_type == "image/png"
+        assert bin_res.images[0u64].b64_json == std.enc.base64_str(png_bytes.view_of(), .Standard)
+
+        // Queued Google Interactions image polling + cancel.
+        let gi = google(auth: .ApiKey(std.Redacted.new("gk"))).image("test-img", .Some(.GoogleInteractions))?
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"id\":\"int-1\",\"status\":\"in_progress\"}")?)
+        AictSeqCtrl.push(aimct_json_reply(
+            200u16,
+            "{\"id\":\"int-1\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"image\",\"data\":\"${AII_TEST_PNG_B64}\",\"mime_type\":\"image/png\"}]}]}",
+        )?)
+        let polled = ai.image.generate(gi, "lantern", poll: aimct_fast_poll())?
+        assert polled.status == "completed" && polled.images.len() == 1u64
+
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"id\":\"int-1\",\"status\":\"cancelled\"}")?)
+        ai.image.cancel(gi, "int-1")?
+
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 6u64
+        assert reqs[0u64].url == "https://api.openai.com/v1/images/generations"
+        assert reqs[0u64].max_response_bytes == 67_108_864u64
+        assert reqs[1u64].url == "https://api.openai.com/v1/images/edits"
+        assert aimct_contains(reqs[1u64].headers.get("Content-Type") ?? "", "multipart/form-data; boundary=")
+        assert aimct_contains(aimct_body_str(reqs[1u64].body), "name=\"image[]\"")
+        assert reqs[2u64].url == "https://api.cloudflare.com/client/v4/accounts/acc1/ai/run/@cf/org/img"
+        assert reqs[3u64].url == "https://generativelanguage.googleapis.com/v1beta/interactions"
+        assert reqs[4u64].url == "https://generativelanguage.googleapis.com/v1beta/interactions/int-1"
+        assert reqs[5u64].url == "https://generativelanguage.googleapis.com/v1beta/interactions/int-1/cancel"
+    }
+}
+
+test "ai.video queued polling forwards Alibaba X-DashScope-Async header and cancels" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let ali = alibaba(location: "ap-southeast-1", auth: .ApiKey(std.Redacted.new("ak")))
+            .video("wan2.6-t2v")?
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"output\":{\"task_id\":\"t-1\",\"task_status\":\"PENDING\"}}")?)
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"output\":{\"task_id\":\"t-1\",\"task_status\":\"RUNNING\"}}")?)
+        AictSeqCtrl.push(aimct_json_reply(
+            200u16,
+            "{\"output\":{\"task_id\":\"t-1\",\"task_status\":\"SUCCEEDED\",\"video_url\":\"https://cdn.example/v.mp4\"}}",
+        )?)
+        let done = ai.video.generate(ali, "waves on cliffs", duration_sec: .Some(5u64), poll: aimct_fast_poll())?
+        assert done.status == .Completed
+        assert done.assets.len() == 1u64
+        assert done.assets[0u64].url == "https://cdn.example/v.mp4"
+
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{}")?)
+        ai.video.cancel(ali, "t-1")?
+
+        // MiniMax strips trailing /v1 so /v2/... paths do not double-version.
+        let mm = minimax(base_url: .Some("https://api.minimax.io/v1"), auth: .ApiKey(std.Redacted.new("mk")))
+            .video("test-video")?
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"task_id\":\"mm-1\",\"status\":\"Queueing\"}")?)
+        let _ = ai.video.status(mm, "mm-1")?
+
+        // Meta does not support cancel.
+        let mt = meta(auth: .ApiKey(std.Redacted.new("mtk"))).video("test-video")?
+        let cancel_res: Result<(), Error> = try ai.video.cancel(mt, "m-1")
+        assert aimct_err_kind(cancel_res) == .Some(.Unsupported)
+
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 5u64
+        assert reqs[0u64].url.starts_with("https://dashscope-intl.aliyuncs.com/api/v1/")
+        assert reqs[0u64].headers.get("X-DashScope-Async") == .Some("enable")
+        assert reqs[0u64].max_response_bytes == 67_108_864u64
+        assert reqs[1u64].url == "https://dashscope-intl.aliyuncs.com/api/v1/tasks/t-1"
+        assert reqs[1u64].headers.get("X-DashScope-Async") == .None
+        assert reqs[3u64].url == "https://dashscope-intl.aliyuncs.com/api/v1/tasks/t-1/cancel"
+        assert reqs[4u64].url == "https://api.minimax.io/v2/query/video_generation/mm-1"
+    }
+}
+
+test "ai.speech.generate returns raw audio bytes across providers" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let raw: Vec<u8> = [0xFFu8, 0xFBu8, 0x90u8, 0x00u8, 0x41u8]
+        AictSeqCtrl.push(aimct_bytes_reply(200u16, "audio/mpeg", raw)?)
+        let oa = openai(auth: .ApiKey(std.Redacted.new("sk"))).speech("test-tts")?
+        let r1 = ai.speech.generate(oa, "Hello", voice: "alloy", format: .Some("mp3"))?
+        assert r1.media_type == "audio/mpeg" && r1.bytes == raw
+
+        AictSeqCtrl.push(aimct_bytes_reply(200u16, "audio/mpeg", raw)?)
+        let el = elevenlabs(auth: .ApiKey(std.Redacted.new("elk"))).speech("test-tts")?
+        let r2 = ai.speech.generate(el, "Hello", voice: "voice_1")?
+        assert r2.bytes == raw
+
+        AictSeqCtrl.push(aimct_bytes_reply(200u16, "audio/wav", raw)?)
+        let dg = deepgram(auth: .ApiKey(std.Redacted.new("dgk"))).speech("aura-test")?
+        let r3 = ai.speech.generate(dg, "Hello", format: .Some("wav"))?
+        assert r3.media_type == "audio/wav" && r3.bytes == raw
+
+        AictSeqCtrl.push(aimct_bytes_reply(200u16, "audio/wav", raw)?)
+        let ca = cartesia(auth: .ApiKey(std.Redacted.new("cak"))).speech("sonic-test")?
+        let _ = ai.speech.generate(ca, "Hello", voice: "v1")?
+
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"audioContent\":\"AQID\"}")?)
+        let g = google(auth: .ApiKey(std.Redacted.new("gk"))).speech("test-tts")?
+        let r5 = ai.speech.generate(g, "Hello", voice: "Kore")?
+        assert r5.bytes == [1u8, 2u8, 3u8]
+
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 5u64
+        assert reqs[0u64].url == "https://api.openai.com/v1/audio/speech"
+        assert reqs[0u64].max_response_bytes == 67_108_864u64
+        assert reqs[1u64].url == "https://api.elevenlabs.io/v1/text-to-speech/voice_1?output_format=mp3_44100_128"
+        assert reqs[1u64].headers.get("xi-api-key") == .Some("elk")
+        assert reqs[2u64].url == "https://api.deepgram.com/v1/speak?model=aura-test&encoding=linear16&container=wav"
+        assert reqs[2u64].headers.get("Authorization") == .Some("Token dgk")
+        assert reqs[3u64].url == "https://api.cartesia.ai/tts/bytes"
+        assert reqs[3u64].headers.get("Cartesia-Version") == .Some(CARTESIA_API_VERSION)
+        assert reqs[4u64].url == "https://generativelanguage.googleapis.com/v1beta/models/test-tts:generateContent"
+    }
+}
+
+test "ai.transcription covers OpenAI (incl. gpt-transcribe languages[]), Deepgram, ElevenLabs, AssemblyAI, and Google" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let audio: Vec<u8> = [0x49u8, 0x44u8, 0x33u8, 0x03u8, 0x00u8]
+        let oa_p = openai(auth: .ApiKey(std.Redacted.new("sk")))
+
+        // Standard OpenAI transcription uses `language`.
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"text\":\"hello\",\"language\":\"en\"}")?)
+        let w = oa_p.transcription("whisper-1")?
+        let r_w = ai.transcription.generate(
+            w, audio, media_type: "audio/mpeg", language: .Some("en"), timestamps: .Some(.Word),
+        )?
+        assert r_w.text == "hello" && r_w.language == .Some("en")
+
+        // `gpt-transcribe` uses `languages[]` instead of `language`.
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"text\":\"bonjour\",\"languages\":[{\"code\":\"FR\"}]}")?)
+        let gt = oa_p.transcription("gpt-transcribe")?
+        let r_gt = ai.transcription.generate(gt, audio, media_type: "audio/mpeg", language: .Some("fr"))?
+        assert r_gt.text == "bonjour" && r_gt.language == .Some("fr")
+
+        // Deepgram raw binary upload with auto language detection.
+        AictSeqCtrl.push(aimct_json_reply(
+            200u16,
+            "{\"results\":{\"channels\":[{\"alternatives\":[{\"transcript\":\"hi dg\"}],\"detected_language\":\"en\"}]}}",
+        )?)
+        let dg = deepgram(auth: .ApiKey(std.Redacted.new("dgk"))).transcription("nova-test")?
+        let r_dg = ai.transcription.generate(dg, audio, media_type: "audio/mpeg", diarize: true)?
+        assert r_dg.text == "hi dg"
+
+        // ElevenLabs multipart upload.
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"text\":\"hi el\",\"language_code\":\"en\"}")?)
+        let el = elevenlabs(auth: .ApiKey(std.Redacted.new("elk"))).transcription("scribe-test")?
+        let r_el = ai.transcription.generate(
+            el, audio, media_type: "audio/mpeg", language: .Some("en"), speakers: .Some(2u64),
+        )?
+        assert r_el.text == "hi el"
+
+        // AssemblyAI upload -> submit -> poll until completed.
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"upload_url\":\"https://cdn.assemblyai.com/u1\"}")?)
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"id\":\"tx-1\",\"status\":\"queued\"}")?)
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"id\":\"tx-1\",\"status\":\"completed\",\"text\":\"hi aai\"}")?)
+        let aai = assemblyai(auth: .ApiKey(std.Redacted.new("aaik"))).transcription("universal-2")?
+        let r_aai = ai.transcription.generate(aai, audio, poll: aimct_fast_poll())?
+        assert r_aai.text == "hi aai"
+        let cancel_aai: Result<(), Error> = try ai.transcription.cancel(aai, "tx-1")
+        assert aimct_err_kind(cancel_aai) == .Some(.Unsupported)
+
+        // Google transcription JSON + non-transcribe model rejection.
+        AictSeqCtrl.push(aimct_json_reply(
+            200u16,
+            "{\"candidates\":[{\"content\":{\"parts\":[{\"audioTranscription\":{\"text\":\"hi google\"}}]},\"finishReason\":\"STOP\"}]}",
+        )?)
+        let g = google(auth: .ApiKey(std.Redacted.new("gk")))
+        let g_tx = g.transcription("test-transcribe")?
+        let r_g = ai.transcription.generate(g_tx, audio, language: .Some("en-US"), diarize: true)?
+        assert r_g.text == "hi google"
+        let g_bad = g.transcription("test-general")?
+        let bad_res: Result<TranscriptionResponse, Error> = try ai.transcription.generate(g_bad, audio)
+        assert aimct_err_kind(bad_res) == .Some(.Unsupported)
+
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 8u64
+        let b_w = aimct_body_str(reqs[0u64].body)
+        assert aimct_contains(b_w, "name=\"language\"\r\n\r\nen\r\n")
+        assert aimct_contains(b_w, "name=\"response_format\"\r\n\r\nverbose_json\r\n")
+        assert aimct_contains(b_w, "name=\"timestamp_granularities[]\"\r\n\r\nword\r\n")
+        let b_gt = aimct_body_str(reqs[1u64].body)
+        assert aimct_contains(b_gt, "name=\"languages[]\"\r\n\r\nfr\r\n")
+        assert !aimct_contains(b_gt, "name=\"language\"")
+        assert reqs[2u64].url == "https://api.deepgram.com/v1/listen?model=nova-test&smart_format=true&detect_language=true&diarize_model=latest&utterances=true"
+        assert reqs[2u64].headers.get("Content-Type") == .Some("audio/mpeg")
+        let b_el = aimct_body_str(reqs[3u64].body)
+        assert aimct_contains(b_el, "name=\"model_id\"\r\n\r\nscribe-test\r\n")
+        assert aimct_contains(b_el, "name=\"diarize\"\r\n\r\ntrue\r\n")
+        assert aimct_contains(b_el, "name=\"num_speakers\"\r\n\r\n2\r\n")
+        assert reqs[4u64].url == "https://api.assemblyai.com/v2/upload"
+        assert reqs[4u64].headers.get("Authorization") == .Some("aaik")
+        assert reqs[5u64].url == "https://api.assemblyai.com/v2/transcript"
+        assert reqs[6u64].url == "https://api.assemblyai.com/v2/transcript/tx-1"
+        assert reqs[7u64].url == "https://generativelanguage.googleapis.com/v1beta/models/test-transcribe:generateContent"
+        assert aimct_contains(aimct_body_str(reqs[7u64].body), "\"audioTranscriptionConfig\"")
+    }
+}
+
+test "ai.embed routes OpenAI, Google, Vertex, and Azure" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        AictSeqCtrl.push(aimct_json_reply(
+            200u16,
+            "{\"model\":\"m\",\"data\":[{\"index\":0,\"embedding\":[0.1,0.2]}],\"usage\":{\"prompt_tokens\":2,\"total_tokens\":2}}",
+        )?)
+        let oa = openai(auth: .ApiKey(std.Redacted.new("sk"))).embedding("test-emb")?
+        let r1 = embed(oa, ["hello"])?
+        assert r1.vectors.len() == 1u64 && r1.vectors[0u64].values.len() == 2u64
+
+        AictSeqCtrl.push(aimct_json_reply(
+            200u16,
+            "{\"predictions\":[{\"embeddings\":{\"values\":[0.5,0.6]}}]}",
+        )?)
+        let vx = google_vertex(project: "proj", location: "us-central1", auth: .Bearer(std.Redacted.new("tok")))
+            .embedding("test-emb")?
+        let r2 = embed(vx, ["hello"])?
+        assert r2.vectors.len() == 1u64
+
+        // Vertex embedContent rejects Express Mode API keys without custom base_url.
+        let vx_exp = google_vertex(auth: .ApiKey(std.Redacted.new("vk"))).embedding("test-emb", .Some(.Google))?
+        let exp_res: Result<EmbeddingResponse, Error> = try embed(vx_exp, ["hello"])
+        assert aimct_err_kind(exp_res) == .Some(.InvalidRequest)
+
+        AictSeqCtrl.push(aimct_json_reply(
+            200u16,
+            "{\"model\":\"m\",\"data\":[{\"index\":0,\"embedding\":[1.0]}],\"usage\":{\"prompt_tokens\":1,\"total_tokens\":1}}",
+        )?)
+        let az = azure(resource_name: "myres", auth: .ApiKey(std.Redacted.new("azk"))).embedding("test-emb")?
+        let _ = embed(az, ["hi"])?
+
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 3u64
+        assert reqs[0u64].url == "https://api.openai.com/v1/embeddings"
+        assert reqs[1u64].url == "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/proj/locations/us-central1/publishers/google/models/test-emb:predict"
+        assert reqs[2u64].headers.get("api-key") == .Some("azk")
+        assert aimct_contains(reqs[2u64].url, "/embeddings")
+    }
+}
+
+test "ai.decide routes SystemOne, OpenAI, Google, Azure, Vertex, and Cloudflare" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let input: Vec<DecisionPart> = [.Text { text: "Refund please" }]
+        let qs: Vec<DecisionQuestion> = [.Predicate { name: "refund", instructions: "Is this a refund?" }]
+        let s1_body = "{\"model\":\"m\",\"answers\":{\"refund\":{\"type\":\"noul\",\"noul\":0.9}}}"
+        let oa_body = "{\"model\":\"m\",\"answers\":[{\"type\":\"predicate\",\"name\":\"refund\",\"probability\":0.9,\"confidence\":0.9}]}"
+        let cf_body = "{\"result\":{\"state\":\"Completed\",\"result\":{\"model\":\"m\",\"answers\":{\"refund\":{\"type\":\"noul\",\"noul\":0.9}}}},\"success\":true}"
+
+        AictSeqCtrl.push(aimct_json_reply(200u16, s1_body)?)
+        let ts = typesafe_ai(auth: .ApiKey(std.Redacted.new("tsk"))).decision("m")?
+        assert decide(ts, input, qs)?.answers[0u64].verdict == .Some(true)
+
+        AictSeqCtrl.push(aimct_json_reply(200u16, oa_body)?)
+        let oa = openai(auth: .ApiKey(std.Redacted.new("sk"))).decision("m")?
+        assert decide(oa, input, qs)?.answers[0u64].verdict == .Some(true)
+
+        AictSeqCtrl.push(aimct_json_reply(200u16, s1_body)?)
+        let g = google(auth: .ApiKey(std.Redacted.new("gk"))).decision("m")?
+        assert decide(g, input, qs)?.answers[0u64].verdict == .Some(true)
+
+        AictSeqCtrl.push(aimct_json_reply(200u16, oa_body)?)
+        let az = azure(resource_name: "myres", auth: .ApiKey(std.Redacted.new("azk"))).decision("m")?
+        assert decide(az, input, qs)?.answers[0u64].verdict == .Some(true)
+
+        AictSeqCtrl.push(aimct_json_reply(200u16, s1_body)?)
+        let vx = google_vertex(project: "proj", location: "us-central1", auth: .Bearer(std.Redacted.new("tok")))
+            .decision("m")?
+        assert decide(vx, input, qs)?.answers[0u64].verdict == .Some(true)
+
+        AictSeqCtrl.push(aimct_json_reply(200u16, cf_body)?)
+        let cfw = cloudflare_workers_ai(account_id: "acc1", auth: .ApiKey(std.Redacted.new("cfk"))).decision("m")?
+        assert decide(cfw, input, qs)?.answers[0u64].verdict == .Some(true)
+
+        AictSeqCtrl.push(aimct_json_reply(200u16, cf_body)?)
+        let cfgw = cloudflare_ai_gateway(account_id: "acc1", gateway_id: "gw1", auth: .ApiKey(std.Redacted.new("cfk")))
+            .decision("m")?
+        assert decide(cfgw, input, qs)?.answers[0u64].verdict == .Some(true)
+
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 7u64
+        assert reqs[0u64].url == "https://api.typesafe.ai/v1/systemone"
+        assert reqs[0u64].headers.get("TypeSafe-Danger-Zone-Images") == .Some("true")
+        assert reqs[1u64].url == "https://api.openai.com/v1/decisions"
+        assert reqs[2u64].url == "https://generativelanguage.googleapis.com/v1beta/decisions"
+        assert aimct_contains(reqs[3u64].url, "/decisions")
+        assert reqs[3u64].headers.get("api-key") == .Some("azk")
+        assert reqs[4u64].url == "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/proj/locations/us-central1/decisions"
+        assert reqs[5u64].url == "https://api.cloudflare.com/client/v4/accounts/acc1/ai/run"
+        assert reqs[6u64].url == "https://api.cloudflare.com/client/v4/accounts/acc1/ai/run"
+        assert reqs[6u64].headers.get("cf-aig-gateway-id") == .Some("gw1")
+    }
+}
+
+test "ai.experimental.extract calls Cloudflare Workers AI Run API and rejects other providers" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let fields: Vec<ExtractionFieldSpec> = [
+            ExtractionFieldSpec { name: "code", kind: "text", description: "Status code" },
+        ]
+        AictSeqCtrl.push(aimct_json_reply(
+            200u16,
+            "{\"result\":{\"model\":\"@cf/org/extract\",\"answers\":{\"code\":{\"type\":\"text\",\"value\":\"OK\"}}},\"success\":true}",
+        )?)
+        let cf = cloudflare_workers_ai(account_id: "acc1", auth: .ApiKey(std.Redacted.new("cfk")))
+            .model("@cf/org/extract")
+        let res = ai.experimental.extract(cf, "Code is OK", fields)?
+        assert res.answers.len() == 1u64 && res.answers[0u64].value_json == "\"OK\""
+
+        let oa = openai(auth: .ApiKey(std.Redacted.new("sk"))).model("m")
+        let bad: Result<ExtractionResponse, Error> = try ai.experimental.extract(oa, "Code is OK", fields)
+        assert aimct_err_kind(bad) == .Some(.Unsupported)
+
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0u64].url == "https://api.cloudflare.com/client/v4/accounts/acc1/ai/run/@cf/org/extract"
+    }
+}
+
+test "media submit does not retry on 500 and retries on 429 and 503" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let vid = xai(auth: .ApiKey(std.Redacted.new("xk"))).video("m")?
+        AictSeqCtrl.push(aimct_json_reply(500u16, "{\"error\":{\"message\":\"boom\"}}")?)
+        let r500: Result<VideoJobSnapshot, Error> = try ai.video.start(vid, "waves")
+        assert r500 is .Err(_)
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        http.ClientStubCtrl.clear_requests()
+        AictSeqCtrl.push(aimct_json_reply(429u16, "{\"error\":{\"message\":\"slow\"}}")?)
+        AictSeqCtrl.push(aimct_json_reply(503u16, "{\"error\":{\"message\":\"busy\"}}")?)
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"request_id\":\"v-1\"}")?)
+        let started = ai.video.start(vid, "waves")?
+        assert started.id == "v-1"
+        assert http.ClientStubCtrl.request_count() == 3u64
+    }
+}
+
+test "media cancel never retries even on 503" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let ali_vid = alibaba(location: "ap-southeast-1", auth: .ApiKey(std.Redacted.new("ak"))).video("m")?
+        AictSeqCtrl.push(aimct_json_reply(503u16, "{\"error\":{\"message\":\"busy\"}}")?)
+        let r_cancel: Result<(), Error> = try ai.video.cancel(ali_vid, "t-1")
+        assert r_cancel is .Err(_)
+        assert http.ClientStubCtrl.request_count() == 1u64
+    }
+}
+
+test "multipart Content-Type replaces caller-supplied header case-insensitively" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let oa_tx = openai(auth: .ApiKey(std.Redacted.new("sk"))).transcription("m")?
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"text\":\"hi\"}")?)
+        let _ = ai.transcription.generate(
+            oa_tx,
+            [1u8, 2u8],
+            media_type: "audio/mpeg",
+            headers: [Header { name: "content-type", value: "application/json" }],
+        )?
+        let tx_reqs = http.ClientStubCtrl.requests()
+        assert tx_reqs.len() == 1u64
+        assert aimct_contains(tx_reqs[0u64].headers.get("Content-Type") ?? "", "multipart/form-data; boundary=")
+    }
+}
+
+test "ai.transcription.result preserves polling_url across subsequent polls" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let aai = assemblyai(auth: .ApiKey(std.Redacted.new("aaik"))).transcription("m")?
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"id\":\"tx-1\",\"status\":\"queued\"}")?)
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"id\":\"tx-1\",\"status\":\"completed\",\"text\":\"done\"}")?)
+        let tx_done = ai.transcription.result(aai, "tx-1", polling_url: "/proxy/tx-1", poll: aimct_fast_poll())?
+        assert tx_done.text == "done"
+        let poll_reqs = http.ClientStubCtrl.requests()
+        assert poll_reqs.len() == 2u64
+        assert poll_reqs[0u64].url.ends_with("/proxy/tx-1")
+        assert poll_reqs[1u64].url.ends_with("/proxy/tx-1")
+    }
+}
+
+test "ai.speech.generate accepts language for opencode and rejects it for openai" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let oc_sp = opencode(auth: .ApiKey(std.Redacted.new("ok"))).speech("m")?
+        AictSeqCtrl.push(aimct_bytes_reply(200u16, "audio/mpeg", [0xFFu8])?)
+        let _ = ai.speech.generate(oc_sp, "bonjour", voice: "v", language: .Some("fr"))?
+        let sp_reqs = http.ClientStubCtrl.requests()
+        assert sp_reqs.len() == 1u64
+        assert aimct_contains(aimct_body_str(sp_reqs[0u64].body), "\"language\":\"fr\"")
+
+        let oa_sp = openai(auth: .ApiKey(std.Redacted.new("sk"))).speech("m")?
+        let oa_lang: Result<SpeechResponse, Error> =
+            try ai.speech.generate(oa_sp, "bonjour", voice: "v", language: .Some("fr"))
+        assert aimct_err_kind(oa_lang) == .Some(.Unsupported)
+    }
+}
+
+test "cloudflare_ai_gateway decision accepts gateway_api_key alone" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let cfgw = cloudflare_ai_gateway(
+            account_id: "acc1",
+            gateway_id: "gw1",
+            gateway_api_key: .Some(std.Redacted.new("gw-only")),
+        ).decision("m")?
+        AictSeqCtrl.push(aimct_json_reply(
+            200u16,
+            "{\"success\":true,\"result\":{\"model\":\"m\",\"answers\":{\"ok\":{\"type\":\"noul\",\"noul\":0.9}}}}",
+        )?)
+        let dec = decide(cfgw, [.Text { text: "hi" }], [.Predicate { name: "ok", instructions: "ok?" }])?
+        assert dec.answers.len() == 1u64
+        let gw_reqs = http.ClientStubCtrl.requests()
+        assert gw_reqs[0u64].headers.get("Authorization") == .Some("Bearer gw-only")
+    }
+}

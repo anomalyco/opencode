@@ -1,0 +1,2319 @@
+/// High-level media, embedding, decision, and experimental extraction APIs over `http.Client`
+/// (`namespace ai`, prefix `aimc_`).
+///
+/// Zero `provide` and zero FFI: callers wire `http.Client` and `std.sys.Clock` at the application
+/// root (or `http.Client.Stub` and `std.sys.Clock.Fixed` in tests). Reuses the AI-aware retry loop,
+/// error classification, and sliced-sleep cancellation helpers from `src/client.blood`.
+namespace ai
+
+// ---------------------------------------------------------------------------
+// Public options & enums
+// ---------------------------------------------------------------------------
+
+/// Options shared by async job `status`, `result`, and `cancel` calls.
+pub struct MediaJobOptions {
+    /// Optional provider-supplied polling URL (relative or absolute).
+    pub polling_url: str = "",
+    pub headers: Vec<Header> = [],
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
+    /// Defaults to 64 MiB (above `http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES`).
+    pub max_response_bytes: u64 = 67_108_864u64,
+    pub retry: RetryOptions = RetryOptions {},
+    pub poll: PollPolicy = PollPolicy {},
+}
+
+/// Options for `ai.image.generate` and `ai.image.start`.
+pub struct ImageOptions {
+    pub n: u64 = 1u64,
+    pub size: Option<str> = .None,
+    pub aspect_ratio: Option<str> = .None,
+    pub quality: Option<str> = .None,
+    pub response_format: Option<str> = .None,
+    pub seed: Option<i64> = .None,
+    pub images: Vec<MediaPart> = [],
+    pub mask: Option<MediaPart> = .None,
+    pub previous_interaction_id: str = "",
+    pub openai_image_input: Option<OpenAiImageInput> = .None,
+    pub headers: Vec<Header> = [],
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
+    /// Defaults to 64 MiB (above `http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES`).
+    pub max_response_bytes: u64 = 67_108_864u64,
+    pub retry: RetryOptions = RetryOptions {},
+    pub poll: PollPolicy = PollPolicy {},
+}
+
+/// Options for `ai.video.generate` and `ai.video.start`.
+pub struct VideoOptions {
+    pub duration_sec: Option<u64> = .None,
+    pub aspect_ratio: str = "",
+    pub resolution: str = "",
+    pub size: str = "",
+    pub fps: Option<u64> = .None,
+    pub seed: Option<i64> = .None,
+    pub generate_audio: Option<bool> = .None,
+    pub image_url: str = "",
+    pub extra_json: str = "",
+    pub headers: Vec<Header> = [],
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
+    /// Defaults to 64 MiB (above `http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES`).
+    pub max_response_bytes: u64 = 67_108_864u64,
+    pub retry: RetryOptions = RetryOptions {},
+    pub poll: PollPolicy = PollPolicy {},
+}
+
+/// Options for `ai.speech.generate`.
+pub struct SpeechOptions {
+    pub voice: str = "",
+    pub format: Option<str> = .None,
+    pub speed: Option<f64> = .None,
+    pub language: Option<str> = .None,
+    pub headers: Vec<Header> = [],
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
+    /// Defaults to 64 MiB (above `http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES`).
+    pub max_response_bytes: u64 = 67_108_864u64,
+    pub retry: RetryOptions = RetryOptions {},
+}
+
+/// Timestamp granularity requested for `ai.transcription.generate` and `ai.transcription.start`.
+@derive(Copy, Eq, Show)
+pub enum TranscriptionTimestamps {
+    Segment,
+    Word,
+}
+
+/// Options for `ai.transcription.generate` and `ai.transcription.start`.
+pub struct TranscriptionOptions {
+    /// MIME type of inline `audio` bytes (for example `"audio/mpeg"`). Sniffed when empty.
+    pub media_type: str = "",
+    /// Remote audio URL for providers that accept hosted audio (Deepgram, ElevenLabs, AssemblyAI,
+    /// Google). Pass an empty `audio` vector when supplying `audio_url`.
+    pub audio_url: Option<str> = .None,
+    pub language: Option<str> = .None,
+    pub prompt: Option<str> = .None,
+    pub diarize: bool = false,
+    pub speakers: Option<u64> = .None,
+    pub timestamps: Option<TranscriptionTimestamps> = .None,
+    pub headers: Vec<Header> = [],
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
+    /// Defaults to 64 MiB (above `http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES`).
+    pub max_response_bytes: u64 = 67_108_864u64,
+    pub retry: RetryOptions = RetryOptions {},
+    pub poll: PollPolicy = PollPolicy {},
+}
+
+/// Options for `ai.embed`.
+pub struct EmbedOptions {
+    pub dimensions: Option<u64> = .None,
+    pub task_type: str = "",
+    pub input_type: str = "",
+    pub title: str = "",
+    pub auto_truncate: Option<bool> = .None,
+    pub batch: bool = false,
+    pub headers: Vec<Header> = [],
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
+    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
+    pub retry: RetryOptions = RetryOptions {},
+}
+
+/// Options for `ai.decide`.
+pub struct DecisionOptions {
+    pub media_placement: DecisionMediaPlacement = .Default,
+    pub media_resolution: Option<str> = .None,
+    pub prompt_cache_key: Option<str> = .None,
+    pub prompt_cache_mode: Option<str> = .None,
+    pub prompt_cache_ttl: Option<str> = .None,
+    pub safety_identifier: Option<str> = .None,
+    pub headers: Vec<Header> = [],
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
+    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
+    pub retry: RetryOptions = RetryOptions {},
+}
+
+/// Options for `ai.experimental.extract`.
+pub struct ExtractOptions {
+    pub raw_fields_json: str = "",
+    pub headers: Vec<Header> = [],
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
+    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
+    pub retry: RetryOptions = RetryOptions {},
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic multipart/form-data builder (no Random capability required)
+// ---------------------------------------------------------------------------
+
+priv struct AimcFormPart {
+    name: str,
+    filename: Option<str> = .None,
+    content_type: Option<str> = .None,
+    data: Vec<u8>,
+}
+
+priv fn aimc_text_part(name: str, value: str) -> AimcFormPart {
+    AimcFormPart { name: name.clone(), data: std.bytes.of_str(value) }
+}
+
+priv fn aimc_file_part(name: str, filename: str, content_type: str, data: [u8]) -> AimcFormPart {
+    let copy: Vec<u8> = Vec.with_capacity(data.len())
+    copy.push_bytes(data)
+    AimcFormPart {
+        name: name.clone(),
+        filename: .Some(filename.clone()),
+        content_type: if content_type.len() > 0u64 { .Some(content_type.clone()) } else { .None },
+        data: move copy,
+    }
+}
+
+priv fn aimc_push_quoted_param(mut out: std.bytes.Bytes, raw: str) {
+    for i in 0u64..raw.len() {
+        let b = raw.byte(i)
+        if b == '"' {
+            out.push_str("%22")
+        } else if b == '\r' {
+            out.push_str("%0D")
+        } else if b == '\n' {
+            out.push_str("%0A")
+        } else {
+            out.push_byte(b)
+        }
+    }
+}
+
+priv fn aimc_bytes_contains(haystack: [u8], needle: [u8]) -> bool {
+    if needle.len() == 0u64 { return true }
+    if haystack.len() < needle.len() { return false }
+    std.bytes.find(haystack, 0u64, haystack.len(), needle) < haystack.len()
+}
+
+priv fn aimc_choose_boundary(parts: [AimcFormPart]) -> str {
+    let counter: u64 = 0u64
+    loop {
+        let candidate = "----ai-blood-boundary-${counter}"
+        let needle = std.bytes.of_str(candidate)
+        let nv = needle.view_of()
+        for i in 0u64..parts.len() {
+            if aimc_bytes_contains(parts[i].data.view_of(), nv) {
+                break
+            }
+        } else {
+            return candidate
+        }
+        counter += 1u64
+    }
+}
+
+priv fn aimc_encode_multipart(parts: [AimcFormPart]) -> (str, Vec<u8>) {
+    let boundary = aimc_choose_boundary(parts)
+    let cap: u64 = boundary.len() + 8u64
+    for i in 0u64..parts.len() {
+        cap += boundary.len() + parts[i].name.len() + parts[i].data.len() + 128u64
+    }
+    let out = std.bytes.Bytes.with_capacity(cap)
+    for i in 0u64..parts.len() {
+        let part = parts[i]
+        out.push_str("--")
+        out.push_str(boundary)
+        out.push_str("\r\nContent-Disposition: form-data; name=\"")
+        aimc_push_quoted_param(mut out, part.name)
+        out.push_byte('"')
+        if part.filename is .Some(fname) {
+            out.push_str("; filename=\"")
+            aimc_push_quoted_param(mut out, fname)
+            out.push_byte('"')
+        }
+        out.push_str("\r\n")
+        if part.content_type is .Some(ct) {
+            out.push_str("Content-Type: ")
+            out.push_str(ct)
+            out.push_str("\r\n")
+        }
+        out.push_str("\r\n")
+        out.push_bytes(part.data.view_of())
+        out.push_str("\r\n")
+    }
+    out.push_str("--")
+    out.push_str(boundary)
+    out.push_str("--\r\n")
+    ("multipart/form-data; boundary=${boundary}", std.bytes.Bytes.into_vec(move out))
+}
+
+/// Maps a MIME type to its canonical filename extension (matching `mediaTypeExtension` in
+/// `packages/ai/src/utils/media-type.ts`).
+priv fn aimc_media_type_ext(media_type: str) -> Option<str> {
+    let base = ais_base_media_type(media_type)
+    match base {
+        "audio/mpeg" | "audio/mp3" => .Some("mp3"),
+        "audio/mp4" | "audio/m4a" | "audio/x-m4a" => .Some("m4a"),
+        "audio/wav" | "audio/wave" | "audio/x-wav" => .Some("wav"),
+        "audio/ogg" => .Some("ogg"),
+        "audio/flac" | "audio/x-flac" => .Some("flac"),
+        "audio/webm" | "video/webm" => .Some("webm"),
+        "audio/aac" => .Some("aac"),
+        "audio/aiff" => .Some("aif"),
+        "video/mp4" => .Some("mp4"),
+        "video/quicktime" => .Some("mov"),
+        "video/x-matroska" => .Some("mkv"),
+        "video/x-msvideo" => .Some("avi"),
+        "image/png" => .Some("png"),
+        "image/jpeg" => .Some("jpg"),
+        "image/gif" => .Some("gif"),
+        "image/webp" => .Some("webp"),
+        "image/avif" => .Some("avif"),
+        "image/heic" => .Some("heic"),
+        "image/heif" => .Some("heif"),
+        "application/pdf" => .Some("pdf"),
+        _ => .None,
+    }
+}
+
+priv fn aimc_percent(raw: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, raw, .Component)
+    out
+}
+
+priv fn aimc_append_query_pairs(path: str, pairs: [(str, str)]) -> str {
+    if pairs.len() == 0u64 { return path.clone() }
+    let out = path.clone()
+    let sep = if ais_find_from(path, "?", 0u64).is_some() { "&" } else { "?" }
+    for i in 0u64..pairs.len() {
+        out.push(sep)
+        out.push(aimc_percent(pairs[i].0))
+        out.push("=")
+        out.push(aimc_percent(pairs[i].1))
+        sep = "&"
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Provider modality protocol selection & model accessors
+// ---------------------------------------------------------------------------
+
+priv fn aimc_pick_proto<P: std.Copy + std.Eq + std.Show>(
+    provider_id: str,
+    modality: str,
+    supported: [P],
+    requested: Option<P>,
+) -> P fails { Error } {
+    if supported.len() == 0u64 {
+        fail ais_unsupported("provider ${provider_id} does not support ${modality}")
+    }
+    let .Some(want) = requested else {
+        return supported[0u64]
+    }
+    for i in 0u64..supported.len() {
+        if supported[i] == want { return supported[i] }
+    }
+    fail ais_unsupported("provider ${provider_id} does not support ${modality} protocol ${want}")
+}
+
+priv fn aimc_image_protocols(p: Provider) -> Vec<ImageProtocol> {
+    if p.kind is .OpenAiCompatible { .. } { return [.OpenAi] }
+    match p.provider_id {
+        "openai" | "azure" | "digitalocean" | "deepinfra" | "openrouter" | "vercel-ai-gateway" => [.OpenAi],
+        "google" | "google-vertex" => [.Google, .GoogleInteractions],
+        "opencode" => [.OpenAi, .Google, .GoogleInteractions, .Xai],
+        "xai" => [.Xai],
+        "meta" => [.Meta],
+        "minimax" => [.Minimax],
+        "zai" => [.Zai],
+        "alibaba" => [.Alibaba],
+        "cloudflare-workers-ai" => [.CloudflareWorkersAi],
+        _ => [],
+    }
+}
+
+priv fn aimc_video_protocols(p: Provider) -> Vec<VideoProtocol> {
+    match p.provider_id {
+        "xai" => [.Xai],
+        "meta" => [.Meta],
+        "minimax" => [.Minimax],
+        "openrouter" => [.OpenRouter],
+        "google" => [.GoogleInteractions],
+        "byteplus" | "volcengine" => [.Seedance],
+        "alibaba" => [.Alibaba],
+        "opencode" => [.GoogleInteractions, .Xai, .Minimax, .Seedance, .Meta, .OpenRouter],
+        _ => [],
+    }
+}
+
+priv fn aimc_speech_protocols(p: Provider) -> Vec<SpeechProtocol> {
+    if p.kind is .OpenAiCompatible { .. } { return [.OpenAi] }
+    match p.provider_id {
+        "openai" | "opencode" => [.OpenAi],
+        "elevenlabs" => [.ElevenLabs],
+        "deepgram" => [.Deepgram],
+        "cartesia" => [.Cartesia],
+        "google" | "google-vertex" => [.Google],
+        "xai" => [.Xai],
+        _ => [],
+    }
+}
+
+priv fn aimc_transcription_protocols(p: Provider) -> Vec<TranscriptionProtocol> {
+    if p.kind is .OpenAiCompatible { .. } { return [.OpenAi] }
+    match p.provider_id {
+        "openai" | "opencode" => [.OpenAi],
+        "deepgram" => [.Deepgram],
+        "elevenlabs" => [.ElevenLabs],
+        "assemblyai" => [.AssemblyAi],
+        "google" | "google-vertex" => [.Google],
+        _ => [],
+    }
+}
+
+priv fn aimc_embedding_protocols(p: Provider) -> Vec<EmbeddingProtocol> {
+    if p.kind is .OpenAiCompatible { .. } { return [.OpenAi] }
+    match p.provider_id {
+        "openai" | "opencode" | "openrouter" | "digitalocean" | "deepinfra"
+        | "fireworks" | "vercel-ai-gateway" | "alibaba" | "azure" => [.OpenAi],
+        "cohere" => [.OpenAi, .Cohere],
+        "google" => [.Google],
+        "google-vertex" => [.Vertex, .Google],
+        _ => [],
+    }
+}
+
+priv fn aimc_decision_protocols(p: Provider) -> Vec<DecisionProtocol> {
+    if p.kind is .OpenAiCompatible { .. } { return [.SystemOne] }
+    match p.provider_id {
+        "typesafe-ai" | "digitalocean" | "baseten" | "openrouter" => [.SystemOne],
+        "opencode" => [.SystemOne, .OpenAi],
+        "openai" | "vercel-ai-gateway" | "azure" => [.OpenAi],
+        "google" | "google-vertex" => [.Google],
+        "cloudflare-workers-ai" | "cloudflare-ai-gateway" => [.Cloudflare],
+        _ => [],
+    }
+}
+
+priv fn aimc_bind_model(provider: Provider, id: str, api: AiprModelApi) -> Model {
+    Model {
+        provider: aipr_clone_provider(provider),
+        model_id: id.clone(),
+        api,
+    }
+}
+
+/// Binds an image model on `provider`, optionally selecting `api` when the provider serves
+/// multiple image protocols (such as `google`, `google-vertex`, or `opencode`).
+/// Fails with `ErrorKind.Unsupported` when `provider` does not support image generation or `api`.
+pub fn Provider.image(
+    provider: Provider,
+    id: str,
+    api: Option<ImageProtocol> = .None,
+) -> Model fails { Error } {
+    let supported = aimc_image_protocols(provider)
+    let proto = aimc_pick_proto(provider.provider_id, "image", supported.view_of(), api)?
+    aimc_bind_model(provider, id, .Image { proto })
+}
+
+/// Binds a video model on `provider`, optionally selecting `api` (for example on `opencode`).
+/// Fails with `ErrorKind.Unsupported` when `provider` does not support video generation or `api`.
+pub fn Provider.video(
+    provider: Provider,
+    id: str,
+    api: Option<VideoProtocol> = .None,
+) -> Model fails { Error } {
+    let supported = aimc_video_protocols(provider)
+    let proto = aimc_pick_proto(provider.provider_id, "video", supported.view_of(), api)?
+    aimc_bind_model(provider, id, .Video { proto })
+}
+
+/// Binds a speech synthesis model on `provider`, optionally selecting `api`.
+/// Fails with `ErrorKind.Unsupported` when `provider` does not support speech or `api`.
+pub fn Provider.speech(
+    provider: Provider,
+    id: str,
+    api: Option<SpeechProtocol> = .None,
+) -> Model fails { Error } {
+    let supported = aimc_speech_protocols(provider)
+    let proto = aimc_pick_proto(provider.provider_id, "speech", supported.view_of(), api)?
+    aimc_bind_model(provider, id, .Speech { proto })
+}
+
+/// Binds a transcription model on `provider`, optionally selecting `api`.
+/// Fails with `ErrorKind.Unsupported` when `provider` does not support transcription or `api`.
+pub fn Provider.transcription(
+    provider: Provider,
+    id: str,
+    api: Option<TranscriptionProtocol> = .None,
+) -> Model fails { Error } {
+    let supported = aimc_transcription_protocols(provider)
+    let proto = aimc_pick_proto(provider.provider_id, "transcription", supported.view_of(), api)?
+    aimc_bind_model(provider, id, .Transcription { proto })
+}
+
+/// Binds an embedding model on `provider`, optionally selecting `api` (for example on
+/// `google-vertex` or `cohere`).
+/// Fails with `ErrorKind.Unsupported` when `provider` does not support embeddings or `api`.
+pub fn Provider.embedding(
+    provider: Provider,
+    id: str,
+    api: Option<EmbeddingProtocol> = .None,
+) -> Model fails { Error } {
+    let supported = aimc_embedding_protocols(provider)
+    let proto = aimc_pick_proto(provider.provider_id, "embedding", supported.view_of(), api)?
+    aimc_bind_model(provider, id, .Embedding { proto })
+}
+
+/// Binds a decision model on `provider`, optionally selecting `api` (for example on `opencode`).
+/// Fails with `ErrorKind.Unsupported` when `provider` does not support decisions or `api`.
+pub fn Provider.decision(
+    provider: Provider,
+    id: str,
+    api: Option<DecisionProtocol> = .None,
+) -> Model fails { Error } {
+    let supported = aimc_decision_protocols(provider)
+    let proto = aimc_pick_proto(provider.provider_id, "decision", supported.view_of(), api)?
+    aimc_bind_model(provider, id, .Decision { proto })
+}
+
+priv fn aimc_resolve_image_proto(model: Model) -> ImageProtocol fails { Error } {
+    match model.api {
+        .Image { proto } => proto,
+        .Default => {
+            let s = aimc_image_protocols(model.provider)
+            aimc_pick_proto(model.provider.provider_id, "image", s.view_of(), .None)?
+        },
+        _ => fail ais_unsupported("model ${model} is not bound to the image modality"),
+    }
+}
+
+priv fn aimc_resolve_video_proto(model: Model) -> VideoProtocol fails { Error } {
+    match model.api {
+        .Video { proto } => proto,
+        .Default => {
+            let s = aimc_video_protocols(model.provider)
+            aimc_pick_proto(model.provider.provider_id, "video", s.view_of(), .None)?
+        },
+        _ => fail ais_unsupported("model ${model} is not bound to the video modality"),
+    }
+}
+
+priv fn aimc_resolve_speech_proto(model: Model) -> SpeechProtocol fails { Error } {
+    match model.api {
+        .Speech { proto } => proto,
+        .Default => {
+            let s = aimc_speech_protocols(model.provider)
+            aimc_pick_proto(model.provider.provider_id, "speech", s.view_of(), .None)?
+        },
+        _ => fail ais_unsupported("model ${model} is not bound to the speech modality"),
+    }
+}
+
+priv fn aimc_resolve_transcription_proto(model: Model) -> TranscriptionProtocol fails { Error } {
+    match model.api {
+        .Transcription { proto } => proto,
+        .Default => {
+            let s = aimc_transcription_protocols(model.provider)
+            aimc_pick_proto(model.provider.provider_id, "transcription", s.view_of(), .None)?
+        },
+        _ => fail ais_unsupported("model ${model} is not bound to the transcription modality"),
+    }
+}
+
+priv fn aimc_resolve_embedding_proto(model: Model) -> EmbeddingProtocol fails { Error } {
+    match model.api {
+        .Embedding { proto } => proto,
+        .Default => {
+            let s = aimc_embedding_protocols(model.provider)
+            aimc_pick_proto(model.provider.provider_id, "embedding", s.view_of(), .None)?
+        },
+        _ => fail ais_unsupported("model ${model} is not bound to the embedding modality"),
+    }
+}
+
+priv fn aimc_resolve_decision_proto(model: Model) -> DecisionProtocol fails { Error } {
+    match model.api {
+        .Decision { proto } => proto,
+        .Default => {
+            let s = aimc_decision_protocols(model.provider)
+            aimc_pick_proto(model.provider.provider_id, "decision", s.view_of(), .None)?
+        },
+        _ => fail ais_unsupported("model ${model} is not bound to the decision modality"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Endpoint, auth-header, and HTTP execution helpers
+// ---------------------------------------------------------------------------
+
+priv struct AimcEndpoint {
+    base_url: str,
+    headers: Vec<Header>,
+    err_proto: Protocol = .OpenAiChat,
+    azure_api_version: Option<str> = .None,
+    azure_query: Vec<QueryParam> = [],
+}
+
+priv enum AimcBody {
+    Empty,
+    Json { data: str },
+    Bytes { content_type: str, data: Vec<u8> },
+}
+
+@derive(Copy, Eq)
+priv enum AimcRetryMode {
+    Standard,
+    UnexecutedOnly,
+    Never,
+}
+
+priv struct AimcCallPolicy {
+    timeout: http.ClientTimeout,
+    max_response_bytes: u64,
+    retry: RetryOptions,
+    retry_mode: AimcRetryMode = .Standard,
+}
+
+priv fn aimc_auth_headers(
+    auth: Auth,
+    provider_id: str,
+    key_header: str,
+    key_prefix: str,
+) -> Vec<Header> fails { Error } {
+    match auth {
+        .Unset => fail aipr_missing_auth(provider_id),
+        .Keyless => [],
+        .ApiKey { key } => {
+            let raw = aipr_require_secret(key, provider_id, "API key")?
+            if key_header.len() == 0u64 { return [] }
+            [Header { name: key_header.clone(), value: "${key_prefix}${raw}" }]
+        },
+        .Bearer { token } => {
+            let raw = aipr_require_secret(token, provider_id, "bearer token")?
+            [Header { name: "Authorization", value: "Bearer ${raw}" }]
+        },
+        .Aws { .. } => fail ais_invalid_req("provider ${provider_id} does not accept AWS SigV4 credentials"),
+    }
+}
+
+priv fn aimc_custom_base(p: Provider) -> Option<str> fails { Error } {
+    match p.kind {
+        .Static { base_url, .. } | .MediaOnly { base_url } => match base_url {
+            .Some(u) => aicld_normalize_base_url(u, p.provider_id)?,
+            .None => .None,
+        },
+        .OpenAiCompatible { base_url, .. } => {
+            let .Some(norm) = aicld_normalize_base_url(base_url, p.provider_id)? else {
+                fail ais_invalid_req("OpenAI-compatible requires baseURL")
+            }
+            .Some(norm)
+        },
+        _ => .None,
+    }
+}
+
+priv fn aimc_static_endpoint(
+    p: Provider,
+    default_base: str,
+    key_header: str,
+    key_prefix: str,
+    err_proto: Protocol,
+) -> AimcEndpoint fails { Error } {
+    let base = aimc_custom_base(p)? ?? default_base.clone()
+    let headers = aimc_auth_headers(p.auth, p.provider_id, key_header, key_prefix)?
+    AimcEndpoint { base_url: base, headers, err_proto }
+}
+
+priv fn aimc_media_preset_endpoint(p: Provider) -> AimcEndpoint fails { Error } {
+    let .Some(preset) = media_provider_preset(p.provider_id) else {
+        fail ais_invalid_req("unknown media provider: ${p.provider_id}")
+    }
+    let base = aimc_custom_base(p)? ?? preset.base_url.clone()
+    let headers = aimc_auth_headers(p.auth, p.provider_id, preset.auth_header, preset.auth_prefix)?
+    if preset.extra_header_name.len() > 0u64 {
+        set_header_ci(mut headers, preset.extra_header_name, preset.extra_header_value)
+    }
+    AimcEndpoint { base_url: base, headers, err_proto: .OpenAiChat }
+}
+
+priv fn aimc_openai_preset_endpoint(p: Provider, err_proto: Protocol) -> AimcEndpoint fails { Error } {
+    if p.kind is .OpenAiCompatible { .. } {
+        return aimc_static_endpoint(p, "", "Authorization", "Bearer ", err_proto)?
+    }
+    let .Some(preset) = provider_preset_for(p.provider_id, .OpenAiChat) else {
+        let .Some(def) = provider_preset(p.provider_id) else {
+            fail ais_invalid_req("unknown provider: ${p.provider_id}")
+        }
+        return aimc_static_endpoint(p, def.base_url, "Authorization", "Bearer ", err_proto)?
+    }
+    aimc_static_endpoint(p, preset.base_url, "Authorization", "Bearer ", err_proto)?
+}
+
+priv fn aimc_strip_trailing_v1(url: str) -> str {
+    let trimmed = ais_trim_trailing_slashes(url)
+    if trimmed.ends_with("/v1") {
+        let end = trimmed.len() - 3u64
+        return trimmed[0u64..end].clone()
+    }
+    trimmed
+}
+
+priv fn aimc_azure_config(p: Provider) -> AzureConfig fails { Error } {
+    let .Azure { resource_name, base_url, api_version, use_deployment_based_urls, query_params, .. } = p.kind else {
+        fail ais_invalid_req("expected azure provider")
+    }
+    let (aauth, _) = aipr_azure_auth(p.auth)?
+    AzureConfig {
+        auth: move aauth,
+        resource_name: resource_name.clone(),
+        base_url: base_url.clone(),
+        protocol: .OpenAiResponses,
+        api_version: api_version.clone(),
+        use_deployment_based_urls,
+        query_params: aipr_clone_query(query_params),
+    }
+}
+
+priv fn aimc_azure_endpoint(p: Provider, model_id: str) -> AimcEndpoint fails { Error } {
+    let cfg = aimc_azure_config(p)?
+    let (base, default_ver) = aicld_azure_openai_base(cfg, model_id)?
+    let headers = aimc_auth_headers(p.auth, "azure", "api-key", "")?
+    AimcEndpoint {
+        base_url: base,
+        headers,
+        err_proto: .OpenAiResponses,
+        azure_api_version: default_ver,
+        azure_query: aipr_clone_query(cfg.query_params),
+    }
+}
+
+priv fn aimc_vertex_config(p: Provider) -> VertexConfig fails { Error } {
+    let .Vertex { project, location, base_url, .. } = p.kind else {
+        fail ais_invalid_req("expected google-vertex provider")
+    }
+    let vauth = aipr_vertex_auth(p.auth)?
+    VertexConfig {
+        auth: move vauth,
+        project: project.clone(),
+        r#region: aipr_vertex_location(location),
+        base_url: base_url.clone(),
+        protocol: .Google,
+    }
+}
+
+priv fn aimc_vertex_endpoint(p: Provider, surface: AicldVertexSurface) -> AimcEndpoint fails { Error } {
+    let cfg = aimc_vertex_config(p)?
+    let resolved_auth = aicld_vertex_auth(.Google, cfg.auth)?
+    let base = aicld_vertex_base(cfg, resolved_auth.is_express, surface)?
+    let headers = aimc_auth_headers(p.auth, "google-vertex", "x-goog-api-key", "")?
+    AimcEndpoint { base_url: base, headers, err_proto: .Google }
+}
+
+priv fn aimc_alibaba_endpoint(p: Provider, suffix: str) -> AimcEndpoint fails { Error } {
+    let .Alibaba { location, workspace_id, base_url, .. } = p.kind else {
+        fail ais_invalid_req("expected alibaba provider")
+    }
+    let cfg = AlibabaConfig {
+        r#region: location.clone(),
+        workspace_id: workspace_id.clone(),
+        base_url: base_url.clone(),
+    }
+    let base = aicld_alibaba_base(cfg, suffix)?
+    let headers = aimc_auth_headers(p.auth, "alibaba", "Authorization", "Bearer ")?
+    AimcEndpoint { base_url: base, headers, err_proto: .OpenAiChat }
+}
+
+priv fn aimc_cf_workers_run_endpoint(p: Provider) -> AimcEndpoint fails { Error } {
+    let .CloudflareWorkers { account_id, base_url, .. } = p.kind else {
+        fail ais_invalid_req("expected cloudflare-workers-ai provider")
+    }
+    let cfg = CloudflareWorkersAiConfig {
+        account_id: account_id.clone(),
+        base_url: base_url.clone(),
+    }
+    let base = cf_workers_run_base_url(cfg)?
+    let headers = aimc_auth_headers(p.auth, "cloudflare-workers-ai", "Authorization", "Bearer ")?
+    AimcEndpoint { base_url: base, headers, err_proto: .OpenAiChat }
+}
+
+priv fn aimc_cf_gateway_run_endpoint(p: Provider) -> AimcEndpoint fails { Error } {
+    let .CloudflareGateway {
+        gateway_api_key, account_id, gateway_id, base_url,
+        metadata_json, cache_ttl, cache_key, skip_cache, collect_log, ..
+    } = p.kind else {
+        fail ais_invalid_req("expected cloudflare-ai-gateway provider")
+    }
+    let (key, gw_key) = aipr_cf_gateway_keys(p.auth, gateway_api_key)?
+    let cfg = CloudflareAiGatewayConfig {
+        account_id: account_id.clone(),
+        gateway_id: gateway_id.clone(),
+        base_url: base_url.clone(),
+        api_key: key,
+        gateway_api_key: gw_key,
+        protocol: .OpenAiChat,
+        metadata_json: aial_clone_opt_str(metadata_json),
+        cache_ttl,
+        cache_key: aial_clone_opt_str(cache_key),
+        skip_cache,
+        collect_log,
+    }
+    let base = cf_gateway_run_base_url(cfg)?
+    let headers = cf_gateway_request_headers(cfg)?
+    remove_header_ci(mut headers, "Content-Type")
+    AimcEndpoint { base_url: base, headers, err_proto: .OpenAiChat }
+}
+
+priv fn aimc_parse_method(method: str) -> http.Method fails { Error } {
+    match method {
+        "GET" => http.Method.Get,
+        "POST" => http.Method.Post,
+        "PUT" => http.Method.Put,
+        "DELETE" => http.Method.Delete,
+        "PATCH" => http.Method.Patch,
+        _ => fail ais_invalid_req("unsupported HTTP method: ${method}"),
+    }
+}
+
+priv fn aimc_same_host(a: str, b: str) -> bool {
+    let (ha, _) = ais_split_url_host_path(a)
+    let (hb, _) = ais_split_url_host_path(b)
+    ha.len() > 0u64 && std.text.ascii_lower_str(ha) == std.text.ascii_lower_str(hb)
+}
+
+priv fn aimc_resolve_url(ep: AimcEndpoint, path: str) -> (str, bool) fails { Error } {
+    if ais_is_http_url(path) {
+        return (path.clone(), aimc_same_host(ep.base_url, path))
+    }
+    let root = ais_trim_trailing_slashes(ep.base_url)
+    let joined = if path.len() == 0u64 {
+        root
+    } else if path.starts_with("/") {
+        "${root}${path}"
+    } else {
+        "${root}/${path}"
+    }
+    let url = aicld_append_query(joined, ep.azure_api_version, ep.azure_query)?
+    (url, true)
+}
+
+priv fn aimc_build_client_request(
+    method: http.Method,
+    url: str,
+    headers: Vec<Header>,
+    body: AimcBody,
+    policy: AimcCallPolicy,
+) -> http.ClientRequest fails { Error } {
+    let hdrs = http.ClientHeaders.new()
+    for i in 0u64..headers.len() {
+        let h = headers[i]
+        try {
+            hdrs.set(h.name, h.value)?
+        } catch {
+            err => fail ais_invalid_req("invalid HTTP header ${h.name}: ${err}"),
+        }
+    }
+    let cbody = match body {
+        .Empty => http.ClientBody.Empty,
+        .Json { data } => {
+            if !hdrs.contains("Content-Type") {
+                try {
+                    hdrs.set("Content-Type", "application/json")?
+                } catch {
+                    err => fail ais_invalid_req("invalid Content-Type header: ${err}"),
+                }
+            }
+            http.ClientBody.Json { data: data.clone() }
+        },
+        .Bytes { content_type, data } => {
+            // Multipart boundary must always replace any caller- or provider-supplied Content-Type.
+            let is_multipart = std.text.ascii_lower_str(content_type).starts_with("multipart/form-data")
+            if content_type.len() > 0u64 && (is_multipart || !hdrs.contains("Content-Type")) {
+                try {
+                    hdrs.set("Content-Type", content_type)?
+                } catch {
+                    err => fail ais_invalid_req("invalid Content-Type header: ${err}"),
+                }
+            }
+            http.ClientBody.Bytes { data: data.clone() }
+        },
+    }
+    http.ClientRequest {
+        method,
+        url: url.clone(),
+        headers: move hdrs,
+        body: move cbody,
+        timeout: policy.timeout,
+        max_response_bytes: policy.max_response_bytes,
+    }
+}
+
+priv fn aimc_execute_raw(
+    method: http.Method,
+    url: str,
+    headers: Vec<Header>,
+    body: AimcBody,
+    err_proto: Protocol,
+    policy: AimcCallPolicy,
+) -> http.ClientResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let attempt: u64 = 0u64
+    let timeouts: u64 = 0u64
+    loop {
+        aic_check_cancelled()?
+        let creq = aimc_build_client_request(method, url, headers, body, policy)?
+        let not_sent = false
+        let retry_hint: Option<bool> = .None
+        let res: Result<http.ClientResponse, http.ClientError> = try http.Client.execute(creq)
+        let err_opt: Option<Error> = match move res {
+            .Ok(resp) => {
+                if resp.status >= 200u16 && resp.status < 300u16 {
+                    return resp
+                }
+                let hs = aic_from_client_headers(resp.headers)
+                if resp.status >= 400u16 {
+                    retry_hint = parse_should_retry_headers(hs)
+                }
+                let text_body = std.text.from_utf8_lossy(resp.body.view_of())
+                .Some(classify_http_response_at(err_proto, resp.status, hs, text_body, aic_wall_ms()))
+            },
+            .Err(ce) => {
+                match ce {
+                    .Request { kind: .Connect { .. } | .Dns { .. }, .. } => { not_sent = true },
+                    .Response { status, headers: rh, kind: .Status, .. } => {
+                        if status >= 400u16 {
+                            retry_hint = parse_should_retry_headers(aic_from_client_headers(rh))
+                        }
+                    },
+                    _ => (),
+                }
+                .Some(aic_map_client_error(ce, err_proto, aic_wall_ms()))
+            },
+        }
+        if err_opt is .Some(err) {
+            let can_retry = match policy.retry_mode {
+                .Never => false,
+                .Standard => aic_should_retry(err, policy.retry, attempt, timeouts),
+                .UnexecutedOnly => attempt < policy.retry.max_retries
+                    && err.kind != .Cancelled
+                    && err.kind != .QuotaExceeded
+                    && is_unexecuted_error(err, not_sent, retry_hint),
+            }
+            if !can_retry {
+                fail err
+            }
+            aic_wait_retry(err, policy.retry, attempt)?
+            if err.kind == .Timeout { timeouts += 1u64 }
+            attempt += 1u64
+        }
+    }
+}
+
+priv fn aimc_send(
+    provider: Provider,
+    ep: AimcEndpoint,
+    method: http.Method,
+    path: str,
+    proto_headers: Vec<(str, str)>,
+    caller_headers: Vec<Header>,
+    body: AimcBody,
+    policy: AimcCallPolicy,
+) -> http.ClientResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let (url, keep_auth) = aimc_resolve_url(ep, path)?
+    let headers: Vec<Header> = if keep_auth { aipr_clone_headers(ep.headers) } else { [] }
+    for i in 0u64..proto_headers.len() {
+        set_header_ci(mut headers, proto_headers[i].0, proto_headers[i].1)
+    }
+    if keep_auth {
+        ait_apply_header_overrides(mut headers, provider.headers)
+    }
+    ait_apply_header_overrides(mut headers, caller_headers)
+    aimc_execute_raw(method, url, headers, body, ep.err_proto, policy)?
+}
+
+priv fn aimc_send_media_req(
+    provider: Provider,
+    ep: AimcEndpoint,
+    mreq: MediaHttpRequest,
+    caller_headers: Vec<Header>,
+    policy: AimcCallPolicy,
+) -> http.ClientResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let method = aimc_parse_method(mreq.method)?
+    let body = if mreq.body.len() == 0u64 && mreq.content_type.len() == 0u64 {
+        AimcBody.Empty
+    } else if mreq.content_type == "application/json" || mreq.content_type.len() == 0u64 {
+        AimcBody.Json { data: mreq.body.clone() }
+    } else {
+        AimcBody.Bytes { content_type: mreq.content_type.clone(), data: std.bytes.of_str(mreq.body) }
+    }
+    aimc_send(provider, ep, method, mreq.path, mreq.headers, caller_headers, body, policy)?
+}
+
+priv fn aimc_resp_text(resp: http.ClientResponse, label: str) -> str fails { Error } {
+    try {
+        std.bytes.to_str(resp.body.view_of())?
+    } catch {
+        std.Malformed { .. } => fail ais_invalid_out("${label} response body is not valid UTF-8"),
+    }
+}
+
+priv fn aimc_resp_content_type(resp: http.ClientResponse) -> str {
+    resp.headers.get("Content-Type") ?? ""
+}
+
+// ---------------------------------------------------------------------------
+// Image API: ai.image.{generate, start, status, result, cancel}
+// ---------------------------------------------------------------------------
+
+priv fn aimc_image_endpoint(p: Provider, proto: ImageProtocol) -> AimcEndpoint fails { Error } {
+    if p.kind is .OpenAiCompatible { .. } {
+        return aimc_static_endpoint(p, "", "Authorization", "Bearer ", .OpenAiChat)?
+    }
+    match p.provider_id {
+        "google" => aimc_static_endpoint(p, AIP_URL_GOOGLE, "x-goog-api-key", "", .Google)?,
+        "google-vertex" => {
+            let surface = if proto == .GoogleInteractions {
+                AicldVertexSurface.Interactions
+            } else {
+                AicldVertexSurface.Publisher
+            }
+            aimc_vertex_endpoint(p, surface)?
+        },
+        "opencode" => match proto {
+            .Google | .GoogleInteractions => {
+                aimc_static_endpoint(p, AIP_URL_OPENCODE_GOOGLE, "x-goog-api-key", "", .Google)?
+            },
+            .Xai => aimc_static_endpoint(p, "https://opencode.ai/inference/xai/v1", "Authorization", "Bearer ", .OpenAiChat)?,
+            _ => aimc_static_endpoint(p, AIP_URL_OPENCODE_OPENAI, "Authorization", "Bearer ", .OpenAiChat)?,
+        },
+        "minimax" => aimc_static_endpoint(p, "https://api.minimax.io/v1", "Authorization", "Bearer ", .OpenAiChat)?,
+        "alibaba" => aimc_alibaba_endpoint(p, "/api/v1")?,
+        "cloudflare-workers-ai" => aimc_cf_workers_run_endpoint(p)?,
+        _ => aimc_openai_preset_endpoint(p, .OpenAiChat)?,
+    }
+}
+
+priv fn aimc_media_is_inline(part: MediaPart) -> bool {
+    if part.data_base64.trim().len() > 0u64 { return true }
+    ais_starts_with_ascii_ci(part.url.trim(), "data:")
+}
+
+priv fn aimc_decode_inline_media(part: MediaPart, label: str) -> (str, Vec<u8>) fails { Error } {
+    let b64_raw = part.data_base64.trim()
+    let (mt, b64) = if b64_raw.len() > 0u64 {
+        (part.media_type.trim(), b64_raw)
+    } else {
+        let .Some((parsed_mt, _, parsed_data)) = ais_parse_data_url(part.url.trim()) else {
+            fail ais_invalid_req("${label} has an invalid inline data URL")
+        }
+        let eff_mt = if part.media_type.trim().len() > 0u64 { part.media_type.trim() } else { parsed_mt }
+        (eff_mt, parsed_data)
+    }
+    let raw = std.bytes.of_str(b64)
+    let decoded: Vec<u8> = try {
+        std.enc.base64_decode_vec(raw.view_of(), .Standard)?
+    } catch {
+        std.Malformed { .. } => fail ais_invalid_req("${label} contains invalid base64 data"),
+    }
+    let final_mt = if mt.len() > 0u64 {
+        mt
+    } else {
+        detect_media_type(decoded.view_of()) ?? "application/octet-stream"
+    }
+    (final_mt, decoded)
+}
+
+priv fn aimc_is_openai_multipart_edit(proto: ImageProtocol, req: ImageRequest) -> bool {
+    if proto != .OpenAi || req.images.len() == 0u64 || req.openai_image_input != .Edits {
+        return false
+    }
+    for i in 0u64..req.images.len() {
+        if !aimc_media_is_inline(req.images[i]) { return false }
+    }
+    if req.mask is .Some(m) {
+        if !aimc_media_is_inline(m) { return false }
+    }
+    true
+}
+
+priv fn aimc_build_openai_image_multipart(
+    provider_id: str,
+    req: ImageRequest,
+) -> (str, Vec<u8>) fails { Error } {
+    if req.model.trim().len() == 0u64 {
+        fail ais_invalid_req("OpenAI Images requires a model")
+    }
+    if req.prompt.trim().len() == 0u64 {
+        fail ais_invalid_req("OpenAI Images requires a prompt")
+    }
+    let image_field = if provider_id == "deepinfra" { "image" } else { "image[]" }
+    if provider_id == "deepinfra" && req.images.len() > 1u64 {
+        fail ais_unsupported("deepinfra image edits accept at most one input image")
+    }
+    let parts: Vec<AimcFormPart> = [
+        aimc_text_part("model", req.model.trim()),
+        aimc_text_part("prompt", req.prompt),
+    ]
+    if req.n > 1u64 {
+        parts.push(aimc_text_part("n", "${req.n}"))
+    }
+    if req.size is .Some(sz) {
+        if sz.trim().len() > 0u64 { parts.push(aimc_text_part("size", sz.trim())) }
+    }
+    if req.quality is .Some(q) {
+        if q.trim().len() > 0u64 { parts.push(aimc_text_part("quality", q.trim())) }
+    }
+    if req.response_format is .Some(rf) {
+        if rf.trim().len() > 0u64 { parts.push(aimc_text_part("response_format", rf.trim())) }
+    }
+    for i in 0u64..req.images.len() {
+        let (mt, bytes) = aimc_decode_inline_media(req.images[i], "OpenAI Images input")?
+        parts.push(aimc_file_part(image_field, "image-${i}", mt, bytes.view_of()))
+    }
+    if req.mask is .Some(mask) {
+        let (mt, bytes) = aimc_decode_inline_media(mask, "OpenAI Images mask")?
+        parts.push(aimc_file_part("mask", "mask", mt, bytes.view_of()))
+    }
+    aimc_encode_multipart(parts.view_of())
+}
+
+priv fn aimc_decode_image_http(proto: ImageProtocol, resp: http.ClientResponse) -> ImageResponse fails { Error } {
+    let ct_raw = aimc_resp_content_type(resp)
+    let ct = ais_base_media_type(ct_raw)
+    let is_bin = (ct.starts_with("image/") && ct != "image/svg+xml")
+        || (proto == .CloudflareWorkersAi && ct == "application/octet-stream")
+    if is_bin {
+        if resp.body.len() == 0u64 {
+            fail ais_invalid_out("empty binary image response")
+        }
+        let media_type = detect_media_type(resp.body.view_of()) ?? ct.clone()
+        return ImageResponse {
+            protocol: proto,
+            images: [GeneratedImage {
+                b64_json: std.enc.base64_str(resp.body.view_of(), .Standard),
+                url: "",
+                media_type,
+                revised_prompt: .None,
+            }],
+            job_id: .None,
+            status: "completed",
+            job_status: .Some(.Completed),
+            usage: .None,
+        }
+    }
+    let body = aimc_resp_text(resp, "image")?
+    decode_image_response(proto, resp.status, ct_raw, body)?
+}
+
+priv fn aimc_image_endpoint_for(model: Model, proto: ImageProtocol) -> AimcEndpoint fails { Error } {
+    if model.provider.provider_id == "azure" {
+        return aimc_azure_endpoint(model.provider, model.model_id)?
+    }
+    aimc_image_endpoint(model.provider, proto)?
+}
+
+priv fn aimc_poll_image_until_done(
+    model: Model,
+    proto: ImageProtocol,
+    ep: AimcEndpoint,
+    move current: ImageResponse,
+    job_id: str,
+    polling_url: str,
+    caller_headers: Vec<Header>,
+    policy: AimcCallPolicy,
+    poll: PollPolicy,
+) -> ImageResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let attempt: u64 = 0u64
+    let is_initial = true
+    loop {
+        let st = current.job_status ?? .Completed
+        let action = if is_initial && st == .Unknown && current.images.len() == 0u64 {
+            next_poll_wait(attempt, poll)
+        } else {
+            next_image_poll_action(st, attempt, poll)?
+        }
+        is_initial = false
+        match action {
+            .Done => return current,
+            .Failed => fail Error {
+                kind: .ProviderInternal,
+                message: "image job ${job_id} failed (status: ${current.status})",
+                retryable: false,
+            },
+            .Cancelled => fail Error {
+                kind: .Cancelled,
+                message: "image job ${job_id} was cancelled",
+                retryable: false,
+            },
+            .TimedOut => fail Error {
+                kind: .Timeout,
+                message: "image job ${job_id} timed out after ${attempt} poll attempts",
+                retryable: false,
+            },
+            .Wait { delay_ms, next_attempt } => {
+                aic_sleep_ms(delay_ms)?
+                attempt = next_attempt
+                let mreq = build_image_poll_request(proto, job_id, polling_url)?
+                let resp = aimc_send_media_req(model.provider, ep, mreq, caller_headers, policy)?
+                current = aimc_decode_image_http(proto, resp)?
+            },
+        }
+    }
+}
+
+/// Submits an image generation or edit request without polling queued jobs to completion.
+pub fn ai.image.start(
+    model: Model,
+    prompt: str,
+    options: ImageOptions = ImageOptions {},
+) -> ImageResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let proto = aimc_resolve_image_proto(model)?
+    let ep = aimc_image_endpoint_for(model, proto)?
+    let default_input = if model.provider.provider_id == "openrouter" {
+        OpenAiImageInput.References
+    } else {
+        OpenAiImageInput.Edits
+    }
+    let req = ImageRequest {
+        model: model.model_id.clone(),
+        prompt: prompt.clone(),
+        n: options.n,
+        size: aial_clone_opt_str(options.size),
+        aspect_ratio: aial_clone_opt_str(options.aspect_ratio),
+        quality: aial_clone_opt_str(options.quality),
+        response_format: aial_clone_opt_str(options.response_format),
+        seed: options.seed,
+        images: options.images.clone(),
+        mask: options.mask.clone(),
+        previous_interaction_id: options.previous_interaction_id.clone(),
+        openai_image_input: options.openai_image_input ?? default_input,
+    }
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+        retry_mode: .UnexecutedOnly,
+    }
+    if aimc_is_openai_multipart_edit(proto, req) {
+        let (ct, data) = aimc_build_openai_image_multipart(model.provider.provider_id, req)?
+        let resp = aimc_send(
+            model.provider,
+            ep,
+            http.Method.Post,
+            "/images/edits",
+            [],
+            options.headers,
+            .Bytes { content_type: ct, data },
+            policy,
+        )?
+        return aimc_decode_image_http(proto, resp)?
+    }
+    let mreq = build_image_request(proto, req)?
+    let resp = aimc_send_media_req(model.provider, ep, mreq, options.headers, policy)?
+    aimc_decode_image_http(proto, resp)?
+}
+
+/// Generates or edits an image, polling queued protocols (such as `GoogleInteractions` or async
+/// `Alibaba`) until completion.
+pub fn ai.image.generate(
+    model: Model,
+    prompt: str,
+    options: ImageOptions = ImageOptions {},
+) -> ImageResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let proto = aimc_resolve_image_proto(model)?
+    let ep = aimc_image_endpoint_for(model, proto)?
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+    }
+    let initial = ai.image.start(model, prompt, options)?
+    let st = initial.job_status ?? .Completed
+    if st == .Completed || (st == .Unknown && initial.images.len() > 0u64) {
+        return initial
+    }
+    let job_id = initial.job_id.clone() ?? ""
+    if job_id.len() == 0u64 && (st == .Queued || st == .InProgress || st == .Unknown) {
+        fail ais_invalid_out("queued image response did not include a job_id")
+    }
+    aimc_poll_image_until_done(
+        model, proto, ep, move initial, job_id, "", options.headers, policy, options.poll,
+    )?
+}
+
+/// Fetches the current status snapshot of an async image job.
+pub fn ai.image.status(
+    model: Model,
+    job_id: str,
+    options: MediaJobOptions = MediaJobOptions {},
+) -> ImageResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let proto = aimc_resolve_image_proto(model)?
+    let ep = aimc_image_endpoint_for(model, proto)?
+    let mreq = build_image_poll_request(proto, job_id, options.polling_url)?
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+    }
+    let resp = aimc_send_media_req(model.provider, ep, mreq, options.headers, policy)?
+    aimc_decode_image_http(proto, resp)?
+}
+
+/// Polls an async image job until it completes and returns its `ImageResponse`.
+pub fn ai.image.result(
+    model: Model,
+    job_id: str,
+    options: MediaJobOptions = MediaJobOptions {},
+) -> ImageResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let proto = aimc_resolve_image_proto(model)?
+    let ep = aimc_image_endpoint_for(model, proto)?
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+    }
+    let first = ai.image.status(model, job_id, options)?
+    aimc_poll_image_until_done(
+        model, proto, ep, move first, job_id, options.polling_url, options.headers, policy, options.poll,
+    )?
+}
+
+/// Cancels an async image job. Fails with `ErrorKind.Unsupported` on synchronous-only protocols.
+pub fn ai.image.cancel(
+    model: Model,
+    job_id: str,
+    options: MediaJobOptions = MediaJobOptions {},
+) needs { http.Client, std.sys.Clock } fails { Error } {
+    let proto = aimc_resolve_image_proto(model)?
+    let ep = aimc_image_endpoint_for(model, proto)?
+    let mreq = build_image_cancel_request(proto, job_id)?
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+        retry_mode: .Never,
+    }
+    let _ = aimc_send_media_req(model.provider, ep, mreq, options.headers, policy)?
+}
+
+// ---------------------------------------------------------------------------
+// Video API: ai.video.{generate, start, status, result, cancel}
+// ---------------------------------------------------------------------------
+
+priv fn aimc_video_endpoint(p: Provider, proto: VideoProtocol) -> AimcEndpoint fails { Error } {
+    match p.provider_id {
+        "google" => aimc_static_endpoint(p, AIP_URL_GOOGLE, "x-goog-api-key", "", .Google)?,
+        "byteplus" | "volcengine" => aimc_media_preset_endpoint(p)?,
+        "alibaba" => aimc_alibaba_endpoint(p, "")?,
+        "minimax" => {
+            let base = match aimc_custom_base(p)? {
+                .Some(u) => aimc_strip_trailing_v1(u),
+                .None => "https://api.minimax.io",
+            }
+            let headers = aimc_auth_headers(p.auth, "minimax", "Authorization", "Bearer ")?
+            AimcEndpoint { base_url: base, headers, err_proto: .OpenAiChat }
+        },
+        "opencode" => match proto {
+            .GoogleInteractions => {
+                aimc_static_endpoint(p, AIP_URL_OPENCODE_GOOGLE, "x-goog-api-key", "", .Google)?
+            },
+            .Xai => aimc_static_endpoint(p, "https://opencode.ai/inference/xai/v1", "Authorization", "Bearer ", .OpenAiChat)?,
+            .Minimax => aimc_static_endpoint(p, "https://opencode.ai/inference/minimax", "Authorization", "Bearer ", .OpenAiChat)?,
+            .Seedance => aimc_static_endpoint(p, "https://opencode.ai/inference/byteplus/api/v3", "Authorization", "Bearer ", .OpenAiChat)?,
+            .Meta => aimc_static_endpoint(p, "https://opencode.ai/inference/meta/v1", "Authorization", "Bearer ", .OpenAiChat)?,
+            .OpenRouter => aimc_static_endpoint(p, "https://opencode.ai/inference/openrouter/api/v1", "Authorization", "Bearer ", .OpenAiChat)?,
+            .Alibaba => fail ais_unsupported("provider opencode does not support video protocol Alibaba"),
+        },
+        _ => aimc_openai_preset_endpoint(p, .OpenAiChat)?,
+    }
+}
+
+priv fn aimc_poll_video_until_done(
+    model: Model,
+    proto: VideoProtocol,
+    ep: AimcEndpoint,
+    move current: VideoJobSnapshot,
+    fallback_id: str,
+    initial_polling_url: str,
+    caller_headers: Vec<Header>,
+    policy: AimcCallPolicy,
+    poll: PollPolicy,
+) -> VideoJobSnapshot needs { http.Client, std.sys.Clock } fails { Error } {
+    let attempt: u64 = 0u64
+    let job_id = if current.id.len() > 0u64 { current.id.clone() } else { fallback_id.clone() }
+    let poll_url = if current.polling_url.len() > 0u64 {
+        current.polling_url.clone()
+    } else {
+        initial_polling_url.clone()
+    }
+    loop {
+        match next_video_poll_action(current.status, attempt, poll) {
+            .Done => return current,
+            .Failed => {
+                let detail = if current.error_message.len() > 0u64 {
+                    current.error_message.clone()
+                } else {
+                    "status: ${current.raw_status}"
+                }
+                fail Error {
+                    kind: .ProviderInternal,
+                    message: "video job ${job_id} failed: ${detail}",
+                    retryable: false,
+                }
+            },
+            .Cancelled => fail Error {
+                kind: .Cancelled,
+                message: "video job ${job_id} was cancelled",
+                retryable: false,
+            },
+            .TimedOut => fail Error {
+                kind: .Timeout,
+                message: "video job ${job_id} timed out after ${attempt} poll attempts",
+                retryable: false,
+            },
+            .Wait { delay_ms, next_attempt } => {
+                aic_sleep_ms(delay_ms)?
+                attempt = next_attempt
+                let mreq = build_video_poll_request(proto, job_id, poll_url)?
+                let resp = aimc_send_media_req(model.provider, ep, mreq, caller_headers, policy)?
+                let body = aimc_resp_text(resp, "video")?
+                current = decode_video_response_kind(proto, resp.status, body, true)?
+                if current.id.len() > 0u64 { job_id = current.id.clone() }
+                if current.polling_url.len() > 0u64 { poll_url = current.polling_url.clone() }
+            },
+        }
+    }
+}
+
+/// Submits a video generation job and returns its initial `VideoJobSnapshot` without polling.
+pub fn ai.video.start(
+    model: Model,
+    prompt: str,
+    options: VideoOptions = VideoOptions {},
+) -> VideoJobSnapshot needs { http.Client, std.sys.Clock } fails { Error } {
+    let proto = aimc_resolve_video_proto(model)?
+    let ep = aimc_video_endpoint(model.provider, proto)?
+    let req = VideoRequest {
+        model: model.model_id.clone(),
+        prompt: prompt.clone(),
+        duration_sec: options.duration_sec,
+        aspect_ratio: options.aspect_ratio.clone(),
+        resolution: options.resolution.clone(),
+        size: options.size.clone(),
+        fps: options.fps,
+        seed: options.seed,
+        generate_audio: options.generate_audio,
+        image_url: options.image_url.clone(),
+        extra_json: options.extra_json.clone(),
+    }
+    let mreq = build_video_submit_request(proto, req)?
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+        retry_mode: .UnexecutedOnly,
+    }
+    let resp = aimc_send_media_req(model.provider, ep, mreq, options.headers, policy)?
+    let body = aimc_resp_text(resp, "video")?
+    decode_video_response_kind(proto, resp.status, body, false)?
+}
+
+/// Submits a video generation job and polls until it completes.
+pub fn ai.video.generate(
+    model: Model,
+    prompt: str,
+    options: VideoOptions = VideoOptions {},
+) -> VideoJobSnapshot needs { http.Client, std.sys.Clock } fails { Error } {
+    let proto = aimc_resolve_video_proto(model)?
+    let ep = aimc_video_endpoint(model.provider, proto)?
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+    }
+    let initial = ai.video.start(model, prompt, options)?
+    aimc_poll_video_until_done(
+        model, proto, ep, move initial, "", "", options.headers, policy, options.poll,
+    )?
+}
+
+/// Fetches the current status snapshot of a video generation job.
+pub fn ai.video.status(
+    model: Model,
+    job_id: str,
+    options: MediaJobOptions = MediaJobOptions {},
+) -> VideoJobSnapshot needs { http.Client, std.sys.Clock } fails { Error } {
+    let proto = aimc_resolve_video_proto(model)?
+    let ep = aimc_video_endpoint(model.provider, proto)?
+    let mreq = build_video_poll_request(proto, job_id, options.polling_url)?
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+    }
+    let resp = aimc_send_media_req(model.provider, ep, mreq, options.headers, policy)?
+    let body = aimc_resp_text(resp, "video")?
+    decode_video_response_kind(proto, resp.status, body, true)?
+}
+
+/// Polls a video generation job until it completes and returns its final `VideoJobSnapshot`.
+pub fn ai.video.result(
+    model: Model,
+    job_id: str,
+    options: MediaJobOptions = MediaJobOptions {},
+) -> VideoJobSnapshot needs { http.Client, std.sys.Clock } fails { Error } {
+    let proto = aimc_resolve_video_proto(model)?
+    let ep = aimc_video_endpoint(model.provider, proto)?
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+    }
+    let first = ai.video.status(model, job_id, options)?
+    aimc_poll_video_until_done(
+        model, proto, ep, move first, job_id, options.polling_url, options.headers, policy, options.poll,
+    )?
+}
+
+/// Cancels a video generation job. Fails with `ErrorKind.Unsupported` for `Meta` and `OpenRouter`.
+pub fn ai.video.cancel(
+    model: Model,
+    job_id: str,
+    options: MediaJobOptions = MediaJobOptions {},
+) needs { http.Client, std.sys.Clock } fails { Error } {
+    let proto = aimc_resolve_video_proto(model)?
+    let ep = aimc_video_endpoint(model.provider, proto)?
+    let mreq = build_video_cancel_request(proto, job_id)?
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+        retry_mode: .Never,
+    }
+    let _ = aimc_send_media_req(model.provider, ep, mreq, options.headers, policy)?
+}
+
+// ---------------------------------------------------------------------------
+// Speech API: ai.speech.generate
+// ---------------------------------------------------------------------------
+
+priv fn aimc_speech_endpoint(p: Provider) -> AimcEndpoint fails { Error } {
+    if p.kind is .OpenAiCompatible { .. } {
+        return aimc_static_endpoint(p, "", "Authorization", "Bearer ", .OpenAiChat)?
+    }
+    match p.provider_id {
+        "elevenlabs" | "deepgram" | "cartesia" => aimc_media_preset_endpoint(p)?,
+        "google" => aimc_static_endpoint(p, AIP_URL_GOOGLE, "x-goog-api-key", "", .Google)?,
+        "google-vertex" => aimc_vertex_endpoint(p, .Publisher)?,
+        "opencode" => aimc_static_endpoint(p, AIP_URL_OPENCODE_OPENAI, "Authorization", "Bearer ", .OpenAiChat)?,
+        _ => aimc_openai_preset_endpoint(p, .OpenAiChat)?,
+    }
+}
+
+priv fn aimc_elevenlabs_output_format(fmt: Option<str>) -> str fails { Error } {
+    let norm = match fmt {
+        .Some(f) => std.text.ascii_lower_str(f.trim()),
+        .None => "mp3",
+    }
+    match norm {
+        "" | "mp3" => "mp3_44100_128",
+        "pcm" => "pcm_24000",
+        "wav" => "wav_24000",
+        "opus" => "opus_48000_64",
+        _ => fail ais_unsupported("ElevenLabs speech has no default output format for \"${norm}\""),
+    }
+}
+
+priv fn aimc_deepgram_speech_path(model_id: str, fmt: Option<str>, speed: Option<f64>) -> str fails { Error } {
+    let mdl = model_id.trim()
+    if mdl.len() == 0u64 {
+        fail ais_invalid_req("Deepgram speech requires a model")
+    }
+    let pairs: Vec<(str, str)> = [("model", mdl)]
+    if fmt is .Some(raw_fmt) {
+        let norm = std.text.ascii_lower_str(raw_fmt.trim())
+        match norm {
+            "mp3" | "opus" | "flac" | "aac" => pairs.push(("encoding", norm)),
+            "wav" => {
+                pairs.push(("encoding", "linear16"))
+                pairs.push(("container", "wav"))
+            },
+            "pcm" => {
+                pairs.push(("encoding", "linear16"))
+                pairs.push(("container", "none"))
+            },
+            _ => fail ais_unsupported("Deepgram speech has no encoding for format \"${norm}\""),
+        }
+    }
+    if speed is .Some(sp) {
+        pairs.push(("speed", "${sp}"))
+    }
+    aimc_append_query_pairs("/v1/speak", pairs.view_of())
+}
+
+priv fn aimc_speech_path(proto: SpeechProtocol, req: SpeechRequest) -> (str, str) fails { Error } {
+    let fmt_str = match req.format {
+        .Some(f) => std.text.ascii_lower_str(f.trim()),
+        .None => "",
+    }
+    match proto {
+        .OpenAi => ("/audio/speech", fmt_str),
+        .ElevenLabs => {
+            let voice = encode_path_segment(req.voice, "ElevenLabs voice", .InvalidRequest)?
+            let out_fmt = aimc_elevenlabs_output_format(req.format)?
+            let path = aimc_append_query_pairs("/v1/text-to-speech/${voice}", [("output_format", out_fmt.clone())])
+            (path, out_fmt)
+        },
+        .Deepgram => (aimc_deepgram_speech_path(req.model, req.format, req.speed)?, fmt_str),
+        .Cartesia => ("/tts/bytes", fmt_str),
+        .Google => {
+            let mdl = req.model.trim()
+            if mdl.len() == 0u64 {
+                fail ais_invalid_req("Google speech requires a model")
+            }
+            let mp = aim_encode_google_model_path(mdl, .ModelsOnly)
+            ("/${mp}:generateContent", fmt_str)
+        },
+        .Xai => ("/tts", fmt_str),
+    }
+}
+
+/// Synthesizes speech and returns raw audio `bytes` (`Vec<u8>`) along with `media_type`.
+pub fn ai.speech.generate(
+    model: Model,
+    text: str,
+    options: SpeechOptions = SpeechOptions {},
+) -> SpeechResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let proto = aimc_resolve_speech_proto(model)?
+    let ep = aimc_speech_endpoint(model.provider)?
+    let req = SpeechRequest {
+        model: model.model_id.clone(),
+        text: text.clone(),
+        voice: options.voice.clone(),
+        format: aial_clone_opt_str(options.format),
+        speed: options.speed,
+        language: aial_clone_opt_str(options.language),
+        allow_language: model.provider.provider_id == "opencode",
+    }
+    let body = encode_speech_request(proto, req)?
+    let (path, decode_fmt) = aimc_speech_path(proto, req)?
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+        retry_mode: .UnexecutedOnly,
+    }
+    let resp = aimc_send(
+        model.provider, ep, http.Method.Post, path, [], options.headers, .Json { data: body }, policy,
+    )?
+    let ct = aimc_resp_content_type(resp)
+    decode_speech_bytes_with_format(proto, resp.status, ct, resp.body.view_of(), decode_fmt)?
+}
+
+// ---------------------------------------------------------------------------
+// Transcription API: ai.transcription.{generate, start, status, result, cancel}
+// ---------------------------------------------------------------------------
+
+priv fn aimc_transcription_endpoint(p: Provider) -> AimcEndpoint fails { Error } {
+    if p.kind is .OpenAiCompatible { .. } {
+        return aimc_static_endpoint(p, "", "Authorization", "Bearer ", .OpenAiChat)?
+    }
+    match p.provider_id {
+        "deepgram" | "elevenlabs" | "assemblyai" => aimc_media_preset_endpoint(p)?,
+        "google" => aimc_static_endpoint(p, AIP_URL_GOOGLE, "x-goog-api-key", "", .Google)?,
+        "google-vertex" => aimc_vertex_endpoint(p, .Publisher)?,
+        "opencode" => aimc_static_endpoint(p, AIP_URL_OPENCODE_OPENAI, "Authorization", "Bearer ", .OpenAiChat)?,
+        _ => aimc_openai_preset_endpoint(p, .OpenAiChat)?,
+    }
+}
+
+priv fn aimc_resolve_audio_media_type(audio: [u8], declared: str) -> str {
+    let trimmed = declared.trim()
+    if trimmed.len() > 0u64 { return trimmed }
+    detect_media_type(audio) ?? ""
+}
+
+@derive(Copy)
+priv struct AimcOpenAiTxCaps {
+    allow_segment: bool,
+    allow_word: bool,
+    diarize: bool,
+    use_languages_array: bool,
+}
+
+priv fn aimc_openai_tx_caps(model_id: str) -> AimcOpenAiTxCaps {
+    if model_id.starts_with("whisper") || model_id == "jeff-asr" {
+        return AimcOpenAiTxCaps { allow_segment: true, allow_word: true, diarize: false, use_languages_array: false }
+    }
+    if ais_find_from(model_id, "diarize", 0u64).is_some() {
+        return AimcOpenAiTxCaps { allow_segment: true, allow_word: false, diarize: true, use_languages_array: false }
+    }
+    // `gpt-transcribe` replaces `language` with `languages[]` and rejects both together.
+    if model_id.starts_with("gpt-transcribe") {
+        return AimcOpenAiTxCaps { allow_segment: false, allow_word: false, diarize: false, use_languages_array: true }
+    }
+    AimcOpenAiTxCaps { allow_segment: false, allow_word: false, diarize: false, use_languages_array: false }
+}
+
+priv fn aimc_build_openai_tx(
+    model_id: str,
+    audio: [u8],
+    options: TranscriptionOptions,
+) -> (str, AimcBody) fails { Error } {
+    if options.speakers.is_some() {
+        fail ais_unsupported("OpenAI Transcription does not support speakers")
+    }
+    if options.audio_url.is_some() {
+        fail ais_unsupported("OpenAI Transcription requires inline audio bytes, not audio_url")
+    }
+    if audio.len() == 0u64 {
+        fail ais_invalid_req("OpenAI Transcription audio must not be empty")
+    }
+    let mdl = model_id.trim()
+    if mdl.len() == 0u64 {
+        fail ais_invalid_req("OpenAI Transcription requires a model")
+    }
+    let caps = aimc_openai_tx_caps(mdl)
+    if options.diarize && !caps.diarize {
+        fail ais_unsupported("${mdl} does not support diarization")
+    }
+    if options.prompt.is_some() && caps.diarize {
+        fail ais_unsupported("${mdl} does not accept a prompt")
+    }
+    match options.timestamps {
+        .None => (),
+        .Some(.Segment) => if !caps.allow_segment {
+            fail ais_unsupported("${mdl} does not return segment timestamps")
+        },
+        .Some(.Word) => if !caps.allow_word {
+            fail ais_unsupported("${mdl} does not return word timestamps")
+        },
+    }
+    let mt = aimc_resolve_audio_media_type(audio, options.media_type)
+    let .Some(ext) = aimc_media_type_ext(mt) else {
+        fail ais_invalid_req(
+            "OpenAI Transcription cannot name a ${mt} upload; send mp3, mp4, m4a, wav, webm, ogg, or flac audio",
+        )
+    }
+    let parts: Vec<AimcFormPart> = [
+        aimc_file_part("file", "audio.${ext}", mt, audio),
+        aimc_text_part("model", mdl),
+    ]
+    if options.language is .Some(lang) {
+        let lt = lang.trim()
+        if lt.len() > 0u64 {
+            let field = if caps.use_languages_array { "languages[]" } else { "language" }
+            parts.push(aimc_text_part(field, lt))
+        }
+    }
+    if options.prompt is .Some(p) {
+        parts.push(aimc_text_part("prompt", p))
+    }
+    if caps.diarize {
+        parts.push(aimc_text_part("response_format", "diarized_json"))
+        parts.push(aimc_text_part("chunking_strategy", "auto"))
+    } else if options.timestamps == .Some(.Segment) {
+        parts.push(aimc_text_part("response_format", "verbose_json"))
+        parts.push(aimc_text_part("timestamp_granularities[]", "segment"))
+    } else if options.timestamps == .Some(.Word) {
+        parts.push(aimc_text_part("response_format", "verbose_json"))
+        parts.push(aimc_text_part("timestamp_granularities[]", "word"))
+    }
+    let (ct, data) = aimc_encode_multipart(parts.view_of())
+    ("/audio/transcriptions", .Bytes { content_type: ct, data })
+}
+
+priv fn aimc_build_deepgram_tx(
+    model_id: str,
+    audio: [u8],
+    options: TranscriptionOptions,
+) -> (str, AimcBody) fails { Error } {
+    if options.prompt.is_some() {
+        fail ais_unsupported("Deepgram transcription does not support prompt")
+    }
+    if options.speakers.is_some() {
+        fail ais_unsupported("Deepgram transcription does not support speakers")
+    }
+    let mdl = model_id.trim()
+    if mdl.len() == 0u64 {
+        fail ais_invalid_req("Deepgram transcription requires a model")
+    }
+    let pairs: Vec<(str, str)> = [("model", mdl), ("smart_format", "true")]
+    match options.language {
+        .Some(lang) if lang.trim().len() > 0u64 => pairs.push(("language", lang.trim())),
+        _ => pairs.push(("detect_language", "true")),
+    }
+    if options.diarize {
+        pairs.push(("diarize_model", "latest"))
+    }
+    if options.diarize || options.timestamps == .Some(.Segment) {
+        pairs.push(("utterances", "true"))
+    }
+    let path = aimc_append_query_pairs("/v1/listen", pairs.view_of())
+    if options.audio_url is .Some(url) {
+        let obj = std.bytes.Bytes.new()
+        ais_push_kv_str(mut obj, "url", url.trim())
+        return (path, .Json { data: ais_wrap_object(mut obj) })
+    }
+    if audio.len() == 0u64 {
+        fail ais_invalid_req("Deepgram transcription audio must not be empty")
+    }
+    let mt = aimc_resolve_audio_media_type(audio, options.media_type)
+    let ct = if mt.len() > 0u64 { mt } else { "application/octet-stream" }
+    let copy: Vec<u8> = Vec.with_capacity(audio.len())
+    copy.push_bytes(audio)
+    (path, .Bytes { content_type: ct, data: move copy })
+}
+
+priv fn aimc_build_elevenlabs_tx(
+    model_id: str,
+    audio: [u8],
+    options: TranscriptionOptions,
+) -> (str, AimcBody) fails { Error } {
+    if options.prompt.is_some() {
+        fail ais_unsupported("ElevenLabs Transcription does not support prompt")
+    }
+    let mdl = model_id.trim()
+    if mdl.len() == 0u64 {
+        fail ais_invalid_req("ElevenLabs Transcription requires a model")
+    }
+    let parts: Vec<AimcFormPart> = []
+    match options.audio_url {
+        .Some(url) => parts.push(aimc_text_part("source_url", url.trim())),
+        .None => {
+            if audio.len() == 0u64 {
+                fail ais_invalid_req("ElevenLabs Transcription audio must not be empty")
+            }
+            let mt = aimc_resolve_audio_media_type(audio, options.media_type)
+            let fname = match aimc_media_type_ext(mt) {
+                .Some(ext) => "audio.${ext}",
+                .None => "audio",
+            }
+            let ct = if mt.len() > 0u64 { mt } else { "application/octet-stream" }
+            parts.push(aimc_file_part("file", fname, ct, audio))
+        },
+    }
+    parts.push(aimc_text_part("model_id", mdl))
+    if options.language is .Some(lang) {
+        if lang.trim().len() > 0u64 {
+            parts.push(aimc_text_part("language_code", lang.trim()))
+        }
+    }
+    if options.diarize || options.timestamps == .Some(.Segment) || options.speakers.is_some() {
+        parts.push(aimc_text_part("diarize", "true"))
+    }
+    if options.speakers is .Some(n) {
+        parts.push(aimc_text_part("num_speakers", "${n}"))
+    }
+    let (ct, data) = aimc_encode_multipart(parts.view_of())
+    ("/v1/speech-to-text", .Bytes { content_type: ct, data })
+}
+
+priv fn aimc_build_assemblyai_tx_body(
+    model_id: str,
+    audio_url: str,
+    options: TranscriptionOptions,
+) -> str fails { Error } {
+    let mdl = model_id.trim()
+    if mdl.len() == 0u64 {
+        fail ais_invalid_req("AssemblyAI transcription requires a model")
+    }
+    let obj = std.bytes.Bytes.new()
+    ais_push_kv_str(mut obj, "audio_url", audio_url)
+    let models = std.bytes.Bytes.new()
+    ais_push_json_item(mut models, ais_json_str(mdl))
+    ais_push_kv(mut obj, "speech_models", ais_wrap_array(mut models))
+    match options.language {
+        .Some(lang) if lang.trim().len() > 0u64 => ais_push_kv_str(mut obj, "language_code", lang.trim()),
+        _ => ais_push_kv(mut obj, "language_detection", "true"),
+    }
+    if options.prompt is .Some(p) {
+        ais_push_kv_str(mut obj, "prompt", p)
+    }
+    if options.diarize || options.timestamps == .Some(.Segment) || options.speakers.is_some() {
+        ais_push_kv(mut obj, "speaker_labels", "true")
+    }
+    if options.speakers is .Some(n) {
+        ais_push_kv_u64(mut obj, "speakers_expected", n)
+    }
+    ais_wrap_object(mut obj)
+}
+
+priv fn aimc_build_google_tx(
+    model_id: str,
+    audio: [u8],
+    options: TranscriptionOptions,
+) -> (str, AimcBody) fails { Error } {
+    if options.prompt.is_some() {
+        fail ais_unsupported("Google Transcription does not support prompt")
+    }
+    if options.speakers.is_some() {
+        fail ais_unsupported("Google Transcription does not support speakers")
+    }
+    let mdl = model_id.trim()
+    if !ais_find_from(mdl, "transcribe", 0u64).is_some() {
+        fail ais_unsupported("${mdl} is not a Google transcription model")
+    }
+    let mt = aimc_resolve_audio_media_type(audio, options.media_type)
+    let part_obj = std.bytes.Bytes.new()
+    match options.audio_url {
+        .Some(url) => {
+            let fd = std.bytes.Bytes.new()
+            if mt.len() > 0u64 { ais_push_kv_str(mut fd, "mimeType", mt) }
+            ais_push_kv_str(mut fd, "fileUri", url.trim())
+            ais_push_kv(mut part_obj, "fileData", ais_wrap_object(mut fd))
+        },
+        .None => {
+            if audio.len() == 0u64 {
+                fail ais_invalid_req("Google Transcription audio must not be empty")
+            }
+            if mt.len() == 0u64 {
+                fail ais_invalid_req("Google Transcription requires media_type for unrecognized audio")
+            }
+            let idata = std.bytes.Bytes.new()
+            ais_push_kv_str(mut idata, "mimeType", mt)
+            ais_push_kv_str(mut idata, "data", std.enc.base64_str(audio, .Standard))
+            ais_push_kv(mut part_obj, "inlineData", ais_wrap_object(mut idata))
+        },
+    }
+    let parts_arr = std.bytes.Bytes.new()
+    ais_push_json_item(mut parts_arr, ais_wrap_object(mut part_obj))
+    let content_obj = std.bytes.Bytes.new()
+    ais_push_kv_str(mut content_obj, "role", "user")
+    ais_push_kv(mut content_obj, "parts", ais_wrap_array(mut parts_arr))
+    let contents_arr = std.bytes.Bytes.new()
+    ais_push_json_item(mut contents_arr, ais_wrap_object(mut content_obj))
+
+    let atc = std.bytes.Bytes.new()
+    if options.language is .Some(lang) {
+        if lang.trim().len() > 0u64 {
+            let langs = std.bytes.Bytes.new()
+            ais_push_json_item(mut langs, ais_json_str(lang.trim()))
+            ais_push_kv(mut atc, "languageCodes", ais_wrap_array(mut langs))
+        }
+    }
+    if options.diarize || options.timestamps == .Some(.Word) || options.timestamps == .Some(.Segment) {
+        ais_push_kv(mut atc, "wordTimestamp", "true")
+    }
+    if options.diarize {
+        ais_push_kv(mut atc, "diarization", "true")
+    }
+    let gen_cfg = std.bytes.Bytes.new()
+    ais_push_kv(mut gen_cfg, "audioTranscriptionConfig", ais_wrap_object(mut atc))
+
+    let root = std.bytes.Bytes.new()
+    ais_push_kv(mut root, "contents", ais_wrap_array(mut contents_arr))
+    ais_push_kv(mut root, "generationConfig", ais_wrap_object(mut gen_cfg))
+    let mp = aim_encode_google_model_path(mdl, .ModelsOnly)
+    ("/${mp}:generateContent", .Json { data: ais_wrap_object(mut root) })
+}
+
+priv fn aimc_poll_assemblyai_until_done(
+    model: Model,
+    ep: AimcEndpoint,
+    move current: TranscriptionResponse,
+    job_id: str,
+    polling_url: str,
+    caller_headers: Vec<Header>,
+    policy: AimcCallPolicy,
+    poll: PollPolicy,
+    allow_unknown_initial: bool,
+) -> TranscriptionResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let attempt: u64 = 0u64
+    let is_initial = allow_unknown_initial
+    let path = if polling_url.trim().len() > 0u64 {
+        polling_url.trim()
+    } else {
+        let enc_id = encode_path_segment(job_id, "transcription job_id", .InvalidRequest)?
+        "/v2/transcript/${enc_id}"
+    }
+    loop {
+        let st = std.text.ascii_lower_str(current.status.trim())
+        if st == "completed" {
+            return current
+        }
+        let running = st == "queued" || st == "processing" || is_initial
+        is_initial = false
+        if !running {
+            fail ais_invalid_out("AssemblyAI transcription reported unknown status \"${current.status}\"")
+        }
+        match next_poll_wait(attempt, poll) {
+            .Wait { delay_ms, next_attempt } => {
+                aic_sleep_ms(delay_ms)?
+                attempt = next_attempt
+                let resp = aimc_send(
+                    model.provider, ep, http.Method.Get, path, [], caller_headers, .Empty, policy,
+                )?
+                let body = aimc_resp_text(resp, "transcription")?
+                current = decode_transcription(.AssemblyAi, resp.status, body)?
+            },
+            _ => fail Error {
+                kind: .Timeout,
+                message: "transcription job ${job_id} timed out after ${attempt} poll attempts",
+                retryable: false,
+            },
+        }
+    }
+}
+
+/// Submits a transcription request without polling queued jobs (such as AssemblyAI) to completion.
+/// For AssemblyAI inline audio, uploads bytes to `/v2/upload` before creating `/v2/transcript`.
+pub fn ai.transcription.start(
+    model: Model,
+    audio: Vec<u8>,
+    options: TranscriptionOptions = TranscriptionOptions {},
+) -> TranscriptionResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let proto = aimc_resolve_transcription_proto(model)?
+    let ep = aimc_transcription_endpoint(model.provider)?
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+        retry_mode: .UnexecutedOnly,
+    }
+    if proto == .AssemblyAi {
+        let audio_url = match options.audio_url {
+            .Some(u) => u.trim(),
+            .None => {
+                if audio.len() == 0u64 {
+                    fail ais_invalid_req("AssemblyAI transcription audio must not be empty")
+                }
+                let up_resp = aimc_send(
+                    model.provider,
+                    ep,
+                    http.Method.Post,
+                    "/v2/upload",
+                    [],
+                    options.headers,
+                    .Bytes { content_type: "application/octet-stream", data: audio.clone() },
+                    policy,
+                )?
+                let up_text = aimc_resp_text(up_resp, "AssemblyAI upload")?
+                let up_obj = ais_decode_json_obj(up_text, "AssemblyAI upload response")?
+                ais_req_str(up_obj, "upload_url", "AssemblyAI upload_url")?
+            },
+        }
+        let body = aimc_build_assemblyai_tx_body(model.model_id, audio_url, options)?
+        let resp = aimc_send(
+            model.provider, ep, http.Method.Post, "/v2/transcript", [], options.headers,
+            .Json { data: body }, policy,
+        )?
+        let text = aimc_resp_text(resp, "transcription")?
+        return decode_transcription(.AssemblyAi, resp.status, text)?
+    }
+    let (path, body) = match proto {
+        .OpenAi => aimc_build_openai_tx(model.model_id, audio.view_of(), options)?,
+        .Deepgram => aimc_build_deepgram_tx(model.model_id, audio.view_of(), options)?,
+        .ElevenLabs => aimc_build_elevenlabs_tx(model.model_id, audio.view_of(), options)?,
+        .Google => aimc_build_google_tx(model.model_id, audio.view_of(), options)?,
+        .AssemblyAi => fail ais_unsupported("unreachable"),
+    }
+    let resp = aimc_send(model.provider, ep, http.Method.Post, path, [], options.headers, body, policy)?
+    let text = aimc_resp_text(resp, "transcription")?
+    decode_transcription(proto, resp.status, text)?
+}
+
+/// Transcribes `audio` (or `options.audio_url`), polling queued protocols (AssemblyAI) until done.
+pub fn ai.transcription.generate(
+    model: Model,
+    audio: Vec<u8>,
+    options: TranscriptionOptions = TranscriptionOptions {},
+) -> TranscriptionResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let proto = aimc_resolve_transcription_proto(model)?
+    let initial = ai.transcription.start(model, audio, options)?
+    if proto != .AssemblyAi {
+        return initial
+    }
+    let .Some(job_id) = initial.job_id.clone() else {
+        fail ais_invalid_out("AssemblyAI transcription response did not include an id")
+    }
+    let ep = aimc_transcription_endpoint(model.provider)?
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+    }
+    aimc_poll_assemblyai_until_done(
+        model, ep, move initial, job_id, "", options.headers, policy, options.poll, true,
+    )?
+}
+
+/// Fetches the current status of a queued transcription job (AssemblyAI).
+/// Fails with `ErrorKind.Unsupported` on synchronous transcription protocols.
+pub fn ai.transcription.status(
+    model: Model,
+    job_id: str,
+    options: MediaJobOptions = MediaJobOptions {},
+) -> TranscriptionResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let proto = aimc_resolve_transcription_proto(model)?
+    if proto != .AssemblyAi {
+        fail ais_unsupported("transcription protocol ${proto} does not support async job polling")
+    }
+    let ep = aimc_transcription_endpoint(model.provider)?
+    let path = if options.polling_url.trim().len() > 0u64 {
+        options.polling_url.trim()
+    } else {
+        let enc_id = encode_path_segment(job_id, "transcription job_id", .InvalidRequest)?
+        "/v2/transcript/${enc_id}"
+    }
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+    }
+    let resp = aimc_send(model.provider, ep, http.Method.Get, path, [], options.headers, .Empty, policy)?
+    let text = aimc_resp_text(resp, "transcription")?
+    decode_transcription(.AssemblyAi, resp.status, text)?
+}
+
+/// Polls a queued transcription job (AssemblyAI) until it completes.
+pub fn ai.transcription.result(
+    model: Model,
+    job_id: str,
+    options: MediaJobOptions = MediaJobOptions {},
+) -> TranscriptionResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let first = ai.transcription.status(model, job_id, options)?
+    let ep = aimc_transcription_endpoint(model.provider)?
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+    }
+    aimc_poll_assemblyai_until_done(
+        model, ep, move first, job_id, options.polling_url, options.headers, policy, options.poll, false,
+    )?
+}
+
+/// Cancels a queued transcription job. Fails with `ErrorKind.Unsupported` because none of the
+/// built-in transcription protocols expose a job cancellation endpoint.
+pub fn ai.transcription.cancel(
+    model: Model,
+    job_id: str,
+    options: MediaJobOptions = MediaJobOptions {},
+) fails { Error } {
+    let _ = job_id
+    let _ = options
+    let proto = aimc_resolve_transcription_proto(model)?
+    fail ais_unsupported("transcription protocol ${proto} does not support job cancellation")
+}
+
+// ---------------------------------------------------------------------------
+// Embeddings API: ai.embed
+// ---------------------------------------------------------------------------
+
+priv fn aimc_embedding_endpoint(
+    model: Model,
+    proto: EmbeddingProtocol,
+) -> AimcEndpoint fails { Error } {
+    let p = model.provider
+    if p.kind is .OpenAiCompatible { .. } {
+        return aimc_static_endpoint(p, "", "Authorization", "Bearer ", .OpenAiChat)?
+    }
+    match p.provider_id {
+        "google" => aimc_static_endpoint(p, AIP_URL_GOOGLE, "x-goog-api-key", "", .Google)?,
+        "google-vertex" => {
+            let is_tuned = model.model_id.trim().starts_with("endpoints/")
+            if proto == .Google && !is_tuned {
+                let .Vertex { base_url, .. } = p.kind else {
+                    fail ais_invalid_req("expected google-vertex provider")
+                }
+                if p.auth is .ApiKey { .. } && base_url.trim().len() == 0u64 {
+                    fail ais_invalid_req(
+                        "Google Vertex embedContent does not support Express Mode API keys; use project credentials",
+                    )
+                }
+            }
+            let surface = if is_tuned { AicldVertexSurface.Tuned } else { AicldVertexSurface.Publisher }
+            aimc_vertex_endpoint(p, surface)?
+        },
+        "cohere" => if proto == .Cohere {
+            aimc_static_endpoint(p, COHERE_DEFAULT_BASE_URL, "Authorization", "Bearer ", .OpenAiChat)?
+        } else {
+            aimc_static_endpoint(p, "https://api.cohere.ai/compatibility/v1", "Authorization", "Bearer ", .OpenAiChat)?
+        },
+        "alibaba" => aimc_alibaba_endpoint(p, "/compatible-mode/v1")?,
+        "azure" => aimc_azure_endpoint(p, model.model_id)?,
+        "opencode" => aimc_static_endpoint(p, AIP_URL_OPENCODE_OPENAI, "Authorization", "Bearer ", .OpenAiChat)?,
+        _ => aimc_openai_preset_endpoint(p, .OpenAiChat)?,
+    }
+}
+
+/// Computes embedding vectors for `inputs`.
+pub fn embed(
+    model: Model,
+    inputs: Vec<str>,
+    options: EmbedOptions = EmbedOptions {},
+) -> EmbeddingResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let proto = aimc_resolve_embedding_proto(model)?
+    let ep = aimc_embedding_endpoint(model, proto)?
+    let req = EmbeddingRequest {
+        model: model.model_id.clone(),
+        inputs: inputs.clone(),
+        dimensions: options.dimensions,
+        task_type: options.task_type.clone(),
+        input_type: options.input_type.clone(),
+        title: options.title.clone(),
+        auto_truncate: options.auto_truncate,
+        batch: options.batch,
+    }
+    let post = build_embedding_request(proto, ep.base_url, req)
+    let url = aicld_append_query(post.url, ep.azure_api_version, ep.azure_query)?
+    let headers = aipr_clone_headers(ep.headers)
+    ait_apply_header_overrides(mut headers, model.provider.headers)
+    ait_apply_header_overrides(mut headers, options.headers)
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+    }
+    let resp = aimc_execute_raw(
+        http.Method.Post, url, headers, .Json { data: post.body }, ep.err_proto, policy,
+    )?
+    let text = aimc_resp_text(resp, "embedding")?
+    try {
+        embedding_decode_response(proto, resp.status, text)?
+    } catch {
+        std.json.Bad { .. } => fail ais_invalid_out("embedding response is not valid JSON"),
+        _ => ?,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Decisions API: ai.decide
+// ---------------------------------------------------------------------------
+
+priv fn aimc_default_decision_placement(p: Provider) -> DecisionMediaPlacement {
+    if p.kind is .OpenAiCompatible { .. } { return .Root }
+    match p.provider_id {
+        "baseten" => .StateMessages,
+        "openrouter" => .State,
+        _ => .Default,
+    }
+}
+
+priv fn aimc_build_decision_target(
+    model: Model,
+    proto: DecisionProtocol,
+    body: str,
+) -> (str, Vec<Header>, Protocol) fails { Error } {
+    let p = model.provider
+    if p.provider_id == "azure" {
+        let cfg = aimc_azure_config(p)?
+        let post = build_azure_decision_request(cfg, model.model_id, body)?
+        let headers = post.headers
+        if p.auth is .Bearer { token } {
+            set_header_ci(mut headers, "Authorization", "Bearer ${token.expose()}")
+        }
+        return (post.url, headers, .OpenAiResponses)
+    }
+    if p.provider_id == "google-vertex" {
+        let cfg = aimc_vertex_config(p)?
+        let post = build_vertex_decision_request(cfg, body)?
+        return (post.url, post.headers, .Google)
+    }
+    let (ep, path) = match p.provider_id {
+        "typesafe-ai" => (aimc_media_preset_endpoint(p)?, "/systemone"),
+        "digitalocean" => {
+            let e = aimc_openai_preset_endpoint(p, .OpenAiChat)?
+            set_header_ci(mut e.headers, "TypeSafe-Danger-Zone-Images", "true")
+            (e, "/systemone")
+        },
+        "opencode" => if proto == .SystemOne {
+            let e = aimc_static_endpoint(
+                p, "https://opencode.ai/inference/systemone/v1", "Authorization", "Bearer ", .OpenAiChat,
+            )?
+            set_header_ci(mut e.headers, "TypeSafe-Danger-Zone-Images", "true")
+            (e, "/systemone")
+        } else {
+            (aimc_static_endpoint(p, AIP_URL_OPENCODE_OPENAI, "Authorization", "Bearer ", .OpenAiResponses)?, "/decisions")
+        },
+        "google" => (aimc_static_endpoint(p, AIP_URL_GOOGLE, "x-goog-api-key", "", .Google)?, "/decisions"),
+        "cloudflare-workers-ai" => (aimc_cf_workers_run_endpoint(p)?, ""),
+        "cloudflare-ai-gateway" => (aimc_cf_gateway_run_endpoint(p)?, ""),
+        _ => {
+            let suffix = if proto == .SystemOne { "/systemone" } else { "/decisions" }
+            let err_p = if proto == .OpenAi { Protocol.OpenAiResponses } else { Protocol.OpenAiChat }
+            (aimc_openai_preset_endpoint(p, err_p)?, suffix)
+        },
+    }
+    let (url, _) = aimc_resolve_url(ep, path)?
+    (url, ep.headers, ep.err_proto)
+}
+
+/// Evaluates structured decision `questions` (predicate, choice, or score) over `input`.
+pub fn decide(
+    model: Model,
+    input: Vec<DecisionPart>,
+    questions: Vec<DecisionQuestion>,
+    options: DecisionOptions = DecisionOptions {},
+) -> DecisionResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let proto = aimc_resolve_decision_proto(model)?
+    let placement = if options.media_placement == .Default {
+        aimc_default_decision_placement(model.provider)
+    } else {
+        options.media_placement
+    }
+    let req = DecisionRequest {
+        model: model.model_id.clone(),
+        input: input.clone(),
+        questions: questions.clone(),
+        media_placement: placement,
+        media_resolution: aial_clone_opt_str(options.media_resolution),
+        prompt_cache_key: aial_clone_opt_str(options.prompt_cache_key),
+        prompt_cache_mode: aial_clone_opt_str(options.prompt_cache_mode),
+        prompt_cache_ttl: aial_clone_opt_str(options.prompt_cache_ttl),
+        safety_identifier: aial_clone_opt_str(options.safety_identifier),
+    }
+    let req_body = encode_decision_request(proto, req)?
+    let (url, headers, err_proto) = aimc_build_decision_target(model, proto, req_body)?
+    ait_apply_header_overrides(mut headers, model.provider.headers)
+    ait_apply_header_overrides(mut headers, options.headers)
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+        retry_mode: .UnexecutedOnly,
+    }
+    let resp = aimc_execute_raw(
+        http.Method.Post, url, headers, .Json { data: req_body.clone() }, err_proto, policy,
+    )?
+    let resp_body = aimc_resp_text(resp, "decision")?
+    decode_decision_response(proto, req_body, resp_body)?
+}
+
+// ---------------------------------------------------------------------------
+// Experimental extraction API: ai.experimental.extract
+// ---------------------------------------------------------------------------
+
+/// Experimental: runs structured field extraction on Cloudflare Workers AI's Run API
+/// (`POST .../ai/run/<model>`). May change without compatibility guarantees.
+pub fn ai.experimental.extract(
+    model: Model,
+    state: str,
+    fields: Vec<ExtractionFieldSpec>,
+    options: ExtractOptions = ExtractOptions {},
+) -> ExtractionResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    if model.provider.provider_id != "cloudflare-workers-ai" {
+        fail ais_unsupported("provider ${model.provider.provider_id} does not support extraction")
+    }
+    let mdl = model.model_id.trim()
+    if mdl.len() == 0u64 {
+        fail ais_invalid_req("extraction requires a model")
+    }
+    let model_path = aii_encode_cloudflare_model_path(mdl)?
+    let ep = aimc_cf_workers_run_endpoint(model.provider)?
+    let req = ExtractionRequest {
+        model: mdl,
+        state: state.clone(),
+        fields: fields.clone(),
+        raw_fields_json: options.raw_fields_json.clone(),
+    }
+    let body = build_extraction_request_body(req)
+    let policy = AimcCallPolicy {
+        timeout: options.timeout,
+        max_response_bytes: options.max_response_bytes,
+        retry: options.retry,
+        retry_mode: .UnexecutedOnly,
+    }
+    let resp = aimc_send(
+        model.provider, ep, http.Method.Post, "/${model_path}", [], options.headers,
+        .Json { data: body }, policy,
+    )?
+    let resp_body = aimc_resp_text(resp, "extraction")?
+    let decoded = decode_extraction_response(resp.status, resp_body)?
+    match validate_extraction_response(req, decoded) {
+        .Ok(()) => decoded,
+        .Err(err) => fail err,
+    }
+}

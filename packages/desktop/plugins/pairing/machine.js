@@ -1,7 +1,7 @@
 // The pairing page (Desktop's `machine.ts`): the remote access setting, the Pair a device
 // dialog, and the display sleep setting. When the `devices` flag is off, Pair a device turns
 // remote access on automatically (legacy behavior). When `devices` is on, Pair a device never
-// auto-enables remote access: it mirrors the CLI layout (ordered URLs, QR, four words), cancels
+// auto-enables remote access: it mirrors the CLI layout (ordered URLs, QR, pairing code), cancels
 // superseded or closed pairing invitations, and transitions cleanly on `paired` or `guess_limit`
 // without auto-regenerating burned codes. `issued` is the last attempt handed out; each request
 // and timer carries its attempt, and a stale one changes nothing.
@@ -819,9 +819,10 @@ machine.step = function (s, e) {
             s.dialog = {
                 status: "ready",
                 id: typeof e.id === "string" && e.id.length > 0 ? e.id : null,
-                words: e.words === true,
+                p2p: e.p2p === true,
                 address: primary,
                 urls: orderedUrls,
+                relays: Array.isArray(e.relays) ? e.relays : [],
                 links,
                 hostname: typeof e.hostname === "string" && e.hostname.length > 0 ? e.hostname : null,
                 code: e.code,

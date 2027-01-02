@@ -1,11 +1,14 @@
 export * as ClassifyTool from "./classify.js"
 
+import path from "node:path"
+import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import {
   ChoiceAnswer,
   ChoiceQuestion,
   ChoiceValue,
   DecisionAnswer,
+  DecisionFilePart,
   DecisionJsonPart,
   DecisionTextPart,
   ErrorAnswer,
@@ -15,12 +18,19 @@ import {
   ScoreQuestion,
 } from "@opencode/schema/generate"
 import { Model } from "@opencode/schema/model"
-import { Effect, Schema, SchemaGetter, Struct } from "effect"
-import { toolFailure, withoutDescriptions } from "../runtime.js"
+import { Duration, Effect, Schema, SchemaGetter, Struct } from "effect"
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { FileAccess } from "../../file-access.js"
+import { Mime } from "../../mime.js"
+import { Permission } from "../../permission.js"
 import { SessionSchema } from "../../session/schema.js"
+import { collectBoundedResponseBody } from "../http-body.js"
+import { toolFailure, withoutDescriptions } from "../runtime.js"
 import { MediaModel } from "./media-model.js"
 
 export const name = "classify"
+export const MAX_INPUT_BYTES = 20 * 1024 * 1024
+const DOWNLOAD_TIMEOUT = Duration.seconds(30)
 
 export const description = [
   "A fast classifier: labels content, answers yes/no and rates on a scale, with probabilities instead of text. It can't reason or write.",
@@ -47,18 +57,26 @@ const Choice = Schema.Union([
 
 export const Input = Schema.Struct({
   // An array is always parts; any other object is one part if it is one, else one JSON part.
-  input: Schema.Union([Schema.String, Parts, Schema.Record(Schema.String, Schema.Json)])
-    .annotate({ description: "The content to classify: text, parts, or one JSON object." })
-    .pipe(
-      Schema.decodeTo(Parts, {
-        decode: SchemaGetter.transform((input) => {
-          if (typeof input === "string") return [{ type: "text" as const, text: input }]
-          if (Array.isArray(input)) return input
-          return [isPart(input) ? input : { type: "json" as const, value: input }]
+  input: Schema.optionalKey(
+    Schema.Union([Schema.String, Parts, Schema.Record(Schema.String, Schema.Json)])
+      .annotate({ description: "Text, parts, or one JSON object to classify. Optional when files is set." })
+      .pipe(
+        Schema.decodeTo(Parts, {
+          decode: SchemaGetter.transform((input) => {
+            if (typeof input === "string") return [{ type: "text" as const, text: input }]
+            if (Array.isArray(input)) return input
+            return [isPart(input) ? input : { type: "json" as const, value: input }]
+          }),
+          encode: SchemaGetter.passthrough({ strict: false }),
         }),
-        encode: SchemaGetter.passthrough({ strict: false }),
-      }),
-    ),
+      ),
+  ),
+  files: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
+  ).annotate({
+    description:
+      "Text, image, audio, video, or PDF files to classify (up to 16), as local file paths or http(s) URLs. Supported media types depend on the model.",
+  }),
   questions: Schema.Array(
     withoutDescriptions(
       Schema.Union([
@@ -99,16 +117,73 @@ export const Output = Schema.Record(
 export const Plugin = {
   id: "opencode.tool.classify",
   effect: Effect.fn("ClassifyTool.Plugin")(function* (ctx: Context) {
+    const access = yield* FileAccess.Service
+    const http = yield* HttpClient.HttpClient
+    const permission = yield* Permission.Service
     const available = ctx.model.list({ types: ["decision"] }).pipe(Effect.map((response) => response.data))
 
     const resolveModel = Effect.fn("ClassifyTool.resolveModel")(function* (
       input: string | undefined,
       sessionID: SessionSchema.ID,
+      modalities: readonly string[],
     ) {
       const models = yield* available
       return yield* MediaModel.resolveModel(input, models, {
         kind: "decision",
+        modalities,
         providerID: ctx.session.get({ sessionID }).pipe(Effect.map((session) => session.model?.providerID)),
+      })
+    })
+
+    const readFile = Effect.fn("ClassifyTool.readFile")(function* (
+      source: string,
+      context: FileAccess.Invocation,
+    ): Effect.fn.Return<DecisionTextPart | DecisionFilePart, unknown> {
+      const loaded = /^https?:\/\//i.test(source)
+        ? yield* Effect.gen(function* () {
+            // Downloads follow the webfetch permission rule, so denying web access also covers file URLs.
+            yield* permission.assert({
+              action: "webfetch",
+              resources: [source],
+              save: Permission.site(source),
+              metadata: { url: source },
+              ...Permission.invocation(context),
+            })
+            const bytes = yield* Effect.gen(function* () {
+              const response = yield* http
+                .execute(HttpClientRequest.get(source))
+                .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk))
+              return yield* collectBoundedResponseBody(
+                response,
+                MAX_INPUT_BYTES,
+                () => new ToolFailure({ message: `${source} is larger than 20 MiB.` }),
+              )
+            }).pipe(
+              Effect.timeoutOrElse({
+                duration: DOWNLOAD_TIMEOUT,
+                orElse: () => Effect.fail(new ToolFailure({ message: `Timed out downloading ${source}.` })),
+              }),
+              Effect.mapError(toolFailure(`Unable to download ${source}`)),
+            )
+            const pathname = URL.parse(source)?.pathname ?? ""
+            return { bytes, name: path.posix.basename(pathname) || source }
+          })
+        : yield* Effect.gen(function* () {
+            const target = yield* access.authorizeRead(source, context)
+            return {
+              bytes: yield* MediaModel.readFileBytes(target.environment.files, target.absolute, source, MAX_INPUT_BYTES),
+              name: target.environment.path.basename(target.absolute),
+            }
+          })
+      const mime = Mime.detect(loaded.bytes)
+      if (Mime.isMedia(mime)) {
+        return { type: "file" as const, data: Buffer.from(loaded.bytes).toString("base64"), mime, name: loaded.name }
+      }
+      if (mime === "text/plain") {
+        return { type: "text" as const, text: new TextDecoder().decode(loaded.bytes) }
+      }
+      return yield* new ToolFailure({
+        message: `${source} is not a supported file type (${mime}). Pass text, image, audio, video, or PDF files.`,
       })
     })
 
@@ -131,12 +206,25 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const resolved = yield* resolveModel(input.model, context.sessionID)
+              if (!input.input?.length && !input.files?.length) {
+                return yield* new ToolFailure({ message: "Provide input, files, or both." })
+              }
+              const fileParts = yield* Effect.forEach(input.files ?? [], (source) => readFile(source, context), {
+                concurrency: 4,
+              })
+              const modalities = [
+                ...new Set(
+                  fileParts.flatMap((part) =>
+                    part.type === "file" ? [part.mime === "application/pdf" ? "pdf" : part.mime.split("/")[0]!] : [],
+                  ),
+                ),
+              ]
+              const resolved = yield* resolveModel(input.model, context.sessionID, modalities)
               const model = resolved.model
               const ref = `${model.providerID}/${model.id}`
               const result = yield* ctx.experimental.generate.decisions({
                 model: Model.Ref.make({ providerID: model.providerID, id: model.id }),
-                input: input.input,
+                input: [...(input.input ?? []), ...fileParts],
                 questions: input.questions,
               })
               return {

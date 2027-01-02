@@ -49,7 +49,7 @@ export async function docsExample() {
 
   const program = ai
     .loop({
-      model: openai().model("gpt-4.1-mini"),
+      model: openai().model("gpt-6-luna"),
       prompt: "How warm is Paris?",
       tools: [weather],
     })

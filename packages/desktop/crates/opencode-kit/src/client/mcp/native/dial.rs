@@ -55,6 +55,8 @@ fn try_nonblocking_close(ws: &mut RawWebSocket) -> bool {
 pub(super) fn close_raw_gracefully(mut ws: RawWebSocket) {
     if try_nonblocking_close(&mut ws) {
         drop(rune_core::task::spawn("opencode-mcp-close", move || send_normal_close(&mut ws)));
+    } else if let Some(p2p) = ws.p2p_ref() {
+        p2p.half_close();
     }
 }
 
@@ -64,6 +66,8 @@ pub(super) fn close_polled_gracefully(mut ws: McpReactorWebSocket) {
     let (c, f) = (ws.close(normal_close_frame()), ws.flush());
     if wb(c) || wb(f) {
         drop(rune_core::task::spawn("opencode-mcp-close", move || ws.close_blocking(normal_close_frame())));
+    } else {
+        ws.half_close_p2p();
     }
 }
 
@@ -72,4 +76,7 @@ pub(super) fn send_normal_close(ws: &mut RawWebSocket) {
     ws.set_write_timeout(Some(Duration::from_millis(250))).ok();
     ws.close(normal_close_frame()).ok();
     ws.flush().ok();
+    if let Some(p2p) = ws.p2p_ref() {
+        p2p.half_close();
+    }
 }

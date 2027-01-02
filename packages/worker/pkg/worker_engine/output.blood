@@ -1,4 +1,4 @@
-/// Disk-backed 2-segment output ring (`<output_dir>/<id>/seg-0.bin`, `seg-1.bin`).
+/// Disk-backed 2-segment output ring (`<output_dir>/<opaque>/seg-0.bin`, `seg-1.bin`).
 ///
 /// Record layout: 5-byte header `[u8 stream (0=stdout, 1=stderr)][u32 BE len]` + `len` payload bytes.
 /// Default cap is 1 GiB split evenly into two 512 MiB rotating segment files; a smaller limit can
@@ -38,6 +38,7 @@ pub struct DiskOutput {
     priv seg1: Option<DiskSegment>,
     priv current: u8,
     pub dir: str,
+    priv dir_created: bool,
     pub segment_limit: u64,
     pub failed: bool,
     pub end: u64,
@@ -112,6 +113,7 @@ pub fn DiskOutput.new(dir: str, limit: u64) -> DiskOutput {
         seg1: Option.None,
         current: 0u8,
         dir: dir.clone(),
+        dir_created: false,
         segment_limit: seg_limit,
         failed: false,
         end: 0u64,
@@ -199,6 +201,7 @@ priv fn disk_write_bytes(
         if out.current == 0u8 {
             if out.seg0 is .None {
                 let s = open_segment(out.dir, 0u8, out.end)?
+                out.dir_created = true
                 drop_segment(move std.mem.replace(mut out.seg0, Option.Some(move s)))
             }
             let seg_opt = std.mem.take(mut out.seg0)
@@ -224,6 +227,7 @@ priv fn disk_write_bytes(
         } else {
             if out.seg1 is .None {
                 let s = open_segment(out.dir, 1u8, out.end)?
+                out.dir_created = true
                 drop_segment(move std.mem.replace(mut out.seg1, Option.Some(move s)))
             }
             let seg_opt = std.mem.take(mut out.seg1)
@@ -508,9 +512,10 @@ pub fn DiskOutput.replay_batch(
 
 /// Closes segment descriptors, deletes segment files, and removes this process's segment directory.
 pub fn DiskOutput.cleanup(move out: DiskOutput) needs { std.sys.Fs } {
-    let DiskOutput { seg0, seg1, dir, .. } = move out
+    let DiskOutput { seg0, seg1, dir, dir_created, .. } = move out
     drop_segment(move seg0)
     drop_segment(move seg1)
+    if !dir_created { return () }
     let _cleaned: bool = try {
         std.sys.Fs.remove_tree(dir)?
         true

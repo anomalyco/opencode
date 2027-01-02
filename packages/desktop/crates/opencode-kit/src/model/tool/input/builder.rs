@@ -37,7 +37,6 @@ impl InputScanBuilder {
         const QRY: u32 = 1 << 6;
         const NS: u32 = 1 << 7;
         const PRM: u32 = 1 << 8;
-        const LLM: u32 = 1 << 9;
         const URL: u32 = 1 << 10;
         const NAME: u32 = 1 << 11;
         const ID: u32 = 1 << 12;
@@ -62,7 +61,6 @@ impl InputScanBuilder {
             | b(f.query.is_some(), QRY)
             | b(f.namespace.is_some(), NS)
             | b(f.prompt_title_line.is_some(), PRM)
-            | b(f.llm_subtitle.is_some(), LLM)
             | b(f.url.is_some(), URL)
             | b(f.input_name.is_some(), NAME)
             | b(f.input_id.is_some(), ID)
@@ -130,11 +128,6 @@ impl InputScanBuilder {
         } else if m == URL {
             let Some(u) = f.url else { unreachable!() };
             InputDetail::Url(u)
-        } else if m & !(LLM | PRM) == 0 {
-            InputDetail::Llm {
-                subtitle: f.llm_subtitle,
-                prompt_title_line: f.prompt_title_line,
-            }
         } else if m & !(NAME | ID) == 0 {
             InputDetail::Skill { name: f.input_name, id: f.input_id }
         } else if m == QLEN {

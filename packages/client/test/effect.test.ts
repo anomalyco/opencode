@@ -127,22 +127,24 @@ test("session instructions methods use the public HTTP contract", async () => {
   ])
 })
 
-test("device.update encodes omitted optional fields cleanly", async () => {
+test("device.self.key encodes omitted optional fields cleanly", async () => {
+  const key = "a".repeat(64)
+  const serverPub = "b".repeat(64)
+  const serverPeerId = "c".repeat(64)
   const requests: Array<{ method: string; url: string; body?: unknown }> = []
   const httpClient = HttpClient.make((request) => {
     const body =
       request.body._tag === "Uint8Array" ? JSON.parse(new TextDecoder().decode(request.body.body)) : undefined
     requests.push({ method: request.method, url: request.url, body })
-    const full = typeof body === "object" && body !== null && "version" in body
     return Effect.succeed(
       HttpClientResponse.fromWeb(
         request,
         Response.json({
           data: {
-            device: "gpu",
-            version: full ? "0.3.0" : "0.2.0",
-            state: full ? "downloading" : "up-to-date",
-            ...(full ? { runningProcesses: 1, activeForwards: 0 } : {}),
+            id: "dev_123",
+            serverPub,
+            serverPeerId,
+            relays: ["wss://p2p.anoma.ly/ws"],
           },
         }),
       ),
@@ -150,27 +152,23 @@ test("device.update encodes omitted optional fields cleanly", async () => {
   })
   const results = await Effect.gen(function* () {
     const client = yield* OpenCode.make({ baseUrl: "http://localhost:3000" })
-    const defaults = yield* client.experimental.device.update({ id: "gpu" })
-    const forced = yield* client.experimental.device.update({ id: "gpu", mode: "force" })
-    const targeted = yield* client.experimental.device.update({ id: "gpu", version: "0.3.0" })
-    const explicit = yield* client.experimental.device.update({ id: "gpu", version: "0.3.0", mode: "force" })
-    return { defaults, forced, targeted, explicit }
+    const defaults = yield* client.experimental.device.self.key({ key })
+    const named = yield* client.experimental.device.self.key({ key, name: "iPhone" })
+    const platformed = yield* client.experimental.device.self.key({ key, platform: "ios" })
+    const explicit = yield* client.experimental.device.self.key({ key, name: "iPhone", platform: "ios" })
+    return { defaults, named, platformed, explicit }
   }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
 
-  expect(results).toEqual({
-    defaults: { device: "gpu", version: "0.2.0", state: "up-to-date" },
-    forced: { device: "gpu", version: "0.2.0", state: "up-to-date" },
-    targeted: { device: "gpu", version: "0.3.0", state: "downloading", runningProcesses: 1, activeForwards: 0 },
-    explicit: { device: "gpu", version: "0.3.0", state: "downloading", runningProcesses: 1, activeForwards: 0 },
-  })
+  const expected = { id: "dev_123", serverPub, serverPeerId, relays: ["wss://p2p.anoma.ly/ws"] }
+  expect(results).toEqual({ defaults: expected, named: expected, platformed: expected, explicit: expected })
   expect(requests).toEqual([
-    { method: "POST", url: "http://localhost:3000/api/experimental/device/gpu/update", body: {} },
-    { method: "POST", url: "http://localhost:3000/api/experimental/device/gpu/update", body: { mode: "force" } },
-    { method: "POST", url: "http://localhost:3000/api/experimental/device/gpu/update", body: { version: "0.3.0" } },
+    { method: "PUT", url: "http://localhost:3000/api/experimental/device/self/key", body: { key } },
+    { method: "PUT", url: "http://localhost:3000/api/experimental/device/self/key", body: { key, name: "iPhone" } },
+    { method: "PUT", url: "http://localhost:3000/api/experimental/device/self/key", body: { key, platform: "ios" } },
     {
-      method: "POST",
-      url: "http://localhost:3000/api/experimental/device/gpu/update",
-      body: { version: "0.3.0", mode: "force" },
+      method: "PUT",
+      url: "http://localhost:3000/api/experimental/device/self/key",
+      body: { key, name: "iPhone", platform: "ios" },
     },
   ])
 })

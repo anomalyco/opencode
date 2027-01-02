@@ -718,7 +718,7 @@ fn visit_plugin_tree_sessions(s: &App, filter: Option<&str>, mut visit: impl FnM
                 !settings_open && session_active()
             } else if let Some(page_id) = surface.strip_prefix("page:").or_else(|| surface.strip_prefix("page-actions:")) {
                 active_page.is_some_and(|page| contribs.settings_pages.iter().any(|c| c.spec.id == page_id && match &c.spec.page {
-                    Some(host) => host.as_str() == page.id(),
+                    Some(host) => crate::settings::pages::Page::parse(host.as_str()) == *page,
                     None => matches!(page, crate::settings::pages::Page::Plugin(k) if k == c.key),
                 }))
             } else {

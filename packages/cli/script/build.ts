@@ -187,7 +187,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
   // The blood-p2p binding: targets with prebuilt `@anomaly/p2p-<os>-<arch>` binaries (darwin-arm64, darwin-x64,
   // linux-x64 glibc, linux-arm64 glibc, win32-x64) embed the native shared library, extract it to a private
   // SHA-256-verified cache file on first use (so dlopen gets a real OS path instead of /$bunfs), and bundle
-  // `@anomaly/p2p/bun` + `@anomaly/p2p/pair`. Targets without a native build (musl, win32-arm64) return `undefined`.
+  // `@anomaly/p2p/bun` + `@anomaly/p2p/pair-token`. Targets without a native build (musl, win32-arm64) return `undefined`.
   const p2pLibFilename =
     item.os === "win32" ? "blood_p2p.dll" : item.os === "darwin" ? "libblood_p2p.dylib" : "libblood_p2p.so"
   const p2pAsset = await (async () => {
@@ -208,26 +208,31 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
         if (cut === -1) throw new Error(`Unexpected p2p-binding.ts structure at ${args.path}`)
         const prefix = source.slice(0, cut).replace(/^import \{ createRequire \} from "node:module"\r?\n\r?\n?/, "")
         const loader = p2pAsset
-          ? `import { readFile } from "node:fs/promises"
-import os from "node:os"
+          ? `import { lstat, readFile } from "node:fs/promises"
 import path from "node:path"
+import { Global } from "@opencode/util/global"
 import { privateDirectory, sha256, write } from "../util/private-executable.js"
 import p2pLibFile from ${JSON.stringify(p2pAsset.source)} with { type: "file" }
 import * as p2pBun from "@anomaly/p2p/bun"
-import * as p2pPair from "@anomaly/p2p/pair"
+import { loadBloodP2p } from "@anomaly/p2p/ffi"
+import * as p2pPair from "@anomaly/p2p/pair-token"
 
 let extracted: Promise<string> | undefined
 async function extractP2pLib(): Promise<string> {
   const expected = ${JSON.stringify(p2pAsset.sha256)}
   const filename = ${JSON.stringify(p2pAsset.filename)}
-  const uid = typeof process.getuid === "function" ? String(process.getuid()) : "user"
-  const root = path.join(os.tmpdir(), \`opencode-blood-p2p-\${uid}\`)
+  const root = path.join(Global.Path.bin, "blood-p2p")
   await privateDirectory(root, "blood-p2p")
   const directory = path.join(root, \`${p2pAsset.version}-\${expected.slice(0, 16)}\`)
   await privateDirectory(directory, "blood-p2p")
   const destination = path.join(directory, filename)
-  const valid = await readFile(destination)
-    .then((bytes) => sha256(bytes) === expected)
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined
+  const valid = await lstat(destination)
+    .then(async (info) => {
+      if (!info.isFile() || info.isSymbolicLink()) return false
+      if (uid !== undefined && info.uid !== uid) return false
+      return sha256(await readFile(destination)) === expected
+    })
     .catch(() => false)
   if (valid) return destination
   const bytes = new Uint8Array(await Bun.file(p2pLibFile).arrayBuffer())
@@ -236,8 +241,9 @@ async function extractP2pLib(): Promise<string> {
 }
 
 export async function loadBinding(): Promise<Binding | undefined> {
+  const envLib = () => process.env.OPENCODE_P2P_LIB || process.env.BLOOD_P2P_LIB || undefined
   let extractedPath: string | undefined
-  if (!process.env.BLOOD_P2P_LIB) {
+  if (!envLib()) {
     extracted ??= extractP2pLib()
     try {
       extractedPath = await extracted
@@ -247,14 +253,15 @@ export async function loadBinding(): Promise<Binding | undefined> {
       return undefined
     }
   }
-  const resolveLibPath = (explicit?: string) => explicit ?? (process.env.BLOOD_P2P_LIB || extractedPath)
+  const resolveLibPath = (explicit?: string) => explicit ?? envLib() ?? extractedPath
+  try {
+    loadBloodP2p(resolveLibPath())
+  } catch (err) {
+    console.warn("blood-p2p native library failed to load; P2P unavailable:", err)
+    return undefined
+  }
   const rawBun = p2pBun as unknown as BunBinding
   const rawPair = p2pPair as unknown as PairBinding
-  class BoundPairTable extends p2pPair.PairTable {
-    constructor(maxActive?: number, libPath?: string) {
-      super(maxActive, resolveLibPath(libPath))
-    }
-  }
   const bun: BunBinding = {
     bind: (options) => rawBun.bind({ ...options, libPath: resolveLibPath(options.libPath) }),
     toCarrier: rawBun.toCarrier,
@@ -264,15 +271,16 @@ export async function loadBinding(): Promise<Binding | undefined> {
     DEFAULT_STUN_ADDR: rawBun.DEFAULT_STUN_ADDR,
   }
   const pair: PairBinding = {
-    PAIR_ALPN: rawPair.PAIR_ALPN,
-    encodePairCode: (entropy, libPath) => rawPair.encodePairCode(entropy, resolveLibPath(libPath)),
-    parsePairCode: (input, libPath) => rawPair.parsePairCode(input, resolveLibPath(libPath)),
-    hashPairCode: (code, libPath) => rawPair.hashPairCode(code, resolveLibPath(libPath)),
-    lookupBuckets: (unixSecs, bucketSecs, libPath) =>
-      rawPair.lookupBuckets(unixSecs, bucketSecs, resolveLibPath(libPath)),
-    deriveLookupKey: (code, bucket, options) =>
-      rawPair.deriveLookupKey(code, bucket, { ...options, libPath: resolveLibPath(options?.libPath) }),
-    PairTable: BoundPairTable as unknown as PairBinding["PairTable"],
+    TOKEN_PAIR_PROTOCOL: rawPair.TOKEN_PAIR_PROTOCOL,
+    PAIR_TOKEN_BYTES: rawPair.PAIR_TOKEN_BYTES,
+    PAIR_TOKEN_LENGTH: rawPair.PAIR_TOKEN_LENGTH,
+    TOKEN_PAIR_DEFAULT_TTL_MS: rawPair.TOKEN_PAIR_DEFAULT_TTL_MS,
+    TOKEN_PAIR_DEFAULT_MAX_ACTIVE: rawPair.TOKEN_PAIR_DEFAULT_MAX_ACTIVE,
+    encodePairToken: rawPair.encodePairToken,
+    generatePairToken: rawPair.generatePairToken,
+    parsePairToken: rawPair.parsePairToken,
+    deriveTokenLookupKey: rawPair.deriveTokenLookupKey,
+    TokenPairTable: rawPair.TokenPairTable,
   }
   return { bun, pair }
 }

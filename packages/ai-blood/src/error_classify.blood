@@ -550,54 +550,54 @@ priv fn ais_push_details_reasons(mut codes: Vec<str>, obj: std.json.Value) {
             let n: u64 = dv.len()
             for i: u64 in 0u64..n {
                 if dv.at_view(i) is .Some(item) {
-                    ais_push_opt_code(mut codes, ai.internal.json_str(item, "reason"))
+                    ais_push_opt_code(mut codes, json_str(item, "reason"))
                 }
             }
         } else if dv.is_object() {
-            ais_push_opt_code(mut codes, ai.internal.json_str(dv, "error_code"))
+            ais_push_opt_code(mut codes, json_str(dv, "error_code"))
         }
     }
 }
 
 priv fn ais_push_error_obj_codes(mut codes: Vec<str>, ev: std.json.Value) {
-    ais_push_opt_code(mut codes, ai.internal.json_str(ev, "code"))
-    ais_push_opt_code(mut codes, ai.internal.json_str(ev, "type"))
-    ais_push_opt_code(mut codes, ai.internal.json_str(ev, "status"))
-    ais_push_opt_code(mut codes, ai.internal.json_str(ev, "error_type"))
+    ais_push_opt_code(mut codes, json_str(ev, "code"))
+    ais_push_opt_code(mut codes, json_str(ev, "type"))
+    ais_push_opt_code(mut codes, json_str(ev, "status"))
+    ais_push_opt_code(mut codes, json_str(ev, "error_type"))
     ais_push_details_reasons(mut codes, ev)
 }
 
 /// Collects lowercased structured provider error codes (including nested `details[].reason` and
 /// object-shaped `details.error_code`).
 priv fn ais_collect_json_codes(root: std.json.Value, mut codes: Vec<str>) {
-    let root_code: Option<str> = ai.internal.json_str(root, "code")
+    let root_code: Option<str> = json_str(root, "code")
     if root_code is .Some(rc) {
         ais_push_code_range(mut codes, rc, 0u64, rc.len())
         ais_push_aws_code(mut codes, rc)
     }
-    ais_push_aws_opt_code(mut codes, ai.internal.json_str(root, "__type"))
-    ais_push_opt_code(mut codes, ai.internal.json_str(root, "error_type"))
+    ais_push_aws_opt_code(mut codes, json_str(root, "__type"))
+    ais_push_opt_code(mut codes, json_str(root, "error_type"))
     ais_push_details_reasons(mut codes, root)
     if root.get_view("error") is .Some(ev) {
         ais_push_error_obj_codes(mut codes, ev)
         if ev.get_view("innererror") is .Some(iv) {
-            ais_push_opt_code(mut codes, ai.internal.json_str(iv, "code"))
+            ais_push_opt_code(mut codes, json_str(iv, "code"))
         }
         if ev.get_view("metadata") is .Some(mv) {
-            ais_push_opt_code(mut codes, ai.internal.json_str(mv, "error_type"))
+            ais_push_opt_code(mut codes, json_str(mv, "error_type"))
         }
     }
     if root.get_view("response") is .Some(rv) {
-        ais_push_opt_code(mut codes, ai.internal.json_str(rv, "error_type"))
+        ais_push_opt_code(mut codes, json_str(rv, "error_type"))
         if rv.get_view("error") is .Some(rev) { ais_push_error_obj_codes(mut codes, rev) }
     }
     if root.get_view("exception") is .Some(xv) {
-        ais_push_opt_code(mut codes, ai.internal.json_str(xv, "type"))
+        ais_push_opt_code(mut codes, json_str(xv, "type"))
     }
 }
 
 priv fn ais_opt_http_status(v: std.json.Value, key: str) -> u16 {
-    match ai.internal.json_u64(v, key) {
+    match json_u64(v, key) {
         .Some(n) => if n >= 100u64 && n <= 599u64 { n.to_u16() } else { 0u16 },
         .None => 0u16,
     }
@@ -714,7 +714,7 @@ priv fn ais_is_short_google_violation(v: std.json.Value) -> bool {
             if qf == 0.0 { return false }
         }
     }
-    let .Some(qid) = ai.internal.json_str(v, "quotaId") else { return false }
+    let .Some(qid) = json_str(v, "quotaId") else { return false }
     qid.contains("PerMinute") || qid.contains("PerSecond")
 }
 
@@ -733,7 +733,7 @@ priv fn ais_google_error_details(raw_body: str, body_low: str) -> (bool, Option<
     let n: u64 = dv.len()
     for i: u64 in 0u64..n {
         let .Some(item) = dv.at_view(i) else { continue }
-        let .Some(ty) = ai.internal.json_str(item, "@type") else { continue }
+        let .Some(ty) = json_str(item, "@type") else { continue }
         if ty.ends_with("google.rpc.QuotaFailure") {
             if item.get_view("violations") is .Some(vv) {
                 if vv.is_array() {
@@ -749,7 +749,7 @@ priv fn ais_google_error_details(raw_body: str, body_low: str) -> (bool, Option<
         }
         if !saw_retry_info && ty.ends_with("google.rpc.RetryInfo") {
             saw_retry_info = true
-            if ai.internal.json_str(item, "retryDelay") is .Some(delay) {
+            if json_str(item, "retryDelay") is .Some(delay) {
                 retry_ms = ais_parse_google_retry_delay_ms(delay)
             }
         }
@@ -876,7 +876,7 @@ priv fn ais_collect_http_codes(status: u16, trimmed: str, mut codes: Vec<str>) -
 }
 
 /// Classifies an HTTP/provider failure following `packages/ai/src/provider-error.ts` order.
-pub fn classify_http_error(status: u16, body: str, retry_after_ms: Option<u64>, should_retry_hdr: Option<bool>) -> Error {
+priv fn classify_http_error(status: u16, body: str, retry_after_ms: Option<u64>, should_retry_hdr: Option<bool>) -> Error {
     let trimmed: str = body.trim()
     let codes: Vec<str> = []
     let (root_opt, eff_status): (Option<std.json.Value>, u16) = ais_collect_http_codes(status, trimmed, mut codes)

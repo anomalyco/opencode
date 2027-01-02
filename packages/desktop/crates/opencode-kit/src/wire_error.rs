@@ -323,14 +323,19 @@ pub(crate) fn transport(e: ureq::Error) -> WireKind {
         ureq::Error::BodyExceedsLimit(limit) => WireKind::TooLarge { limit, length: None },
         ureq::Error::HostNotFound => WireKind::Unreachable("host not found".into()),
         ureq::Error::ConnectionFailed => WireKind::Unreachable("no connection".into()),
-        ureq::Error::Io(io) => match io.kind() {
-            ErrorKind::ConnectionRefused | ErrorKind::AddrNotAvailable | ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable | ErrorKind::NetworkDown => {
-                WireKind::Unreachable(io.to_string())
+        ureq::Error::Io(io) => {
+            if opencode_p2p::P2pAuthRejected::is_io(&io) {
+                return WireKind::Status { status: 401, tag: None, message: Some(io.to_string()) };
             }
-            ErrorKind::TimedOut | ErrorKind::WouldBlock => WireKind::TimedOut,
-            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe => WireKind::Dropped(io.to_string()),
-            _ => WireKind::Other(io.to_string()),
-        },
+            match io.kind() {
+                ErrorKind::ConnectionRefused | ErrorKind::AddrNotAvailable | ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable | ErrorKind::NetworkDown => {
+                    WireKind::Unreachable(io.to_string())
+                }
+                ErrorKind::TimedOut | ErrorKind::WouldBlock => WireKind::TimedOut,
+                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe => WireKind::Dropped(io.to_string()),
+                _ => WireKind::Other(io.to_string()),
+            }
+        }
         ureq::Error::Tls(e) => WireKind::Tls(e.to_owned()),
         // rustls's errors exist only in builds with that feature; their words say what they are.
         e => {
@@ -349,6 +354,9 @@ pub(crate) fn transport(e: ureq::Error) -> WireKind {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_failure(e: std::io::Error) -> WireKind {
     use std::io::ErrorKind;
+    if opencode_p2p::P2pAuthRejected::is_io(&e) {
+        return WireKind::Status { status: 401, tag: None, message: Some(e.to_string()) };
+    }
     match e.kind() {
         ErrorKind::TimedOut | ErrorKind::WouldBlock => WireKind::TimedOut,
         ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe => WireKind::Dropped(e.to_string()),

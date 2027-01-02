@@ -22,7 +22,7 @@ priv struct AiroProjection {
 
 priv struct AiroRow {
     priv path: str,
-    priv protocol: ai.Protocol,
+    priv protocol: ai.TextProtocol,
     priv interaction: u64,
 }
 
@@ -131,18 +131,18 @@ priv fn airo_parse_index(text: str) -> AiroIndexOutcome {
                 return .Error { message: "index line ${lineno}: invalid json at byte ${at}" }
             },
         }
-        let .Some(proto_str) = ai.internal.json_str(val, "protocol") else {
+        let .Some(proto_str) = json_str(val, "protocol") else {
             return .Error { message: "index line ${lineno}: missing or non-string protocol" }
         }
         match airo_parse_protocol(proto_str) {
             .Some(proto) => {
-                let .Some(rel_path) = ai.internal.json_str(val, "path") else {
+                let .Some(rel_path) = json_str(val, "path") else {
                     return .Error { message: "index line ${lineno}: missing or non-string path" }
                 }
-                let .Some(interaction) = ai.internal.json_u64(val, "interaction") else {
+                let .Some(interaction) = json_u64(val, "interaction") else {
                     return .Error { message: "index line ${lineno}: missing or invalid interaction" }
                 }
-                match ai.internal.json_get(val, "is_http_error") {
+                match json_get(val, "is_http_error") {
                     .None | .Some(.Null) | .Some(.Bool) => (),
                     .Some(.Number) | .Some(.Str) | .Some(.List) | .Some(.Object) => {
                         return .Error { message: "index line ${lineno}: is_http_error must be boolean" }
@@ -189,7 +189,7 @@ priv fn airo_normalize_media_type(raw: str) -> str {
 }
 
 priv fn airo_extract_content_type(resp: std.json.Value) -> AiroContentType {
-    let hdr_opt = ai.internal.json_get(resp, "headers")
+    let hdr_opt = json_get(resp, "headers")
     match hdr_opt {
         .Some(.Object { keys, values }) => {
             let n = std.num.min<u64>(keys.len(), values.len())
@@ -234,7 +234,7 @@ priv fn airo_extract_content_type(resp: std.json.Value) -> AiroContentType {
 
 priv fn airo_extract_headers(resp: std.json.Value) -> Vec<ai.Header> {
     let out: Vec<ai.Header> = []
-    match ai.internal.json_get(resp, "headers") {
+    match json_get(resp, "headers") {
         .Some(.Object { keys, values }) => {
             let n = std.num.min<u64>(keys.len(), values.len())
             for i in 0u64..n {
@@ -263,10 +263,10 @@ priv fn airo_extract_headers(resp: std.json.Value) -> Vec<ai.Header> {
 }
 
 priv fn airo_parse_interaction(it: std.json.Value) -> AiroInteraction {
-    let .Some(resp) = ai.internal.json_get(it, "response") else {
+    let .Some(resp) = json_get(it, "response") else {
         return .Invalid { error: "missing response object" }
     }
-    let .Some(status_u64) = ai.internal.json_u64(resp, "status") else {
+    let .Some(status_u64) = json_u64(resp, "status") else {
         return .Invalid { error: "missing or invalid response.status" }
     }
     if status_u64 > 65535u64 {
@@ -288,8 +288,8 @@ priv fn airo_parse_interaction(it: std.json.Value) -> AiroInteraction {
             ""
         },
     }
-    let req_url = match ai.internal.json_get(it, "request") {
-        .Some(req) => ai.internal.json_str(req, "url") ?? "",
+    let req_url = match json_get(it, "request") {
+        .Some(req) => json_str(req, "url") ?? "",
         .None => "",
     }
     let ct = airo_extract_content_type(resp)
@@ -653,7 +653,7 @@ priv fn airo_run_sse_once(
 }
 
 priv fn airo_run_once(
-    proto: ai.Protocol,
+    proto: ai.TextProtocol,
     resp_body: str,
     mode: ChunkMode,
     proj_mode: AiroProjMode,
@@ -754,9 +754,15 @@ priv fn airo_build_mismatch_detail(
     b.to_str() ?? "canonical digest mismatch"
 }
 
+@derive(Copy, Eq)
+priv enum AiroErrorOrigin {
+    Other,
+    Http,
+}
+
 priv fn airo_make_error_report(
     status: u16,
-    is_http_error: bool,
+    origin: AiroErrorOrigin,
     kind: str,
     error_status: u16,
     retryable: bool,
@@ -772,7 +778,7 @@ priv fn airo_make_error_report(
     let formatted = if trunc.len() > 0u64 { "${kind}: ${trunc}" } else { kind.clone() }
     AiroRowReport {
         status,
-        is_http_error,
+        is_http_error: origin == .Http,
         ok: false,
         events: 0u64,
         finish: .None,
@@ -791,7 +797,7 @@ priv fn airo_make_error_report(
 }
 
 priv fn airo_eval_interaction(
-    proto: ai.Protocol,
+    proto: ai.TextProtocol,
     status: u16,
     has_content_type: bool,
     content_type: str,
@@ -818,7 +824,7 @@ priv fn airo_eval_interaction(
 }
 
 priv fn airo_eval_interaction_target(
-    proto: ai.Protocol,
+    proto: ai.TextProtocol,
     target: AirSseTarget,
     status: u16,
     has_content_type: bool,
@@ -839,7 +845,7 @@ priv fn airo_eval_interaction_target(
                 std.Malformed { .. } => {
                     return airo_make_error_report(
                         status,
-                        is_err_status,
+                        if is_err_status { .Http } else { .Other },
                         "UnsupportedEncoding",
                         status,
                         false,
@@ -853,13 +859,13 @@ priv fn airo_eval_interaction_target(
         } else {
             resp_body.clone()
         }
-        let classified = ai.classify_http_response_at(proto, status, headers, decoded_body, 0u64)
+        let classified = ai.codec.classify_error(proto, status, headers, decoded_body, 0u64)
         let kname = airo_error_kind_name(classified.kind)
         let kind_label = "HttpError:${kname}"
         let display = "status ${status}: ${classified.message}"
         return airo_make_error_report(
             status,
-            is_err_status,
+            if is_err_status { .Http } else { .Other },
             kind_label,
             classified.status,
             classified.retryable,
@@ -874,7 +880,7 @@ priv fn airo_eval_interaction_target(
         if !(enc_res is .Ok(.Utf8)) {
             return airo_make_error_report(
                 status,
-                false,
+                .Other,
                 "UnsupportedEncoding",
                 status,
                 false,
@@ -890,7 +896,7 @@ priv fn airo_eval_interaction_target(
         let canon_msg = "${shown}\n${resp_body}"
         return airo_make_error_report(
             status,
-            false,
+            .Other,
             "NonSse",
             status,
             false,
@@ -976,22 +982,22 @@ priv fn airo_report_from_meta(
 
 priv fn airo_eval_cached(
     cache: AiroCacheState,
-    proto: ai.Protocol,
+    proto: ai.TextProtocol,
     interaction: u64,
     mut base_buf: std.bytes.Bytes,
     mut cur_buf: std.bytes.Bytes,
     mut tools_buf: std.bytes.Bytes,
 ) -> AiroRowReport {
     match cache {
-        .Empty => airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, "cassette cache uninitialized", "cassette cache uninitialized", mut base_buf),
-        .Failed { error, .. } => airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, error, error, mut base_buf),
+        .Empty => airo_make_error_report(0u16, .Other, "LoadError", 0u16, false, .None, "cassette cache uninitialized", "cassette cache uninitialized", mut base_buf),
+        .Failed { error, .. } => airo_make_error_report(0u16, .Other, "LoadError", 0u16, false, .None, error, error, mut base_buf),
         .Loaded { items, .. } => {
             if interaction >= items.len() {
                 let msg = "interaction index ${interaction} out of range (len=${items.len()})"
-                airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
+                airo_make_error_report(0u16, .Other, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
             } else {
                 match items[interaction] {
-                    .Invalid { error } => airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, error, error, mut base_buf),
+                    .Invalid { error } => airo_make_error_report(0u16, .Other, "LoadError", 0u16, false, .None, error, error, mut base_buf),
                     .Ready { status, has_content_type, content_type, body_encoding, headers, resp_body, req_url } => {
                         let target: AirSseTarget = if proto == .OpenAiChat
                             && (req_url.starts_with("https://api.mistral.ai/") || req_url.starts_with("http://api.mistral.ai/"))
@@ -1033,7 +1039,7 @@ priv struct AiroRowKey {
 
 priv fn airo_encode_row_line(
     path: str,
-    proto: ai.Protocol,
+    proto: ai.TextProtocol,
     interaction: u64,
     report: AiroRowReport,
     mut out: std.bytes.Bytes,
@@ -1177,7 +1183,7 @@ priv fn airo_stream_rows(
 }
 
 priv fn airo_check_negative_control(
-    proto: ai.Protocol,
+    proto: ai.TextProtocol,
     full_body: str,
     dropped_body: str,
     truncated_body: str,

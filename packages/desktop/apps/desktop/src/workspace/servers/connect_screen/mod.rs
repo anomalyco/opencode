@@ -473,6 +473,10 @@ pub(crate) fn open_impl(s: &mut App, url: Option<String>, tx: &mut Tx) {
             username: None,
             password: None,
             unauthorized: true,
+            worker_enabled: None,
+            relays: None,
+            p2p_device_id: None,
+            worker_server_pub: None,
         }),
         None => Target::Add,
     };
@@ -669,7 +673,7 @@ fn run_effect(s: &mut App, effect: ScreenEffect, tx: &mut Tx) {
 
 fn run_form_effect(s: &mut App, effect: Effect, tx: &mut Tx) {
     match effect {
-        Effect::ConnectHttp { attempt, http } => {
+        Effect::ConnectHttp { attempt, mut http } => {
             if is_mixed_content(&http.url) {
                 drop(http);
                 dispatch_attempt(s, attempt, Event::SubmitFailed { attempt, error: Error::Redeem(t!("server.connect.mixedContent").to_owned()) }, tx);
@@ -677,9 +681,12 @@ fn run_form_effect(s: &mut App, effect: Effect, tx: &mut Tx) {
             }
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run_foreground_async(async move {
-                let health = super::check_secret(&http.url, http.username.as_deref(), http.password.as_ref(), Duration::from_secs(30)).await;
+                let health = super::check_http(&http, Duration::from_secs(30)).await;
                 let event = match health {
-                    super::Health::Healthy => Event::SubmitSucceeded { attempt, http },
+                    super::Health::Healthy { hostname } => {
+                        http.server_name = http.server_name.or(hostname);
+                        Event::SubmitSucceeded { attempt, http }
+                    }
                     super::Health::Unauthorized => {
                         drop(http);
                         Event::SubmitFailed { attempt, error: Error::Unauthorized }
@@ -694,14 +701,14 @@ fn run_form_effect(s: &mut App, effect: Effect, tx: &mut Tx) {
                 }) as Apply);
             });
         }
-        Effect::ConnectLink { attempt, link, preferred } => {
+        Effect::ConnectLink { attempt, link, route } => {
             let retry_code = pairing::pairing_link(&link).map(|l| l.code);
             let last = retry_code
                 .as_deref()
                 .and_then(|c| s.kernel.slots.untracked(&CONNECT_SCREEN).session.redeemed_for(c));
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run_foreground_async(async move {
-                let (event, redeemed) = super::dialog::pair(attempt, &link, preferred, last).await;
+                let (event, redeemed) = super::pairing::pair(attempt, &link, route, last).await;
                 deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
                     let (submitting, owns) = {
                         let session = &s.kernel.slots.untracked(&CONNECT_SCREEN).session;

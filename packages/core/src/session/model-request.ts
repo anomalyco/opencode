@@ -127,7 +127,7 @@ export const outputLimit = (limit: Model.Info["limit"], inputTokens?: Input["inp
 interface History {
   readonly model: SessionRunnerModel.Resolved
   readonly messages: ReadonlyArray<SessionMessage.Info>
-  readonly attachmentPaths?: AttachmentPaths
+  readonly attachmentPaths: AttachmentPaths | undefined
   /** Tools offered before the message at index `at`; see `SessionContext.Selection.added`. */
   readonly added?: { readonly tools: ReadonlyArray<ToolDefinition>; readonly at: number }
 }

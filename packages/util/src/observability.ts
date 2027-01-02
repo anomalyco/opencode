@@ -4,7 +4,7 @@ import { filesystem } from "./effect/app-node-platform.js"
 import { LayerNode } from "./effect/layer-node.js"
 import { Layer, Logger, References, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
-import { OtlpExporter, OtlpSerialization } from "effect/observability"
+import { OtlpExporter } from "effect/observability"
 import { Logging } from "./observability/logging.js"
 import { Otlp } from "./observability/otlp.js"
 
@@ -33,19 +33,22 @@ export function layer(
     Layer.orDie,
     Layer.merge(Layer.succeed(References.MinimumLogLevel, Logging.minimumLogLevel())),
   )
-  if (!options.endpoint) return local
-  const logs = Logger.layer(
-    [...Logging.loggers(app.channel === "local", app.channel), ...Otlp.loggers(options, app)],
-    { mergeWithExisting: false },
-  ).pipe(
-    Layer.provide(LayerNode.compile(filesystem)),
-    Layer.provide(OtlpSerialization.layerJson),
-    Layer.provide(FetchHttpClient.layer),
-    Layer.provide(OtlpExporter.layerFlusher),
-    Layer.orDie,
-    Layer.merge(Layer.succeed(References.MinimumLogLevel, Logging.minimumLogLevel())),
-  )
-  return Layer.merge(logs, Otlp.tracingLayer(options, app)).pipe(Layer.catchCause(() => local))
+  const otlpLoggers = Otlp.loggers(options, app)
+  const tracing = Otlp.tracingLayer(options, app)
+  if (otlpLoggers.length === 0 && tracing === Layer.empty) return local
+  const logs =
+    otlpLoggers.length === 0
+      ? local
+      : Logger.layer([...Logging.loggers(app.channel === "local", app.channel), ...otlpLoggers], {
+          mergeWithExisting: false,
+        }).pipe(
+          Layer.provide(LayerNode.compile(filesystem)),
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(OtlpExporter.layerFlusher),
+          Layer.orDie,
+          Layer.merge(Layer.succeed(References.MinimumLogLevel, Logging.minimumLogLevel())),
+        )
+  return Layer.merge(logs, tracing).pipe(Layer.catchCause(() => local))
 }
 
 // Layer.suspend: constructing the loggers eagerly at module scope performs

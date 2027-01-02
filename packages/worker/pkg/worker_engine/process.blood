@@ -5,6 +5,7 @@
 namespace worker_engine
 
 pub const MAX_PROCESS_BUFFER_BYTES: u64 = 16u64 * 1024u64 * 1024u64
+pub const MAX_PENDING_STDIN_BYTES: u64 = 16u64 * 1024u64 * 1024u64
 pub const OUTPUT_FILE_CAP_BYTES: u64 = 128u64 * 1024u64 * 1024u64
 
 pub struct OutputChunk {
@@ -13,11 +14,20 @@ pub struct OutputChunk {
     pub data: Vec<u8>,
 }
 
+pub struct PendingStdin {
+    pub req: u64,
+    pub data: Option<Vec<u8>>,
+    pub pos: u64,
+}
+
 pub struct ManagedProcess {
     pub id: str,
     pub pid: u32,
     pub child: Option<std.sys.IoChild>,
     pub stdin_open: bool,
+    pub stdin_queue: Vec<PendingStdin>,
+    pub stdin_queued_bytes: u64,
+    pub signaled: bool,
     pub exited: bool,
     pub exit_code: Option<i32>,
     pub exit_signal: Option<str>,
@@ -26,6 +36,7 @@ pub struct ManagedProcess {
     pub chunks: Vec<OutputChunk>,
     pub disk_output: Option<DiskOutput>,
     pub attached: bool,
+    pub replay_cursor: Option<u64>,
     pub output_file_path: Option<str>,
     pub output_file_fd: Option<std.os.Fd>,
     pub output_lines: u64,
@@ -64,6 +75,7 @@ pub struct ProcessManager {
     pub procs: Vec<ManagedProcess>,
     pub output_dir: Option<str>,
     pub disk_output_limit: u64,
+    priv next_output_seq: u64,
 }
 
 /// Creates a process manager using in-memory output ring buffers (ephemeral / test mode).
@@ -72,6 +84,7 @@ pub fn ProcessManager.new() -> ProcessManager {
         procs: Vec.new<ManagedProcess>(),
         output_dir: .None,
         disk_output_limit: DISK_OUTPUT_MAX_BYTES,
+        next_output_seq: 0u64,
     }
 }
 
@@ -81,6 +94,7 @@ pub fn ProcessManager.with_output_dir(output_dir: str) -> ProcessManager {
         procs: Vec.new<ManagedProcess>(),
         output_dir: .Some(output_dir.clone()),
         disk_output_limit: DISK_OUTPUT_MAX_BYTES,
+        next_output_seq: 0u64,
     }
 }
 
@@ -90,6 +104,7 @@ pub fn ProcessManager.with_output_dir_limit(output_dir: str, limit: u64) -> Proc
         procs: Vec.new<ManagedProcess>(),
         output_dir: .Some(output_dir.clone()),
         disk_output_limit: limit,
+        next_output_seq: 0u64,
     }
 }
 
@@ -130,8 +145,12 @@ priv enum SignalDelivery {
     Failed,
 }
 
+/// Signals the child leader PID directly via `std.sys.Process.kill` (which only accepts positive
+/// PIDs `1..=PID_MAX` without `.Ffi`). Callers set `proc.signaled = true` so once the leader exits,
+/// `poll()` calls `IoChild.abort()` to terminate any surviving descendants in the child's process
+/// group (`-pgid` on POSIX, Job Object on Windows) without blocking on pipes they hold open.
 priv fn deliver_signal(pid: u32, sig: i32) -> SignalDelivery needs { std.sys.Process } {
-    if pid == 0u32 { return SignalDelivery.Failed }
+    if pid == 0u32 || pid > 2147483647u32 { return SignalDelivery.Failed }
     try {
         std.sys.Process.kill(pid.to_u64(), sig)?
         SignalDelivery.Delivered
@@ -143,7 +162,7 @@ priv fn deliver_signal(pid: u32, sig: i32) -> SignalDelivery needs { std.sys.Pro
 }
 
 priv fn open_output_file(path: str) -> std.Result<std.os.Fd, str> needs { std.sys.Fs } {
-    if std.path.parent_view(path) is .Some(parent) {
+    if std.path.parent_view_in(std.path.host_flavor(), path) is .Some(parent) {
         if !parent.is_empty() {
             let dir_err: Option<str> = try {
                 std.sys.Fs.make_dir_all(parent.to_owned())?
@@ -174,7 +193,7 @@ priv fn open_output_file(path: str) -> std.Result<std.os.Fd, str> needs { std.sy
 /// Merges `overrides` onto the worker's own environment because `std.sys.Command.env = .Some(...)`
 /// replaces the entire child environment instead of extending it. Matches `Command.env = .None` by
 /// omitting Blood's internal profiling channel variables unless explicitly overridden.
-priv fn merge_child_env(overrides: Vec<worker_proto.EnvEntry>) -> Vec<str> needs { std.sys.Env } {
+pub fn merge_child_env(overrides: Vec<worker_proto.EnvEntry>) -> Vec<str> needs { std.sys.Env } {
     let fold_case = std.sys.EnvCase.host() is .AsciiFold
     let base = std.sys.Env.vars()
     let out = Vec.with_capacity<str>(base.len() + overrides.len())
@@ -284,18 +303,26 @@ pub fn ProcessManager.start(
             }
             let disk_output: Option<DiskOutput> = if output_file is .None {
                 if pm.output_dir is .Some(base_dir) {
-                    Option.Some(DiskOutput.new(std.path.join(base_dir, id), pm.disk_output_limit))
+                    // Never join the untrusted RPC process ID onto a filesystem path.
+                    let proc_dir = std.path.join(base_dir, "proc-${pm.next_output_seq}")
+                    Option.Some(DiskOutput.new(proc_dir, pm.disk_output_limit))
                 } else {
                     Option.None
                 }
             } else {
                 Option.None
             }
+            if disk_output is .Some(_) {
+                pm.next_output_seq += 1u64
+            }
             let entry = ManagedProcess {
                 id: id.clone(),
                 pid,
                 child: Option.Some(move child),
                 stdin_open: want_stdin,
+                stdin_queue: Vec.new<PendingStdin>(),
+                stdin_queued_bytes: 0u64,
+                signaled: false,
                 exited: false,
                 exit_code: .None,
                 exit_signal: .None,
@@ -304,6 +331,7 @@ pub fn ProcessManager.start(
                 chunks: Vec.new<OutputChunk>(),
                 disk_output: move disk_output,
                 attached: true,
+                replay_cursor: .None,
                 output_file_path: output_file.clone(),
                 output_file_fd: move out_fd,
                 output_lines: 0u64,
@@ -315,57 +343,168 @@ pub fn ProcessManager.start(
     }
 }
 
+priv fn make_exit_event(proc: ManagedProcess) -> worker_proto.FromWorker {
+    worker_proto.FromWorker.Exit {
+        id: proc.id.clone(),
+        bytes: proc.total_bytes,
+        code: proc.exit_code,
+        signal: proc.exit_signal.clone(),
+        lines: if proc.output_file_path is .Some(_) { .Some(proc.output_lines) } else { .None },
+        output_error: proc.output_error.clone(),
+    }
+}
+
+priv fn cancel_proc_replay(mut proc: ManagedProcess) needs { std.sys.Fs } {
+    proc.replay_cursor = .None
+    let disk_opt = std.mem.take(mut proc.disk_output)
+    match move disk_opt {
+        .Some(disk) => {
+            disk.cancel_replay()
+            close_opt_disk_output(move std.mem.replace(mut proc.disk_output, Option.Some(move disk)))
+        }
+        .None => (),
+    }
+}
+
+priv fn fail_pending_stdin(mut proc: ManagedProcess, msg: str, mut events: Vec<worker_proto.FromWorker>) {
+    let queued = std.mem.take(mut proc.stdin_queue)
+    proc.stdin_queued_bytes = 0u64
+    for item in move queued {
+        if proc.attached {
+            events.push(worker_proto.FromWorker.Stdin {
+                id: proc.id.clone(),
+                req: item.req,
+                ok: false,
+                message: .Some(msg.clone()),
+            })
+        }
+    }
+}
+
+/// Drains queued `stdin` writes without blocking the reactor on POSIX (`IoChild.write_some`).
+/// On Windows, `IoChild.write_some` writes at most one overlapped chunk (draining stdout/stderr
+/// while waiting); we yield after one chunk so other processes/links stay responsive.
+priv fn flush_proc_stdin(
+    mut proc: ManagedProcess,
+    mut ch: std.sys.IoChild,
+    mut replies: Vec<worker_proto.FromWorker>,
+) needs { std.sys.Process } {
+    while !proc.stdin_queue.is_empty() {
+        let req = proc.stdin_queue[0].req
+        if proc.stdin_queue[0].data is .None {
+            ch.close_stdin()
+            std.Vec.drop_front(mut proc.stdin_queue, 1u64)
+            if proc.attached {
+                replies.push(worker_proto.FromWorker.Stdin { id: proc.id.clone(), req, ok: true, message: .None })
+            }
+            continue
+        }
+        let pos = proc.stdin_queue[0].pos
+        let total = if proc.stdin_queue[0].data is .Some(b) { b.len() } else { 0u64 }
+        if pos >= total {
+            std.Vec.drop_front(mut proc.stdin_queue, 1u64)
+            if proc.attached {
+                replies.push(worker_proto.FromWorker.Stdin { id: proc.id.clone(), req, ok: true, message: .None })
+            }
+            continue
+        }
+        let wr_res: std.Result<u64, std.sys.IoError> = if proc.stdin_queue[0].data is .Some(bytes) {
+            try {
+                std.Result.Ok { value: ch.write_some(bytes.view_of()[pos..total])? }
+            } catch {
+                e => std.Result.Err { error: e },
+            }
+        } else {
+            std.Result.Ok { value: 0u64 }
+        }
+        match wr_res {
+            .Ok { value: n } => {
+                if n == 0u64 { break }
+                proc.stdin_queue[0].pos += n
+                proc.stdin_queued_bytes = proc.stdin_queued_bytes.saturating_sub(n)
+                if proc.stdin_queue[0].pos >= total {
+                    std.Vec.drop_front(mut proc.stdin_queue, 1u64)
+                    if proc.attached {
+                        replies.push(worker_proto.FromWorker.Stdin { id: proc.id.clone(), req, ok: true, message: .None })
+                    }
+                }
+                if std.os.target() is .Windows { break }
+            }
+            .Err { error: std.sys.IoError { kind, .. } } => {
+                if is_retryable_read_err(kind) { break }
+                let msg = if kind is .BrokenPipe { "Broken pipe" } else { "stdin write failed" }
+                proc.stdin_open = false
+                ch.close_stdin()
+                fail_pending_stdin(mut proc, msg, mut replies)
+                break
+            }
+        }
+    }
+}
+
+/// Enqueues a `stdin` write (or EOF when `data` is `.None`) into a bounded per-process queue and
+/// attempts an immediate non-blocking flush. Any items that cannot complete immediately without
+/// blocking are drained in `ProcessManager.poll`, which emits their `FromWorker.Stdin` replies.
 pub fn ProcessManager.write_stdin(
     mut pm: ProcessManager,
     id: str,
     req: u64,
     data: Option<Vec<u8>>,
-) -> worker_proto.FromWorker needs { std.sys.Process } {
+) -> Vec<worker_proto.FromWorker> needs { std.sys.Process } {
+    let replies = Vec.new<worker_proto.FromWorker>()
     let .Some(idx) = find_proc(pm, id) else {
-        return worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: false, message: .Some("unknown process") }
+        replies.push(worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: false, message: .Some("unknown process") })
+        return replies
     }
     let removed = std.Vec.try_remove(mut pm.procs, idx)
     match move removed {
-        .None => worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: false, message: .Some("unknown process") },
+        .None => {
+            replies.push(worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: false, message: .Some("unknown process") })
+            replies
+        }
         .Some(proc) => {
-            let reply = if !proc.stdin_open {
-                worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: false, message: .Some("stdin closed") }
+            if !proc.stdin_open {
+                replies.push(worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: false, message: .Some("stdin closed") })
             } else {
                 let ch_opt = std.mem.take(mut proc.child)
                 match move ch_opt {
                     .Some(ch) => {
-                        let r = if data is .Some(bytes) {
-                            try {
-                                ch.write_all(bytes.view_of())?
-                                worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: true, message: .None }
-                            } catch {
-                                std.sys.IoError { kind, .. } => {
-                                    let msg = if kind is .BrokenPipe { "Broken pipe" } else { "stdin write failed" }
-                                    worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: false, message: .Some(msg) }
+                        match data {
+                            .Some(bytes) => {
+                                if bytes.len() > MAX_PENDING_STDIN_BYTES || proc.stdin_queued_bytes > MAX_PENDING_STDIN_BYTES - bytes.len() {
+                                    replies.push(worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: false, message: .Some("stdin buffer full") })
+                                } else {
+                                    proc.stdin_queued_bytes += bytes.len()
+                                    proc.stdin_queue.push(PendingStdin { req, data: .Some(bytes.clone()), pos: 0u64 })
+                                    flush_proc_stdin(mut proc, mut ch, mut replies)
                                 }
                             }
-                        } else {
-                            ch.close_stdin()
-                            proc.stdin_open = false
-                            worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: true, message: .None }
+                            .None => {
+                                proc.stdin_open = false
+                                proc.stdin_queue.push(PendingStdin { req, data: .None, pos: 0u64 })
+                                flush_proc_stdin(mut proc, mut ch, mut replies)
+                            }
                         }
                         close_opt_child(move std.mem.replace(mut proc.child, Option.Some(move ch)))
-                        r
                     }
-                    .None => worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: false, message: .Some("process exited") },
+                    .None => {
+                        replies.push(worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: false, message: .Some("process exited") })
+                    }
                 }
             }
             pm.procs.push(move proc)
-            reply
+            replies
         }
     }
 }
 
-/// Sends `signal` (`SIGTERM`, `SIGINT`, `SIGKILL`) to the child's process group (`-pid`).
+/// Sends `signal` (`SIGTERM`, `SIGINT`, `SIGKILL`) to a managed child process.
 ///
-/// For `SIGTERM` and `SIGINT`, delivery is non-destructive so the child can handle graceful
-/// shutdown and exit naturally via `poll()` (returning `.None`). Only `SIGKILL` (or a signal
-/// delivery failure fallback) immediately aborts the child and returns `.Some(FromWorker.Exit)`.
+/// For `SIGTERM` and `SIGINT`, signals the child leader PID non-destructively and marks
+/// `proc.signaled = true` so when the leader exits, `poll()` reports its real exit outcome
+/// and calls `IoChild.abort()` to clean up any lingering descendants in the group/Job Object. For
+/// `SIGKILL` (or a signal delivery failure fallback), calls `IoChild.abort()` immediately and returns
+/// `.Some(FromWorker.Exit)`.
 pub fn ProcessManager.kill(
     mut pm: ProcessManager,
     id: str,
@@ -386,44 +525,167 @@ pub fn ProcessManager.kill(
                 pm.procs.push(move proc)
                 return .None
             }
-            let sig_num = signal_number(signal)
-            let delivery = deliver_signal(proc.pid, sig_num)
-            if !(signal is .Kill) && !(delivery is .Failed) {
-                // Non-destructive signal delivered (or child already exited waiting to be reaped):
-                // let poll() drain remaining output and report the real exit outcome.
-                pm.procs.push(move proc)
-                return .None
+            if !(signal is .Kill) {
+                let delivery = deliver_signal(proc.pid, signal_number(signal))
+                if !(delivery is .Failed) {
+                    // Non-destructive signal delivered (or child already exited waiting to be reaped):
+                    // let poll() drain remaining output, abort any lingering descendants, and report
+                    // the real exit outcome.
+                    proc.signaled = true
+                    pm.procs.push(move proc)
+                    return .None
+                }
             }
             let ch_opt = std.mem.take(mut proc.child)
             match move ch_opt {
                 .Some(ch) => {
                     ch.abort()
+                    proc.signaled = true
                     proc.exited = true
                     proc.stdin_open = false
+                    proc.stdin_queue.clear()
+                    proc.stdin_queued_bytes = 0u64
                     proc.exit_code = .None
                     proc.exit_signal = .Some("SIGKILL")
                 }
                 .None => (),
             }
+            cancel_proc_replay(mut proc)
             close_opt_fd(move std.mem.take(mut proc.output_file_fd))
-            let exit_ev = worker_proto.FromWorker.Exit {
-                id: proc.id.clone(),
-                bytes: proc.total_bytes,
-                code: proc.exit_code,
-                signal: proc.exit_signal.clone(),
-                lines: if proc.output_file_path is .Some(_) { .Some(proc.output_lines) } else { .None },
-                output_error: proc.output_error.clone(),
-            }
+            let exit_ev = make_exit_event(proc)
             pm.procs.push(move proc)
             .Some(exit_ev)
         }
     }
 }
 
-pub fn ProcessManager.attach(
+/// Emits up to `max_bytes` of raw buffered output for a process currently replaying (`replay_cursor`),
+/// returning the number of raw payload bytes emitted. Clears `replay_cursor` (and emits `Exit` if
+/// already exited) once caught up to the end of the buffer.
+priv fn pump_proc_replay(
+    mut proc: ManagedProcess,
+    max_bytes: u64,
+    mut out: Vec<worker_proto.FromWorker>,
+) -> u64 needs { std.sys.Fs } {
+    let .Some(start_cursor) = proc.replay_cursor else { return 0u64 }
+    if !proc.attached { return 0u64 }
+    if proc.output_file_path is .Some(_) {
+        proc.replay_cursor = .None
+        if proc.exited { out.push(make_exit_event(proc)) }
+        return 0u64
+    }
+    let emitted: u64 = 0u64
+    let emit_exit = false
+    let disk_opt = std.mem.take(mut proc.disk_output)
+    match move disk_opt {
+        .Some(disk) => {
+            let first = disk.first_offset()
+            let end = disk.end_offset()
+            if start_cursor < first {
+                disk.cancel_replay()
+                proc.replay_cursor = .None
+                proc.attached = false
+                out.push(worker_proto.FromWorker.Failed {
+                    id: proc.id.clone(),
+                    request: worker_proto.FailedRequest.Attach,
+                    message: "output before offset ${first} was discarded (buffer limit exceeded)",
+                })
+            } else if start_cursor >= end {
+                disk.cancel_replay()
+                proc.replay_cursor = .None
+                if proc.exited { emit_exit = true }
+            } else if max_bytes > 0u64 {
+                let batch_res: std.Result<(Vec<OutputChunk>, u64), DiskOutputError> = try {
+                    std.Result.Ok { value: disk.replay_batch(start_cursor, max_bytes)? }
+                } catch {
+                    e => std.Result.Err { error: e },
+                }
+                match move batch_res {
+                    .Ok { value: (batch, next_off) } => {
+                        for ck in move batch {
+                            emitted += ck.data.len()
+                            out.push(worker_proto.FromWorker.Output {
+                                id: proc.id.clone(),
+                                offset: ck.offset,
+                                stream: ck.stream,
+                                data: ck.data,
+                            })
+                        }
+                        if next_off >= disk.end_offset() || next_off <= start_cursor {
+                            disk.cancel_replay()
+                            proc.replay_cursor = .None
+                            if proc.exited { emit_exit = true }
+                        } else {
+                            proc.replay_cursor = .Some(next_off)
+                        }
+                    }
+                    .Err { error: err } => {
+                        let msg = match err {
+                            .Discarded { first: f } => "output before offset ${f} was discarded (buffer limit exceeded)",
+                            .Corrupt => "corrupt disk output segment",
+                            .Io { message } => message,
+                        }
+                        disk.cancel_replay()
+                        proc.replay_cursor = .None
+                        proc.attached = false
+                        out.push(worker_proto.FromWorker.Failed {
+                            id: proc.id.clone(),
+                            request: worker_proto.FailedRequest.Attach,
+                            message: msg,
+                        })
+                    }
+                }
+            }
+            close_opt_disk_output(move std.mem.replace(mut proc.disk_output, Option.Some(move disk)))
+        }
+        .None => {
+            let cursor = start_cursor
+            let remaining = max_bytes
+            if remaining > 0u64 {
+                for i: u64 in 0u64..proc.chunks.len() {
+                    if remaining == 0u64 { break }
+                    let ck = proc.chunks[i]
+                    let ck_end = ck.offset + ck.data.len()
+                    if ck_end <= cursor { continue }
+                    let skip = if cursor > ck.offset { cursor - ck.offset } else { 0u64 }
+                    let avail = ck.data.len() - skip
+                    let take = if avail < remaining { avail } else { remaining }
+                    let slice_vec = Vec.with_capacity<u8>(take)
+                    std.Vec.push_bytes(mut slice_vec, ck.data.view_of()[skip..skip + take])
+                    out.push(worker_proto.FromWorker.Output {
+                        id: proc.id.clone(),
+                        offset: ck.offset + skip,
+                        stream: ck.stream,
+                        data: slice_vec,
+                    })
+                    cursor = ck.offset + skip + take
+                    remaining -= take
+                    emitted += take
+                }
+            }
+            if cursor >= proc.total_bytes {
+                proc.replay_cursor = .None
+                if proc.exited { emit_exit = true }
+            } else {
+                proc.replay_cursor = .Some(cursor)
+            }
+        }
+    }
+    if emit_exit {
+        out.push(make_exit_event(proc))
+    }
+    emitted
+}
+
+/// Attaches to `id` starting at `from`, returning at most `max_bytes` of raw replay output
+/// immediately (plus `Exit` once caught up, or `Failed` on error). Remaining buffered output is
+/// tracked via `replay_cursor` and drained incrementally with `ProcessManager.pump_replay`; live
+/// output stays queued in the ring buffer until replay catches up so ordering is preserved.
+pub fn ProcessManager.attach_with_budget(
     mut pm: ProcessManager,
     id: str,
     from: u64,
+    max_bytes: u64,
 ) -> Vec<worker_proto.FromWorker> needs { std.sys.Fs } {
     let out = Vec.new<worker_proto.FromWorker>()
     let .Some(idx) = find_proc(pm, id) else {
@@ -438,91 +700,60 @@ pub fn ProcessManager.attach(
     match move removed {
         .None => out,
         .Some(proc) => {
+            cancel_proc_replay(mut proc)
             proc.attached = true
-            let attach_failed = false
-            if proc.output_file_path is .None {
-                let disk_opt = std.mem.take(mut proc.disk_output)
-                match move disk_opt {
-                    .Some(disk) => {
-                        let cursor = from
-                        let end = disk.end_offset()
-                        if cursor < disk.first_offset() {
-                            out.push(worker_proto.FromWorker.Failed {
-                                id: proc.id.clone(),
-                                request: worker_proto.FailedRequest.Attach,
-                                message: "output before offset ${disk.first_offset()} was discarded (buffer limit exceeded)",
-                            })
-                            attach_failed = true
-                        } else {
-                            while cursor < end {
-                                let batch_res: std.Result<(Vec<OutputChunk>, u64), DiskOutputError> = try {
-                                    std.Result.Ok { value: disk.replay_batch(cursor, DISK_OUTPUT_REPLAY_BATCH)? }
-                                } catch {
-                                    e => std.Result.Err { error: e },
-                                }
-                                match batch_res {
-                                    .Ok { value: (batch, next_off) } => {
-                                        for i: u64 in 0u64..batch.len() {
-                                            out.push(worker_proto.FromWorker.Output {
-                                                id: proc.id.clone(),
-                                                offset: batch[i].offset,
-                                                stream: batch[i].stream,
-                                                data: batch[i].data.clone(),
-                                            })
-                                        }
-                                        if next_off <= cursor { break }
-                                        cursor = next_off
-                                    }
-                                    .Err { error: err } => {
-                                        let msg = match err {
-                                            .Discarded { first } => "output before offset ${first} was discarded (buffer limit exceeded)",
-                                            .Corrupt => "corrupt disk output segment",
-                                            .Io { message } => message,
-                                        }
-                                        out.push(worker_proto.FromWorker.Failed {
-                                            id: proc.id.clone(),
-                                            request: worker_proto.FailedRequest.Attach,
-                                            message: msg,
-                                        })
-                                        attach_failed = true
-                                        break
-                                    }
-                                }
-                            }
-                        }
-                        close_opt_disk_output(move std.mem.replace(mut proc.disk_output, Option.Some(move disk)))
-                    }
-                    .None => {
-                        for i: u64 in 0u64..proc.chunks.len() {
-                            let ck = proc.chunks[i]
-                            let ck_end = ck.offset + ck.data.len()
-                            if ck_end <= from { continue }
-                            let skip = if from > ck.offset { from - ck.offset } else { 0u64 }
-                            let slice_vec = Vec.with_capacity<u8>(ck.data.len() - skip)
-                            for j: u64 in skip..ck.data.len() { slice_vec.push(ck.data[j]) }
-                            out.push(worker_proto.FromWorker.Output {
-                                id: proc.id.clone(),
-                                offset: ck.offset + skip,
-                                stream: ck.stream,
-                                data: slice_vec,
-                            })
-                        }
-                    }
-                }
-            }
-            if !attach_failed && proc.exited {
-                out.push(worker_proto.FromWorker.Exit {
-                    id: proc.id.clone(),
-                    bytes: proc.total_bytes,
-                    code: proc.exit_code,
-                    signal: proc.exit_signal.clone(),
-                    lines: if proc.output_file_path is .Some(_) { .Some(proc.output_lines) } else { .None },
-                    output_error: proc.output_error.clone(),
-                })
-            }
+            proc.replay_cursor = .Some(from)
+            let _ = pump_proc_replay(mut proc, max_bytes, mut out)
             pm.procs.push(move proc)
             out
         }
+    }
+}
+
+pub fn ProcessManager.attach(
+    mut pm: ProcessManager,
+    id: str,
+    from: u64,
+) -> Vec<worker_proto.FromWorker> needs { std.sys.Fs } {
+    pm.attach_with_budget(id, from, DISK_OUTPUT_REPLAY_BATCH)
+}
+
+/// Whether any attached process still has buffered replay output waiting to be pumped.
+pub fn ProcessManager.has_pending_replay(pm: ProcessManager) -> bool {
+    for i: u64 in 0u64..pm.procs.len() {
+        if pm.procs[i].attached && pm.procs[i].replay_cursor is .Some(_) {
+            return true
+        }
+    }
+    false
+}
+
+/// Pumps up to `max_bytes` of raw replay output across attached processes with active replay cursors.
+pub fn ProcessManager.pump_replay(
+    mut pm: ProcessManager,
+    max_bytes: u64,
+) -> Vec<worker_proto.FromWorker> needs { std.sys.Fs } {
+    let out = Vec.new<worker_proto.FromWorker>()
+    if max_bytes == 0u64 { return out }
+    let remaining = max_bytes
+    let old_procs = std.mem.replace(mut pm.procs, Vec.new<ManagedProcess>())
+    for proc in move old_procs {
+        if remaining > 0u64 && proc.attached && proc.replay_cursor is .Some(_) {
+            let used = pump_proc_replay(mut proc, remaining, mut out)
+            remaining = remaining.saturating_sub(used)
+        }
+        pm.procs.push(move proc)
+    }
+    out
+}
+
+/// Clears `attached` and cancels any in-progress replay cursors when a control link disconnects.
+pub fn ProcessManager.detach_all(mut pm: ProcessManager) needs { std.sys.Fs } {
+    let old_procs = std.mem.replace(mut pm.procs, Vec.new<ManagedProcess>())
+    for proc in move old_procs {
+        proc.attached = false
+        cancel_proc_replay(mut proc)
+        pm.procs.push(move proc)
     }
 }
 
@@ -572,9 +803,9 @@ priv fn record_output(
             let _disk_err = disk.append(stream, bytes)
             proc.total_bytes = disk.end_offset()
             close_opt_disk_output(move std.mem.replace(mut proc.disk_output, Option.Some(move disk)))
-            if proc.attached {
+            if proc.attached && proc.replay_cursor is .None {
                 let ev_copy = Vec.with_capacity<u8>(bytes.len)
-                for i: u64 in 0u64..bytes.len { ev_copy.push(bytes[i]) }
+                std.Vec.push_bytes(mut ev_copy, bytes)
                 events.push(worker_proto.FromWorker.Output {
                     id: proc.id.clone(),
                     offset,
@@ -589,8 +820,8 @@ priv fn record_output(
 
     proc.total_bytes += bytes.len
     let copy = Vec.with_capacity<u8>(bytes.len)
-    for i: u64 in 0u64..bytes.len { copy.push(bytes[i]) }
-    if proc.attached {
+    std.Vec.push_bytes(mut copy, bytes)
+    if proc.attached && proc.replay_cursor is .None {
         let ev_copy = Vec.with_capacity<u8>(bytes.len)
         for i: u64 in 0u64..bytes.len { ev_copy.push(bytes[i]) }
         events.push(worker_proto.FromWorker.Output {
@@ -700,6 +931,9 @@ pub fn ProcessManager.poll(mut pm: ProcessManager, slice_ns: u64) -> Vec<worker_
                     if r_err is .Bytes { .. } {
                         record_output(mut proc, worker_proto.OutputStream.Stderr, buf.view_of(), mut events)
                     }
+                    if !proc.stdin_queue.is_empty() {
+                        flush_proc_stdin(mut proc, mut ch, mut events)
+                    }
                     let wait_res = if r_out is .Eof && r_err is .Eof {
                         poll_wait_within(mut ch, slice_ns)
                     } else {
@@ -710,40 +944,51 @@ pub fn ProcessManager.poll(mut pm: ProcessManager, slice_ns: u64) -> Vec<worker_
                         let err_eof = r_err is .Eof
                         for _drain: u64 in 0u64..32u64 {
                             if out_eof && err_eof { break }
+                            let progressed = false
                             if !out_eof {
                                 buf.clear()
                                 match poll_read_stdout(mut ch, mut buf, 10000000u64) {
-                                    .Bytes { .. } => record_output(mut proc, worker_proto.OutputStream.Stdout, buf.view_of(), mut events),
-                                    .Eof => { out_eof = true }
+                                    .Bytes { .. } => {
+                                        record_output(mut proc, worker_proto.OutputStream.Stdout, buf.view_of(), mut events)
+                                        progressed = true
+                                    }
+                                    .Eof => { out_eof = true; progressed = true }
                                     .Pending => (),
                                 }
                             }
                             if !err_eof {
                                 buf.clear()
                                 match poll_read_stderr(mut ch, mut buf, 10000000u64) {
-                                    .Bytes { .. } => record_output(mut proc, worker_proto.OutputStream.Stderr, buf.view_of(), mut events),
-                                    .Eof => { err_eof = true }
+                                    .Bytes { .. } => {
+                                        record_output(mut proc, worker_proto.OutputStream.Stderr, buf.view_of(), mut events)
+                                        progressed = true
+                                    }
+                                    .Eof => { err_eof = true; progressed = true }
                                     .Pending => (),
                                 }
                             }
+                            if proc.signaled && !progressed { break }
                         }
-                        let _closed_ex = poll_close_exit(move ch)
+                        if proc.signaled {
+                            // Leader was explicitly stopped; terminate any lingering descendants in
+                            // its process group (POSIX) or Job Object (Windows) without blocking on
+                            // pipes they still hold open.
+                            ch.abort()
+                        } else {
+                            let _closed_ex = poll_close_exit(move ch)
+                        }
                         close_opt_fd(move std.mem.take(mut proc.output_file_fd))
                         proc.exited = true
                         proc.stdin_open = false
+                        fail_pending_stdin(mut proc, "Broken pipe", mut events)
                         match ex {
                             .Code { code } => { proc.exit_code = .Some(code.to_i32()) }
                             .Signal { number } => { proc.exit_signal = .Some(signal_name(number)) }
                             .Unknown => ()
                         }
-                        events.push(worker_proto.FromWorker.Exit {
-                            id: proc.id.clone(),
-                            bytes: proc.total_bytes,
-                            code: proc.exit_code,
-                            signal: proc.exit_signal.clone(),
-                            lines: if proc.output_file_path is .Some(_) { .Some(proc.output_lines) } else { .None },
-                            output_error: proc.output_error.clone(),
-                        })
+                        if proc.attached && proc.replay_cursor is .None {
+                            events.push(make_exit_event(proc))
+                        }
                     } else {
                         close_opt_child(move std.mem.replace(mut proc.child, Option.Some(move ch)))
                     }

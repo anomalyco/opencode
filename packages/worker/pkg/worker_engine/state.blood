@@ -1,8 +1,7 @@
-/// Persistent worker state directory: `identity.key`, `home.json`, `servers.json`, `refused`, and `worker.lock`.
+/// Persistent worker state directory: `identity.key`, `servers.json`, `refused`, and `worker.lock`.
 namespace worker_engine
 
 pub const KEY_FILE: str = "identity.key"
-pub const HOME_FILE: str = "home.json"
 pub const SERVERS_FILE: str = "servers.json"
 pub const REFUSED_FILE: str = "refused"
 pub const LOCK_FILE: str = "worker.lock"
@@ -22,6 +21,7 @@ pub struct SavedHome {
     pub relays: Vec<str>,
     pub machine: str,
     pub device_id: Option<str>,
+    pub url: Option<str> = .None,
 }
 
 pub fn resolve_state_dir(override_dir: Option<str>) -> str needs { std.sys.Env } fails { StateError } {
@@ -29,19 +29,23 @@ pub fn resolve_state_dir(override_dir: Option<str>) -> str needs { std.sys.Env }
         if !d.is_empty() { return d.clone() }
     }
     if std.sys.Env.var("XDG_STATE_HOME") is .Some(xdg) {
-        if !xdg.is_empty() { return std.path.join(xdg, "opencode-worker") }
+        if !xdg.is_empty() { return std.path.join_in(std.path.host_flavor(), xdg, "opencode-link") }
     }
     if std.os.target() is .MacOs {
         let .Some(home) = std.sys.Env.var("HOME") else { fail StateError.NoStateDir }
-        return std.path.join(std.path.join(home, "Library/Application Support"), "opencode-worker")
+        return std.path.join(std.path.join(home, "Library/Application Support"), "opencode-link")
     }
     if std.os.target() is .Windows {
-        let base = std.sys.Env.var("LOCALAPPDATA") ?? (std.sys.Env.var("USERPROFILE") ?? "")
-        if base.is_empty() { fail StateError.NoStateDir }
-        return std.path.join(base, "opencode-worker")
+        if std.sys.Env.var("LOCALAPPDATA") is .Some(local) && !local.is_empty() {
+            return std.path.join_in(std.path.host_flavor(), local, "opencode-link")
+        }
+        if std.sys.Env.var("USERPROFILE") is .Some(profile) && !profile.is_empty() {
+            return std.path.join_in(std.path.host_flavor(), profile, ".opencode-link")
+        }
+        fail StateError.NoStateDir
     }
     let .Some(home) = std.sys.Env.var("HOME") else { fail StateError.NoStateDir }
-    std.path.join(std.path.join(home, ".local/state"), "opencode-worker")
+    std.path.join(std.path.join(home, ".local/state"), "opencode-link")
 }
 
 pub fn ensure_state_dir(state_dir: str) needs { std.sys.Fs } fails { StateError } {
@@ -100,30 +104,31 @@ pub fn load_or_create_identity(state_dir: str) -> [u8; 32] needs { std.sys.Fs, s
 }
 
 priv fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    let hex = "0123456789abcdef"
     out.push_byte(34u8)
     for i: u64 in 0u64..s.len() {
         let c = s.byte(i)
         if c == 34u8 { out.push_str("\\\"") }
         else if c == 92u8 { out.push_str("\\\\") }
+        else if c == 8u8 { out.push_str("\\b") }
+        else if c == 12u8 { out.push_str("\\f") }
         else if c == 10u8 { out.push_str("\\n") }
         else if c == 13u8 { out.push_str("\\r") }
         else if c == 9u8 { out.push_str("\\t") }
-        else { out.push_byte(c) }
+        else if c < 32u8 {
+            out.push_str("\\u00")
+            out.push_byte(hex.byte((c >> 4).to_u64()))
+            out.push_byte(hex.byte((c & 15u8).to_u64()))
+        } else {
+            out.push_byte(c)
+        }
     }
     out.push_byte(34u8)
 }
 
-priv fn push_saved_home_json(mut out: std.bytes.Bytes, home: SavedHome, include_pub_hex: bool) {
-    out.push_byte(123u8)
-    if include_pub_hex {
-        out.push_str("\"pub\":")
-        push_json_str(mut out, std.enc.hex_32(home.home_pub))
-        out.push_str(",\"home\":")
-    } else {
-        out.push_str("\"home\":")
-    }
-    let home_b64 = std.enc.base64_str(home.home_pub, std.enc.Base64.UrlNoPad)
-    push_json_str(mut out, home_b64)
+priv fn push_saved_home_json(mut out: std.bytes.Bytes, home: SavedHome) {
+    out.push_str("{\"pub\":")
+    push_json_str(mut out, std.enc.hex_32(home.home_pub))
     out.push_str(",\"relays\":[")
     for i: u64 in 0u64..home.relays.len() {
         if i > 0u64 { out.push_byte(44u8) }
@@ -135,25 +140,17 @@ priv fn push_saved_home_json(mut out: std.bytes.Bytes, home: SavedHome, include_
         out.push_str(",\"deviceId\":")
         push_json_str(mut out, did)
     }
+    if home.url is .Some(u) {
+        out.push_str(",\"url\":")
+        push_json_str(mut out, u)
+    }
     out.push_byte(125u8)
 }
 
 priv fn decode_saved_home(doc: view std.json.Value) -> SavedHome fails { StateError } {
-    let home_pub: [u8; 32] = if doc.get_view("pub") is .Some(pv) {
-        let .Some(ps) = pv.as_str() else { fail StateError.InvalidHome { message: "bad pub" } }
-        parse_hex_32(ps)?
-    } else if doc.get_view("home") is .Some(hv) {
-        let .Some(hs) = hv.as_str() else { fail StateError.InvalidHome { message: "bad home" } }
-        let hb_in = std.bytes.of_str(hs)
-        let home_bytes = try { std.enc.base64_decode_vec(hb_in.view_of(), std.enc.Base64.UrlNoPad)? }
-            catch { _ => { fail StateError.InvalidHome { message: "bad home base64" } } }
-        if home_bytes.len() != 32u64 { fail StateError.InvalidHome { message: "bad home key len" } }
-        let k: [u8; 32] = [0u8; 32]
-        for i: u64 in 0u64..32u64 { k[i] = home_bytes[i] }
-        k
-    } else {
-        fail StateError.InvalidHome { message: "missing home" }
-    }
+    let .Some(pv) = doc.get_view("pub") else { fail StateError.InvalidHome { message: "missing pub" } }
+    let .Some(ps) = pv.as_str() else { fail StateError.InvalidHome { message: "bad pub" } }
+    let home_pub = parse_hex_32(ps)?
 
     let machine = if doc.get_view("machine") is .Some(mv) {
         let .Some(ms) = mv.as_str() else { fail StateError.InvalidHome { message: "bad machine" } }
@@ -182,29 +179,12 @@ priv fn decode_saved_home(doc: view std.json.Value) -> SavedHome fails { StateEr
     } else {
         .None
     }
-    SavedHome { home_pub, relays, machine, device_id }
-}
-
-pub fn save_home(state_dir: str, home: SavedHome) needs { std.sys.Fs } fails { StateError } {
-    ensure_state_dir(state_dir)?
-    let out = std.bytes.Bytes.with_capacity(256)
-    push_saved_home_json(mut out, home, false)
-    out.push_byte(10u8)
-    let path = std.path.join(state_dir, HOME_FILE)
-    try {
-        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move out))?
-    } catch {
-        e => { fail StateError.Io { message: e.path } }
+    let url: Option<str> = if doc.get_view("url") is .Some(uv) {
+        if uv.as_str() is .Some(us) && !us.is_empty() { .Some(us.clone()) } else { .None }
+    } else {
+        .None
     }
-}
-
-pub fn load_home(state_dir: str) -> Option<SavedHome> needs { std.sys.Fs } fails { StateError } {
-    let path = std.path.join(state_dir, HOME_FILE)
-    let exists = try { std.sys.Fs.exists(path)? } catch { e => { fail StateError.Io { message: e.path } } }
-    if !exists { return .None }
-    let text = try { std.sys.Fs.read_text(path)? } catch { _ => { fail StateError.InvalidHome { message: "unreadable home.json" } } }
-    let doc = try { std.json.decode<std.json.Value>(text)? } catch { _ => { fail StateError.InvalidHome { message: "invalid json" } } }
-    .Some(decode_saved_home(doc)?)
+    SavedHome { home_pub, relays, machine, device_id, url }
 }
 
 /// Atomically writes `servers.json` via sibling temp file + fsync + rename (`std.sys.Fs.write`).
@@ -214,7 +194,7 @@ pub fn save_servers(state_dir: str, servers: [SavedHome]) needs { std.sys.Fs } f
     out.push_str("{\"servers\":[")
     for i: u64 in 0u64..servers.len {
         if i > 0u64 { out.push_byte(44u8) }
-        push_saved_home_json(mut out, servers[i], true)
+        push_saved_home_json(mut out, servers[i])
     }
     out.push_str("]}\n")
     let path = std.path.join(state_dir, SERVERS_FILE)
@@ -225,18 +205,11 @@ pub fn save_servers(state_dir: str, servers: [SavedHome]) needs { std.sys.Fs } f
     }
 }
 
-/// Loads all configured servers from `servers.json`, falling back to legacy `home.json` when
-/// `servers.json` does not yet exist.
+/// Loads all configured servers from `servers.json` (empty if not yet created).
 pub fn load_servers(state_dir: str) -> Vec<SavedHome> needs { std.sys.Fs } fails { StateError } {
     let path = std.path.join(state_dir, SERVERS_FILE)
     let exists = try { std.sys.Fs.exists(path)? } catch { e => { fail StateError.Io { message: e.path } } }
-    if !exists {
-        let out = Vec.new<SavedHome>()
-        if load_home(state_dir)? is .Some(h) {
-            out.push(h)
-        }
-        return out
-    }
+    if !exists { return Vec.new<SavedHome>() }
     let text = try { std.sys.Fs.read_text(path)? } catch { _ => { fail StateError.InvalidHome { message: "unreadable servers.json" } } }
     let doc = try { std.json.decode<std.json.Value>(text)? } catch { _ => { fail StateError.InvalidHome { message: "invalid servers.json" } } }
     let out = Vec.new<SavedHome>()
@@ -269,6 +242,7 @@ pub fn upsert_server(state_dir: str, server: SavedHome) -> Vec<SavedHome> needs 
                 relays: server.relays.clone(),
                 machine: server.machine.clone(),
                 device_id: server.device_id.clone(),
+                url: server.url.clone(),
             })
             replaced = true
         } else {
@@ -297,16 +271,6 @@ pub fn remove_server_by_pub(state_dir: str, pub_key: [u8; 32]) -> bool needs { s
     }
     if !removed { return false }
     save_servers(state_dir, kept.view_of())?
-    let home_opt: Option<SavedHome> = try { load_home(state_dir)? } catch {
-        StateError.NoStateDir
-        | StateError.Io { .. }
-        | StateError.InvalidIdentity
-        | StateError.InvalidHome { .. }
-        | StateError.Locked => .None
-    }
-    if home_opt is .Some(h) && h.home_pub == pub_key {
-        remove_file_if_present(std.path.join(state_dir, HOME_FILE))
-    }
     true
 }
 
@@ -325,30 +289,32 @@ pub fn remove_server_by_name(state_dir: str, name: str) -> u64 needs { std.sys.F
     }
     if removed == 0u64 { return 0u64 }
     save_servers(state_dir, kept.view_of())?
-    let home_opt: Option<SavedHome> = try { load_home(state_dir)? } catch {
-        StateError.NoStateDir
-        | StateError.Io { .. }
-        | StateError.InvalidIdentity
-        | StateError.InvalidHome { .. }
-        | StateError.Locked => .None
-    }
-    if home_opt is .Some(h) && h.machine == name {
-        remove_file_if_present(std.path.join(state_dir, HOME_FILE))
-    }
     removed
 }
 
-/// Returns `(exists, mtime_ns, size)` for `servers.json` (falling back to `home.json`) for cheap
-/// periodic reload checks.
+/// Atomically removes direct server entries from `servers.json` matching `url`.
+/// Returns the number of entries removed.
+pub fn remove_server_by_url(state_dir: str, url: str) -> u64 needs { std.sys.Fs } fails { StateError } {
+    let list = load_servers(state_dir)?
+    let kept = Vec.with_capacity<SavedHome>(list.len())
+    let removed: u64 = 0u64
+    for i: u64 in 0u64..list.len() {
+        if list[i].url == .Some(url.clone()) {
+            removed += 1u64
+        } else {
+            kept.push(list[i].clone())
+        }
+    }
+    if removed == 0u64 { return 0u64 }
+    save_servers(state_dir, kept.view_of())?
+    removed
+}
+
+/// Returns `(exists, mtime_ns, size)` for `servers.json` for cheap periodic reload checks.
 pub fn servers_file_stamp(state_dir: str) -> (bool, i64, u64) needs { std.sys.Fs } {
     let spath = std.path.join(state_dir, SERVERS_FILE)
     let st_s: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(spath)?) } catch { std.sys.IoError { .. } => .None }
     if st_s is .Some(st) {
-        return (true, st.modified.ns, st.len)
-    }
-    let hpath = std.path.join(state_dir, HOME_FILE)
-    let st_h: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(hpath)?) } catch { std.sys.IoError { .. } => .None }
-    if st_h is .Some(st) {
         return (true, st.modified.ns, st.len)
     }
     (false, 0i64, 0u64)

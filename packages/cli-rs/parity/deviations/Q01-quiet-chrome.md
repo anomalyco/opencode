@@ -131,10 +131,10 @@ E16-model-picker and X03-automations-dialog.
 
 ## Showing and hiding the sidebar is layout, not config
 
-- TypeScript: the sidebar toggle writes `session.sidebar` (`hide` or `auto`) to the user's config
-  (`packages/tui/src/component/session-frame.tsx:123`), and the palette calls it "Toggle sidebar"
+- TypeScript: when wide enough to dock, the sidebar toggle writes `session.sidebar` (`hide` or `auto`) to the user's
+  config (`packages/tui/src/component/session-frame.tsx:125`), and the palette calls it "Toggle sidebar"
   (`packages/tui/src/config/keybind.ts:96`).
-- Rust: the toggle, the handle and Escape on the overlay keep the same value in the TUI's `layout` storage
+- Rust: when wide enough to dock, the toggle and the handle keep the same value in the TUI's `layout` storage
   (below), which the sidebar reads before the config (`crates/tui/src/routes/session/sidebar.rs`, `setting`). The
   config is left as it is. A later change of `session.sidebar`, from the settings dialog or the file, clears that
   value, so the setting takes effect until the next toggle (`frame::follow_sidebar_setting`). The palette says "Show

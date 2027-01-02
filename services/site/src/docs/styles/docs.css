@@ -503,7 +503,7 @@
      with Copy as Markdown at its end) keep the full column, and text inside a block fills that block. Narrower columns are under the cap. */
   --text-measure: calc(42 * var(--fs-read));
 
-  :is(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, dl, summary):not(
+  :is(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, dl):not(
     [data-component="steps"],
     [data-component="edit-link"],
     :is(
@@ -520,6 +520,10 @@
       *
   ) {
     max-width: var(--text-measure);
+  }
+
+  details:not([data-component]) > div > [data-component="code-frame"]:last-child {
+    margin-bottom: 0;
   }
 
   p {
@@ -561,7 +565,8 @@
     margin: 0 0 1.5rem;
     overflow-x: auto;
 
-    > table {
+    /* Doubled to outrank the table's own margin (Tables 5 in docs-variants.css). */
+    &.docs-table-scroll > table:last-child {
       margin-bottom: 0;
     }
 
@@ -582,6 +587,64 @@
     cursor: pointer;
   }
 
+  /* The page's language (LangTabs.tsx), drawn as the header's section links: labels on the text edge
+     and a 2px ink underline, here on a hairline. */
+  [data-component="lang-tabs"] {
+    margin: 0 0 1.5rem;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+
+    [role="tablist"] {
+      display: flex;
+      gap: 0.5rem;
+      margin-block-end: -1px;
+      margin-inline: -0.5rem;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    [role="tab"] {
+      position: relative;
+      flex-shrink: 0;
+      height: 2.75rem;
+      padding-inline: 0.5rem;
+      font: 400 var(--mono-size) / 1 var(--font-mono);
+      color: var(--text-weak);
+      cursor: pointer;
+      transition: color 150ms ease;
+
+      @media (hover: hover) and (pointer: fine) {
+        &:hover {
+          color: var(--text-strong);
+        }
+      }
+
+      &[aria-selected="true"] {
+        color: var(--text-strong);
+        -webkit-text-stroke: var(--title-stroke);
+
+        &::after {
+          content: "";
+          position: absolute;
+          inset-inline: 0.5rem;
+          bottom: 0;
+          border-bottom: 2px solid var(--text-strong);
+        }
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--link);
+        outline-offset: -2px;
+      }
+    }
+
+    /* Pinned under the header, so every section can switch. Phones already pin three bars. */
+    @media (min-width: 60.0625rem) {
+      position: sticky;
+      top: calc(var(--banner-offset, 0px) + var(--docs-header-height));
+      z-index: 1;
+    }
+  }
   /* Code tabs: the tab row scrolls sideways under the pinned Copy, and each panel scrolls its code. */
   [data-component="code-tabs"] {
     [data-slot="tabs"] {
@@ -750,6 +813,12 @@
 @media (min-width: 60.0625rem) {
   [data-site][data-layout="docs"] [data-component="docs-article"] :is(h2, h3, h4, h5, h6)[id] {
     scroll-margin-top: calc(var(--docs-header-height) + 1.5rem);
+  }
+
+  [data-site][data-layout="docs"]
+    [data-component="docs-article"]:has([data-component="lang-tabs"])
+    :is(h2, h3, h4, h5, h6)[id] {
+    scroll-margin-top: calc(var(--docs-header-height) + 4.25rem);
   }
 }
 

@@ -128,6 +128,16 @@ if [ "$expect_legacy_trampoline" = 1 ] && [ "$expected_exe" != opencode-desktop 
   printf '%s\n' "$legacy_sig" | grep -Eq 'flags=.*runtime' || fail "legacy opencode-desktop trampoline is not signed with the hardened runtime"
   [ "$("$legacy_exe" --version)" = "opencode-rune $version ($channel)" ] || fail "legacy opencode-desktop trampoline --version did not forward to $expected_exe"
 fi
+# Bundled opencode-link, when this build ships one: arch matches and signed with hardened runtime.
+link_bin="$bundle/Contents/MacOS/opencode-link"
+if [ -e "$link_bin" ]; then
+  [ -f "$link_bin" ] && [ ! -L "$link_bin" ] && [ -x "$link_bin" ] || fail "bundled opencode-link is not an executable regular file"
+  [ "$(lipo -archs "$link_bin")" = "$(uname -m)" ] || fail "bundled opencode-link does not match the native verify runner"
+  link_sig=$(codesign -d --verbose=4 "$link_bin" 2>&1)
+  printf '%s\n' "$link_sig" | grep -Fq "TeamIdentifier=$team_id" || fail "bundled opencode-link is not signed by the app's team"
+  printf '%s\n' "$link_sig" | grep -Fq 'Authority=Developer ID Application:' || fail "bundled opencode-link is not signed for Developer ID distribution"
+  printf '%s\n' "$link_sig" | grep -Eq 'flags=.*runtime' || fail "bundled opencode-link is not signed with the hardened runtime"
+fi
 # Bundled opencode-cli, when this build ships one: arch matches and signed by the app's team.
 cli="$bundle/Contents/Resources/opencode-cli"
 if [ -e "$cli" ]; then

@@ -501,7 +501,7 @@ fn run(s: &mut App, what: Undoable, toast: u64, tx: &mut Tx) {
         Undoable::Window { id } => crate::windows::reopen(s, &id),
         // Its batch is the trail's (`pressed`).
         Undoable::Archived => {}
-        Undoable::Server { server, index } => crate::servers::put_back(server, index),
+        Undoable::Server { server, index } => crate::servers::put_back(s, server, index),
         other @ (Undoable::Deleted { .. } | Undoable::DeletedMany(_)) => restore_deferred(s, other, tx),
         Undoable::Unqueued { server, session, removed } => {
             let _ = crate::servers::runtime::with_server(s, &server, |s| s.unwithdraw(&session, removed));

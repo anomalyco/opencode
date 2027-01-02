@@ -482,6 +482,7 @@ fn spawn_auth_media_load(
         let mut outcome: Option<DownloadedReplyMedia> = None;
         for cand in candidates {
             if cand.is_machine
+                && !srv.is_p2p()
                 && let Ok(ticket) = srv.machine_file_ticket(&cand.machine_path).await
                 && srv.head_ticket(&ticket.url).is_some()
             {

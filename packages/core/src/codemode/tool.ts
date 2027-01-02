@@ -165,7 +165,7 @@ export const DirectOffers = Context.Reference<((id: string) => boolean) | undefi
 
 /**
  * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `file` global,
- * `agents` (`codemode_agents`) adds agent() and llm().
+ * `agents` (`codemode_agents`) adds agent() and agent.start().
  */
 export type Mode = {
   readonly full: boolean
@@ -718,7 +718,7 @@ export const create = (options: {
   readonly services?: Context.Context<Services>
   /** What `opencode://` fetch sends requests through. Without it, `opencode://` fails as unavailable. */
   readonly api?: Context.Context<Api>
-  /** What runs agent() and llm() with `mode.agents`. */
+  /** What runs agent() and agent.start() with `mode.agents`. */
   readonly agents?: CodeModeAgents.Interface
   /** The registry's runner for durable tools; without it, calling one fails. */
   readonly durable?: Durable
@@ -1269,7 +1269,6 @@ function progressHooks(
           return start(call, { tool: call.name, status: "running", input: CodeModeFetch.display(call.args) })
         case "agent":
         case "agent.start":
-        case "llm":
           return start(call, {
             tool: call.name,
             status: "running",

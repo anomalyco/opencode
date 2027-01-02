@@ -244,6 +244,7 @@ describe("SessionModelRequest project header fallback", () => {
         // Turn 1 step 1 with structured replay attachment (even when file.name is a bare basename)
         const replayed = SessionModelRequest.replay({
           model,
+          attachmentPaths: undefined,
           messages: [
             SessionMessage.User.make({
               id: SessionMessage.ID.make("msg_u1"),

@@ -39,6 +39,37 @@ mod example {
         // #endregion
         Ok((response.text, streamed))
     }
+
+    #[expect(dead_code)]
+    async fn docs_example(
+        client: &Client,
+        provider: &openai::OpenAi,
+        audio_path: &Path,
+    ) -> Result<()> {
+        // #region docs
+        let model = provider.transcription("gpt-transcribe");
+        let audio = client.media().file(audio_path).await?;
+
+        let response = client
+            .transcription()
+            .generate(TranscriptionRequest::new(model.clone(), audio.clone()).language("en"))
+            .await?;
+
+        // Text deltas as the model transcribes, then one finish with the whole transcript.
+        let mut streamed = String::new();
+        let mut stream = client
+            .transcription()
+            .stream(TranscriptionRequest::new(model, audio).language("en"))
+            .await?;
+        while let Some(event) = stream.next().await {
+            if let TranscriptionEvent::TextDelta { text } = event? {
+                streamed.push_str(&text);
+            }
+        }
+        // #endregion
+        let _ = (response, streamed);
+        Ok(())
+    }
 }
 
 #[cfg(all(

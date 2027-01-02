@@ -1,0 +1,703 @@
+/// `http.Client.Stub` + `std.sys.Clock.Fixed` replay adapters and cassette URL/body protocol
+/// detectors for `ai_replay` (`namespace ai_replay`).
+///
+/// Every non-core replay mode drives the real public `ai.*` API against a single stubbed response
+/// with retries disabled (`max_retries: 0`).
+namespace ai_replay
+
+priv struct AiroDecisionReq {
+    model: str,
+    input: Vec<ai.DecisionPart>,
+    questions: Vec<ai.DecisionQuestion>,
+    media_placement: ai.DecisionMediaPlacement = .Default,
+    media_resolution: Option<str> = .None,
+    prompt_cache_key: Option<str> = .None,
+    prompt_cache_mode: Option<str> = .None,
+    prompt_cache_ttl: Option<str> = .None,
+    safety_identifier: Option<str> = .None,
+}
+
+priv fn airo_no_retry() -> ai.RetryOptions {
+    ai.RetryOptions { max_retries: 0u64 }
+}
+
+priv fn airo_test_key() -> ai.Auth {
+    .ApiKey { key: std.Redacted.new("replay-key") }
+}
+
+priv fn airo_stub_reply(status: u16, content_type: str, body: Vec<u8>) -> http.StubReply fails { ai.Error } {
+    let h = http.ClientHeaders.new()
+    if content_type.len() > 0u64 {
+        try {
+            h.set("Content-Type", content_type)?
+        } catch {
+            err => fail ai.Error { kind: .InvalidRequest, message: "invalid Content-Type header: ${err}" },
+        }
+    }
+    http.StubReply.Ok { status, headers: move h, body: body.clone() }
+}
+
+priv fn airo_client_body_str(body: http.ClientBody) -> str {
+    match body {
+        .Empty => "",
+        .Bytes { data } => std.text.from_utf8_lossy(data.view_of()),
+        .Text { data } => data.clone(),
+        .Json { data } => data.clone(),
+    }
+}
+
+priv fn airo_stub_embed(
+    proto: ai.EmbeddingProtocol,
+    status: u16,
+    body: str,
+) -> ai.EmbeddingResponse fails { ai.Error } {
+    let model = match proto {
+        .OpenAi => ai.openai(auth: airo_test_key()).embedding("m")?,
+        .Google => ai.google(auth: airo_test_key()).embedding("m")?,
+        .Cohere => ai.cohere(auth: airo_test_key()).embedding("m", .Some(.Cohere))?,
+        .Vertex => ai.google_vertex(
+            project: "p",
+            location: "us-central1",
+            auth: .Bearer { token: std.Redacted.new("replay-tok") },
+        ).embedding("m", .Some(.Vertex))?,
+    }
+    let stub = http.ClientStubConfig.empty()
+    let reply = airo_stub_reply(status, "application/json", std.bytes.of_str(body))?
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.set_default_reply(.Some(reply))
+        ai.embed(model, ["x"], retry: airo_no_retry())?
+    }
+}
+
+priv fn airo_stub_compact(status: u16, body: str) -> ai.CompactResponse fails { ai.Error } {
+    let model = ai.openai(auth: airo_test_key()).model("m")
+    let stub = http.ClientStubConfig.empty()
+    let reply = airo_stub_reply(status, "application/json", std.bytes.of_str(body))?
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.set_default_reply(.Some(reply))
+        ai.compact(model, "[]", retry: airo_no_retry())?
+    }
+}
+
+priv fn airo_stub_extract(status: u16, body: str) -> ai.ExtractionResponse fails { ai.Error } {
+    let model = ai.cloudflare_workers_ai(account_id: "acct", auth: airo_test_key())
+        .model("@cf/cloudflare/clairic")
+    let stub = http.ClientStubConfig.empty()
+    let reply = airo_stub_reply(status, "application/json", std.bytes.of_str(body))?
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.set_default_reply(.Some(reply))
+        ai.experimental.extract(model, "s", [], retry: airo_no_retry())?
+    }
+}
+
+priv fn airo_stub_image(
+    proto: ai.ImageProtocol,
+    status: u16,
+    content_type: str,
+    body: Vec<u8>,
+) -> ai.ImageResponse fails { ai.Error } {
+    let model = match proto {
+        .OpenAi => ai.openai(auth: airo_test_key()).image("m")?,
+        .Google => ai.google(auth: airo_test_key()).image("m", .Some(.Google))?,
+        .GoogleInteractions => ai.google(auth: airo_test_key()).image("m", .Some(.GoogleInteractions))?,
+        .Xai => ai.xai(auth: airo_test_key()).image("m")?,
+        .CloudflareWorkersAi => ai.cloudflare_workers_ai(account_id: "acct", auth: airo_test_key()).image("@cf/org/m")?,
+        .Alibaba => ai.alibaba(location: "ap-southeast-1", auth: airo_test_key()).image("m")?,
+        .Meta => ai.meta(auth: airo_test_key()).image("m")?,
+        .Minimax => ai.minimax(auth: airo_test_key()).image("m")?,
+        .Zai => ai.zai(auth: airo_test_key()).image("m")?,
+    }
+    let stub = http.ClientStubConfig.empty()
+    let reply = airo_stub_reply(status, content_type, body)?
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.set_default_reply(.Some(reply))
+        ai.image.start(model, "p", retry: airo_no_retry())?
+    }
+}
+
+priv fn airo_stub_speech(
+    proto: ai.SpeechProtocol,
+    status: u16,
+    content_type: str,
+    body: Vec<u8>,
+    format: str,
+) -> ai.SpeechResponse fails { ai.Error } {
+    let model = match proto {
+        .OpenAi => ai.openai(auth: airo_test_key()).speech("m")?,
+        .ElevenLabs => ai.elevenlabs(auth: airo_test_key()).speech("m")?,
+        .Deepgram => ai.deepgram(auth: airo_test_key()).speech("m")?,
+        .Cartesia => ai.cartesia(auth: airo_test_key()).speech("m")?,
+        .Google => ai.google(auth: airo_test_key()).speech("m")?,
+        .Xai => ai.xai(auth: airo_test_key()).speech("m")?,
+    }
+    let voice = if proto == .Deepgram { "" } else { "v" }
+    let fmt_opt: Option<str> = if format.len() > 0u64 { .Some(format.clone()) } else { .None }
+    let stub = http.ClientStubConfig.empty()
+    let reply = airo_stub_reply(status, content_type, body)?
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.set_default_reply(.Some(reply))
+        ai.speech.generate(model, "hi", voice: voice, format: fmt_opt, retry: airo_no_retry())?
+    }
+}
+
+priv fn airo_stub_transcription(
+    proto: ai.TranscriptionProtocol,
+    status: u16,
+    content_type: str,
+    body: str,
+) -> ai.TranscriptionResponse fails { ai.Error } {
+    let model = match proto {
+        .OpenAi => ai.openai(auth: airo_test_key()).transcription("m")?,
+        .AssemblyAi => ai.assemblyai(auth: airo_test_key()).transcription("m")?,
+        .Deepgram => ai.deepgram(auth: airo_test_key()).transcription("m")?,
+        .ElevenLabs => ai.elevenlabs(auth: airo_test_key()).transcription("m")?,
+        .Google => ai.google(auth: airo_test_key()).transcription("m-transcribe")?,
+    }
+    let stub = http.ClientStubConfig.empty()
+    let reply = airo_stub_reply(status, content_type, std.bytes.of_str(body))?
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.set_default_reply(.Some(reply))
+        if proto == .AssemblyAi {
+            ai.transcription.start(
+                model,
+                [],
+                audio_url: .Some("https://example.invalid/audio.mp3"),
+                retry: airo_no_retry(),
+            )?
+        } else {
+            ai.transcription.start(
+                model,
+                [0u8],
+                media_type: "audio/mpeg",
+                retry: airo_no_retry(),
+            )?
+        }
+    }
+}
+
+priv fn airo_stub_video(
+    proto: ai.VideoProtocol,
+    status: u16,
+    body: str,
+    is_poll: bool,
+) -> ai.VideoJobSnapshot fails { ai.Error } {
+    let model = match proto {
+        .Xai => ai.xai(auth: airo_test_key()).video("m")?,
+        .Meta => ai.meta(auth: airo_test_key()).video("m")?,
+        .Minimax => ai.minimax(auth: airo_test_key()).video("m")?,
+        .OpenRouter => ai.openrouter(auth: airo_test_key()).video("m")?,
+        .GoogleInteractions => ai.google(auth: airo_test_key()).video("m")?,
+        .Seedance => ai.byteplus(auth: airo_test_key()).video("m")?,
+        .Alibaba => ai.alibaba(location: "ap-southeast-1", auth: airo_test_key()).video("m")?,
+    }
+    let stub = http.ClientStubConfig.empty()
+    let reply = airo_stub_reply(status, "application/json", std.bytes.of_str(body))?
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.set_default_reply(.Some(reply))
+        if is_poll {
+            ai.video.status(model, "job-1", retry: airo_no_retry())?
+        } else {
+            ai.video.start(model, "p", retry: airo_no_retry())?
+        }
+    }
+}
+
+priv fn airo_decision_model(proto: ai.DecisionProtocol, model_id: str) -> ai.Model fails { ai.Error } {
+    match proto {
+        .SystemOne => ai.typesafe_ai(auth: airo_test_key()).decision(model_id)?,
+        .OpenAi => ai.openai(auth: airo_test_key()).decision(model_id)?,
+        .Google => ai.google(auth: airo_test_key()).decision(model_id)?,
+        .Cloudflare => ai.cloudflare_workers_ai(account_id: "acct", auth: airo_test_key()).decision(model_id)?,
+    }
+}
+
+priv fn airo_decision_options(req: AiroDecisionReq) -> ai.DecisionOptions {
+    ai.DecisionOptions {
+        media_placement: req.media_placement,
+        media_resolution: req.media_resolution.clone(),
+        prompt_cache_key: req.prompt_cache_key.clone(),
+        prompt_cache_mode: req.prompt_cache_mode.clone(),
+        prompt_cache_ttl: req.prompt_cache_ttl.clone(),
+        safety_identifier: req.safety_identifier.clone(),
+        retry: airo_no_retry(),
+    }
+}
+
+priv fn airo_stub_decide(
+    proto: ai.DecisionProtocol,
+    req: AiroDecisionReq,
+    status: u16,
+    resp_body: str,
+) -> (ai.DecisionResponse, str) fails { ai.Error } {
+    let model = airo_decision_model(proto, req.model)?
+    let opts = airo_decision_options(req)
+    let stub = http.ClientStubConfig.empty()
+    let reply = airo_stub_reply(status, "application/json", std.bytes.of_str(resp_body))?
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.set_default_reply(.Some(reply))
+        let resp = ai.decide(model, req.input, req.questions, opts)?
+        let reqs = http.ClientStubCtrl.requests()
+        let sent = if reqs.len() > 0u64 { airo_client_body_str(reqs[0u64].body) } else { "" }
+        (resp, sent)
+    }
+}
+
+priv fn airo_stub_encode_decision(
+    proto: ai.DecisionProtocol,
+    req: AiroDecisionReq,
+) -> str fails { ai.Error } {
+    let model = airo_decision_model(proto, req.model)?
+    let opts = airo_decision_options(req)
+    let stub = http.ClientStubConfig.empty()
+    let reply = airo_stub_reply(200u16, "application/json", std.bytes.of_str("{}"))?
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.set_default_reply(.Some(reply))
+        let res: Result<ai.DecisionResponse, ai.Error> =
+            try ai.decide(model, req.input, req.questions, opts)
+        let reqs = http.ClientStubCtrl.requests()
+        if reqs.len() > 0u64 {
+            return airo_client_body_str(reqs[0u64].body)
+        }
+        match res {
+            .Ok(_) => "",
+            .Err(err) => fail err,
+        }
+    }
+}
+
+priv fn airo_stub_bedrock_stream(raw: Vec<u8>, step: u64) -> Vec<ai.StreamEvent> fails { ai.Error } {
+    let model = ai.amazon_bedrock(
+        aws_region: "us-east-1",
+        auth: .Bearer { token: std.Redacted.new("replay-tok") },
+    ).model("m")
+    let stub = if step == 0u64 {
+        http.ClientStubConfig.empty()
+    } else {
+        http.ClientStubConfig.empty().with_chunk_size(step)
+    }
+    let reply = airo_stub_reply(200u16, "application/vnd.amazon.eventstream", raw)?
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.set_default_reply(.Some(reply))
+        let st = ai.stream(model, [ai.Message.user("hi")], retry: airo_no_retry())?
+        defer ai.TextStream.close(move st)
+        let out: Vec<ai.StreamEvent> = []
+        loop {
+            let .Some(ev) = st.next()? else { break }
+            out.push(move ev)
+        }
+        out
+    }
+}
+
+/// Counts complete AWS event-stream frames from their 4-byte big-endian `total_length` prelude.
+priv fn airo_count_aws_frames(raw: [u8]) -> u64 {
+    let at = 0u64
+    let n = raw.len()
+    let count = 0u64
+    while at + 16u64 <= n {
+        let total = (raw[at].to_u64() << 24u64)
+            | (raw[at + 1u64].to_u64() << 16u64)
+            | (raw[at + 2u64].to_u64() << 8u64)
+            | raw[at + 3u64].to_u64()
+        if total < 16u64 || total > n - at { break }
+        at += total
+        count += 1u64
+    }
+    count
+}
+
+// ---------------------------------------------------------------------------
+// Minimal cassette URL / body protocol detectors (used only by `ai_replay`)
+// ---------------------------------------------------------------------------
+
+priv fn airo_url_host_lower(url: str) -> str {
+    let low = std.text.ascii_lower_str(url.trim())
+    let n = low.len()
+    let colon = std.text.find_byte_in(low, 0u64, n, 58u8)
+    if colon >= n || n - colon <= 2u64 || low.byte(colon + 1u64) != 47u8 || low.byte(colon + 2u64) != 47u8 {
+        return ""
+    }
+    let start = colon + 3u64
+    let end = n
+    let slash = std.text.find_byte_in(low, start, end, 47u8)
+    if slash < end { end = slash }
+    let q = std.text.find_byte_in(low, start, end, 63u8)
+    if q < end { end = q }
+    let h = std.text.find_byte_in(low, start, end, 35u8)
+    if h < end { end = h }
+    let port = std.text.find_byte_in(low, start, end, 58u8)
+    if port < end { end = port }
+    low[start..end].clone()
+}
+
+priv fn airo_host_matches(host: str, domain: str) -> bool {
+    host == domain || host.ends_with(".${domain}")
+}
+
+priv fn airo_decode_json_opt(body: str) -> Option<std.json.Value> {
+    let trimmed = body.trim()
+    if trimmed.len() == 0u64 { return .None }
+    try {
+        .Some(std.json.decode<std.json.Value>(trimmed)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+priv fn airo_is_empty_obj(v: std.json.Value) -> bool {
+    match v {
+        .Object { keys, .. } => keys.len() == 0u64,
+        _ => false,
+    }
+}
+
+priv fn airo_detect_image_protocol(url: str, body: str, content_type: str) -> Option<ai.ImageProtocol> {
+    let host = airo_url_host_lower(url)
+    let path = airo_url_path_lower(url)
+    if path.ends_with("/ai/run") || path.contains("/ai/run/") {
+        return .Some(.CloudflareWorkersAi)
+    }
+    if path.ends_with("/image_generation") {
+        return .Some(.Minimax)
+    }
+    if path.ends_with("/services/aigc/multimodal-generation/generation")
+        || path.ends_with("/services/aigc/text2image/image-synthesis")
+        || path.ends_with("/services/aigc/image2image/image-synthesis")
+        || path.ends_with("/services/aigc/image-generation/generation")
+        || (airo_host_matches(host, "aliyuncs.com") && path.contains("/api/v1/tasks/"))
+    {
+        return .Some(.Alibaba)
+    }
+    if path.ends_with("/interactions") || path.contains("/interactions/") {
+        if content_type == "text/event-stream" { return .None }
+        if airo_decode_json_opt(body) is .Some(root) {
+            if airo_is_empty_obj(root) { return .None }
+            if path.ends_with("/cancel") {
+                if json_str(root, "id").is_none() || json_str(root, "status").is_none() {
+                    return .None
+                }
+            }
+        }
+        return .Some(.GoogleInteractions)
+    }
+    if path.ends_with(":generatecontent") {
+        if content_type == "text/event-stream" { return .None }
+        return .Some(.Google)
+    }
+    if path.ends_with("/images/generations") || path.ends_with("/images/edits") {
+        if airo_host_matches(host, "x.ai") { return .Some(.Xai) }
+        if airo_host_matches(host, "meta.ai") { return .Some(.Meta) }
+        if airo_host_matches(host, "z.ai") || airo_host_matches(host, "bigmodel.cn") { return .Some(.Zai) }
+        return .Some(.OpenAi)
+    }
+    if path.ends_with("/responses") {
+        if !body.contains("image_generation_call") { return .None }
+        if airo_host_matches(host, "meta.ai") { return .Some(.Meta) }
+        return .Some(.OpenAi)
+    }
+    if content_type.starts_with("image/") && body.trim().len() > 0u64 {
+        return .Some(.CloudflareWorkersAi)
+    }
+    .None
+}
+
+priv fn airo_detect_speech_protocol(url: str, content_type: str) -> Option<ai.SpeechProtocol> {
+    if content_type.starts_with("multipart/") { return .None }
+    let host = airo_url_host_lower(url)
+    let path = airo_url_path_lower(url)
+    if path.ends_with("/audio/speech") { return .Some(.OpenAi) }
+    if path.ends_with("/text-to-speech") || path.contains("/text-to-speech/") { return .Some(.ElevenLabs) }
+    if path.ends_with("/speak") { return .Some(.Deepgram) }
+    if path.ends_with("/tts/bytes") || path.ends_with("/tts/sse") { return .Some(.Cartesia) }
+    if path.ends_with("/tts") {
+        if airo_host_matches(host, "cartesia.ai") { return .Some(.Cartesia) }
+        return .Some(.Xai)
+    }
+    if path.ends_with("/text:synthesize") { return .Some(.Google) }
+    if (path.ends_with(":generatecontent") || path.ends_with(":streamgeneratecontent"))
+        && (path.contains("-tts") || (content_type.starts_with("audio/") && !path.contains("transcribe")))
+    {
+        return .Some(.Google)
+    }
+    .None
+}
+
+priv fn airo_detect_transcription_protocol(url: str, content_type: str, body: str) -> Option<ai.TranscriptionProtocol> {
+    let path = airo_url_path_lower(url)
+    if path.ends_with("/audio/transcriptions") { return .Some(.OpenAi) }
+    if path.ends_with("/transcript") || path.contains("/transcript/") { return .Some(.AssemblyAi) }
+    if path.ends_with("/listen") { return .Some(.Deepgram) }
+    if path.ends_with("/speech-to-text") { return .Some(.ElevenLabs) }
+    if (path.ends_with(":generatecontent") || path.ends_with(":streamgeneratecontent"))
+        && (path.contains("transcribe") || body.contains("audioTranscription"))
+    {
+        return .Some(.Google)
+    }
+    let _ = content_type
+    .None
+}
+
+priv fn airo_detect_decision_from_body(
+    body: str,
+    map_default: ai.DecisionProtocol,
+) -> Option<ai.DecisionProtocol> {
+    let .Some(root) = airo_decode_json_opt(body) else { return .None }
+    if !(root is .Object) { return .None }
+    if json_get(root, "result") is .Some(res) {
+        if res is .Object && json_get(res, "answers").is_some() { return .Some(.Cloudflare) }
+        if json_str(res, "state") == .Some("Completed") {
+            if json_get(res, "result") is .Some(inner) {
+                if inner is .Object && json_get(inner, "answers").is_some() { return .Some(.Cloudflare) }
+            }
+        }
+    }
+    if json_get(root, "input") is .Some(inp) {
+        if inp is .Object && json_get(inp, "questions").is_some() { return .Some(.Cloudflare) }
+    }
+    if json_get(root, "answers") is .Some(av) {
+        if av is .List { return .Some(.OpenAi) }
+        if av is .Object {
+            let has_ggl_usage = match json_get(root, "usage") {
+                .Some(u) => u is .Object
+                    && (json_get(u, "total_input_tokens").is_some()
+                        || json_get(u, "total_output_tokens").is_some()
+                        || json_get(u, "input_tokens_by_modality").is_some()),
+                .None => false,
+            }
+            if has_ggl_usage || json_str(root, "model").is_none() { return .Some(.Google) }
+            return .Some(.SystemOne)
+        }
+    }
+    if json_get(root, "questions") is .Some(qv) {
+        if qv is .List { return .Some(.OpenAi) }
+        if qv is .Object {
+            if json_get(root, "state").is_some() { return .Some(.SystemOne) }
+            if json_get(root, "input") is .Some(.List { .. }) { return .Some(.Google) }
+            return .Some(map_default)
+        }
+    }
+    .None
+}
+
+priv fn airo_detect_decision_protocol(url: str, body: str) -> Option<ai.DecisionProtocol> {
+    let host = airo_url_host_lower(url)
+    let path = airo_url_path_lower(url)
+    if path.ends_with("/ai/run") || path.contains("/ai/run/") { return .Some(.Cloudflare) }
+    if path.ends_with("/systemone") { return .Some(.SystemOne) }
+    if path.ends_with("/decisions") {
+        if airo_host_matches(host, "googleapis.com") { return .Some(.Google) }
+        return .Some(airo_detect_decision_from_body(body, .Google) ?? .OpenAi)
+    }
+    airo_detect_decision_from_body(body, .SystemOne)
+}
+
+priv fn airo_is_prob(x: f64) -> bool {
+    std.f64.is_finite(x) && x >= 0.0 && x <= 1.0
+}
+
+priv fn airo_validate_decision_response(resp: ai.DecisionResponse) -> bool {
+    if resp.answers.len() == 0u64 { return false }
+    for i in 0u64..resp.answers.len() {
+        let a = resp.answers[i]
+        if !std.f64.is_finite(a.value) || !airo_is_prob(a.probability) { return false }
+        if a.confidence is .Some(c) {
+            if !airo_is_prob(c) { return false }
+        }
+        for j in 0u64..a.distribution.len() {
+            if !airo_is_prob(a.distribution[j].prob) { return false }
+        }
+    }
+    true
+}
+
+priv fn airo_video_protocol_from_name(low: str) -> Option<ai.VideoProtocol> {
+    match low {
+        "xai" => .Some(.Xai),
+        "meta" => .Some(.Meta),
+        "minimax" => .Some(.Minimax),
+        "openrouter" => .Some(.OpenRouter),
+        "google-interactions" | "google_interactions" => .Some(.GoogleInteractions),
+        "seedance" => .Some(.Seedance),
+        "alibaba" | "alibaba-video" | "alibaba_video" => .Some(.Alibaba),
+        _ => .None,
+    }
+}
+
+priv fn airo_video_status_str(s: ai.VideoJobStatus) -> str {
+    match s {
+        .Queued => "queued",
+        .InProgress => "in_progress",
+        .Completed => "completed",
+        .Failed => "failed",
+        .Cancelled => "cancelled",
+    }
+}
+
+priv fn airo_has_id_after(path: str, marker: str) -> bool {
+    let n = path.len()
+    let m = marker.len()
+    if n <= m { return false }
+    for i in 0u64..(n - m) {
+        if std.text.matches_at(path, i, marker) {
+            let after = i + m
+            if after < n && path.byte(after) != 47u8 { return true }
+        }
+    }
+    false
+}
+
+priv fn airo_infer_video_protocol(url: str) -> Option<ai.VideoProtocol> {
+    let host = airo_url_host_lower(url)
+    let path = airo_url_path_lower(url)
+    if host.len() > 0u64 {
+        if airo_host_matches(host, "x.ai") { return .Some(.Xai) }
+        if airo_host_matches(host, "meta.ai") { return .Some(.Meta) }
+        if airo_host_matches(host, "minimax.io") || airo_host_matches(host, "minimaxi.com") {
+            return .Some(.Minimax)
+        }
+        if airo_host_matches(host, "openrouter.ai") { return .Some(.OpenRouter) }
+        if airo_host_matches(host, "googleapis.com") && (path.contains("/interactions") || path.contains("/video")) {
+            return .Some(.GoogleInteractions)
+        }
+        if airo_host_matches(host, "volces.com")
+            || airo_host_matches(host, "bytepluses.com")
+            || airo_host_matches(host, "byteplus.com")
+        {
+            return .Some(.Seedance)
+        }
+        if (airo_host_matches(host, "aliyuncs.com")
+            || airo_host_matches(host, "qwencloudapi.com")
+            || airo_host_matches(host, "qianwenaiapi.com"))
+            && (path.contains("/video-generation/") || path.contains("/api/v1/tasks"))
+        {
+            return .Some(.Alibaba)
+        }
+    }
+    if path.contains("/video-generation/video-synthesis") || path.contains("/api/v1/tasks") {
+        return .Some(.Alibaba)
+    }
+    if path.contains("/video_generation") || path.contains("/files/retrieve") {
+        return .Some(.Minimax)
+    }
+    if path.contains("/contents/generations/tasks") { return .Some(.Seedance) }
+    if path.contains("/interactions") { return .Some(.GoogleInteractions) }
+    if path.contains("/videos/generations")
+        || path.contains("/videos/edits")
+        || path.contains("/videos/extensions")
+        || (path.contains("/xai/") && path.contains("/videos"))
+    {
+        return .Some(.Xai)
+    }
+    if path.contains("/meta/") && path.contains("/videos") { return .Some(.Meta) }
+    if path.contains("/openrouter/") && path.contains("/videos") { return .Some(.OpenRouter) }
+    .None
+}
+
+priv fn airo_infer_video_kind(method: str, url: str, content_type: str) -> str {
+    let m = std.text.ascii_lower_str(method.trim())
+    let host = airo_url_host_lower(url)
+    let path = airo_url_path_lower(url)
+    if m == "delete" {
+        if airo_has_id_after(path, "/videos/")
+            || airo_has_id_after(path, "/video_generation/")
+            || airo_has_id_after(path, "/contents/generations/tasks/")
+            || airo_has_id_after(path, "/interactions/")
+        {
+            return "cancel"
+        }
+    }
+    if m == "post" && path.ends_with("/cancel") { return "cancel" }
+    if m == "get" || m.len() == 0u64 {
+        if content_type.starts_with("video/")
+            || content_type == "application/octet-stream"
+            || content_type.starts_with("binary/")
+        {
+            return "download"
+        }
+        if path.ends_with("/content")
+            || path.ends_with(":download")
+            || path.ends_with(".mp4")
+            || path.ends_with(".mov")
+            || path.ends_with(".webm")
+            || path.contains("/download")
+            || host.starts_with("vidgen.")
+            || host.contains(".cdn.")
+        {
+            return "download"
+        }
+    }
+    if m == "get" {
+        if path.contains("/files/retrieve") || path.contains("/files/") { return "file_retrieve" }
+        if path.contains("/query/video_generation")
+            || airo_has_id_after(path, "/videos/")
+            || airo_has_id_after(path, "/interactions/")
+            || airo_has_id_after(path, "/contents/generations/tasks/")
+            || airo_has_id_after(path, "/api/v1/tasks/")
+            || airo_has_id_after(path, "/video_generation/")
+        {
+            return "poll"
+        }
+    }
+    if (m == "post" || m == "put")
+        && (path.contains("/files/upload") || path.ends_with("/files") || path.contains("/upload"))
+    {
+        return "upload"
+    }
+    if m == "post" {
+        if path.ends_with("/videos/generations")
+            || path.ends_with("/videos/edits")
+            || path.ends_with("/videos/extensions")
+            || path.ends_with("/videos")
+            || path.ends_with("/video_generation")
+            || path.ends_with("/interactions")
+            || path.ends_with("/contents/generations/tasks")
+            || path.ends_with("/video-generation/video-synthesis")
+        {
+            return "submit"
+        }
+    }
+    "other"
+}
+
+/// Validates a non-streaming OpenAI-compatible `chat.completion` JSON response and returns its
+/// `choices` count (used for `--replay-chat-json`; `ai.stream`/`ai.generate` are SSE-only).
+priv fn airo_decode_chat_json_count(status: u16, body: str) -> u64 fails { ai.Error } {
+    if status < 200u16 || status >= 300u16 {
+        fail ai.codec.classify_error(.OpenAiChat, status, [], body)
+    }
+    let .Some(root) = airo_decode_json_opt(body) else {
+        fail ai.Error { kind: .InvalidOutput, message: "invalid chat completion response JSON" }
+    }
+    if !(root is .Object) {
+        fail ai.Error { kind: .InvalidOutput, message: "chat completion response must be a JSON object" }
+    }
+    if json_get(root, "error") is .Some(ev) {
+        if !(ev is .Null) {
+            fail ai.codec.classify_error(.OpenAiChat, 0u16, [], body)
+        }
+    }
+    if json_get(root, "object") is .Some(ov) {
+        match ov {
+            .Null => (),
+            .Str { value } => if value != "chat.completion" {
+                fail ai.Error { kind: .InvalidOutput, message: "unexpected chat completion object" }
+            },
+            _ => fail ai.Error { kind: .InvalidOutput, message: "chat completion.object must be a string" },
+        }
+    }
+    let .Some(.List { items }) = json_get(root, "choices") else {
+        fail ai.Error { kind: .InvalidOutput, message: "chat completion.choices must be an array" }
+    }
+    for i in 0u64..items.len() {
+        let ch = items.get(i)
+        if !(ch is .Object) {
+            fail ai.Error { kind: .InvalidOutput, message: "chat completion choice must be an object" }
+        }
+        if json_str(ch, "finish_reason") is .Some(fr) {
+            if fr == "error" || fr == "network_error" || fr == "function_call" {
+                fail ai.Error { kind: .InvalidOutput, message: "fatal chat completion finish_reason" }
+            }
+        }
+    }
+    items.len()
+}

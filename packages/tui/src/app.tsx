@@ -1125,7 +1125,7 @@ function App() {
       {
         name: "server.pair",
         title: "Pair device",
-        slash: { name: "pair", aliases: ["web"] },
+        slash: { name: "link", aliases: ["pair", "web"] },
         run: () => {
           dialog.replace(() => <DialogPair />)
         },

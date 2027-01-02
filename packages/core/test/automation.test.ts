@@ -322,10 +322,9 @@ const locations = makeGlobalNode({
                       Machines.node.mock({
                         caseInsensitive: () => undefined,
                         runningProcesses: () => 0,
-                        configureRelays: () => {},
                         transferPolicy: () => ({
                           relayed: () => false,
-                          chunkBytes: () => Machines.relayPolicy(false, "public").chunkBytes,
+                          chunkBytes: () => Machines.relayPolicy(false).chunkBytes,
                           gateRead: (effect) => effect,
                           gateWrite: (effect) => effect,
                         }),

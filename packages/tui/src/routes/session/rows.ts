@@ -298,7 +298,9 @@ export function createSessionRows(
         appendMessage(event.id.replace(/^evt_/, "msg_"))
     }),
     data.on("session.shell.started", message),
-    data.on("session.agent.selected", message),
+    data.on("session.agent.selected", (event) => {
+      if (event.data.previous !== event.data.agent) message(event)
+    }),
     data.on("session.model.selected", message),
     data.on("session.text.delta", (event) => {
       if (event.data.sessionID === sessionID() && event.data.delta.trim())

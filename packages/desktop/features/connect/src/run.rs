@@ -8,7 +8,7 @@ mod catalog_jobs;
 use std::time::Duration;
 
 use opencode_kit::client::Server;
-use opencode_kit::integration::{AttemptStatus, Method, MethodKind};
+use opencode_kit::integration::{AttemptStatus, MethodKind};
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use rune::machine::Attempt;
@@ -225,12 +225,22 @@ pub async fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectRe
     match request {
         ConnectRequest::SyncCatalogs { .. } | ConnectRequest::PickerRead { .. } => ConnectReply::None,
         ConnectRequest::LoadIntegration { session, provider, dir, attempt } => {
-            let catalog = match srv.integration(&provider, dir.as_deref()).await {
-                Ok(i) => Catalog { methods: i.connect_methods(), integration: Some(i) },
-                // One the server can't describe can still take an API key.
-                Err(_) => Catalog { integration: None, methods: vec![key_method()] },
+            let event = match srv.integration(&provider, dir.as_deref()).await {
+                Ok(i) => Answer::Loaded {
+                    attempt,
+                    catalog: Catalog { methods: i.connect_methods(), integration: Some(i) },
+                    manual: false,
+                },
+                Err(error) => Answer::LoadFailed {
+                    attempt,
+                    error: if error.trim().is_empty() {
+                        opencode_i18n::t!("common.requestFailed").into()
+                    } else {
+                        error
+                    },
+                },
             };
-            dialog_result(session, provider, Answer::Loaded { attempt, catalog, manual: false })
+            dialog_result(session, provider, event)
         }
         ConnectRequest::StartSignIn(req) => {
             let StartSignInRequest { session, provider, dir, attempt, method_id, kind, answer, window_id, desktop_return } = *req;
@@ -556,15 +566,6 @@ fn submit_result_event(attempt: u32, code: bool, result: Result<(), String>) -> 
         Ok(()) => Answer::SubmitSucceeded { attempt },
         Err(e) if e.is_empty() && code => Answer::SubmitFailed { attempt, error: opencode_i18n::t!("provider.connect.oauth.code.invalid").into() },
         Err(error) => Answer::SubmitFailed { attempt, error },
-    }
-}
-
-fn key_method() -> Method {
-    Method {
-        kind: MethodKind::Key,
-        id: None,
-        label: Some(opencode_i18n::t!("provider.connect.method.apiKey").into()),
-        form: vec![],
     }
 }
 

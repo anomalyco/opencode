@@ -1,8 +1,10 @@
 import { LocationLifecycle } from "@opencode/core/location-lifecycle"
-import { Duration, Effect, Option, Queue } from "effect"
+import { Deferred, Duration, Effect, Option, Queue } from "effect"
 import { Socket } from "effect/socket"
 
 export type Outbound = string | Uint8Array | Socket.CloseEvent
+
+const REVOKE_CLOSE_TIMEOUT = "200 millis"
 
 // Outbound frames flow through one queue drained by a single writer so replay, live output, and the close
 // frame keep their order. Either side closing ends the connection normally, and every exit detaches.
@@ -17,6 +19,7 @@ export function runPtySocket<R>(input: {
   readonly onMessage: (message: string | Uint8Array) => Effect.Effect<void, never, R>
   readonly detach: () => void
   readonly keepalive?: { readonly frame: string; readonly interval: Duration.Input }
+  readonly revoked?: Deferred.Deferred<void>
 }) {
   const keepalive = input.keepalive
   const take = keepalive
@@ -25,6 +28,11 @@ export function runPtySocket<R>(input: {
         Effect.map(Option.getOrElse(() => keepalive.frame)),
       )
     : Queue.take(input.outbox)
+  const closeRevoked = input.socket.writer.pipe(
+    Effect.flatMap((writer) => writer.write(new Socket.CloseEvent(1008, "revoked"))),
+    Effect.timeoutOption(REVOKE_CLOSE_TIMEOUT),
+    Effect.ignore,
+  )
   const drain = Effect.gen(function* () {
     const writer = yield* input.socket.writer
     while (true) {
@@ -38,7 +46,28 @@ export function runPtySocket<R>(input: {
     if (input.onOpen) yield* input.onOpen
     while (true) yield* Effect.forEach(yield* reader.pull, input.onMessage, { discard: true })
   })
-  return Effect.raceFirst(drain, read).pipe(
+  const loop = Effect.raceFirst(drain, read)
+  const revoked = input.revoked
+  const run = revoked
+    ? Effect.gen(function* () {
+        if (yield* Deferred.isDone(revoked)) {
+          // Open the upgraded socket only long enough to send 1008 without running onOpen or reading frames.
+          yield* input.socket.reader.pipe(
+            Effect.andThen(closeRevoked),
+            Effect.timeoutOption(REVOKE_CLOSE_TIMEOUT),
+            Effect.ignore,
+          )
+          return
+        }
+        // Interrupt both read and drain immediately on revocation so a stalled outbox cannot keep the socket alive.
+        const outcome = yield* Effect.raceFirst(
+          loop.pipe(Effect.as("closed" as const)),
+          Deferred.await(revoked).pipe(Effect.as("revoked" as const)),
+        )
+        if (outcome === "revoked") yield* closeRevoked
+      })
+    : loop
+  return run.pipe(
     Effect.ensuring(Effect.sync(input.detach)),
     Effect.catchReason("SocketError", "SocketCloseError", () => Effect.void),
     Effect.orDie,

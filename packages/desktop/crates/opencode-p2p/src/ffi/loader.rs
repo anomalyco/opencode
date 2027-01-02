@@ -1,6 +1,8 @@
 //! Dynamic shared-library loader for `libblood_p2p` and safe `polling::Poller` handle guard.
 
-use std::ffi::{CStr, CString, c_void};
+#[cfg(unix)]
+use std::ffi::CStr;
+use std::ffi::{CString, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -163,6 +165,14 @@ pub(super) fn candidate_paths() -> Vec<PathBuf> {
         && let Some(exe_dir) = exe.parent()
     {
         push_dir_candidates(&mut out, exe_dir);
+        #[cfg(target_os = "macos")]
+        if let Some(contents_dir) = exe_dir.parent() {
+            push_dir_candidates(&mut out, &contents_dir.join("Frameworks"));
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let (Some(prefix_dir), Some(exe_name)) = (exe_dir.parent(), exe.file_name()) {
+            push_dir_candidates(&mut out, &prefix_dir.join("lib").join(exe_name));
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -273,7 +283,7 @@ impl<T> Polled<T> {
         interest: polling::Event,
     ) -> std::io::Result<()>
     where
-        S: polling::AsSource + ?Sized,
+        S: polling::AsSource,
     {
         match &self.poller {
             Some(poller) => poller.modify(source_of(&self.inner), interest),
@@ -283,7 +293,7 @@ impl<T> Polled<T> {
 
     pub(crate) fn remove<S>(mut self, source_of: impl FnOnce(&T) -> &S) -> T
     where
-        S: polling::AsSource + ?Sized,
+        S: polling::AsSource,
     {
         if let Some(poller) = self.poller.take() {
             poller.delete(source_of(&self.inner)).ok();

@@ -1,31 +1,49 @@
-//! Modal pairing dialog for Settings › Devices: shows the QR code and four-word code up top,
-//! with a tabbed instructions switcher (`Mobile` | `Desktop` | `Worker`) below.
+//! Link a device from Settings, with all three pairing methods visible.
 
 use opencode_i18n::t;
+use opencode_ui::dialog::TITLE;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 use opencode_ui::scroller::scroller;
 use opencode_ui::virtual_key::with_prefixed_key;
-use opencode_ui::widgets::{self, DialogSize, Fit, dialog_window, sized};
-use rune::{Color, Cx, El, TextStyle, Tx, col, icon, row, rule, spacer, text};
-use rune_kit::{ButtonVariant, ControlSize};
+use opencode_ui::widgets::{self, BODY, BODY_MED, dialog_window};
+use rune::{Align, Color, Cx, El, Icon, OwnedIcon, Span, TextStyle, Tx, TxHandler, col, el, icon, rich, row, spacer, text};
+use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 
-use super::machine::{CopiedField, Event, PairCodeData, PairPhase, PairTab};
+use super::machine::{CopiedField, Event, JoinTarget, PairCodeData, PairPhase};
 use crate::host::SettingsHost;
 
-const TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
-const META: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
-const TAB_TXT: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
-const STEP_LABEL: TextStyle = TextStyle::new(12.0, 530.0).lh(16.0);
-const MONO_CODE: TextStyle = TextStyle::new(14.0, 560.0).lh(20.0).mono();
+const MONO_FIELD: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).mono();
 const MONO_CMD: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).mono();
 
-fn is_loopback_url(url: &str) -> bool {
-    url.contains("127.0.0.1") || url.contains("localhost") || url.contains("[::1]")
+const INSTALL: &str = "curl -fsSL https://opencode.ai/link/install |";
+
+#[derive(Clone)]
+enum Act {
+    Close,
+    Dismiss,
+    Again,
+    Copy(CopiedField, String),
+}
+
+type Wire<'a> = &'a dyn Fn(Act) -> TxHandler;
+
+fn run(s: &mut dyn SettingsHost, act: &Act, tx: &mut Tx) {
+    let Some(server) = s.settings_pages().devices.pair_server.clone() else { return };
+    let event = match act.clone() {
+        Act::Close => Event::CancelPair,
+        Act::Dismiss => Event::DismissPair,
+        Act::Again => Event::RequestPair { server },
+        Act::Copy(field, text) => Event::CopyPairField { field, text },
+    };
+    super::dispatch(s, event, tx);
 }
 
 fn is_published_version(v: &str) -> bool {
+    if !v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')) {
+        return false;
+    }
     let mut parts = v.split('.');
     let Some(major) = parts.next() else { return false };
     let Some(minor) = parts.next() else { return false };
@@ -38,390 +56,293 @@ fn is_published_version(v: &str) -> bool {
         && rest.bytes().next().is_some_and(|b| b.is_ascii_digit())
 }
 
-fn worker_install_command(version: Option<&str>) -> Option<String> {
-    let ver = version.map(|v| v.trim_start_matches('v')).filter(|v| is_published_version(v))?;
-    Some(format!(
-        "mkdir -p ~/.local/bin && curl -fsSL \"https://opencode.ai/files/bin/{ver}/opencode-worker-$(uname -s | tr A-Z a-z)-$(uname -m)\" -o ~/.local/bin/opencode-worker && chmod +x ~/.local/bin/opencode-worker"
-    ))
+/// Keeps strict `[A-Za-z0-9_-]+` tokens readable and POSIX single-quotes anything else.
+fn shell_quote_token(value: &str) -> std::borrow::Cow<'_, str> {
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('\'');
+    for ch in value.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    std::borrow::Cow::Owned(out)
 }
 
-fn copy_box<H: SettingsHost + 'static>(
-    p: &Pal,
-    content: String,
-    font: TextStyle,
-    btn_label: &'static str,
-    copied: bool,
-    field: CopiedField,
-) -> El {
-    let copy_val = content.clone();
-    row()
-        .w_full()
-        .px(12.0)
-        .py(8.0)
-        .radius(6.0)
-        .fill(p.layer2)
-        .gap(10.0)
-        .center_y()
-        .child(text(content).font(font).color(p.text).wrap_anywhere().grow(1.0).shrink().min_w(0.0))
-        .child(
-            widgets::button(if copied { t!("common.copied") } else { btn_label }, ButtonVariant::Neutral)
-                .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut H, tx: &mut Tx| {
-                    super::dispatch(s, Event::CopyPairField { field, text: copy_val.clone() }, tx);
-                })
-                .build(&kit(p)),
-        )
+/// The display can break at the pipe. Copy always uses a single shell command.
+fn headless_join_command(
+    version: Option<&str>,
+    code: &str,
+    target: Option<&JoinTarget>,
+) -> (String, String, &'static str) {
+    let arg = shell_quote_token(code);
+    let flag = target.map(|t| match t {
+        JoinTarget::Relay(url) => format!("--relay {}", shell_quote_token(url)),
+        JoinTarget::Server(url) => format!("--server {}", shell_quote_token(url)),
+    });
+    let Some(ver) = version.map(|v| v.trim_start_matches('v')).filter(|v| is_published_version(v)) else {
+        let cmd = match &flag {
+            Some(f) => format!("opencode-link join --install {f} -- {arg}"),
+            None => format!("opencode-link join --install -- {arg}"),
+        };
+        return (cmd.clone(), cmd, t!("rune.settings.devices.pair.headlessLocalDesc"));
+    };
+    let sh = match &flag {
+        Some(f) => format!("sh -s -- join {f} -- {arg}"),
+        None => format!("sh -s -- {arg}"),
+    };
+    let desc = t!("rune.settings.devices.pair.headlessDesc");
+    if ver.contains("-dev-") {
+        return (format!("{INSTALL} CHANNEL=dev {sh}"), format!("{INSTALL}\nCHANNEL=dev {sh}"), desc);
+    }
+    (format!("{INSTALL} VERSION={ver} {sh}"), format!("{INSTALL}\nVERSION={ver} {sh}"), desc)
 }
 
-fn tab_pill<H: SettingsHost + 'static>(p: &Pal, id: &'static str, label: &'static str, tab: PairTab, active: PairTab) -> El {
-    let picked = tab == active;
-    let edge = if picked { p.border_muted } else { Color::TRANSPARENT };
-    let label_el = text(label).font(TAB_TXT).color(if picked { p.text } else { p.muted });
-    let label_el = if picked { label_el } else { label_el.group_color(p.text) };
-    let face = with_prefixed_key("device-pair-tab-", id, |k| row().key(k))
-        .role("tab")
-        .label(label.to_owned())
-        .focusable(true)
-        .focus_selected(picked)
+fn copy_icon(p: &Pal, wire: Wire, data: &PairCodeData, field: CopiedField, value: String) -> El {
+    let (id, name) = match field {
+        CopiedField::MobileCode => ("mobile-code", t!("rune.settings.devices.copyCode")),
+        CopiedField::Code => ("code", t!("rune.settings.devices.copyCode")),
+        CopiedField::Command => ("command", t!("rune.settings.devices.copyCommand")),
+    };
+    let copied = data.copied == Some(field);
+    let (glyph, ink, label) = if copied {
+        (&ic::CHECK, p.success, t!("common.copied"))
+    } else {
+        (&ic::COPY, p.icon_muted, name)
+    };
+    with_prefixed_key("device-pair-copy-", id, |k| el().key(k))
+        .role("button")
+        .label_static(label)
+        .size(24.0, 24.0)
+        .radius(5.0)
+        .shrink_by(0.0)
+        .center()
+        .hover(p.hover)
+        .press(p.pressed)
         .focus_default(p)
         .hover_group_focus()
-        .h(26.0)
+        .child(icon(glyph, 16.0).color(ink).group_color(if copied { p.success } else { p.icon }))
+        .on_press(wire(Act::Copy(field, value)))
+}
+
+fn qr_side(qr: &OwnedIcon) -> f32 {
+    // The icon view includes the four-module quiet zone.
+    let scale = opencode_ui::scroller::device_scale();
+    let modules = qr.view();
+    let pixels = (100.0 * scale / modules).floor().max(2.0);
+    pixels * modules / scale
+}
+
+fn qr_tile(qr: &OwnedIcon, side: f32) -> El {
+    let tile = side.max(100.0);
+    el().key("device-pair-qr")
+        .role("img")
+        .label_static(t!("rune.settings.devices.pair.qr"))
+        .size(tile, tile)
+        .shrink_by(0.0)
+        .radius(5.0)
         .center()
-        .radius(6.0)
-        .border(0.5, edge)
-        .border_layout()
-        .child(row().px(10.0).border(0.5, Color::TRANSPARENT).border_layout().center().child(label_el));
-    let face = if picked { face.fill(p.layer3) } else { face.hover(p.layer3) };
-    face.on_press(move |s: &mut H, tx: &mut Tx| {
-        super::dispatch(s, Event::SelectPairTab(tab), tx);
-    })
+        .fill(Color::WHITE)
+        .child(icon(qr, side).color(Color::BLACK))
 }
 
-fn preferred_server_url(urls: &[String]) -> (Option<&str>, bool) {
-    let reachable = urls.iter().find(|u| !is_loopback_url(u)).map(String::as_str);
-    let loopback_only = !urls.is_empty() && reachable.is_none();
-    (reachable.or_else(|| urls.first().map(String::as_str)), loopback_only)
-}
-
-fn link_row<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData, link: String) -> El {
-    let link_copy = link.clone();
+fn code_field(p: &Pal, wire: Wire, data: &PairCodeData, field: CopiedField) -> El {
+    let key = if field == CopiedField::MobileCode { "device-pair-mobile-code" } else { "device-pair-code" };
     row()
         .w_full()
-        .px(10.0)
-        .py(7.0)
-        .radius(6.0)
-        .fill(p.layer2)
-        .gap(8.0)
+        .gap(6.0)
         .center_y()
-        .child(text(link).font(MONO_CMD).color(p.muted).truncate().grow(1.0).min_w(0.0))
-        .child(
-            widgets::button(
-                if data.copied == Some(CopiedField::Link) {
-                    t!("common.copied")
-                } else {
-                    t!("rune.settings.devices.copyLink")
-                },
-                ButtonVariant::Ghost,
-            )
-            .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut H, tx: &mut Tx| {
-                super::dispatch(
-                    s,
-                    Event::CopyPairField { field: CopiedField::Link, text: link_copy.clone() },
-                    tx,
-                );
-            })
-            .build(&kit(p)),
-        )
+        .child(text(data.code.clone()).key(key).font(MONO_FIELD).color(p.text).wrap_anywhere().shrink().min_w(0.0).dir(rune::Direction::Ltr))
+        .child(copy_icon(p, wire, data, field, data.code.clone()))
 }
 
-fn mobile_instructions<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData) -> El {
-    let (base, loopback_only) = preferred_server_url(&data.urls);
-    let mut out = col()
-        .w_full()
-        .gap(10.0)
-        .child(text(t!("rune.settings.devices.pair.mobileDesc")).font(META).color(p.muted).wrap());
-    if let Some(u) = base {
-        out = out.child(link_row::<H>(p, data, format!("{}/auth/connect/{}", u.trim_end_matches('/'), data.code)));
-    }
-    if loopback_only {
-        out = out.child(text(t!("rune.settings.devices.pair.loopbackNote")).font(META).color(p.muted).wrap());
-    }
-    out
+fn description(p: &Pal, title: &'static str, words: &'static str) -> El {
+    const PATH: &str = "Settings › Link → Add server";
+    let words = words.to_owned();
+    let detail = match words.find(PATH) {
+        Some(at) => rich(words, vec![Span::new(at, at + PATH.len()).color(p.text).weight(530.0)]).wrap(),
+        None => text(words).wrap(),
+    };
+    col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(text(title).role("heading").level(3).font(BODY_MED).color(p.text))
+        .child(detail.font(BODY).color(p.muted))
 }
 
-fn desktop_instructions<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData) -> El {
-    let (base, loopback_only) = preferred_server_url(&data.urls);
-    let mut out = col()
-        .w_full()
-        .gap(10.0)
-        .child(text(t!("rune.settings.devices.pair.desktopDesc")).font(META).color(p.muted).wrap());
-    if let Some(u) = base {
-        out = out.child(link_row::<H>(p, data, format!("{}/auth/connect/{}", u.trim_end_matches('/'), data.code)));
-    }
-    if loopback_only {
-        out = out.child(text(t!("rune.settings.devices.pair.loopbackNote")).font(META).color(p.muted).wrap());
-    }
-    out
+fn close_button(p: &Pal, wire: Wire) -> El {
+    opencode_ui::dialog::dialog_close_button(p, "device-pair-close")
+        .focus_default(p)
+        .on_press(wire(Act::Close))
 }
 
-fn worker_instructions<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData) -> El {
-    let install_cmd = worker_install_command(data.version.as_deref());
-    let join_cmd = if install_cmd.is_some() {
-        format!("~/.local/bin/opencode-worker join {}", data.code)
+fn divider(p: &Pal) -> El {
+    el().w_full().h(1.0).shrink_by(0.0).fill(p.border_muted)
+}
+
+fn section(key: &'static str, summary: El, value: El) -> El {
+    col().key(key).w_full().px(16.0).py(15.0).gap(6.0).child(summary).child(value)
+}
+
+fn code_body(p: &Pal, wire: Wire, data: &PairCodeData, width: f32) -> El {
+    let summary = description(p, t!("rune.settings.devices.pair.tabMobile"), t!("rune.settings.devices.pair.mobileDesc"));
+    let code = code_field(p, wire, data, CopiedField::MobileCode);
+    let side = data.qr.as_ref().map_or(0.0, qr_side).min(160.0).min((width - 156.0).max(0.0));
+    let qr = data.qr.as_ref().map(|qr| qr_tile(qr, side));
+    // Keep the 22 characters together when the QR and copy control no longer fit beside them.
+    let mobile = if width < 252.0 + side.max(100.0) {
+        let top = row().w_full().gap(12.0).center_y().child(summary).children(qr);
+        section("device-pair-mobile", top, code)
     } else {
-        format!("opencode-worker join {}", data.code)
-    };
-    let mut out = col().w_full().gap(10.0);
-    if let Some(cmd) = install_cmd {
-        out = out.child(
-            col()
-                .w_full()
-                .gap(5.0)
-                .child(text(t!("rune.settings.devices.pair.workerStep1")).font(STEP_LABEL).color(p.text))
-                .child(copy_box::<H>(
-                    p,
-                    cmd,
-                    MONO_CMD,
-                    t!("rune.settings.devices.copyCommand"),
-                    data.copied == Some(CopiedField::Install),
-                    CopiedField::Install,
-                )),
-        );
-    }
-    out.child(
-        col()
+        row()
+            .key("device-pair-mobile")
             .w_full()
-            .gap(5.0)
-            .child(text(t!("rune.settings.devices.pair.workerStep2")).font(STEP_LABEL).color(p.text))
-            .child(copy_box::<H>(
-                p,
-                join_cmd,
-                MONO_CMD,
-                t!("rune.settings.devices.copyCommand"),
-                data.copied == Some(CopiedField::Join),
-                CopiedField::Join,
-            )),
-    )
-    .child(text(t!("rune.settings.devices.pair.workerNote")).font(META).color(p.muted).wrap())
-}
-
-fn close_dialog(s: &mut dyn SettingsHost, tx: &mut Tx) {
-    let server = s.settings_pages().server.key.clone();
-    super::dispatch(s, Event::CancelPair { server }, tx);
-}
-
-pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
-    if !s.settings_open() {
-        return Vec::new();
-    }
-    let pair = &s.settings_pages().devices.pair;
-    if matches!(pair, PairPhase::Idle) {
-        return Vec::new();
-    }
-
-    let subtitle = match pair {
-        PairPhase::PairCode(data) => {
-            let mins = data.expires_in.div_ceil(60).max(1);
-            format!("Keep open until connected · expires in {mins} minutes")
-        }
-        PairPhase::RequestingPair { .. } => t!("rune.settings.devices.creatingCode").to_owned(),
-        PairPhase::Paired { .. } | PairPhase::Ended { .. } | PairPhase::Error { .. } | PairPhase::Idle => String::new(),
+            .px(16.0)
+            .py(15.0)
+            .gap(16.0)
+            .center_y()
+            .child(summary.child(code.mt(4.0)))
+            .children(qr)
     };
+    let desktop = section(
+        "device-pair-desktop",
+        description(p, t!("rune.settings.devices.pair.tabDesktop"), t!("rune.settings.devices.pair.desktopDesc")),
+        code_field(p, wire, data, CopiedField::Code),
+    );
+    let (command, display, desc) = headless_join_command(data.version.as_deref(), &data.code, data.join_target.as_ref());
+    let line = |words: String| text(words)
+        .font(MONO_CMD)
+        .color(p.text)
+        .wrap_anywhere()
+        .min_w(0.0)
+        .dir(rune::Direction::Ltr);
+    // Only the first line shares space with the copy button.
+    let (first, rest) = display.split_once('\n').map_or((display.as_str(), None), |(a, b)| (a, Some(b)));
+    let cmd = col()
+        .w_full()
+        .pl(11.0)
+        .pr(7.0)
+        .py(10.0)
+        .radius(6.0)
+        .fill(p.bg_base)
+        .box_shadow(Pal::ring_in(p.border_muted))
+        .child(row().w_full().gap(8.0).items_start()
+            .child(line(first.to_owned()).key("device-pair-command").grow(1.0).shrink())
+            .child(copy_icon(p, wire, data, CopiedField::Command, command).mt(-3.0).mb(-3.0)))
+        .children(rest.map(|words| line(words.to_owned()).w_full()));
+    let headless = section("device-pair-headless", description(p, t!("rune.settings.devices.pair.tabHeadless"), desc), cmd);
 
     let header = row()
         .key("device-pair-header")
         .w_full()
+        .center_y()
         .px(16.0)
-        .pt(16.0)
-        .pb(12.0)
-        .items_start()
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(2.0)
-                .child(text(t!("rune.settings.devices.pair.modalTitle")).font(TITLE).color(p.text))
-                .children((!subtitle.is_empty()).then(|| text(subtitle).font(META).color(p.muted))),
-        )
-        .child(crate::dialog_close_button::<H>(p, "device-pair-close", |s: &mut H, tx: &mut Tx| {
-            close_dialog(s, tx);
-        }));
+        .py(14.0)
+        .child(text(t!("rune.settings.devices.pair.modalTitle")).role("heading").level(2).font(BODY_MED).color(p.text))
+        .child(spacer())
+        .child(close_button(p, wire));
+    col()
+        .w_full()
+        .child(header)
+        .child(divider(p).fill(p.border))
+        .child(mobile)
+        .child(divider(p))
+        .child(desktop)
+        .child(divider(p))
+        .child(headless)
+}
 
+fn action(p: &Pal, wire: Wire, key: &'static str, label: &'static str, variant: ButtonVariant, act: Act) -> El {
+    widgets::button(label, variant).build(&kit(p)).key(key).on_press(wire(act))
+}
+
+fn emblem(glyph: &'static Icon, ink: Color, fill: Color, edge: Color) -> El {
+    el().size(44.0, 44.0).radius(22.0).center().fill(fill).box_shadow(Pal::ring_in(edge)).child(icon(glyph, 20.0).color(ink))
+}
+
+fn outcome(p: &Pal, wire: Wire, mark: El, title: String, detail: Option<(String, Color)>, actions: Vec<El>) -> El {
+    let header = row()
+        .key("device-pair-header")
+        .w_full()
+        .pt(12.0)
+        .px(12.0)
+        .child(spacer())
+        .child(close_button(p, wire));
+    let body = col()
+        .key("device-pair-outcome")
+        .role("status")
+        .w_full()
+        .grow(1.0)
+        .center()
+        .px(24.0)
+        .pb(32.0)
+        .child(mark.mb(14.0))
+        .child(text(title).font(TITLE).color(p.text).align(Align::Center).wrap())
+        .children(detail.map(|(d, ink)| text(d).font(BODY).color(ink).align(Align::Center).wrap().max_lines(4).max_w(360.0).mt(4.0)))
+        .children((!actions.is_empty()).then(|| row().gap(8.0).mt(18.0).children(actions)));
+    col().w_full().min_h(220.0).child(header).child(body)
+}
+
+pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    if !s.settings_open() || matches!(s.settings_pages().devices.pair, PairPhase::Idle) {
+        return Vec::new();
+    }
+    let wire = |act: Act| TxHandler::new(move |s: &mut H, tx: &mut Tx| run(s, &act, tx));
+    let card = dialog_inner(s, p, &wire, dialog_window(cx, s.zoom()));
+    widgets::modal("device-pair", p, card.modal_tx(true, |s: &mut H, tx: &mut Tx| run(s, &Act::Close, tx)), None)
+}
+
+#[inline(never)]
+fn dialog_inner(s: &dyn SettingsHost, p: &Pal, wire: Wire, win: [f32; 2]) -> El {
+    let width = 408.0_f32.min((win[0] - 32.0).max(0.0)); // dialog-size: ok
+    let pair = &s.settings_pages().devices.pair;
+    let title = t!("rune.settings.devices.pair.modalTitle");
+
+    let again = |label, variant| action(p, wire, "device-pair-again", label, variant, Act::Again);
+    let neutral = |glyph| emblem(glyph, p.icon_muted, p.layer2, p.border);
     let body = match pair {
-        PairPhase::Idle => return Vec::new(),
-        PairPhase::RequestingPair { .. } => col()
-            .w_full()
-            .px(16.0)
-            .py(36.0)
-            .center()
-            .gap(10.0)
-            .child(widgets::loader().size(18.0).build(&kit(p)))
-            .child(text(t!("rune.settings.devices.creatingCode")).font(META).color(p.muted)),
-        PairPhase::Paired { device_name } => {
-            let label = device_name
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(t!("rune.settings.devices.unnamed"));
-            let srv_again = s.settings_pages().server.key.clone();
-            col()
-                .w_full()
-                .px(16.0)
-                .pb(16.0)
-                .gap(16.0)
-                .child(
-                    row()
-                        .w_full()
-                        .py(12.0)
-                        .gap(10.0)
-                        .center_y()
-                        .child(icon(&ic::CHECK, 18.0).color(widgets::status_ink(p, "connected")))
-                        .child(text(format!("Paired: {label}")).font(TITLE).color(p.text).wrap()),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .child(spacer())
-                        .child(
-                            widgets::button(t!("rune.settings.devices.pair.another"), ButtonVariant::Neutral)
-                                .control_size(ControlSize::Regular)
-                                .on_press(move |s: &mut H, tx: &mut Tx| {
-                                    super::dispatch(s, Event::RequestPair { server: srv_again.clone() }, tx);
-                                })
-                                .build(&kit(p)),
-                        )
-                        .child(
-                            widgets::button(t!("rune.settings.devices.done"), ButtonVariant::Contrast)
-                                .control_size(ControlSize::Regular)
-                                .on_press(|s: &mut H, tx: &mut Tx| {
-                                    super::dispatch(s, Event::DismissPair, tx);
-                                })
-                                .build(&kit(p)),
-                        ),
-                )
+        PairPhase::Idle => el(),
+        PairPhase::PairCode(data) => code_body(p, wire, data, width),
+        PairPhase::RequestingPair { .. } => {
+            outcome(p, wire, widgets::loader().size(20.0).build(&kit(p)), t!("rune.settings.devices.creatingCode").to_owned(), None, Vec::new())
         }
         PairPhase::Ended { reason } => {
-            let srv_again = s.settings_pages().server.key.clone();
-            col()
-                .w_full()
-                .px(16.0)
-                .pb(16.0)
-                .gap(14.0)
-                .child(text(reason.clone()).font(META).color(p.muted).wrap())
-                .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .child(spacer())
-                        .child(
-                            widgets::button(t!("rune.settings.devices.pair.newCode"), ButtonVariant::Contrast)
-                                .control_size(ControlSize::Regular)
-                                .on_press(move |s: &mut H, tx: &mut Tx| {
-                                    super::dispatch(s, Event::RequestPair { server: srv_again.clone() }, tx);
-                                })
-                                .build(&kit(p)),
-                        )
-                        .child(
-                            widgets::button(t!("common.close"), ButtonVariant::Ghost)
-                                .control_size(ControlSize::Regular)
-                                .on_press(|s: &mut H, tx: &mut Tx| {
-                                    super::dispatch(s, Event::DismissPair, tx);
-                                })
-                                .build(&kit(p)),
-                        ),
-                )
+            let actions = vec![
+                action(p, wire, "device-pair-dismiss", t!("common.close"), ButtonVariant::Neutral, Act::Dismiss),
+                again(t!("rune.settings.devices.pair.newCode"), ButtonVariant::Contrast),
+            ];
+            outcome(p, wire, neutral(&ic::REFRESH), t!("rune.settings.devices.pair.endedTitle").to_owned(), Some((reason.clone(), p.muted)), actions)
         }
-        PairPhase::Error { message } => col()
-            .w_full()
-            .px(16.0)
-            .pb(16.0)
-            .gap(12.0)
-            .child(text(message.clone()).font(META).color(p.danger).wrap()),
-        PairPhase::PairCode(data) => {
-            let mut content = col().w_full().px(16.0).pb(16.0).gap(14.0);
-
-            if let Some(owned) = data.qr.as_ref() {
-                content = content.child(
-                    row().w_full().center().child(
-                        row()
-                            .px(10.0)
-                            .py(10.0)
-                            .radius(10.0)
-                            .fill(Color::WHITE)
-                            .center()
-                            .child(rune::icon(owned, 180.0).color(Color::BLACK)),
-                    ),
-                );
-            }
-
-            content = content
-                .child(copy_box::<H>(
-                    p,
-                    data.code.clone(),
-                    MONO_CODE,
-                    t!("rune.settings.devices.copyWords"),
-                    data.copied == Some(CopiedField::Words),
-                    CopiedField::Words,
-                ))
-                .child(rule(1.0, p.border_muted))
-                .child(
-                    row()
-                        .key("device-pair-tabs")
-                        .role("tablist")
-                        .focus_group()
-                        .w_full()
-                        .gap(6.0)
-                        .child(tab_pill::<H>(
-                            p,
-                            "mobile",
-                            t!("rune.settings.devices.pair.tabMobile"),
-                            PairTab::Mobile,
-                            data.tab,
-                        ))
-                        .child(tab_pill::<H>(
-                            p,
-                            "desktop",
-                            t!("rune.settings.devices.pair.tabDesktop"),
-                            PairTab::Desktop,
-                            data.tab,
-                        ))
-                        .child(tab_pill::<H>(
-                            p,
-                            "worker",
-                            t!("rune.settings.devices.pair.tabWorker"),
-                            PairTab::Worker,
-                            data.tab,
-                        )),
-                )
-                .child(match data.tab {
-                    PairTab::Mobile => mobile_instructions::<H>(p, data),
-                    PairTab::Desktop => desktop_instructions::<H>(p, data),
-                    PairTab::Worker => worker_instructions::<H>(p, data),
-                });
-
-            content
+        PairPhase::Error { message } => {
+            let bad = p.v2.danger;
+            let actions = vec![
+                action(p, wire, "device-pair-dismiss", t!("common.close"), ButtonVariant::Neutral, Act::Dismiss),
+                again(t!("common.retry"), ButtonVariant::Contrast),
+            ];
+            let mark = emblem(&ic::CIRCLE_EXCLAMATION, bad.fg, bad.bg, bad.border);
+            outcome(p, wire, mark, t!("rune.settings.devices.pair.errorTitle").to_owned(), Some((message.clone(), p.muted)), actions)
         }
     };
-
-    let scroll_body = scroller("device-pair-scroll").hidden(
-        col().w_full().shrink().min_h(0.0),
-        body,
-    );
-    let inner = col().w_full().shrink().min_h(0.0).clip_rounded(12.0).child(header).child(scroll_body);
+    let inner = col()
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .clip_rounded(12.0)
+        .child(scroller("device-pair-scroll").hidden(col().w_full().shrink().min_h(0.0), body));
     let card = col()
         .key("device-pair-card")
         .role("dialog")
-        .label(t!("rune.settings.devices.pair.modalTitle").to_owned())
+        .label_static(title)
         .radius(12.0)
         .fill(p.layer1)
         .elevate(p.overlay)
-        .modal_tx(true, |s: &mut H, tx: &mut Tx| {
-            close_dialog(s, tx);
-        })
         .child(inner);
-
-    let card = sized(card, DialogSize::Normal, Fit::Content, dialog_window(cx, s.zoom()));
-    widgets::modal("device-pair", p, card, None)
+    card.w(width).max_h((win[1] - 32.0).max(0.0))
 }

@@ -13,6 +13,7 @@ import { CardGroup } from "./components/CardGroup"
 import { CodeBlock } from "./components/CodeBlock"
 import { CodeTabs } from "./components/CodeTabs"
 import { OpenApiReference } from "./components/OpenApiReference"
+import { LangSwitch, LangTabs } from "./components/LangTabs"
 import { PlanTabs } from "./components/PlanTabs"
 import { Slot } from "./components/Slot"
 import { Tabs } from "./components/Tabs"
@@ -68,6 +69,8 @@ const components = {
   CodeTabs,
   FileTree,
   HeadingLink,
+  LangSwitch,
+  LangTabs,
   PlanTabs,
   Slot,
   Tabs,

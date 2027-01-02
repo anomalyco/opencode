@@ -24,7 +24,35 @@ pub fn platform_name() -> str {
 }
 
 pub fn platform_home() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        if std.sys.Env.var("USERPROFILE") is .Some(p) && !p.is_empty() { return p }
+        if std.sys.Env.var("HOME") is .Some(h) && !h.is_empty() { return h }
+        return "C:\\"
+    }
     std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "/")
+}
+
+priv fn find_on_path(exe: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(raw) = std.sys.Env.var("PATH") else { return false }
+    let dirs = std.path.split_paths(raw)
+    let flavor = std.path.host_flavor()
+    for i: u64 in 0u64..dirs.len() {
+        if dirs[i].is_empty() { continue }
+        let candidate = std.path.join_in(flavor, dirs[i], exe)
+        let ok = try { std.sys.Fs.exists(candidate)? } catch { std.sys.IoError { .. } => false }
+        if ok { return true }
+    }
+    false
+}
+
+/// Reports the default shell for `hello.shell` on Windows so the home server does not fall back to
+/// POSIX `sh`. Returns `.None` on POSIX (preserving the server's `sh` default).
+pub fn platform_shell() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if !(std.os.target() is .Windows) { return .None }
+    if find_on_path("pwsh.exe") { return .Some("pwsh.exe") }
+    if find_on_path("powershell.exe") { return .Some("powershell.exe") }
+    if std.sys.Env.var("COMSPEC") is .Some(cs) && !cs.is_empty() { return .Some(cs) }
+    .Some("cmd.exe")
 }
 
 /// Escapes `s` as a JSON string literal including surrounding quotes.
@@ -79,19 +107,11 @@ pub fn proposed_device_name(override_name: Option<str>) -> str needs { std.sys.F
     system_hostname()
 }
 
-/// Formats the public-only JSON payload for `opencode-worker pubkey --json`.
-/// Takes ONLY the 32-byte public key — never accepts or exposes secret seed bytes.
-pub fn format_pubkey_json(pub_key: [u8; 32], hostname: str, platform: str, version: str) -> str {
-    let hex = std.enc.hex_32(pub_key)
-    let b64 = std.enc.base64_str(pub_key, std.enc.Base64.UrlNoPad)
-    "{\"pubkey\":${json_quote(hex)},\"pubkey_b64url\":${json_quote(b64)},\"hostname\":${json_quote(hostname)},\"platform\":${json_quote(platform)},\"version\":${json_quote(version)}}\n"
-}
-
 pub fn build_hello(
     pm: worker_engine.ProcessManager,
     instance: str,
     protocol: u32,
-) -> worker_proto.FromWorker needs { std.sys.Env } {
+) -> worker_proto.FromWorker needs { std.sys.Env, std.sys.Fs } {
     let caps = Vec.new<str>()
     caps.push("blood-p2p")
     caps.push("output-file")
@@ -101,10 +121,9 @@ pub fn build_hello(
             os: platform_os(),
             arch: platform_arch(),
             home: platform_home(),
-            shell: .None,
+            shell: platform_shell(),
             instance: instance.clone(),
             processes: pm.snapshot(),
-            links: [],
             version: .Some(worker_proto.WORKER_VERSION),
             capabilities: caps,
         }
@@ -122,11 +141,12 @@ pub fn dispatch_to_worker(
             out.push(pm.start(id, argv, cwd, env, stdin, output_file))
         }
         .Stdin { id, req, data } => {
-            out.push(pm.write_stdin(id, req, data))
+            let replies = pm.write_stdin(id, req, data)
+            for r in move replies { out.push(move r) }
         }
         .Attach { id, from } => {
             let replayed = pm.attach(id, from)
-            for i: u64 in 0u64..replayed.len() { out.push(replayed[i].clone()) }
+            for ev in move replayed { out.push(move ev) }
         }
         .Kill { id, signal } => {
             if pm.kill(id, signal) is .Some(ev) { out.push(ev) }
@@ -137,17 +157,7 @@ pub fn dispatch_to_worker(
         .Fs { req, call } => {
             out.push(worker_engine.execute_fs_reply(req, call, max_message))
         }
-        .PeerAccept { req, .. }
-        | .PeerConnect { req, .. }
-        | .PeerClose { req, .. }
-        | .PeerReceive { req, .. }
-        | .PeerSend { req, .. }
-        | .PeerAllow { req, .. }
-        | .PeerForward { req, .. }
-        | .PeerRevoke { req, .. } => {
-            out.push(worker_proto.FromWorker.Peer { req, ok: false, message: .Some("peer channels not yet enabled") })
-        }
-        .Update { .. } | .HelloRefused { .. } => (),
+        .HelloRefused { .. } => (),
     }
     out
 }
