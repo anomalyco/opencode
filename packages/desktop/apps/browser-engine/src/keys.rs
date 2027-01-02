@@ -1,8 +1,12 @@
 //! Keys from the app as CEF key events.
 
 use cef::{BrowserHost, ImplBrowserHost, KeyEvent, KeyEventType, sys};
+#[cfg(target_os = "macos")]
+use serde_json::{Value, json};
 
 use crate::handlers::{ascii_vk, mac_key_code, native_key_code};
+#[cfg(target_os = "macos")]
+use crate::wire::{MOD_CMD, MOD_CTRL, MOD_SHIFT};
 use crate::with_synthetic_current_event;
 
 struct NamedKey {
@@ -53,6 +57,63 @@ fn named_key(name: &str) -> Option<NamedKey> {
         "F12" => named(0x7B, 111, 0xF70F, None),
         _ => return None,
     })
+}
+
+/// Windowless CEF forwards a raw key without the edit commands that Chromium normally gets
+/// from AppKit. Attach the command to the keydown so the page can still cancel the default.
+#[cfg(target_os = "macos")]
+pub(crate) fn mac_edit_key(
+    down: bool,
+    text: Option<&str>,
+    named: Option<&str>,
+    mods: u8,
+) -> Option<Value> {
+    const CMD_SHIFT: u8 = MOD_CMD | MOD_SHIFT;
+    let command = match (mods, named, text) {
+        (MOD_CMD | CMD_SHIFT, Some("Backspace"), None) => "deleteToBeginningOfLine",
+        (MOD_CMD, Some("ArrowLeft"), None) => "moveToLeftEndOfLine",
+        (MOD_CMD, Some("ArrowRight"), None) => "moveToRightEndOfLine",
+        (MOD_CMD, Some("ArrowUp"), None) => "moveToBeginningOfDocument",
+        (MOD_CMD, Some("ArrowDown"), None) => "moveToEndOfDocument",
+        (CMD_SHIFT, Some("ArrowLeft"), None) => "moveToLeftEndOfLineAndModifySelection",
+        (CMD_SHIFT, Some("ArrowRight"), None) => "moveToRightEndOfLineAndModifySelection",
+        (CMD_SHIFT, Some("ArrowUp"), None) => "moveToBeginningOfDocumentAndModifySelection",
+        (CMD_SHIFT, Some("ArrowDown"), None) => "moveToEndOfDocumentAndModifySelection",
+        (MOD_CTRL, None, Some("a" | "A")) => "moveToBeginningOfParagraph",
+        (MOD_CTRL, None, Some("e" | "E")) => "moveToEndOfParagraph",
+        _ => return None,
+    };
+    let (key, code, vk, mac_code) = if let Some(key) = named {
+        let spec = named_key(key)?;
+        (key, std::borrow::Cow::Borrowed(key), spec.vk, spec.mac_code)
+    } else {
+        let key = text?;
+        let ch = key.chars().next()?;
+        (
+            key,
+            std::borrow::Cow::Owned(format!("Key{}", ch.to_ascii_uppercase())),
+            ascii_vk(ch),
+            mac_key_code(ch),
+        )
+    };
+    let modifiers = match mods {
+        MOD_CTRL => 2,
+        MOD_CMD => 4,
+        CMD_SHIFT => 4 | 8,
+        _ => return None,
+    };
+    let mut params = json!({
+        "type": if down { "rawKeyDown" } else { "keyUp" },
+        "key": key,
+        "code": code,
+        "windowsVirtualKeyCode": vk,
+        "nativeVirtualKeyCode": mac_code,
+        "modifiers": modifiers,
+    });
+    if down {
+        params["commands"] = json!([command]);
+    }
+    Some(params)
 }
 
 pub fn send_key(
