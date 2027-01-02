@@ -42,7 +42,7 @@ pub(crate) use console::{
 };
 mod activity;
 pub use activity::{CallActivity, owns_call};
-pub use console::{console_open, follow as shell_follow};
+pub use console::{console_open, each_open_shell, follow as shell_follow, has_followable_shell, script_console_may_open};
 pub use details::{is_open as details_open, on_key as details_key, overlay as details_overlay};
 pub use execute::script_output_text;
 pub(crate) use execute::{

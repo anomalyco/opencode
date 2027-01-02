@@ -14,6 +14,7 @@ pub(crate) use shell_notice::{
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use opencode_kit::model::{ToolPart, ToolStatus};
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El, Tx, col, row, text, text_static};
 
@@ -300,6 +301,47 @@ fn follow_shell_id<'a>(c: &Call<'a>) -> Option<&'a str> {
 pub fn console_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
     let default = super::default_open(s, c);
     with_prefixed_key("tool:", c.id, |k| crate::disclosure::is_open(s, k, default)) || shell_notice::event_open(s, c)
+}
+
+/// Whether `tool` is a shell call whose console may read its shell ([`follow`]), or a script
+/// holding such calls.
+pub fn has_followable_shell(tool: &ToolPart) -> bool {
+    match tool.name.as_str() {
+        "shell" => follow_shell_id(&Call::from_payload(&tool.id, &tool.name, &tool.status, &tool.payload)).is_some(),
+        "execute" => tool.status != ToolStatus::Pending
+            && tool.payload.summary().execute().is_some_and(|e| e.followed_shells().next().is_some()),
+        _ => false,
+    }
+}
+
+/// Visits each shell call of `tool` whose console shows (`open`) and may read its shell: the call
+/// itself, or the rows a script's inner calls flatten into. `may_open` rules out a script's row
+/// by its ID before that row is built.
+pub fn each_open_shell(
+    tool: &ToolPart,
+    may_open: impl Fn(&str) -> bool,
+    open: impl Fn(&Call<'_>) -> bool,
+    mut visit: impl FnMut(&Call<'_>),
+) {
+    if tool.name == "shell" {
+        let call = Call::from_payload(&tool.id, &tool.name, &tool.status, &tool.payload);
+        if follow_shell_id(&call).is_some() && open(&call) { visit(&call); }
+        return;
+    }
+    let Some(exec) = tool.payload.summary().execute().filter(|_| tool.name == "execute") else { return };
+    for (index, inner) in exec.followed_shells() {
+        let id = format!("{}:call:{index}", tool.id);
+        if !may_open(&id) { continue; }
+        let status = inner.status.tool_status();
+        let payload = opencode_kit::model::ToolPayload::from_synthetic(inner, &tool.id, None);
+        let call = Call::from_payload(&id, &inner.tool, &status, &payload);
+        if follow_shell_id(&call).is_some() && open(&call) { visit(&call); }
+    }
+}
+
+/// Whether the console of a script's shell row `id` may show, without building the row.
+pub fn script_console_may_open<S: TimelineHost>(s: &S, id: &str) -> bool {
+    s.flatten_code_mode() && with_prefixed_key("tool:", id, |k| crate::disclosure::is_open(s, k, true))
 }
 
 /// Shell output inset (`timeline-next.css:745`, `opencode#67341`): `padding: 10px 12px`.

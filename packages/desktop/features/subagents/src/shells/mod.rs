@@ -610,24 +610,23 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
         for (mi, m) in t.messages.iter().enumerate().skip(from) {
             let Some(a) = assistant_step(m) else { continue };
             for (pi, p) in a.parts.iter().enumerate() {
-                if let Part::Tool(t) = p && t.name == "shell" {
-                    let call = session_view::tools::Call::from_payload(&t.id, &t.name, &t.status, &t.payload);
-                    if session_view::tools::shell_follow(&call, |_| false).is_some() { out.push((mi, pi)); }
-                }
+                if let Part::Tool(t) = p && session_view::tools::has_followable_shell(t) { out.push((mi, pi)); }
             }
         }
     };
     let resolve = |calls: &[(usize, usize)]| -> Vec<(String, String, bool)> {
         if calls.is_empty() { return Vec::new(); }
-        calls.iter().filter_map(|&(mi, pi)| match assistant_step(t.messages.get(mi)?)?.parts.get(pi)? {
-            Part::Tool(tool) => {
-                let call = session_view::tools::Call::from_payload(&tool.id, &tool.name, &tool.status, &tool.payload);
-                let note = matches!(t.messages[mi], Message::Note { .. });
-                let (shell, live) = session_view::tools::shell_follow(&call, |sh| core_ops::shell_activity_live(host, id, &call, sh, note))?;
-                host.is_shell_console_open(&call).then(|| (shell.to_owned(), directory.to_owned(), live))
-            }
-            _ => None,
-        }).collect()
+        let mut out = Vec::new();
+        for &(mi, pi) in calls {
+            let Some(Part::Tool(tool)) = t.messages.get(mi).and_then(assistant_step).and_then(|a| a.parts.get(pi)) else { continue };
+            let note = matches!(t.messages[mi], Message::Note { .. });
+            session_view::tools::each_open_shell(tool, |row| host.script_console_may_open(row), |call| host.is_shell_console_open(call), |call| {
+                if let Some((shell, live)) = session_view::tools::shell_follow(call, |sh| core_ops::shell_activity_live(host, id, call, sh, note)) {
+                    out.push((shell.to_owned(), directory.to_owned(), live));
+                }
+            });
+        }
+        out
     };
     let Some(version) = host.transcript_version(id) else {
         let mut calls = Vec::new();

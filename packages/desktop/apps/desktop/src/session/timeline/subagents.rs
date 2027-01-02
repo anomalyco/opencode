@@ -424,6 +424,7 @@ impl SubagentsHost for App {
     fn subagent_failures_untracked(&self) -> Option<&SubagentFailures> { Some(self.kernel.slots.untracked(&SUBAGENT_FAILURES)) }
     fn subagent_failures_mut(&mut self) -> Option<&mut SubagentFailures> { Some(self.kernel.slots.get_mut(&SUBAGENT_FAILURES)) }
     fn is_shell_console_open(&self, call: &session_view::tools::Call<'_>) -> bool { session_view::tools::console_open(self, call) }
+    fn script_console_may_open(&self, id: &str) -> bool { session_view::tools::script_console_may_open(self, id) }
     fn shell_console_open_version(&self) -> Option<(u64, u64)> {
         Some((Tracked::version(&self.timeline_fx.expanded), Tracked::version(&self.settings)))
     }

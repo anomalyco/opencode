@@ -503,7 +503,7 @@ const layer = Layer.effect(
           }),
         )
       }),
-      wait: Effect.fn("Tool.durable.wait")(function* (name, tool, data, context) {
+      wait: Effect.fn("Tool.durable.wait")(function* (name, tool, data, context, progress) {
         const stored = decodeSaved(data)
         if (Option.isNone(stored))
           return yield* new Tool.Error({ message: `Tool "${name}" cannot resume its durable call.` })
@@ -520,7 +520,7 @@ const layer = Layer.effect(
             if (callID === undefined) yield* permission.nested(id, context.id)
             const phase = phaseContext(context, id)
             const execution = yield* Effect.suspend(() =>
-              spec.wait(record.data, { ...phase, tool: calls(tools, phase) }),
+              spec.wait(record.data, { ...phase, ...(progress ? { progress } : {}), tool: calls(tools, phase) }),
             ).pipe(
               Effect.flatMap((result) => settle(tool, result, true)),
               Effect.mapError(settleError),

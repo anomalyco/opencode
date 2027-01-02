@@ -579,10 +579,17 @@ const FOLLOW_SHELL_CAP: usize = 64;
 fn scan_tool_part(tool: &opencode_kit::model::ToolPart, e: &mut SessionScanEntry) {
     if e.media_flags & MEDIA_FILES == 0 && !tool.files().is_empty() { e.media_flags |= MEDIA_FILES; }
     if e.media_flags & MEDIA_MD == 0 && (tool.name == "websearch" || tool.name == "webfetch") { e.media_flags |= MEDIA_MD; }
-    if tool.name == "shell" && !e.follow_overflow {
+    if e.follow_overflow { return; }
+    let mut note = |sid: &str| {
+        if e.follow_shells.iter().any(|x| x.as_str() == sid) { return; }
+        if e.follow_shells.len() >= FOLLOW_SHELL_CAP { e.follow_overflow = true; } else { e.follow_shells.push(sid.to_owned()); }
+    };
+    if tool.name == "shell" {
         let call = session_view::tools::Call::from_payload(&tool.id, &tool.name, &tool.status, &tool.payload);
-        if let Some((sid, _)) = session_view::tools::shell_follow(&call, |_| false) && !e.follow_shells.iter().any(|x| x.as_str() == sid) {
-            if e.follow_shells.len() >= FOLLOW_SHELL_CAP { e.follow_overflow = true; } else { e.follow_shells.push(sid.to_owned()); }
+        if let Some((sid, _)) = session_view::tools::shell_follow(&call, |_| false) { note(sid); }
+    } else if tool.name == "execute" && let Some(exec) = tool.payload.summary().execute() {
+        for (_, call) in exec.followed_shells() {
+            if let Some(sid) = call.shell_id() { note(&sid); }
         }
     }
 }

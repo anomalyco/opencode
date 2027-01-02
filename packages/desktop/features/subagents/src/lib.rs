@@ -182,6 +182,10 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
         let _ = call;
         false
     }
+    /// Whether the console of a script's shell row `id` may be open; rules rows out cheaply.
+    fn script_console_may_open(&self, _id: &str) -> bool {
+        true
+    }
     /// Monotonic stamp of host inputs read by [`Self::is_shell_console_open`] (disclosure state
     /// and timeline-detail defaults) when tracked by the host.
     fn shell_console_open_version(&self) -> Option<(u64, u64)> {

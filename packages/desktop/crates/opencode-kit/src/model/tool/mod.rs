@@ -319,7 +319,7 @@ impl ToolPayload {
         parent_id: &str,
         call_error: Option<String>,
     ) -> Self {
-        let mut meta = if call.status == CollapsedCallStatus::Completed
+        let mut meta = if (call.status == CollapsedCallStatus::Completed || call.follows_shell())
             && let Some(raw) = call.metadata()
             && let Ok(Value::Object(map)) = crate::json::from_str::<Value>(&raw)
         {

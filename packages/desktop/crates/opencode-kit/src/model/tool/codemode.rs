@@ -122,7 +122,7 @@ pub struct CollapsedCallSummary {
     pub count: u64,
     pub norm_input: Arc<str>,
     pub input_summary: InputScanResult,
-    /// Raw JSON object of the call's own `metadata`, merged under synthetic keys when completed.
+    /// Raw JSON object of the call's own `metadata`, merged under synthetic keys when completed (or, for a shell, in any state).
     /// Stored behind `Option<Box<ColdStr>>` so `CollapsedCallSummary` stays `<= 112 B` inline
     /// (`0 B` heap when absent) and settled `>= 512 B` inner metadata blobs zstd/deflate-compress.
     pub(crate) metadata: Option<Box<ColdStr>>,
@@ -133,6 +133,27 @@ impl CollapsedCallSummary {
     #[inline]
     pub fn metadata(&self) -> Option<Cow<'_, str>> {
         self.metadata.as_deref().map(ColdStr::as_cow)
+    }
+
+    /// Whether this is a shell call whose console can follow the shell it names. A failed call
+    /// draws an error card instead.
+    pub fn follows_shell(&self) -> bool {
+        self.tool.as_ref() == "shell" && self.status != CollapsedCallStatus::Error && self.metadata.is_some()
+    }
+
+    /// The shell this inner call started (`metadata.shellID`).
+    pub fn shell_id(&self) -> Option<String> {
+        #[derive(serde::Deserialize)]
+        struct Meta { #[serde(rename = "shellID")] shell_id: Option<String> }
+        crate::json::from_str::<Meta>(&self.metadata()?).ok()?.shell_id.filter(|id| !id.is_empty())
+    }
+}
+
+impl ExecuteSummary {
+    /// The inner shell calls whose rows can follow their shell, by their index in `collapsed`.
+    pub fn followed_shells(&self) -> impl Iterator<Item = (usize, &CollapsedCallSummary)> {
+        let calls = if self.script.commands == 0 { None } else { self.collapsed.as_deref() };
+        calls.unwrap_or_default().iter().enumerate().filter(|(_, c)| c.follows_shell())
     }
 }
 
@@ -435,6 +456,10 @@ impl ExecuteSummaryBuilder {
             && *prev.norm_input == norm_raw
         {
             prev.count += 1;
+            // A row that keeps running keeps the shell it follows.
+            let keep_shell = norm_tool == "shell"
+                && prev.status == CollapsedCallStatus::Running
+                && status != CollapsedCallStatus::Running;
             prev.status = if prev.status == CollapsedCallStatus::Running || status == CollapsedCallStatus::Running {
                 CollapsedCallStatus::Running
             } else if status == CollapsedCallStatus::Interrupted {
@@ -442,7 +467,7 @@ impl ExecuteSummaryBuilder {
             } else {
                 status
             };
-            if let Some(meta_str) = raw_meta_obj {
+            if let Some(meta_str) = raw_meta_obj.filter(|_| !keep_shell) {
                 prev.metadata = pack_meta(meta_str);
             }
             return;
