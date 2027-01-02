@@ -1,0 +1,1055 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`streaming events build the assistant transcript 1`] = `
+[
+  {
+    "changes": {
+      "0.agent": "build",
+      "0.content": "[]",
+      "0.credentialID": "cred",
+      "0.id": "msg_a1",
+      "0.metadata": undefined,
+      "0.model.id": "model",
+      "0.model.providerID": "provider",
+      "0.snapshot.start": "snap_msg_a1",
+      "0.time.created": 1,
+      "0.type": "assistant",
+      "transcript": "(removed)",
+    },
+    "event": "session.step.started",
+  },
+  {
+    "changes": {
+      "0.time.streamed": 11,
+    },
+    "event": "session.step.streamed",
+  },
+  {
+    "changes": {
+      "0.time.firstToken": 12,
+    },
+    "event": "session.step.first-token",
+  },
+  {
+    "changes": {
+      "0.content": "(removed)",
+      "0.content.0.native.signature": "r1",
+      "0.content.0.text": "",
+      "0.content.0.time.created": 13,
+      "0.content.0.type": "reasoning",
+    },
+    "event": "session.reasoning.started",
+  },
+  {
+    "changes": {
+      "0.content.0.text": "Think",
+    },
+    "event": "session.reasoning.delta",
+  },
+  {
+    "changes": {
+      "0.content.0.text": "Thinking",
+    },
+    "event": "session.reasoning.delta",
+  },
+  {
+    "changes": {
+      "0.content.0.native.signature": "r1-final",
+      "0.content.0.text": "Thinking.",
+      "0.content.0.time.completed": 16,
+    },
+    "event": "session.reasoning.ended",
+  },
+  {
+    "changes": {
+      "0.content.1.text": "",
+      "0.content.1.type": "text",
+    },
+    "event": "session.text.started",
+  },
+  {
+    "changes": {
+      "0.content.1.text": "Hel",
+    },
+    "event": "session.text.delta",
+  },
+  {
+    "changes": {
+      "0.content.1.text": "Hello",
+    },
+    "event": "session.text.delta",
+  },
+  {
+    "changes": {
+      "0.content.1.text": "Hello!",
+    },
+    "event": "session.text.ended",
+  },
+  {
+    "changes": {
+      "0.content.2.id": "call_1",
+      "0.content.2.name": "read",
+      "0.content.2.state.input": "",
+      "0.content.2.state.status": "streaming",
+      "0.content.2.time.created": 21,
+      "0.content.2.type": "tool",
+    },
+    "event": "session.tool.input.started",
+  },
+  {
+    "changes": {
+      "0.content.2.state.input": "{"pa",
+    },
+    "event": "session.tool.input.delta",
+  },
+  {
+    "changes": {
+      "0.content.2.state.input": "{"path":1}",
+    },
+    "event": "session.tool.input.delta",
+  },
+  {
+    "changes": {},
+    "event": "session.tool.input.ended",
+  },
+  {
+    "changes": {
+      "0.content.2.executed": false,
+      "0.content.2.native.a": 1,
+      "0.content.2.state.input": "(removed)",
+      "0.content.2.state.input.path": 1,
+      "0.content.2.state.metadata": "{}",
+      "0.content.2.state.status": "running",
+      "0.content.2.time.ran": 25,
+    },
+    "event": "session.tool.called",
+  },
+  {
+    "changes": {
+      "0.content.2.state.metadata": "(removed)",
+      "0.content.2.state.metadata.pct": 50,
+    },
+    "event": "session.tool.progress",
+  },
+  {
+    "changes": {},
+    "event": "session.tool.input.delta",
+  },
+  {
+    "changes": {},
+    "event": "session.tool.input.ended",
+  },
+  {
+    "changes": {
+      "0.content.2.executed": true,
+      "0.content.2.native.b": 2,
+      "0.content.2.state.content.0.text": "ok",
+      "0.content.2.state.content.0.type": "text",
+      "0.content.2.state.content.1.mime": "image/png",
+      "0.content.2.state.content.1.type": "file",
+      "0.content.2.state.content.1.uri": "data:image/png;base64,AAAA",
+      "0.content.2.state.metadata.pct": 100,
+      "0.content.2.state.status": "completed",
+      "0.content.2.time.completed": 29,
+    },
+    "event": "session.tool.success",
+  },
+  {
+    "changes": {
+      "0.content.3.id": "call_2",
+      "0.content.3.name": "bash",
+      "0.content.3.state.input": "",
+      "0.content.3.state.status": "streaming",
+      "0.content.3.time.created": 30,
+      "0.content.3.type": "tool",
+    },
+    "event": "session.tool.input.started",
+  },
+  {
+    "changes": {
+      "0.content.3.state.input": "ls",
+    },
+    "event": "session.tool.input.delta",
+  },
+  {
+    "changes": {},
+    "event": "session.tool.progress",
+  },
+  {
+    "changes": {
+      "0.content.3.executed": false,
+      "0.content.3.state.content": undefined,
+      "0.content.3.state.error.message": "boom",
+      "0.content.3.state.error.type": "unknown",
+      "0.content.3.state.input": "{}",
+      "0.content.3.state.metadata": "{}",
+      "0.content.3.state.status": "error",
+      "0.content.3.time.completed": 33,
+    },
+    "event": "session.tool.failed",
+  },
+  {
+    "changes": {
+      "0.content.4.id": "call_3",
+      "0.content.4.name": "bash",
+      "0.content.4.state.input": "",
+      "0.content.4.state.status": "streaming",
+      "0.content.4.time.created": 34,
+      "0.content.4.type": "tool",
+    },
+    "event": "session.tool.input.started",
+  },
+  {
+    "changes": {
+      "0.content.4.executed": true,
+      "0.content.4.native": undefined,
+      "0.content.4.state.input": "(removed)",
+      "0.content.4.state.input.cmd": "x",
+      "0.content.4.state.metadata": "{}",
+      "0.content.4.state.status": "running",
+      "0.content.4.time.ran": 35,
+    },
+    "event": "session.tool.called",
+  },
+  {
+    "changes": {
+      "0.content.4.native": "(removed)",
+      "0.content.4.native.c": 3,
+      "0.content.4.state.content.0.mime": "image/png",
+      "0.content.4.state.content.0.type": "file",
+      "0.content.4.state.content.0.uri": "data:image/png;base64,AAAA",
+      "0.content.4.state.error.message": "late",
+      "0.content.4.state.error.type": "unknown",
+      "0.content.4.state.metadata": "(removed)",
+      "0.content.4.state.metadata.m": 1,
+      "0.content.4.state.status": "error",
+      "0.content.4.time.completed": 36,
+    },
+    "event": "session.tool.failed",
+  },
+  {
+    "changes": {},
+    "event": "session.tool.success",
+  },
+  {
+    "changes": {},
+    "event": "session.tool.progress",
+  },
+  {
+    "changes": {
+      "0.retry.at": 99,
+      "0.retry.attempt": 2,
+      "0.retry.error.message": "retry",
+      "0.retry.error.type": "unknown",
+    },
+    "event": "session.retry.scheduled",
+  },
+  {
+    "changes": {
+      "0.cost": 0.5,
+      "0.finish": "stop",
+      "0.native.n": 1,
+      "0.rawFinish": "end_turn",
+      "0.snapshot.end": "snap_end",
+      "0.time.completed": 40,
+      "0.tokens.cache.read": 0,
+      "0.tokens.cache.write": 0,
+      "0.tokens.input": 1,
+      "0.tokens.output": 2,
+      "0.tokens.reasoning": 0,
+    },
+    "event": "session.step.ended",
+  },
+  {
+    "changes": {
+      "0.retry": undefined,
+      "0.retry.at": "(removed)",
+      "0.retry.attempt": "(removed)",
+      "0.retry.error.message": "(removed)",
+      "0.retry.error.type": "(removed)",
+      "1.agent": "build",
+      "1.content": "[]",
+      "1.credentialID": "cred",
+      "1.id": "msg_a2",
+      "1.metadata": undefined,
+      "1.model.id": "model",
+      "1.model.providerID": "provider",
+      "1.snapshot": undefined,
+      "1.time.created": 50,
+      "1.type": "assistant",
+    },
+    "event": "session.step.started",
+  },
+  {
+    "changes": {
+      "1.cost": 1,
+      "1.error.message": "fail",
+      "1.error.type": "unknown",
+      "1.finish": "error",
+      "1.native": undefined,
+      "1.rawFinish": undefined,
+      "1.retry": undefined,
+      "1.time.completed": 42,
+      "1.tokens.cache.read": 0,
+      "1.tokens.cache.write": 0,
+      "1.tokens.input": 3,
+      "1.tokens.output": 4,
+      "1.tokens.reasoning": 0,
+    },
+    "event": "session.step.failed",
+  },
+  {
+    "changes": {
+      "1.retry": "(removed)",
+      "1.retry.at": 55,
+      "1.retry.attempt": 1,
+      "1.retry.error.message": "wait",
+      "1.retry.error.type": "unknown",
+    },
+    "event": "session.retry.scheduled",
+  },
+  {
+    "changes": {},
+    "event": "session.step.started",
+  },
+  {
+    "changes": {
+      "1.error.message": "again",
+      "1.finish": "length",
+      "1.retry": undefined,
+      "1.retry.at": "(removed)",
+      "1.retry.attempt": "(removed)",
+      "1.retry.error.message": "(removed)",
+      "1.retry.error.type": "(removed)",
+      "1.time.completed": 45,
+    },
+    "event": "session.step.failed",
+  },
+  {
+    "changes": {
+      "2.agent": "build",
+      "2.content": "[]",
+      "2.credentialID": "cred",
+      "2.id": "msg_a3",
+      "2.metadata": undefined,
+      "2.model.id": "model",
+      "2.model.providerID": "provider",
+      "2.snapshot.start": "snap_msg_a3",
+      "2.time.created": 70,
+      "2.type": "assistant",
+    },
+    "event": "session.step.started",
+  },
+  {
+    "changes": {
+      "2.time.completed": 47,
+      "3.agent": "build",
+      "3.content": "[]",
+      "3.credentialID": "cred",
+      "3.id": "msg_a4",
+      "3.metadata": undefined,
+      "3.model.id": "model",
+      "3.model.providerID": "provider",
+      "3.snapshot.start": "snap_msg_a4",
+      "3.time.created": 80,
+      "3.type": "assistant",
+    },
+    "event": "session.step.started",
+  },
+]
+`;
+
+exports[`streaming events build the assistant transcript 2`] = `
+[
+  {
+    "agent": "build",
+    "content": [
+      {
+        "native": {
+          "signature": "r1-final",
+        },
+        "text": "Thinking.",
+        "time": {
+          "completed": 16,
+          "created": 13,
+        },
+        "type": "reasoning",
+      },
+      {
+        "text": "Hello!",
+        "type": "text",
+      },
+      {
+        "executed": true,
+        "id": "call_1",
+        "name": "read",
+        "native": {
+          "a": 1,
+          "b": 2,
+        },
+        "state": {
+          "content": [
+            {
+              "text": "ok",
+              "type": "text",
+            },
+            {
+              "mime": "image/png",
+              "type": "file",
+              "uri": "data:image/png;base64,AAAA",
+            },
+          ],
+          "input": {
+            "path": 1,
+          },
+          "metadata": {
+            "pct": 100,
+          },
+          "status": "completed",
+        },
+        "time": {
+          "completed": 29,
+          "created": 21,
+          "ran": 25,
+        },
+        "type": "tool",
+      },
+      {
+        "executed": false,
+        "id": "call_2",
+        "name": "bash",
+        "state": {
+          "content": undefined,
+          "error": {
+            "message": "boom",
+            "type": "unknown",
+          },
+          "input": {},
+          "metadata": {},
+          "status": "error",
+        },
+        "time": {
+          "completed": 33,
+          "created": 30,
+        },
+        "type": "tool",
+      },
+      {
+        "executed": true,
+        "id": "call_3",
+        "name": "bash",
+        "native": {
+          "c": 3,
+        },
+        "state": {
+          "content": [
+            {
+              "mime": "image/png",
+              "type": "file",
+              "uri": "data:image/png;base64,AAAA",
+            },
+          ],
+          "error": {
+            "message": "late",
+            "type": "unknown",
+          },
+          "input": {
+            "cmd": "x",
+          },
+          "metadata": {
+            "m": 1,
+          },
+          "status": "error",
+        },
+        "time": {
+          "completed": 36,
+          "created": 34,
+          "ran": 35,
+        },
+        "type": "tool",
+      },
+    ],
+    "cost": 0.5,
+    "credentialID": "cred",
+    "finish": "stop",
+    "id": "msg_a1",
+    "metadata": undefined,
+    "model": {
+      "id": "model",
+      "providerID": "provider",
+    },
+    "native": {
+      "n": 1,
+    },
+    "rawFinish": "end_turn",
+    "retry": undefined,
+    "snapshot": {
+      "end": "snap_end",
+      "start": "snap_msg_a1",
+    },
+    "time": {
+      "completed": 40,
+      "created": 1,
+      "firstToken": 12,
+      "streamed": 11,
+    },
+    "tokens": {
+      "cache": {
+        "read": 0,
+        "write": 0,
+      },
+      "input": 1,
+      "output": 2,
+      "reasoning": 0,
+    },
+    "type": "assistant",
+  },
+  {
+    "agent": "build",
+    "content": [],
+    "cost": 1,
+    "credentialID": "cred",
+    "error": {
+      "message": "again",
+      "type": "unknown",
+    },
+    "finish": "length",
+    "id": "msg_a2",
+    "metadata": undefined,
+    "model": {
+      "id": "model",
+      "providerID": "provider",
+    },
+    "native": undefined,
+    "rawFinish": undefined,
+    "retry": undefined,
+    "snapshot": undefined,
+    "time": {
+      "completed": 45,
+      "created": 50,
+    },
+    "tokens": {
+      "cache": {
+        "read": 0,
+        "write": 0,
+      },
+      "input": 3,
+      "output": 4,
+      "reasoning": 0,
+    },
+    "type": "assistant",
+  },
+  {
+    "agent": "build",
+    "content": [],
+    "credentialID": "cred",
+    "id": "msg_a3",
+    "metadata": undefined,
+    "model": {
+      "id": "model",
+      "providerID": "provider",
+    },
+    "snapshot": {
+      "start": "snap_msg_a3",
+    },
+    "time": {
+      "completed": 47,
+      "created": 70,
+    },
+    "type": "assistant",
+  },
+  {
+    "agent": "build",
+    "content": [],
+    "credentialID": "cred",
+    "id": "msg_a4",
+    "metadata": undefined,
+    "model": {
+      "id": "model",
+      "providerID": "provider",
+    },
+    "snapshot": {
+      "start": "snap_msg_a4",
+    },
+    "time": {
+      "created": 80,
+    },
+    "type": "assistant",
+  },
+]
+`;
+
+exports[`tool file data is emptied when omitToolFileData is set 1`] = `
+[
+  {
+    "agent": "build",
+    "content": [
+      {
+        "executed": true,
+        "id": "call_1",
+        "name": "read",
+        "native": undefined,
+        "state": {
+          "content": [
+            {
+              "mime": "image/png",
+              "type": "file",
+              "uri": "data:image/png;base64,",
+            },
+          ],
+          "input": {},
+          "metadata": {},
+          "status": "completed",
+        },
+        "time": {
+          "completed": 13,
+          "created": 11,
+          "ran": 12,
+        },
+        "type": "tool",
+      },
+      {
+        "executed": false,
+        "id": "call_2",
+        "name": "read",
+        "state": {
+          "content": [
+            {
+              "mime": "image/png",
+              "type": "file",
+              "uri": "data:image/png;base64,",
+            },
+          ],
+          "error": {
+            "message": "x",
+            "type": "unknown",
+          },
+          "input": {},
+          "metadata": {},
+          "status": "error",
+        },
+        "time": {
+          "completed": 15,
+          "created": 14,
+        },
+        "type": "tool",
+      },
+      {
+        "executed": false,
+        "id": "call_3",
+        "name": "read",
+        "state": {
+          "content": undefined,
+          "error": {
+            "message": "y",
+            "type": "unknown",
+          },
+          "input": {},
+          "metadata": {},
+          "status": "error",
+        },
+        "time": {
+          "completed": 17,
+          "created": 16,
+        },
+        "type": "tool",
+      },
+    ],
+    "credentialID": "cred",
+    "id": "msg_a1",
+    "metadata": undefined,
+    "model": {
+      "id": "model",
+      "providerID": "provider",
+    },
+    "snapshot": {
+      "start": "snap_msg_a1",
+    },
+    "time": {
+      "created": 1,
+    },
+    "type": "assistant",
+  },
+]
+`;
+
+exports[`streaming events for an unknown message are dropped 1`] = `
+[
+  {
+    "agent": "build",
+    "content": [],
+    "credentialID": "cred",
+    "id": "msg_a1",
+    "metadata": undefined,
+    "model": {
+      "id": "model",
+      "providerID": "provider",
+    },
+    "snapshot": {
+      "start": "snap_msg_a1",
+    },
+    "time": {
+      "created": 1,
+    },
+    "type": "assistant",
+  },
+]
+`;
+
+exports[`deltas wait for the full text of a part that was open when read 1`] = `
+[
+  {
+    "changes": {
+      "0.agent": "build",
+      "0.content.0.text": "",
+      "0.content.0.type": "reasoning",
+      "0.content.1.text": "",
+      "0.content.1.type": "text",
+      "0.id": "msg_a1",
+      "0.model.id": "model",
+      "0.model.providerID": "provider",
+      "0.time.created": 1,
+      "0.type": "assistant",
+      "transcript": "(removed)",
+    },
+    "event": "session.reasoning.delta",
+  },
+  {
+    "changes": {},
+    "event": "session.text.delta",
+  },
+  {
+    "changes": {
+      "0.content.0.text": "Full thought.",
+      "0.content.0.time.completed": 12,
+      "0.content.0.time.created": 12,
+    },
+    "event": "session.reasoning.ended",
+  },
+  {
+    "changes": {
+      "0.content.1.text": "Full text.",
+    },
+    "event": "session.text.ended",
+  },
+]
+`;
+
+exports[`deltas wait for the full text of a part that was open when read 2`] = `
+[
+  {
+    "agent": "build",
+    "content": [
+      {
+        "text": "Full thought.",
+        "time": {
+          "completed": 12,
+          "created": 12,
+        },
+        "type": "reasoning",
+      },
+      {
+        "text": "Full text.",
+        "type": "text",
+      },
+    ],
+    "id": "msg_a1",
+    "model": {
+      "id": "model",
+      "providerID": "provider",
+    },
+    "time": {
+      "created": 1,
+    },
+    "type": "assistant",
+  },
+]
+`;
+
+exports[`shell, synthetic and compaction events add their rows 1`] = `
+[
+  {
+    "changes": {},
+    "event": "session.shell.ended",
+  },
+  {
+    "changes": {},
+    "event": "session.compaction.delta",
+  },
+  {
+    "changes": {
+      "0.description": "a note",
+      "0.id": "msg_3",
+      "0.metadata.k": 1,
+      "0.text": "Note",
+      "0.time.created": 12,
+      "0.type": "synthetic",
+      "transcript": "(removed)",
+    },
+    "event": "session.synthetic",
+  },
+  {
+    "changes": {
+      "1.command": "ls",
+      "1.exit": undefined,
+      "1.id": "msg_4",
+      "1.metadata": undefined,
+      "1.shellID": "sh_1",
+      "1.status": "running",
+      "1.time.created": 13,
+      "1.type": "shell",
+    },
+    "event": "session.shell.started",
+  },
+  {
+    "changes": {
+      "2.command": "sleep 9",
+      "2.exit": undefined,
+      "2.id": "msg_5",
+      "2.metadata.background": true,
+      "2.shellID": "sh_2",
+      "2.status": "running",
+      "2.time.created": 14,
+      "2.type": "shell",
+    },
+    "event": "session.shell.started",
+  },
+  {
+    "changes": {
+      "1.exit": 0,
+      "1.output": 
+"a
+b"
+,
+      "1.status": "exited",
+      "1.time.completed": 15,
+    },
+    "event": "session.shell.ended",
+  },
+  {
+    "changes": {},
+    "event": "session.shell.ended",
+  },
+  {
+    "changes": {
+      "3.id": "msg_8",
+      "3.reason": "auto",
+      "3.status": "running",
+      "3.summary": "",
+      "3.time.created": 17,
+      "3.type": "compaction",
+    },
+    "event": "session.compaction.started",
+  },
+  {
+    "changes": {
+      "3.summary": "Sum",
+    },
+    "event": "session.compaction.delta",
+  },
+  {
+    "changes": {
+      "3.summary": "Summary",
+    },
+    "event": "session.compaction.delta",
+  },
+  {
+    "changes": {
+      "3.cost": 0.1,
+      "3.credentialID": "cred",
+      "3.model.id": "model",
+      "3.model.providerID": "provider",
+      "3.native.n": 1,
+      "3.status": "completed",
+      "3.summary": "Summary.",
+      "3.tokens.cache.read": 0,
+      "3.tokens.cache.write": 0,
+      "3.tokens.input": 1,
+      "3.tokens.output": 1,
+      "3.tokens.reasoning": 0,
+    },
+    "event": "session.compaction.ended",
+  },
+  {
+    "changes": {},
+    "event": "session.compaction.delta",
+  },
+  {
+    "changes": {
+      "4.cost": 0,
+      "4.credentialID": undefined,
+      "4.id": "msg_13",
+      "4.model": undefined,
+      "4.native": undefined,
+      "4.reason": "manual",
+      "4.status": "completed",
+      "4.summary": "Appended.",
+      "4.time.created": 22,
+      "4.tokens": "{}",
+      "4.type": "compaction",
+    },
+    "event": "session.compaction.ended",
+  },
+  {
+    "changes": {
+      "5.id": "msg_in_1",
+      "5.reason": "manual",
+      "5.status": "running",
+      "5.summary": "",
+      "5.time.created": 23,
+      "5.type": "compaction",
+    },
+    "event": "session.compaction.started",
+  },
+  {
+    "changes": {
+      "5.cost": 0,
+      "5.error.message": "no",
+      "5.error.type": "unknown",
+      "5.metadata": undefined,
+      "5.status": "failed",
+      "5.summary": "(removed)",
+      "5.tokens": "{}",
+    },
+    "event": "session.compaction.failed",
+  },
+  {
+    "changes": {
+      "6.cost": undefined,
+      "6.error.message": "alone",
+      "6.error.type": "unknown",
+      "6.id": "msg_16",
+      "6.metadata": undefined,
+      "6.reason": "auto",
+      "6.status": "failed",
+      "6.time.created": 25,
+      "6.tokens": undefined,
+      "6.type": "compaction",
+    },
+    "event": "session.compaction.failed",
+  },
+]
+`;
+
+exports[`shell, synthetic and compaction events add their rows 2`] = `
+[
+  {
+    "description": "a note",
+    "id": "msg_3",
+    "metadata": {
+      "k": 1,
+    },
+    "text": "Note",
+    "time": {
+      "created": 12,
+    },
+    "type": "synthetic",
+  },
+  {
+    "command": "ls",
+    "exit": 0,
+    "id": "msg_4",
+    "metadata": undefined,
+    "output": 
+"a
+b"
+,
+    "shellID": "sh_1",
+    "status": "exited",
+    "time": {
+      "completed": 15,
+      "created": 13,
+    },
+    "type": "shell",
+  },
+  {
+    "command": "sleep 9",
+    "exit": undefined,
+    "id": "msg_5",
+    "metadata": {
+      "background": true,
+    },
+    "shellID": "sh_2",
+    "status": "running",
+    "time": {
+      "created": 14,
+    },
+    "type": "shell",
+  },
+  {
+    "cost": 0.1,
+    "credentialID": "cred",
+    "id": "msg_8",
+    "model": {
+      "id": "model",
+      "providerID": "provider",
+    },
+    "native": {
+      "n": 1,
+    },
+    "reason": "auto",
+    "status": "completed",
+    "summary": "Summary.",
+    "time": {
+      "created": 17,
+    },
+    "tokens": {
+      "cache": {
+        "read": 0,
+        "write": 0,
+      },
+      "input": 1,
+      "output": 1,
+      "reasoning": 0,
+    },
+    "type": "compaction",
+  },
+  {
+    "cost": 0,
+    "credentialID": undefined,
+    "id": "msg_13",
+    "model": undefined,
+    "native": undefined,
+    "reason": "manual",
+    "status": "completed",
+    "summary": "Appended.",
+    "time": {
+      "created": 22,
+    },
+    "tokens": {},
+    "type": "compaction",
+  },
+  {
+    "cost": 0,
+    "error": {
+      "message": "no",
+      "type": "unknown",
+    },
+    "id": "msg_in_1",
+    "metadata": undefined,
+    "reason": "manual",
+    "status": "failed",
+    "time": {
+      "created": 23,
+    },
+    "tokens": {},
+    "type": "compaction",
+  },
+  {
+    "cost": undefined,
+    "error": {
+      "message": "alone",
+      "type": "unknown",
+    },
+    "id": "msg_16",
+    "metadata": undefined,
+    "reason": "auto",
+    "status": "failed",
+    "time": {
+      "created": 25,
+    },
+    "tokens": undefined,
+    "type": "compaction",
+  },
+]
+`;
