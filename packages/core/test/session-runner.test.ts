@@ -519,7 +519,7 @@ const layer = Layer.unwrap(
           stopReason: ((reason: "user") => Effect.Effect<void>) | undefined,
         ): Effect.Effect<void, SessionRunner.RunError> {
           return sessionRunner
-            .drain({ sessionID, at, stopReason })
+            .drain({ sessionID, at, stopReason, interruption: () => coordinator.interruption(sessionID) })
             .pipe(
               Effect.flatMap((result) =>
                 result._tag === "Complete" ? Effect.void : drain(sessionID, result.at, stopReason),
@@ -542,7 +542,7 @@ const layer = Layer.unwrap(
           wake: coordinator.wake,
           // The in-memory doorbell never hears SQLite rings, so a poke rings it.
           poke: (sessionID) => coordinator.wake(sessionID),
-          interrupt: (sessionID) => coordinator.interrupt(sessionID),
+          interrupt: (sessionID) => coordinator.interrupt(sessionID, "user"),
           awaitIdle: coordinator.awaitIdle,
         })
       }),
@@ -4143,6 +4143,48 @@ describe("SessionRunnerLLM", () => {
       status: "completed",
       summary: "## Objective\n- Recovered",
     })
+  })
+
+  scenario("stops a background summary when the user interrupts the session", function* (s) {
+    s.currentModel = recoveryModel
+    const compaction = yield* SessionCompaction.Service
+    yield* compaction.transform((editor) => editor.configure({ buffer: 3_000 }))
+    const summaryStarted = yield* Deferred.make<void>()
+    const summaryClosed = yield* Deferred.make<void>()
+    const foregroundStarted = yield* Deferred.make<void>()
+    const answer = (id: string, inputTokens: number) =>
+      TestLLM.complete(
+        { reason: "stop", usage: { inputTokens, nonCachedInputTokens: inputTokens, outputTokens: 10 } },
+        StreamEvent.textStart({ id }),
+        StreamEvent.textDelta({ id, text: "Answer" }),
+        StreamEvent.textEnd({ id }),
+      )
+    yield* s.llm.push(
+      answer("first-answer", 80_000),
+      // Start the background summary without forcing the next turn to wait for it.
+      answer("second-answer", 150_000),
+      Stream.fromEffect(Deferred.succeed(summaryStarted, undefined)).pipe(
+        Stream.drain,
+        Stream.concat(
+          Stream.fromEffect(Effect.sleep("5 seconds").pipe(Effect.andThen(Effect.fail(rateLimited(1_000))))),
+        ),
+        Stream.ensuring(Deferred.succeed(summaryClosed, undefined)),
+      ),
+      Stream.fromEffect(Deferred.succeed(foregroundStarted, undefined)).pipe(Stream.drain, Stream.concat(Stream.never)),
+    )
+    yield* s.runPrompt("First question")
+    yield* s.runPrompt("Second question")
+    yield* Deferred.await(summaryStarted)
+
+    yield* s.admit("Third question")
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* Deferred.await(foregroundStarted)
+    yield* s.session.interrupt(sessionID)
+    yield* Fiber.await(run)
+
+    expect(yield* Deferred.isDone(summaryClosed)).toBe(true)
+    yield* TestClock.adjust("1 minute")
+    expect(s.requests).toHaveLength(4)
   })
 
   scenario("records cancelled manual compaction without surfacing an internal failure", function* (s) {
