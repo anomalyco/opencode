@@ -211,6 +211,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
     let servers = inputs.servers;
     let selected = inputs.selected;
     let multiple = servers.len() > 1;
+    let link_enabled = pages::devices::link_enabled(s);
     for page in crate::shell::groups_with(s, inputs.plugin_pages).into_iter().flatten() {
         let label = match &page {
             Page::Plugin(id) => inputs
@@ -218,6 +219,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
                 .iter()
                 .find(|p| p.id == *id)
                 .map_or_else(|| id.clone(), |p| p.title.clone()),
+            Page::Link => pages::devices::page_label(link_enabled, multiple).to_owned(),
             other => other.tab_label().to_owned(),
         };
         let keywords = match page {
@@ -231,7 +233,8 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
             Page::General => "preferences language spellcheck updates background tray",
             Page::Chat => "sessions timeline messages composer defaults transcript detail code wrap",
             Page::Terminal => "shell console font leader marks integration",
-            Page::Link => "link opencode link devices workers clients paired pair pairing phone mobile remote server servers add server join connection remove unlink",
+            Page::Link if link_enabled => "link opencode link devices workers clients paired pair pairing phone mobile remote server servers add server join connection remove unlink",
+            Page::Link => "server servers add server join connection remote",
             _ => "",
         };
         let id = format!("{}::{label}", page.id());
@@ -382,6 +385,14 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
             out.push(e);
         }
     }
+    if !link_enabled {
+        let server_icon = pages::devices::page_icon(false);
+        for e in &mut out {
+            if e.page == Page::Link {
+                e.icon = server_icon;
+            }
+        }
+    }
     out
 }
 
@@ -477,7 +488,7 @@ fn plugin_entries(s: &dyn SettingsHost, items: &[PluginSearchItem], resolved: &[
         let (page, where_) = match e.page.as_str() {
             "general" => (Page::General, format!("{} / {}", Page::General.label(), e.owner)),
             "plugins" => (Page::Extensions, Page::Extensions.label().to_owned()),
-            "servers" => (Page::Link, Page::Link.label().to_owned()),
+            "servers" => (Page::Link, crate::shell::label(s, &Page::Link)),
             id => {
                 let (key, title) = resolved
                     .iter()

@@ -21,6 +21,32 @@ pub use view::view;
 /// Keyed wake for live pairing status polling (`0x0700_0F00_...`, disjoint from other Settings wakes).
 const PAIR_POLL_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0F00_0000_0000);
 
+/// Whether any server enables OpenCode Link (`experimental.devices`), either from cached UI
+/// flags or from a secondary server whose flag check succeeded when loading this page.
+pub(crate) fn link_enabled(s: &dyn SettingsHost) -> bool {
+    s.devices_enabled()
+        || s.settings_pages().devices.loads.values().any(|phase| {
+            matches!(phase, machine::LoadPhase::Ready { .. } | machine::LoadPhase::PolicyDenied { .. })
+        })
+}
+
+/// Rail, search, and header title for [`super::Page::Link`]: `Link` when enabled on any server,
+/// otherwise `Server` / `Servers` so stable builds keep server management without Link branding.
+pub(crate) fn page_label(link_enabled: bool, multiple: bool) -> &'static str {
+    if link_enabled {
+        opencode_i18n::t!("rune.settings.tab.devices")
+    } else if multiple {
+        opencode_i18n::t!("settings.tab.servers")
+    } else {
+        opencode_i18n::t!("settings.section.server")
+    }
+}
+
+/// Rail and search icon for [`super::Page::Link`].
+pub(crate) fn page_icon(link_enabled: bool) -> &'static rune::Icon {
+    if link_enabled { &rune_theme_opencode::icons::MONITOR } else { &rune_theme_opencode::icons::SERVER }
+}
+
 pub fn load(host: &mut dyn SettingsHost) {
     sync(host, true);
 }
@@ -31,13 +57,29 @@ fn sync(host: &mut dyn SettingsHost, refresh: bool) -> bool {
     if !refresh && host.settings_pages().devices.inventory_stamp == Some(stamp) {
         return false;
     }
-    let reachable = super::servers::inventory::list(host)
+    let reachable: Vec<ServerKey> = super::servers::inventory::list(host)
         .into_iter()
         // A listed server can precede its window checkout. Leave it absent so attachment starts the load.
-        .filter(|server| super::servers::link_ready(host, server) && host.is_server_attached(&server.key))
+        // Skip servers known to have `devices` off so opening Settings never fires a 403.
+        .filter(|server| {
+            super::servers::link_ready(host, server)
+                && host.is_server_attached(&server.key)
+                && host.devices_flag(&server.key) != Some(false)
+        })
         .map(|server| server.key)
         .collect();
+    let reenabled: Vec<ServerKey> = reachable
+        .iter()
+        .filter(|key| {
+            host.devices_flag(key) == Some(true)
+                && matches!(host.settings_pages().devices.loads.get(*key), Some(machine::LoadPhase::Disabled))
+        })
+        .cloned()
+        .collect();
     let state = &mut host.settings_pages_mut().devices;
+    for key in &reenabled {
+        state.loads.remove(key);
+    }
     state.inventory_stamp = Some(stamp);
     let was_open = state.pair_server.is_some();
     let effects = machine::step(state, Event::Inventory { reachable, refresh });
@@ -67,6 +109,7 @@ pub fn on_event(host: &mut dyn SettingsHost) {
 pub fn on_reconnected(host: &mut dyn SettingsHost, server: &ServerKey) {
     if host.settings_open() && host.settings_pages().page == super::Page::Link
         && host.is_server_attached(server)
+        && host.devices_flag(server) != Some(false)
         && super::servers::inventory::list(host).iter().any(|s| &s.key == server && super::servers::link_ready(host, s))
     {
         let effects = machine::step(&mut host.settings_pages_mut().devices, Event::LoadRequested { server: server.clone() });
@@ -173,9 +216,10 @@ fn run_effects_no_tx(host: &mut dyn SettingsHost, effects: Vec<Effect>) {
 fn run_effect(host: &mut dyn SettingsHost, effect: Effect) {
     match effect {
         Effect::FetchDevices { server, seq } => {
+            let check_flag = host.devices_flag(&server) != Some(true);
             host.spawn_job(SettingsJob::ForServer {
                 server: server.clone(),
-                request: SettingsRequest::LoadDevices { server, seq },
+                request: SettingsRequest::LoadDevices { server, seq, check_flag },
             });
         }
         Effect::FetchPair { server, seq } => {

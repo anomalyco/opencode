@@ -242,6 +242,10 @@ impl SettingsHost for App {
         crate::session::meta::flags::any_server_flag(self, "devices")
     }
 
+    fn devices_flag(&self, server: &ServerKey) -> Option<bool> {
+        crate::session::meta::flags::server_flag_state(self, server, "devices")
+    }
+
     fn narrow_sm(&self) -> bool {
         self.layout.narrow.sm()
     }
@@ -460,7 +464,7 @@ impl SettingsHost for App {
         self.active_session_id().and_then(|id| self.session(id).map(|i| i.directory.clone()))
     }
 
-    fn servers_inventory_stamp(&self) -> [u64; 6] {
+    fn servers_inventory_stamp(&self) -> [u64; 7] {
         [
             crate::servers::version(),
             crate::servers::health::version(),
@@ -468,6 +472,7 @@ impl SettingsHost for App {
             crate::servers::local_server_version(),
             crate::plugin_host::server_sources::version(),
             self.checkout.version(),
+            self.kernel.slots.version(&crate::session::meta::flags::FLAGS),
         ]
     }
 

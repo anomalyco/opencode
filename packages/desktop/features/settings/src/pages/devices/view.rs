@@ -299,11 +299,11 @@ fn nest(p: &Pal) -> Color {
 
 /// The open server's linked devices, under its row.
 #[inline(never)]
-fn devices(s: &dyn SettingsHost, p: &Pal, wire: Wire, server: &ServerKey) -> El {
+fn devices(s: &dyn SettingsHost, p: &Pal, wire: Wire, server: &ServerKey, phase: &LoadPhase) -> El {
     let st = &s.settings_pages().devices;
     let body = col().w_full().px(16.0);
     let warn = || icon(&ic::CIRCLE_EXCLAMATION, 16.0).color(p.danger);
-    match st.loads.get(server).unwrap_or(&LoadPhase::Idle) {
+    match phase {
         LoadPhase::Idle | LoadPhase::Loading => body.child(
             notice(widgets::loader().size(14.0).build(&kit(p)), t!("rune.settings.devices.loading"), p.muted, None).role("status"),
         ),
@@ -341,6 +341,8 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let wire = |btn: Button, act: Act| btn.on_press(move |s: &mut H, tx: &mut Tx| run(s, &act, tx));
     let inventory = servers::inventory::list(s);
     let multi = inventory.len() > 1;
+    let link_enabled = super::link_enabled(s);
+    let loads = &s.settings_pages().devices.loads;
     let cards = inventory.iter().map(|server| {
         let key = &server.key;
         let ready = servers::link_ready(s, server);
@@ -348,7 +350,17 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             .w_full().radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted))
             .child(servers::connection_row(s, p, server, multi && ready));
         let inner = if ready {
-            Some(devices(s, p, &wire, key))
+            let flag = s.devices_flag(key);
+            let phase = loads.get(key);
+            if flag == Some(true)
+                || matches!(phase, Some(LoadPhase::Ready { .. } | LoadPhase::PolicyDenied { .. } | LoadPhase::Error { .. }))
+            {
+                Some(devices(s, p, &wire, key, phase.unwrap_or(&LoadPhase::Idle)))
+            } else if link_enabled && (flag == Some(false) || matches!(phase, Some(LoadPhase::Disabled))) {
+                Some(devices(s, p, &wire, key, &LoadPhase::Disabled))
+            } else {
+                None
+            }
         } else if key.is_sidecar() && s.local_server_disabled() {
             None
         } else {
@@ -362,6 +374,11 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let body = col().w_full().gap(32.0)
         .child(col().key("settings-server-list").w_full().gap(10.0).children(cards))
         .children(s.plugin_sections_for_page(p, "servers"));
-    let header = header_with(p, t!("rune.settings.tab.devices"), t!("rune.settings.devices.description"), Some(servers::add_button(s, p)));
+    let (title, desc) = if link_enabled {
+        (t!("rune.settings.tab.devices"), t!("rune.settings.devices.description"))
+    } else {
+        (super::page_label(false, multi), t!("settings.servers.description"))
+    };
+    let header = header_with(p, title, desc, Some(servers::add_button(s, p)));
     page_with(p, "settings-devices-page", header, body, false)
 }
