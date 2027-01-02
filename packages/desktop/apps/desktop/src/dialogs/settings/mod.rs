@@ -456,6 +456,10 @@ impl SettingsHost for App {
         App::managed_worktrees(self, project_id)
     }
 
+    fn refresh_worktrees(&mut self, project_id: &str) {
+        App::ensure_project_worktrees(self, project_id);
+    }
+
     fn active_session_directory(&self) -> Option<String> {
         self.active_session_id().and_then(|id| self.session(id).map(|i| i.directory.clone()))
     }

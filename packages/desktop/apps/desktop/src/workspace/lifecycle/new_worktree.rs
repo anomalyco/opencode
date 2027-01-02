@@ -506,14 +506,24 @@ impl App {
     }
 
     pub(crate) fn ensure_project_worktrees(&mut self, pid: &str) {
-        if !opencode_kit::model::project_git(pid) || nw(self).is_listed(pid) {
+        if !opencode_kit::model::project_git(pid) {
             return;
         }
         let key = crate::servers::runtime::active(self).clone();
-        let target = format!("list:{pid}");
-        if !nw(self).has_refreshed(key.as_str(), &target) {
-            nw_mut(self).mark_refreshed(key.as_str(), &target);
-            self.list_worktrees(pid);
+        if !nw(self).is_listed(pid) {
+            let target = format!("list:{pid}");
+            if !nw(self).has_refreshed(key.as_str(), &target) {
+                nw_mut(self).mark_refreshed(key.as_str(), &target);
+                self.list_worktrees(pid);
+            }
+        }
+        // The saved inventory misses worktrees created outside OpenCode (they only appear after a
+        // session in the project ran `ensure_session_worktrees`). Discover once per run, on the
+        // same `(server, project)` marker, so drafts and Settings open on a fresh list.
+        if nw_mut(self).mark_refreshed(key.as_str(), pid)
+            && let Some(project) = self.project(pid)
+        {
+            self.refresh_worktrees(pid.to_owned(), project.directory.clone(), None);
         }
     }
 
