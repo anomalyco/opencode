@@ -57,6 +57,9 @@ export function boundary(prompt: LanguageModelV3Prompt, record?: SessionRecord.R
         if (part.type === "tool-result") pending.delete(part.toolCallId)
       }
     }
+    // Input right after tool results Claude consumed is usually queued into the running turn. Claude Code files it
+    // under another ID that `resumeSessionAt` rejects, so branch at those results and resend the input.
+    if (group.role === "user" && found?.role === "tool" && found.history.length === i) continue
     if (checkpoint.claudeMessageID && pending.size === 0) {
       found = {
         messageID: checkpoint.claudeMessageID,
