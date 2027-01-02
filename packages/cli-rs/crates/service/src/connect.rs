@@ -260,12 +260,14 @@ pub async fn reconnect(transport: Arc<dyn Transport>, paths: &Paths, env: &Env) 
     }
 }
 
-/// Stops the service registered in `file` with a PTY handoff and starts a replacement without a version check.
+/// Stops the service registered in `file`, handing persistent terminals over when `pty` asks, and starts a
+/// replacement at the same registration without a version check.
 pub async fn restart(
     transport: Arc<dyn Transport>,
     paths: &Paths,
     env: &Env,
     file: &std::path::Path,
+    pty: stop::Pty,
 ) -> Result<discover::Found, Error> {
     let channel = Channels::from_vars(|name| match name {
         "OPENCODE_CHANNEL" => env.channel.clone().map(Into::into),
@@ -273,10 +275,18 @@ pub async fn restart(
     })
     .channel;
     let config = ServiceConfig::new(paths, &channel).read().map_err(Error::config)?;
-    stop::stop(transport.clone(), file, stop::Pty::Handoff, stop::Poll::default())
+    // Snapshot other channels before stopping so restarting `file` does not adopt a service that predated it while
+    // the replacement is still starting.
+    let ignore = discover::scan(&paths.state, &[file.to_path_buf()])
+        .into_iter()
+        .filter_map(|other| registration::read(&other).map(|info| (other, info)))
+        .collect();
+    stop::stop(transport.clone(), file, pty, stop::Poll::default())
         .await
         .map_err(|error| Error::new(error.to_string()))?;
-    run_ensure(transport, paths, env, &config, file.to_path_buf(), None, None).await
+    let mut options = ensure_options(paths, env, &config, file.to_path_buf())?;
+    options.ignore = ignore;
+    run_ensure_with(transport, &options, None).await
 }
 
 // Never start a second service beside one that is starting or unresponsive.
@@ -325,11 +335,29 @@ async fn run_ensure(
     version: Option<String>,
     on_start: Option<fn(&ensure::Reason)>,
 ) -> Result<discover::Found, Error> {
+    let mut options = ensure_options(paths, env, config, file)?;
+    options.version = version;
+    run_ensure_with(transport, &options, on_start).await
+}
+
+fn ensure_options(
+    paths: &Paths,
+    env: &Env,
+    config: &service_config::Info,
+    file: PathBuf,
+) -> Result<ensure::Options, Error> {
     let ts = env.ts().map_err(|error| Error::new(error.to_string()))?;
-    let mut ensure_options = ensure::Options::new(file, paths.state.clone(), &ts);
-    ensure_options.env = service_config::process_env(config.env.as_ref()).unwrap_or_default().into_iter().collect();
-    ensure_options.version = version;
-    let ensured = ensure::ensure(transport, &ensure_options, &mut |reason| {
+    let mut options = ensure::Options::new(file, paths.state.clone(), &ts);
+    options.env = service_config::process_env(config.env.as_ref()).unwrap_or_default().into_iter().collect();
+    Ok(options)
+}
+
+async fn run_ensure_with(
+    transport: Arc<dyn Transport>,
+    options: &ensure::Options,
+    on_start: Option<fn(&ensure::Reason)>,
+) -> Result<discover::Found, Error> {
+    let ensured = ensure::ensure(transport, options, &mut |reason| {
         if let Some(on_start) = on_start {
             on_start(&reason);
         }

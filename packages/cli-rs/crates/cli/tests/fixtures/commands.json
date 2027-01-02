@@ -106,7 +106,7 @@
     "flags": [],
     "commands": [
      {"name":"start","aliases":[],"description":"Start the background server","globalFlags":[],"arguments":[],"flags":[],"commands":[]},
-     {"name":"restart","aliases":[],"description":"Restart the background server","globalFlags":[],"arguments":[],"flags":[],"commands":[]},
+     {"name":"restart","aliases":[],"description":"Restart the background server","globalFlags":[],"arguments":[],"flags":[{"name":"handoff","aliases":[],"type":"Boolean","choices":[],"description":"Preserve persistent terminals across the restart (disable with --no-handoff)","hidden":false,"optional":true,"repeated":false,"optionalValue":false,"default":true}],"commands":[]},
      {"name":"status","aliases":[],"description":"Show background server status","globalFlags":[],"arguments":[],"flags":[],"commands":[]},
      {"name":"stop","aliases":[],"description":"Stop the background server","globalFlags":[],"arguments":[],"flags":[],"commands":[]},
      {"name":"get","aliases":[],"description":"Get service configuration","globalFlags":[],"arguments":[{"name":"key","type":"String","choices":[],"description":"Service setting or env","optional":true,"variadic":false},{"name":"name","type":"String","choices":[],"description":"Environment variable name","optional":true,"variadic":false}],"flags":[],"commands":[]},

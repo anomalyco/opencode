@@ -507,7 +507,10 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
         ]),
         Spec::new("service", "Manage the background server").commands(&[
             Spec::new("start", "Start the background server"),
-            Spec::new("restart", "Restart the background server"),
+            Spec::new("restart", "Restart the background server").params(&[Param::Flag(
+                boolean("handoff", "Preserve persistent terminals across the restart (disable with --no-handoff)")
+                    .count(Count::Default(Default::Bool(true))),
+            )]),
             Spec::new("status", "Show background server status"),
             Spec::new("stop", "Stop the background server"),
             Spec::new("get", "Get service configuration")
@@ -912,12 +915,17 @@ pub struct ServiceArgs {
 #[derive(Debug)]
 pub enum ServiceCommand {
     Start,
-    Restart,
+    Restart(ServiceRestartArgs),
     Status,
     Stop,
     Get(ServiceGetArgs),
     Set(ServiceSetArgs),
     Unset(ServiceUnsetArgs),
+}
+
+#[derive(Debug)]
+pub struct ServiceRestartArgs {
+    pub handoff: bool,
 }
 
 #[derive(Debug)]
@@ -1134,7 +1142,7 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
             command: match rest {
                 [] => None,
                 ["start"] => Some(ServiceCommand::Start),
-                ["restart"] => Some(ServiceCommand::Restart),
+                ["restart"] => Some(ServiceCommand::Restart(ServiceRestartArgs { handoff: v.flag("handoff") })),
                 ["status"] => Some(ServiceCommand::Status),
                 ["stop"] => Some(ServiceCommand::Stop),
                 ["get"] => Some(ServiceCommand::Get(ServiceGetArgs { key: v.string("key"), name: v.string("name") })),

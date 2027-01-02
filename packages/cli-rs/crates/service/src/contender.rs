@@ -94,18 +94,31 @@ pub struct Pool<A> {
     delays: Delays,
     contenders: Vec<A>,
     failure: Option<String>,
+    deferred: bool,
     spawn_delay: Duration,
     last_spawn: Option<Instant>,
 }
 
 impl<A: Attempt> Pool<A> {
     pub fn new(delays: Delays) -> Self {
-        Self { delays, contenders: Vec::new(), failure: None, spawn_delay: delays.spawn, last_spawn: None }
+        Self {
+            delays,
+            contenders: Vec::new(),
+            failure: None,
+            deferred: false,
+            spawn_delay: delays.spawn,
+            last_spawn: None,
+        }
     }
 
     /// The first startup failure seen since the last eviction.
     pub fn failure(&self) -> Option<&str> {
         self.failure.as_deref()
+    }
+
+    /// Whether an attempt exited cleanly with no surviving attempt, meaning an incumbent already owns the channel.
+    pub fn deferred(&self) -> bool {
+        self.deferred
     }
 
     /// Whether `pid` is one of this pool's attempts, alive or not yet reaped.
@@ -129,6 +142,7 @@ impl<A: Attempt> Pool<A> {
             keep
         });
         self.failure = None;
+        self.deferred = false;
         self.last_spawn = None;
     }
 
@@ -147,6 +161,9 @@ impl<A: Attempt> Pool<A> {
         }
         if finished.iter().any(Attempt::clean) {
             self.spawn_delay = (self.spawn_delay * 2).min(self.delays.max_spawn);
+            if self.contenders.is_empty() {
+                self.deferred = true;
+            }
         }
         if self.contenders.is_empty() { self.failure.clone() } else { None }
     }
@@ -270,5 +287,24 @@ mod tests {
         assert_eq!(pool.reap(), None);
         pool.service_answered();
         assert!(pool.should_recruit(false, ms(now, 250)));
+    }
+
+    #[test]
+    fn marks_deferred_only_when_a_clean_exit_leaves_no_survivor() {
+        let now = Instant::now();
+        let mut pool = pool(200, 1_000);
+        let first = Fake::new(1);
+        let second = Fake::new(2);
+        pool.add(first.clone(), now);
+        pool.add(second.clone(), now);
+        assert!(!pool.deferred());
+        second.exit(0);
+        assert_eq!(pool.reap(), None);
+        assert!(!pool.deferred());
+        first.exit(0);
+        assert_eq!(pool.reap(), None);
+        assert!(pool.deferred());
+        pool.evict(1);
+        assert!(!pool.deferred());
     }
 }

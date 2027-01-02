@@ -55,12 +55,23 @@ pub struct Options {
     /// The oldest service to use ([`discover::older`]); an older one is replaced, up to [`REPLACEMENTS`] times. Accept any
     /// version started by this call to avoid a replacement loop.
     pub version: Option<String>,
+    /// Other-channel registrations that predated a restart and must not be returned as the newly started service
+    /// unless a contender exits cleanly with no survivor to defer to an incumbent.
+    pub ignore: Vec<(PathBuf, Registration)>,
     pub timing: Timing,
 }
 
 impl Options {
     pub fn new(file: PathBuf, state: PathBuf, ts: &TsCommand) -> Self {
-        Self { file, state, command: ts.service(), env: Vec::new(), version: None, timing: Timing::default() }
+        Self {
+            file,
+            state,
+            command: ts.service(),
+            env: Vec::new(),
+            version: None,
+            ignore: Vec::new(),
+            timing: Timing::default(),
+        }
     }
 }
 
@@ -168,6 +179,9 @@ impl Run<'_> {
                 Decision::Fail(reason) => Err(Error(reason)),
                 Decision::Reuse => {
                     handoff::complete(&file, &service.registration);
+                    if file != self.options.file {
+                        handoff::complete(&self.options.file, &service.registration);
+                    }
                     Ok(Some(Ensured { service, file }))
                 }
                 Decision::Replace { handoff } => {
@@ -257,8 +271,10 @@ impl Run<'_> {
 }
 
 // The TS binary registers under its own build channel, which may not be the client's. Any other
-// registration that answers ready is taken, newest first. One that is starting or failed counts
-// only when this call started its process: it is the service this call waits for.
+// registration that answers ready is taken, newest first, except ones in `options.ignore` that
+// predated a restart. Once a contender exits cleanly with none left running, an incumbent already
+// owns the binary's channel, so ignored registrations are eligible again. One that is starting or
+// failed counts only when this call started its process: it is the service this call waits for.
 async fn started_elsewhere(
     transport: &dyn Transport,
     options: &Options,
@@ -267,6 +283,12 @@ async fn started_elsewhere(
     let files = discover::scan(&options.state, std::slice::from_ref(&options.file));
     let probes = files.into_iter().map(|file| async move {
         let info = registration::read(&file)?;
+        let ignored = !pool.owns(info.pid)
+            && !pool.deferred()
+            && options.ignore.iter().any(|(other, previous)| other == &file && previous.same(&info));
+        if ignored {
+            return None;
+        }
         let service = probe::probe(transport, &info, options.timing.request).await.service?;
         Some((service, file))
     });

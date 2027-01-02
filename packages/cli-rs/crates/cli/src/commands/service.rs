@@ -34,9 +34,9 @@ pub fn run(_context: &Context, args: &ServiceArgs) -> error::Result<()> {
             local.config().read()?;
             print(&(block_on(local.ensure())??.service.endpoint.url + "\n"))
         }
-        ServiceCommand::Restart => {
+        ServiceCommand::Restart(restart) => {
             local.config().read()?;
-            print(&(block_on(local.restart())?? + "\n"))
+            print(&(block_on(local.restart(restart.handoff))?? + "\n"))
         }
         ServiceCommand::Status => {
             let found = block_on(local.discover())?;
@@ -128,21 +128,30 @@ impl Local {
         Ok(())
     }
 
-    /// `Service.stop`. The registration stopped is the discovered service's, else one that is still starting,
-    /// else the client channel's. No explicit daemon shutdown: stopping without a handoff drops the daemon's
-    /// owner, which stops it with its processes.
-    pub async fn stop(&self) -> error::Result<()> {
-        let file = match discover::discover(self.transport.as_ref(), &self.paths, self.env.channel.as_deref()).await {
+    /// The registration stopped or restarted: the discovered service's, else one that is still starting, else the
+    /// client channel's.
+    async fn resolved_file(&self) -> PathBuf {
+        match discover::discover(self.transport.as_ref(), &self.paths, self.env.channel.as_deref()).await {
             Ok(found) => found.file,
             Err(missing) => missing.pending.unwrap_or_else(|| self.file()),
-        };
+        }
+    }
+
+    /// `Service.stop`. No explicit daemon shutdown: stopping without a handoff drops the daemon's owner, which stops
+    /// it with its processes.
+    pub async fn stop(&self) -> error::Result<()> {
+        let file = self.resolved_file().await;
         stop::stop(self.transport.clone(), &file, Pty::Clear, Poll::default()).await?;
         Ok(())
     }
 
-    async fn restart(&self) -> error::Result<String> {
-        self.stop().await?;
-        Ok(self.ensure().await?.service.endpoint.url)
+    /// `Service.restart`: stops the discovered service and starts its replacement at the same registration, handing
+    /// persistent terminals over unless `handoff` is off.
+    async fn restart(&self, handoff: bool) -> error::Result<String> {
+        let file = self.resolved_file().await;
+        let pty = if handoff { Pty::Handoff } else { Pty::Clear };
+        let found = connect::restart(self.transport.clone(), &self.paths, &self.env, &file, pty).await?;
+        Ok(found.service.endpoint.url)
     }
 
     /// `ServiceConfig.set` or `unset` for every key but `remote true`: validates the existing config first,
