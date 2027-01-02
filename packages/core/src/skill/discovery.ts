@@ -90,8 +90,8 @@ const layer = Layer.effect(
 
     return Service.of({
       pull: Effect.fn("SkillDiscovery.pull")(function* (url) {
-        const base = url.endsWith("/") ? url : `${url}/`
-        const source = new URL(base)
+        const source = new URL(url)
+        if (!source.pathname.endsWith("/")) source.pathname += "/"
         const index = new URL("index.json", source).href
         const data = yield* HttpClientRequest.get(index).pipe(
           HttpClientRequest.acceptJson,
@@ -103,7 +103,7 @@ const layer = Layer.effect(
         )
         if (!data) return []
 
-        const sourceRoot = path.resolve(global.cache, "skills", Hash.fast(base))
+        const sourceRoot = path.resolve(global.cache, "skills", Hash.fast(source.href))
         return yield* Effect.forEach(
           data.skills.flatMap((skill) => {
             if (!isSafeSegment(skill.name)) {
