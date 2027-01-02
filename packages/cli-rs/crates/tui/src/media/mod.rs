@@ -220,14 +220,16 @@ pub fn resolve_protocol(
     sixel: bool,
     resolution: bool,
 ) -> ImageProtocol {
-    let sized =
-        |protocol| if protocol == ImageProtocol::Sixel && !resolution { ImageProtocol::Blocks } else { protocol };
-    if configured != ImageProtocol::Auto {
-        return sized(configured);
+    if configured == ImageProtocol::Sixel {
+        return if resolution { ImageProtocol::Sixel } else { ImageProtocol::Blocks };
     }
     if tmux {
-        ImageProtocol::Blocks
-    } else if kitty {
+        return ImageProtocol::Blocks;
+    }
+    if configured != ImageProtocol::Auto {
+        return configured;
+    }
+    if kitty {
         ImageProtocol::Kitty
     } else if sixel && resolution {
         ImageProtocol::Sixel

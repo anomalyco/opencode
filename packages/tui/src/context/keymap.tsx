@@ -138,6 +138,7 @@ function TextareaBindings() {
       const editor = renderer.currentFocusedEditor
       return editor instanceof TextareaRenderable && !(editor instanceof InputRenderable)
     },
+    // OpenTUI 0.9.19 types createTextareaBindings' result as Binding<object, KeymapEvent>[].
     bindings: createTextareaBindings(
       [
         "input.move.left",
@@ -177,7 +178,7 @@ function TextareaBindings() {
         "input.select.all",
         "input.submit",
       ].flatMap((command) => config.keybinds.get(command)),
-    ),
+    ) as Binding<Renderable, KeyEvent>[],
   }))
   return null
 }
