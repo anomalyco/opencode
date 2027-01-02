@@ -21,7 +21,7 @@ const CONCURRENCY = 4
 /** How `--wait` polls the device list: every two seconds, for at most 90. */
 const DEVICE_UPDATE_WAIT = { interval: Duration.seconds(2), attempts: 45 }
 
-export type DeviceUpdateInput = Runtime.Input<typeof Commands.commands.device.commands.update>
+export type DeviceUpdateInput = Runtime.Input<typeof Commands.commands.link.commands.update>
 
 /** The part of the client `device update` uses. */
 export type DeviceUpdateClient = Pick<DeviceClient, "list" | "update">
@@ -86,7 +86,7 @@ const handler = Effect.fn("cli.device.update")(function* (input: DeviceUpdateInp
   if (failed) process.exitCode = 1
 })
 
-export default Runtime.handler(Commands.commands.device.commands.update, (input) =>
+export default Runtime.handler(Commands.commands.link.commands.update, (input) =>
   handler(input).pipe(Effect.catch((error) => reportDeviceError(error, Option.getOrUndefined(input.name)))),
 )
 

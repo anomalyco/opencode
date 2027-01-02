@@ -13,10 +13,10 @@ export default defineCli({
   args: [],
   command: (side) =>
     script([
-      ["device", "list", "--server", server],
-      ["device", "--server", server, "add", "gpu"],
-      ["--server", server, "device", "remove", "gpu", "--yes"],
-      ["device", "list", "--standalone"],
+      ["link", "list", "--server", server],
+      ["link", "--server", server, "--name", "gpu"],
+      ["--server", server, "link", "remove", "gpu", "--yes"],
+      ["link", "list", "--standalone"],
     ])(side).map((arg) => arg.replaceAll(`'${server}'`, `"$(cat ../server-url)"`)),
   env,
   server: {
@@ -26,7 +26,7 @@ export default defineCli({
       {
         method: "POST",
         path: "/api/experimental/device/add",
-        json: { data: { id: "pair_1", code: "violin-garden-tiger-lamp", expires_in: 300 } },
+        json: { data: { id: "pair_1", code: "ABEiM0RVZneImaq7zN3u_w", expires_in: 300 } },
       },
       {
         path: "/api/experimental/device",

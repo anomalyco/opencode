@@ -38,15 +38,15 @@ const list = (_: Logged, r: Logged[]) => ({
 })
 export default registered(
   [
-    ["device", "update", "gpu"],
-    ["device", "update", "gpu", "--to", "0.3.0", "--force"],
-    ["device", "update", "drain"],
-    ["device", "update", "fresh", "--wait"],
-    ["device", "update", "--all"],
-    ["device", "update", "--all"],
-    ["device", "update", "--all"],
-    ["device", "update", "gpu", "--to", "0.3.0", "--wait"],
-    ["device", "update", "bad", "--force", "--wait"],
+    ["link", "update", "gpu"],
+    ["link", "update", "gpu", "--to", "0.3.0", "--force"],
+    ["link", "update", "drain"],
+    ["link", "update", "fresh", "--wait"],
+    ["link", "update", "--all"],
+    ["link", "update", "--all"],
+    ["link", "update", "--all"],
+    ["link", "update", "gpu", "--to", "0.3.0", "--wait"],
+    ["link", "update", "bad", "--force", "--wait"],
   ],
   [
     { path: "/api/experimental/device", json: list },

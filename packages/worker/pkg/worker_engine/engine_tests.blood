@@ -649,6 +649,10 @@ test "process manager SIGTERM graceful exit and SIGKILL immediate abort" {
 priv fn run_output_file_and_disk_pm_case(dir: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
     let out_file = std.path.join(std.path.join(dir, "logs"), "cmd.out")
     let ring_dir = DiskOutput.prepare_output_dir(dir)?
+    let sentinel = std.path.join(dir, "sentinel")
+    std.sys.Fs.make_dir_all(sentinel)?
+    let sentinel_file = std.path.join(sentinel, "keep.txt")
+    std.sys.Fs.write(sentinel_file, std.bytes.of_str("keep"))?
 
     let pm = ProcessManager.with_output_dir_limit(ring_dir, 4096u64)
 
@@ -695,12 +699,40 @@ priv fn run_output_file_and_disk_pm_case(dir: str) needs { std.sys.Process, std.
         }
         if exited2 { break }
     }
-    let disk_dir_before = try { std.sys.Fs.exists(std.path.join(ring_dir, "p-disk"))? } catch { std.sys.IoError { .. } => false }
+    let disk_dir_before = try {
+        let entries = std.sys.Fs.list(ring_dir)?
+        entries.len() == 1u64 && entries[0].name != "p-disk"
+    } catch {
+        std.sys.IoError { .. } => false
+    }
     let disk_attach = pm.attach("p-disk", 6u64)
     pm.release("p-disk")
-    let disk_dir_after = try { std.sys.Fs.exists(std.path.join(ring_dir, "p-disk"))? } catch { std.sys.IoError { .. } => true }
+    let disk_dir_after = try {
+        std.sys.Fs.list(ring_dir)?.len() > 0u64
+    } catch {
+        std.sys.IoError { .. } => true
+    }
+
+    // 3. Traversal and absolute RPC process IDs must stay inside ring_dir and never delete external dirs.
+    let st_abs = pm.start(sentinel, ["/bin/sh", "-c", "printf 'abs'"], "/", [], false, .None)
+    let st_rel = pm.start("../sentinel", ["/bin/sh", "-c", "printf 'rel'"], "/", [], false, .None)
+    let exited_abs = false
+    let exited_rel = false
+    for _step: u64 in 0u64..150u64 {
+        let evs = pm.poll(10000000u64)
+        for i: u64 in 0u64..evs.len() {
+            if evs[i] is .Exit { id, .. } {
+                if id == sentinel { exited_abs = true }
+                if id == "../sentinel" { exited_rel = true }
+            }
+        }
+        if exited_abs && exited_rel { break }
+    }
+    pm.release(sentinel)
+    pm.release("../sentinel")
 
     ProcessManager.shutdown_all(move pm)
+    let entries_final = std.sys.Fs.list(ring_dir)?
 
     assert exited1
     assert exit_bytes == 18u64
@@ -715,6 +747,12 @@ priv fn run_output_file_and_disk_pm_case(dir: str) needs { std.sys.Process, std.
     assert exited2
     assert disk_dir_before
     assert !disk_dir_after
+    assert st_abs is .Started { .. }
+    assert st_rel is .Started { .. }
+    assert exited_abs
+    assert exited_rel
+    assert entries_final.len() == 0u64
+    assert std.sys.Fs.read_text(sentinel_file)? == "keep"
 
     let replayed = Vec.new<u8>()
     let saw_exit2 = false

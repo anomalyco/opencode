@@ -91,7 +91,7 @@ test("without a terminal, first enable fails unless --yes accepts", async () => 
   expect(await run(ServiceConfig.read())).toEqual({ remoteAccepted: true })
 })
 
-test("pair --remote without a terminal fails before enabling anything, and help documents --yes", async () => {
+test("link --remote (and pair alias) without a terminal fails before enabling anything, and help documents --yes", async () => {
   const cli = async (args: string[]) => {
     const child = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "../src/index.ts"), ...args], {
       env: isolatedEnv(root),
@@ -106,18 +106,23 @@ test("pair --remote without a terminal fails before enabling anything, and help 
     ])
     return { output: stdout + stderr, exitCode }
   }
-  const [pair, help] = await Promise.all([cli(["pair", "--remote"]), renderHelp(["pair", "--help"])])
+  const [link, pair, help] = await Promise.all([
+    cli(["link", "--remote"]),
+    cli(["pair", "--remote"]),
+    renderHelp(["link", "--help"]),
+  ])
 
+  const expected = [
+    "This will expose your OpenCode server to the internet.",
+    "Traffic is end-to-end encrypted, and access is limited to paired devices and your server password.",
+    "To pair locally instead, run `opencode link` without the --remote flag.",
+    "Run interactively or pass --yes to continue.",
+    "",
+  ].join(os.EOL)
+  expect(link.exitCode).toBe(1)
+  expect(link.output).toBe(expected)
   expect(pair.exitCode).toBe(1)
-  expect(pair.output).toBe(
-    [
-      "This will expose your OpenCode server to the internet.",
-      "Traffic is end-to-end encrypted, and access is limited to paired devices and your server password.",
-      "To pair locally instead, run `opencode pair` without the --remote flag.",
-      "Run interactively or pass --yes to continue.",
-      "",
-    ].join(os.EOL),
-  )
+  expect(pair.output).toBe(expected)
   expect(await Array.fromAsync(new Bun.Glob("**/service*.json").scan({ cwd: root, dot: true }))).toEqual([])
   expect(help.exitCode).toBe(0)
   expect(help.stdout).toContain("--yes")

@@ -64,6 +64,7 @@ pub struct ProcessManager {
     pub procs: Vec<ManagedProcess>,
     pub output_dir: Option<str>,
     pub disk_output_limit: u64,
+    priv next_output_seq: u64,
 }
 
 /// Creates a process manager using in-memory output ring buffers (ephemeral / test mode).
@@ -72,6 +73,7 @@ pub fn ProcessManager.new() -> ProcessManager {
         procs: Vec.new<ManagedProcess>(),
         output_dir: .None,
         disk_output_limit: DISK_OUTPUT_MAX_BYTES,
+        next_output_seq: 0u64,
     }
 }
 
@@ -81,6 +83,7 @@ pub fn ProcessManager.with_output_dir(output_dir: str) -> ProcessManager {
         procs: Vec.new<ManagedProcess>(),
         output_dir: .Some(output_dir.clone()),
         disk_output_limit: DISK_OUTPUT_MAX_BYTES,
+        next_output_seq: 0u64,
     }
 }
 
@@ -90,6 +93,7 @@ pub fn ProcessManager.with_output_dir_limit(output_dir: str, limit: u64) -> Proc
         procs: Vec.new<ManagedProcess>(),
         output_dir: .Some(output_dir.clone()),
         disk_output_limit: limit,
+        next_output_seq: 0u64,
     }
 }
 
@@ -284,12 +288,17 @@ pub fn ProcessManager.start(
             }
             let disk_output: Option<DiskOutput> = if output_file is .None {
                 if pm.output_dir is .Some(base_dir) {
-                    Option.Some(DiskOutput.new(std.path.join(base_dir, id), pm.disk_output_limit))
+                    // Never join the untrusted RPC process ID onto a filesystem path.
+                    let proc_dir = std.path.join(base_dir, "proc-${pm.next_output_seq}")
+                    Option.Some(DiskOutput.new(proc_dir, pm.disk_output_limit))
                 } else {
                     Option.None
                 }
             } else {
                 Option.None
+            }
+            if disk_output is .Some(_) {
+                pm.next_output_seq += 1u64
             }
             let entry = ManagedProcess {
                 id: id.clone(),

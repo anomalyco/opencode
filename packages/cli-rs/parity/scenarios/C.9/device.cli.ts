@@ -1,4 +1,4 @@
-// `device` against the registered service: `add` prints only the four-word pairing code; `list` aligns id, name,
+// `device` against the registered service: `add` prints only the pairing code; `list` aligns id, name,
 // role, status, and details (transport, running processes, platform, last seen, current, incompatible reason);
 // `remove` requires confirmation off a terminal (with warnings) and succeeds with `--yes`; the bare group prints help.
 import { defineCli } from "../../cli/run"
@@ -10,13 +10,13 @@ const lastSeen = Date.now() - 2 * 3_600_000 - 1_800_000
 export default defineCli({
   args: [],
   command: script([
-    ["device", "add", "gpu"],
-    ["device", "list"],
-    ["device", "remove", "gpu"],
-    ["device", "remove", "dev_1"],
-    ["device", "remove", "dev_desk"],
-    ["device", "remove", "gpu", "--yes"],
-    ["device"],
+    ["link", "--name", "gpu"],
+    ["link", "list"],
+    ["link", "remove", "gpu"],
+    ["link", "remove", "dev_1"],
+    ["link", "remove", "dev_desk"],
+    ["link", "remove", "gpu", "--yes"],
+    ["link", "--help"],
   ]),
   env,
   server: {
@@ -26,7 +26,7 @@ export default defineCli({
       {
         method: "POST",
         path: "/api/experimental/device/add",
-        json: { data: { id: "pair_1", code: "violin-garden-tiger-lamp", expires_in: 300 } },
+        json: { data: { id: "pair_1", code: "ABEiM0RVZneImaq7zN3u_w", expires_in: 300 } },
       },
       {
         path: "/api/experimental/device",

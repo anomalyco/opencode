@@ -1,8 +1,8 @@
 [1mDESCRIPTION[0m
-  List paired devices
+  List linked devices
 
 [1mUSAGE[0m
-  [36mopencode device list [flags][0m
+  [36mopencode link list [flags][0m
 
 [1mGLOBAL FLAGS[0m
   [32m--help[0m, [32m-h[0m                                                          Show help information

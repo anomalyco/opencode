@@ -5,7 +5,7 @@ namespace worker_app
 
 pub const PID_FILE: str = "worker.pid"
 pub const RELOAD_MARKER_FILE: str = "worker.reload"
-pub const LAUNCHD_LABEL: str = "ai.opencode.worker"
+pub const LAUNCHD_LABEL: str = "ai.opencode.link"
 
 /// Resolves the running executable path (`std.sys.Process.self_path`, `/proc/self/exe` on Linux,
 /// or `argv[0]` fallback).
@@ -126,7 +126,7 @@ pub fn running_under_service_manager() -> bool needs { std.sys.Env } {
     false
 }
 
-/// Sends `SIGHUP` to a running `opencode-worker` daemon for `state_dir` ONLY if its
+/// Sends `SIGHUP` to a running `opencode-link` daemon for `state_dir` ONLY if its
 /// `worker.reload` marker confirms it supports `SIGHUP` reload.
 /// Returns `true` if `SIGHUP` was delivered; returns `false` if no reload-capable daemon is running.
 pub fn signal_reload_daemon(state_dir: str) -> bool needs { std.sys.Fs, std.sys.Process } {
@@ -155,7 +155,7 @@ pub fn start_background(
     match servers_res {
         .Ok(list) => {
             if list.is_empty() {
-                return .Err("not paired yet; run `opencode-worker join <link>` or `add-server` first")
+                return .Err("not paired yet; run `opencode-link join <code>` or `add-server` first")
             }
         }
         .Err(_) => return .Err("failed to read server configuration in ${state_dir}"),
@@ -311,7 +311,7 @@ priv fn current_uid_str() -> Option<str> needs { std.sys.Process } {
 }
 
 /// Loads/restarts the macOS LaunchAgent using modern `launchctl bootstrap gui/<uid> <plist>`
-/// + `launchctl kickstart -k gui/<uid>/ai.opencode.worker`, cleanly unloading any prior agent
+/// + `launchctl kickstart -k gui/<uid>/ai.opencode.link`, cleanly unloading any prior agent
 /// first, with fallback to `user/<uid>` if `gui/<uid>` is unavailable (e.g. headless SSH).
 priv fn launchctl_install_and_start(plist_path: str) needs { std.sys.Process, std.sys.Stdio } {
     let .Some(uid) = current_uid_str() else {
@@ -373,7 +373,7 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
         std.sys.Stdio.eprintln("error: cannot create ${bin_dir}")
         return ()
     }
-    let stable_bin = std.path.join(bin_dir, "opencode-worker")
+    let stable_bin = std.path.join(bin_dir, "opencode-link")
     if real_exe.is_empty() {
         std.sys.Stdio.eprintln("warning: could not determine current binary path; service will point to ${stable_bin}")
     } else if real_exe != stable_bin {
@@ -387,7 +387,7 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
             return ()
         }
     }
-    // Stop any existing `opencode-worker start`/foreground worker holding `worker.lock` so the
+    // Stop any existing `opencode-link start`/foreground worker holding `worker.lock` so the
     // installed login service takes ownership cleanly without lock contention.
     if is_worker_locked(state_dir) {
         let _ = stop_background(state_dir)
@@ -405,8 +405,8 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
             std.sys.Stdio.eprintln("error: cannot create ${unit_dir}")
             return ()
         }
-        let unit_path = std.path.join(unit_dir, "opencode-worker.service")
-        let unit = "[Unit]\nDescription=OpenCode Worker\nAfter=network-online.target\n\n[Service]\nExecStart=${stable_bin} --state ${state_dir} run\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n"
+        let unit_path = std.path.join(unit_dir, "opencode-link.service")
+        let unit = "[Unit]\nDescription=OpenCode Link\nAfter=network-online.target\n\n[Service]\nExecStart=${stable_bin} --state ${state_dir} run\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n"
         let wr_unit: Result<(), std.sys.IoError> = try {
             std.sys.Fs.write(unit_path, std.bytes.of_str(unit))?
             .Ok(())
@@ -420,10 +420,10 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
         if run_cmd_checked("systemctl", ["--user", "daemon-reload"]) is .Err(msg) {
             std.sys.Stdio.eprintln("warning: ${msg}")
         }
-        if run_cmd_checked("systemctl", ["--user", "enable", "opencode-worker.service"]) is .Err(msg) {
+        if run_cmd_checked("systemctl", ["--user", "enable", "opencode-link.service"]) is .Err(msg) {
             std.sys.Stdio.eprintln("warning: ${msg}")
         }
-        if run_cmd_checked("systemctl", ["--user", "restart", "opencode-worker.service"]) is .Err(msg) {
+        if run_cmd_checked("systemctl", ["--user", "restart", "opencode-link.service"]) is .Err(msg) {
             std.sys.Stdio.eprintln("warning: ${msg}")
         }
         std.sys.Stdio.eprintln("Installed systemd user service: ${unit_path}")
@@ -462,10 +462,10 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
 
 pub fn uninstall_service() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
     if std.os.target() is .Linux {
-        if run_cmd_checked("systemctl", ["--user", "disable", "--now", "opencode-worker.service"]) is .Err(msg) {
+        if run_cmd_checked("systemctl", ["--user", "disable", "--now", "opencode-link.service"]) is .Err(msg) {
             std.sys.Stdio.eprintln("warning: ${msg}")
         }
-        let unit_path = std.path.join(platform_home(), ".config/systemd/user/opencode-worker.service")
+        let unit_path = std.path.join(platform_home(), ".config/systemd/user/opencode-link.service")
         let rm_res: Result<(), std.sys.IoError> = try {
             std.sys.Fs.remove(unit_path)?
             .Ok(())
