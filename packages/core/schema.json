@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "d315d4c2-1cb5-4403-9355-12a52ab86f47",
-  "prevIds": ["b88104d5-cfb2-4606-b703-c11129fd2099"],
+  "id": "f44fb5fa-664c-4d37-87d9-769e031ed6c3",
+  "prevIds": ["d315d4c2-1cb5-4403-9355-12a52ab86f47"],
   "ddl": [
     {
       "name": "account_state",
@@ -1066,6 +1066,16 @@
     },
     {
       "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "capability",
+      "entityType": "columns",
+      "table": "device"
+    },
+    {
+      "type": "text",
       "notNull": false,
       "autoincrement": false,
       "default": null,
@@ -1090,17 +1100,7 @@
       "autoincrement": false,
       "default": null,
       "generated": null,
-      "name": "client_key",
-      "entityType": "columns",
-      "table": "device"
-    },
-    {
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "worker_key",
+      "name": "key",
       "entityType": "columns",
       "table": "device"
     },
@@ -3676,28 +3676,14 @@
     {
       "columns": [
         {
-          "value": "client_key",
+          "value": "key",
           "isExpression": false
         }
       ],
       "isUnique": true,
       "where": null,
       "origin": "manual",
-      "name": "device_client_key_idx",
-      "entityType": "indexes",
-      "table": "device"
-    },
-    {
-      "columns": [
-        {
-          "value": "worker_key",
-          "isExpression": false
-        }
-      ],
-      "isUnique": true,
-      "where": null,
-      "origin": "manual",
-      "name": "device_worker_key_idx",
+      "name": "device_key_idx",
       "entityType": "indexes",
       "table": "device"
     },

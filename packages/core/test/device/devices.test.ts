@@ -293,15 +293,23 @@ it.effect("persists legacy tokens, deny-lists them, and reloads caches across re
         platform: "linux",
       })
 
-      // Unified list includes workers, clients, and active legacy tokens with `current` marker.
+      // List includes workers (with dev_* id + workerName), clients, and active legacy tokens with `current` marker.
       const beforeRevoke = yield* devices.list({ currentDeviceId: clientId })
+      const gpuRow = beforeRevoke[0]!
+      expect(gpuRow.id).toMatch(/^dev_/)
       expect(
-        beforeRevoke.map((d) => ({ id: d.id, capabilities: d.capabilities, legacy: d.legacy, current: d.current })),
+        beforeRevoke.map((d) => ({
+          id: d.id,
+          workerName: d.workerName,
+          capability: d.capability,
+          legacy: d.legacy,
+          current: d.current,
+        })),
       ).toEqual([
-        { id: "gpu", capabilities: ["worker"], legacy: undefined, current: false },
-        { id: clientId, capabilities: ["client"], legacy: undefined, current: true },
-        { id: activeLegacyId, capabilities: ["client"], legacy: true, current: false },
-        { id: legacyId, capabilities: ["client"], legacy: true, current: false },
+        { id: gpuRow.id, workerName: "gpu", capability: "worker", legacy: undefined, current: false },
+        { id: clientId, workerName: undefined, capability: "client", legacy: undefined, current: true },
+        { id: activeLegacyId, workerName: undefined, capability: "client", legacy: true, current: false },
+        { id: legacyId, workerName: undefined, capability: "client", legacy: true, current: false },
       ])
 
       // Revoke legacy token 1 via `remove`.
@@ -317,24 +325,24 @@ it.effect("persists legacy tokens, deny-lists them, and reloads caches across re
       // Second revoke is idempotent (returns false).
       expect(yield* devices.revokeLegacyToken(legacyId)).toBe(false)
 
-      // Revoked legacy token disappears from unified list.
+      // Revoked legacy token disappears from list.
       const afterRevoke = yield* devices.list()
-      expect(afterRevoke.map((d) => d.id)).toEqual(["gpu", clientId, activeLegacyId])
+      expect(afterRevoke.map((d) => d.workerName ?? d.id)).toEqual(["gpu", clientId, activeLegacyId])
     }).pipe(Effect.provide(buildFileLayers(dir.path)))
 
-    // Session 2: fresh Devices layer over the same SQLite DB restores all caches + deny-list.
+    // Session 2: fresh Devices layer over the same SQLite DB restores all rows + deny-list.
     yield* Effect.gen(function* () {
       const devices = yield* Devices.Service
       expect((yield* devices.verifyClientToken(clientToken))?.id).toBe(clientId)
       expect(yield* devices.isLegacyTokenRevoked(revokedHash)).toBe(true)
       expect(yield* devices.isLegacyTokenRevoked(activeHash)).toBe(false)
       const list = yield* devices.list()
-      expect(list.map((d) => d.id)).toEqual(["gpu", clientId, activeLegacyId])
+      expect(list.map((d) => d.workerName ?? d.id)).toEqual(["gpu", clientId, activeLegacyId])
     }).pipe(Effect.provide(buildFileLayers(dir.path)))
   }),
 )
 
-it.effect("enforces key conflicts on linkWorker and supports idempotent linking with real Machines", () =>
+it.effect("stores client and worker as separate rows, isolates key lookups, and removes by id or worker_name", () =>
   Effect.gen(function* () {
     const dir = yield* tmpdirScoped()
     yield* Effect.gen(function* () {
@@ -342,163 +350,56 @@ it.effect("enforces key conflicts on linkWorker and supports idempotent linking 
       const machines = yield* Machines.Service
 
       const clientKey = new Uint8Array(randomBytes(32))
-      const otherClientKey = new Uint8Array(randomBytes(32))
       const workerKey = new Uint8Array(randomBytes(32))
-      const standaloneWorkerKey = new Uint8Array(randomBytes(32))
-
-      const desktop = yield* devices.enrollP2pDevice({
-        key: clientKey,
-        role: "client",
-        name: "Mac Studio",
-        platform: "darwin/arm64",
-      })
-      expect(desktop.role).toBe("client")
-      const otherClient = yield* devices.enrollP2pDevice({ key: otherClientKey, role: "client", name: "Phone" })
-      yield* devices.enrollP2pDevice({
-        key: standaloneWorkerKey,
-        role: "worker",
-        name: "gpu-box",
-        platform: "linux/x64",
-      })
-
-      // Own client key, another client's key, and an existing standalone worker's key are all rejected.
-      for (const conflictKey of [clientKey, otherClientKey, standaloneWorkerKey]) {
-        const exit = yield* devices
-          .linkWorker({ deviceId: desktop.id, key: conflictKey })
-          .pipe(Effect.exit)
-        expect(Exit.isFailure(exit)).toBe(true)
-      }
-
-      const linked = yield* devices.linkWorker({
-        deviceId: desktop.id,
-        key: workerKey,
-        name: "Mac Studio",
-      })
-      expect(linked.workerId).toBe("mac-studio")
-      expect(linked.alreadyLinked).toBe(false)
-      expect(yield* machines.identify(workerKey)).toBe(Environment.ID.make("mac-studio"))
-
-      // Idempotent retry succeeds; another client cannot steal the linked worker key.
-      const retried = yield* devices.linkWorker({
-        deviceId: desktop.id,
-        key: workerKey,
-      })
-      expect(retried.alreadyLinked).toBe(true)
-      expect(retried.replacedWorkerId).toBeNull()
-
-      const stealExit = yield* devices
-        .linkWorker({ deviceId: otherClient.id, key: workerKey })
-        .pipe(Effect.exit)
-      expect(Exit.isFailure(stealExit)).toBe(true)
-    }).pipe(Effect.provide(buildMemoryLayers(dir.path)))
-  }),
-)
-
-it.effect("persists linked worker state across restart and folds into unified list", () =>
-  Effect.gen(function* () {
-    const dir = yield* tmpdirScoped()
-    let desktopId = ""
-    const clientKey = new Uint8Array(randomBytes(32))
-    const workerKey = new Uint8Array(randomBytes(32))
-
-    yield* Effect.gen(function* () {
-      const devices = yield* Devices.Service
-      const desktop = yield* devices.enrollP2pDevice({
-        key: clientKey,
-        role: "client",
-        name: "Mac Studio",
-        platform: "darwin/arm64",
-      })
-      desktopId = desktop.id
-      yield* devices.linkWorker({
-        deviceId: desktopId,
-        key: workerKey,
-        name: "Mac Studio",
-      })
-    }).pipe(Effect.provide(buildFileLayers(dir.path)))
-
-    yield* Effect.gen(function* () {
-      const devices = yield* Devices.Service
-      const machines = yield* Machines.Service
-      expect((yield* devices.getClient(desktopId))?.workerId).toBe("mac-studio")
-      expect(yield* machines.identify(workerKey)).toBe(Environment.ID.make("mac-studio"))
-
-      yield* devices.enrollP2pDevice({
-        key: new Uint8Array(randomBytes(32)),
-        role: "worker",
-        fixedWorkerName: "gpu-box",
-        platform: "linux/x64",
-      })
-      const list = yield* devices.list()
-      expect(list.map((d) => d.id)).not.toContain("mac-studio")
-      expect(list.find((d) => d.id === "gpu-box")?.capabilities).toEqual(["worker"])
-      expect(list.find((d) => d.id === desktopId)).toMatchObject({
-        id: desktopId,
-        capabilities: ["client", "worker"],
-        workerId: "mac-studio",
-      })
-    }).pipe(Effect.provide(buildFileLayers(dir.path)))
-  }),
-)
-
-it.effect("rotates, unlinks, and atomically removes a dual-key device with real Machines", () =>
-  Effect.gen(function* () {
-    const dir = yield* tmpdirScoped()
-    yield* Effect.gen(function* () {
-      const devices = yield* Devices.Service
-      const machines = yield* Machines.Service
-
-      const clientKey = new Uint8Array(randomBytes(32))
-      const workerKey1 = new Uint8Array(randomBytes(32))
       const workerKey2 = new Uint8Array(randomBytes(32))
 
-      const desktop = yield* devices.enrollP2pDevice({ key: clientKey, role: "client", name: "Mac Studio" })
-      yield* devices.linkWorker({
-        deviceId: desktop.id,
-        key: workerKey1,
+      const desktop = yield* devices.enrollP2pDevice({
+        key: clientKey,
+        role: "client",
         name: "Mac Studio",
+        platform: "darwin/arm64",
       })
-
-      // Rotating key replaces the backing Machines key while keeping workerId.
-      const rotated = yield* devices.linkWorker({
-        deviceId: desktop.id,
-        key: workerKey2,
+      const worker = yield* devices.enrollP2pDevice({
+        key: workerKey,
+        role: "worker",
+        name: "Mac Studio",
+        platform: "darwin/arm64",
       })
-      expect(rotated.replacedWorkerId).toBe("mac-studio")
-      expect(rotated.replacedWorkerKey).toBe(Devices.encodePublicKey(workerKey1))
-      expect(Exit.isFailure(yield* machines.identify(workerKey1).pipe(Effect.exit))).toBe(true)
-      expect(yield* machines.identify(workerKey2)).toBe(Environment.ID.make("mac-studio"))
+      expect(worker.assignedName).toBe("mac-studio")
 
-      // Unlinking removes only the worker and fires a worker-only revocation hook.
+      // Client lookup ignores worker keys; worker identify ignores client keys.
+      expect((yield* devices.lookupByKey(clientKey))?.id).toBe(desktop.id)
+      expect(yield* devices.lookupByKey(workerKey)).toBeUndefined()
+      expect(yield* machines.identify(workerKey)).toBe(Environment.ID.make("mac-studio"))
+      expect(Exit.isFailure(yield* machines.identify(clientKey).pipe(Effect.exit))).toBe(true)
+
+      // Both appear as separate rows with distinct dev_* IDs.
+      const list = yield* devices.list()
+      expect(list).toHaveLength(2)
+      const workerRow = list.find((d) => d.capability === "worker")!
+      const clientRow = list.find((d) => d.capability === "client")!
+      expect(workerRow.id).toMatch(/^dev_/)
+      expect(workerRow.id).not.toBe(desktop.id)
+      expect(workerRow.workerName).toBe("mac-studio")
+      expect(clientRow.id).toBe(desktop.id)
+      expect(clientRow.workerName).toBeUndefined()
+
+      // Removing a worker by worker_name leaves the client intact.
       const revoked: Devices.RevocationEvent[] = []
       devices.onRevoke((ev) => {
         revoked.push(ev)
       })
-      const unlinked = yield* devices.unlinkWorker(desktop.id)
-      expect(unlinked.unlinked).toBe(true)
-      expect(revoked).toEqual([{ id: "mac-studio", kind: "worker", key: Devices.encodePublicKey(workerKey2) }])
-      expect((yield* devices.getClient(desktop.id))?.workerId).toBeNull()
+      expect(yield* devices.remove("mac-studio")).toBe(true)
+      expect(revoked).toEqual([{ id: "mac-studio", kind: "worker", key: Devices.encodePublicKey(workerKey) }])
+      expect((yield* devices.getClient(desktop.id))?.id).toBe(desktop.id)
       expect(yield* machines.list()).toEqual([])
 
-      // Re-link and atomically remove the unified device: removes both client and backing machine.
+      // Removing a worker by its dev_* id also works and fires revocation with worker_name.
       revoked.length = 0
-      yield* devices.linkWorker({
-        deviceId: desktop.id,
-        key: workerKey2,
-        name: "Mac Studio",
-      })
-      expect(yield* devices.remove(desktop.id)).toBe(true)
-      expect(revoked).toEqual([
-        {
-          id: desktop.id,
-          kind: "client",
-          key: Devices.encodePublicKey(clientKey),
-          tokenHash: null,
-          workerId: "mac-studio",
-          workerKey: Devices.encodePublicKey(workerKey2),
-        },
-      ])
-      expect(yield* devices.getClient(desktop.id)).toBeUndefined()
+      yield* devices.enrollP2pDevice({ key: workerKey2, role: "worker", fixedWorkerName: "gpu-box" })
+      const gpuRow = (yield* devices.list()).find((d) => d.workerName === "gpu-box")!
+      expect(yield* devices.remove(gpuRow.id)).toBe(true)
+      expect(revoked).toEqual([{ id: "gpu-box", kind: "worker", key: Devices.encodePublicKey(workerKey2) }])
       expect(yield* machines.list()).toEqual([])
     }).pipe(Effect.provide(buildMemoryLayers(dir.path)))
   }),

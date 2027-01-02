@@ -50,8 +50,10 @@ export type Status = typeof Status.Type
 export const Info = Schema.Struct({
   id: Schema.String,
   name: Schema.optional(Schema.NullOr(Schema.String)),
-  /** Capabilities enabled for this device (`["client"]`, `["worker"]`, or `["client", "worker"]`). */
-  capabilities: Schema.Array(Capability),
+  /** Worker machine name used as the `<name>:/path` prefix; set only on worker rows. */
+  workerName: Schema.optional(Schema.String),
+  /** Capability of this device (`"client"` or `"worker"`). */
+  capability: Capability,
   /** True for older legacy password-derived session tokens; omitted otherwise. */
   legacy: Schema.optional(Schema.Boolean),
   platform: Schema.optional(Schema.NullOr(Schema.String)),
@@ -71,7 +73,7 @@ export type Info = typeof Info.Type
 export const Summary = Schema.Struct({
   id: Schema.String,
   name: Schema.optional(Schema.NullOr(Schema.String)),
-  capabilities: Schema.Array(Capability),
+  capability: Capability,
   platform: Schema.optional(Schema.NullOr(Schema.String)),
 }).annotate({ identifier: "Device.Summary" })
 export type Summary = typeof Summary.Type
@@ -117,29 +119,6 @@ export const SelfKeyResult = Schema.Struct({
 }).annotate({ identifier: "Device.SelfKeyResult" })
 export type SelfKeyResult = typeof SelfKeyResult.Type
 
-/** Request body for `POST /api/experimental/device/self/worker`. */
-export const RegisterSelfWorkerPayload = Schema.Struct({
-  /** 32-byte Ed25519 public key encoded as 64-character lowercase hex. */
-  key: PublicKeyHex,
-  /** Optional proposed worker name (slugified and deduplicated into a valid machine name). */
-  name: optional(Schema.String),
-  /** Optional platform string (for example `darwin/arm64` or `linux/x64`). */
-  platform: optional(Schema.String),
-}).annotate({ identifier: "Device.RegisterSelfWorkerPayload" })
-export type RegisterSelfWorkerPayload = typeof RegisterSelfWorkerPayload.Type
-
-/** Response body for `POST /api/experimental/device/self/worker`. */
-export const SelfWorkerResult = Schema.Struct({
-  /** Unified paired device ID (`dev_*`). */
-  id: Schema.String,
-  /** Linked worker machine ID used for `opencode-link/1` and machine tools. */
-  workerId: Schema.String,
-  /** Server's 32-byte Ed25519 public key encoded as 64-character lowercase hex. */
-  serverPub: PublicKeyHex,
-  /** Relay WebSocket URLs this server listens on. */
-  relays: Schema.Array(Schema.String),
-}).annotate({ identifier: "Device.SelfWorkerResult" })
-export type SelfWorkerResult = typeof SelfWorkerResult.Type
 
 /** Lifecycle state of a pairing invitation returned by `GET /api/experimental/pair/:id`. */
 export const PairState = Schema.Literals([

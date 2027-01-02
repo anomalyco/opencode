@@ -100,10 +100,10 @@ const layer = Layer.effect(
         .select({
           id: DeviceTable.id,
           worker_name: DeviceTable.worker_name,
-          worker_key: DeviceTable.worker_key,
+          key: DeviceTable.key,
         })
         .from(DeviceTable)
-        .where(eq(DeviceTable.worker_name, id))
+        .where(and(eq(DeviceTable.capability, "worker"), eq(DeviceTable.worker_name, id)))
         .get()
         .pipe(Effect.orDie)
 
@@ -155,20 +155,9 @@ const layer = Layer.effect(
         }).pipe(Effect.uninterruptible),
       )
 
-    const disconnectWorker = (id: Environment.ID) =>
-      locks.withLock(id)(
-        Effect.sync(() => {
-          instances.get(id)?.disconnect(new Machine.Unknown({ machine: id }))
-        }).pipe(Effect.uninterruptible),
-      )
-
     const unsubRevoke = devices.onRevoke((event) => {
       if (event.kind === "worker") {
-        const id = Environment.ID.make(event.id)
-        return event.replaced ? disconnectWorker(id) : evictWorker(id)
-      }
-      if (event.kind === "client" && event.workerId) {
-        return evictWorker(Environment.ID.make(event.workerId))
+        return evictWorker(Environment.ID.make(event.id))
       }
     })
     yield* Effect.addFinalizer(() => Effect.sync(unsubRevoke))
@@ -178,7 +167,7 @@ const layer = Layer.effect(
         const rows = yield* db
           .select({ worker_name: DeviceTable.worker_name })
           .from(DeviceTable)
-          .where(isNotNull(DeviceTable.worker_name))
+          .where(and(eq(DeviceTable.capability, "worker"), isNotNull(DeviceTable.worker_name)))
           .all()
           .pipe(Effect.orDie)
         return rows
@@ -212,7 +201,7 @@ const layer = Layer.effect(
         const found = yield* requireWorker(id)
         // The handshake proved a worker key. A key replaced since then proves a worker that is no longer this machine,
         // even when it got past the handshake before the replacement.
-        if (connection.key !== undefined && found.row.worker_key !== connection.key) return yield* new UnknownKey()
+        if (connection.key !== undefined && found.row.key !== connection.key) return yield* new UnknownKey()
         yield* found.machine.connect(connection)
       }),
       refuse: Effect.fn("Machines.refuse")(function* (id, reason) {
@@ -229,7 +218,7 @@ const layer = Layer.effect(
         const row = yield* db
           .select({ worker_name: DeviceTable.worker_name })
           .from(DeviceTable)
-          .where(and(eq(DeviceTable.worker_key, encoded), isNotNull(DeviceTable.worker_name)))
+          .where(and(eq(DeviceTable.capability, "worker"), eq(DeviceTable.key, encoded), isNotNull(DeviceTable.worker_name)))
           .get()
           .pipe(Effect.orDie)
         if (!row?.worker_name) return yield* new UnknownKey()

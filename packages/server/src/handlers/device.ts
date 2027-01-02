@@ -298,27 +298,16 @@ export namespace DeviceP2p {
             if (event.id !== ServerAuth.PASSWORD_PRINCIPAL_ID) streamTracker.revoke(event.id)
             streamTracker.revoke(DeviceStreamTracker.workerPrincipalId(event.id))
             if (event.tokenHash) streamTracker.revoke(event.tokenHash)
-            if (event.workerId) {
-              if (event.workerId !== ServerAuth.PASSWORD_PRINCIPAL_ID) streamTracker.revoke(event.workerId)
-              streamTracker.revoke(DeviceStreamTracker.workerPrincipalId(event.workerId))
-            }
             if (browserTunnel) {
               if (event.id !== ServerAuth.PASSWORD_PRINCIPAL_ID) yield* browserTunnel.revokePrincipal(event.id)
               if (event.tokenHash) yield* browserTunnel.revokePrincipal(event.tokenHash)
-              if (event.workerId && event.workerId !== ServerAuth.PASSWORD_PRINCIPAL_ID) {
-                yield* browserTunnel.revokePrincipal(event.workerId)
-              }
             }
             if (pushList) {
               if (event.id !== ServerAuth.PASSWORD_PRINCIPAL_ID) yield* pushList.removeByPrincipal(event.id)
               if (event.tokenHash) yield* pushList.removeByPrincipal(event.tokenHash)
-              if (event.workerId && event.workerId !== ServerAuth.PASSWORD_PRINCIPAL_ID) {
-                yield* pushList.removeByPrincipal(event.workerId)
-              }
             }
             if (handle) {
               yield* handle.revokeDevice(event.id)
-              if (event.workerId) yield* handle.revokeDevice(event.workerId)
             }
           }),
         )
@@ -380,7 +369,7 @@ export namespace DeviceP2p {
             if (pairedMachines.length > 0) return true
             const pairedDevices = yield* devices.list().pipe(Effect.orElseSucceed(() => []))
             return pairedDevices.some(
-              (device) => device.hasClientKey === true || device.capabilities.includes("worker"),
+              (device) => device.hasClientKey === true || device.capability === "worker",
             )
           })
 
@@ -585,7 +574,7 @@ export namespace DeviceP2p {
                         {
                           id: res.id,
                           name: res.assignedName,
-                          capabilities: res.role === "worker" ? ["worker"] : ["client"],
+                          capability: res.role === "worker" ? "worker" : "client",
                         },
                         claimId,
                       ),
@@ -865,19 +854,6 @@ export const makeDevice = Effect.gen(function* () {
     if (message !== undefined) return yield* new ForbiddenError({ message })
   })
 
-  const requirePairedClientPrincipal = Effect.fnUntraced(function* (
-    request: HttpServerRequest.HttpServerRequest,
-  ) {
-    yield* requireEnabled
-    yield* requireAllowed
-    const principal = yield* resolvePrincipal(request, auth, devices)
-    if (principal?.kind === "p2p_client" || principal?.kind === "client_token") {
-      return principal
-    }
-    return yield* new ForbiddenError({
-      message: "Worker self-registration requires a paired client device (P2P client or ocdev_ device token).",
-    })
-  })
 
   const offline = (device: string, error?: NotSent) =>
     new ServiceUnavailableError({
@@ -1003,50 +979,52 @@ export const makeDevice = Effect.gen(function* () {
       const unified = yield* devices.list({ currentDeviceId })
 
       const data: Device.Info[] = unified.map((item) => {
-        const isWorkerOnly = !item.legacy && !item.capabilities.includes("client") && item.capabilities.includes("worker")
-        const workerTargetId = isWorkerOnly ? item.id : (item.workerId ?? undefined)
-        const worker = workerTargetId !== undefined ? workerById.get(workerTargetId) : undefined
+        const pairedAt = item.pairedAt > 0 ? item.pairedAt : null
+        const lastSeen = item.lastSeen > 0 ? item.lastSeen : null
+        const current = item.current === true
 
-        let status: Device.Status
-        if (item.legacy) {
-          const trackedActive =
-            streamTracker.activeCount(item.id) > 0 ||
-            (item.tokenHash !== undefined && streamTracker.activeCount(item.tokenHash) > 0)
-          status =
-            trackedActive || item.current === true ? { type: "online", connection: { type: "http" } } : { type: "offline" }
-        } else if (isWorkerOnly) {
-          status = worker ? toDeviceStatus(worker.status) : { type: "offline" }
-        } else {
-          const p2pActive = p2p.activeConnections(item.id) > 0
-          const trackedActive = streamTracker.activeCount(item.id) > 0
-          if (worker?.status.type === "online") {
-            status = toDeviceStatus(worker.status)
-          } else if (p2pActive) {
-            status = { type: "online", connection: { type: "p2p" } }
-          } else if (trackedActive || item.current === true) {
-            status = { type: "online", connection: { type: "http" } }
-          } else if (worker?.status.type === "incompatible") {
-            status = worker.status
-          } else {
-            status = { type: "offline" }
+        if (item.capability === "worker") {
+          const worker = item.workerName !== undefined ? workerById.get(item.workerName) : undefined
+          const status: Device.Status = worker ? toDeviceStatus(worker.status) : { type: "offline" }
+          const platform =
+            item.platform ?? (worker?.status.type === "online" ? `${worker.status.os}/${worker.status.arch}` : null)
+          const runningProcesses =
+            item.workerName !== undefined ? machines.runningProcesses(Environment.ID.make(item.workerName)) : undefined
+          return {
+            id: item.id,
+            name: item.name,
+            ...(item.workerName !== undefined ? { workerName: item.workerName } : {}),
+            capability: "worker",
+            platform,
+            pairedAt,
+            lastSeen,
+            current,
+            ...(runningProcesses !== undefined && runningProcesses > 0 ? { runningProcesses } : {}),
+            status,
           }
         }
 
-        const platform =
-          item.platform ?? (worker?.status.type === "online" ? `${worker.status.os}/${worker.status.arch}` : null)
-        const runningProcesses =
-          workerTargetId !== undefined ? machines.runningProcesses(Environment.ID.make(workerTargetId)) : undefined
+        const status: Device.Status = item.legacy
+          ? streamTracker.activeCount(item.id) > 0 ||
+            (item.tokenHash !== undefined && streamTracker.activeCount(item.tokenHash) > 0) ||
+            current
+            ? { type: "online", connection: { type: "http" } }
+            : { type: "offline" }
+          : p2p.activeConnections(item.id) > 0
+            ? { type: "online", connection: { type: "p2p" } }
+            : streamTracker.activeCount(item.id) > 0 || current
+              ? { type: "online", connection: { type: "http" } }
+              : { type: "offline" }
 
         return {
           id: item.id,
           name: item.name,
-          capabilities: [...item.capabilities],
+          capability: "client",
           ...(item.legacy ? { legacy: true } : {}),
-          platform,
-          pairedAt: item.pairedAt > 0 ? item.pairedAt : null,
-          lastSeen: item.lastSeen > 0 ? item.lastSeen : null,
-          current: item.current === true,
-          ...(runningProcesses !== undefined && runningProcesses > 0 ? { runningProcesses } : {}),
+          platform: item.platform,
+          pairedAt,
+          lastSeen,
+          current,
           status,
         }
       })
@@ -1224,69 +1202,6 @@ export const makeDevice = Effect.gen(function* () {
       }
     }),
 
-    registerSelfWorker: Effect.fn("DeviceHandler.registerSelfWorker")(function* (
-      payload: Device.RegisterSelfWorkerPayload,
-      request: HttpServerRequest.HttpServerRequest,
-    ) {
-      const principal = yield* requirePairedClientPrincipal(request)
-      const keyBytes = new Uint8Array(Buffer.from(payload.key, "hex"))
-
-      const linked = yield* devices
-        .linkWorker({
-          deviceId: principal.deviceId,
-          key: keyBytes,
-          name: payload.name,
-          platform: payload.platform,
-        })
-        .pipe(
-          Effect.catchTags({
-            "Devices.InvalidKey": (err) =>
-              Effect.fail(new InvalidRequestError({ message: err.message, kind: "invalid_key", field: "key" })),
-            "Devices.ClientNotFound": (err) => Effect.fail(new ForbiddenError({ message: err.message })),
-            "Devices.KeyAlreadyPaired": (err) =>
-              Effect.fail(new ConflictError({ message: err.message, resource: err.existingId })),
-          }),
-        )
-
-      if (linked.replacedWorkerId !== null) {
-        yield* p2p.revokeDevice(linked.replacedWorkerId)
-      }
-
-      if (p2p.isAvailable()) {
-        yield* p2p.ensureBound()
-      }
-
-      const serverPub = Buffer.from(
-        yield* identity.publicKey().pipe(
-          Effect.mapError(
-            (err) =>
-              new ServiceUnavailableError({
-                message: err.message,
-                service: "identity",
-              }),
-          ),
-        ),
-      ).toString("hex")
-
-      return {
-        data: {
-          id: linked.id,
-          workerId: linked.workerId,
-          serverPub,
-          relays: [...p2p.relays()],
-        },
-      }
-    }),
-
-    removeSelfWorker: Effect.fn("DeviceHandler.removeSelfWorker")(function* (
-      request: HttpServerRequest.HttpServerRequest,
-    ) {
-      const principal = yield* requirePairedClientPrincipal(request)
-      yield* devices
-        .unlinkWorker(principal.deviceId)
-        .pipe(Effect.catchTag("Devices.ClientNotFound", (err) => Effect.fail(new ForbiddenError({ message: err.message }))))
-      return HttpApiSchema.NoContent.make()
-    }),
 
     pairCancel: Effect.fn("DeviceHandler.pairCancel")(function* (id: string) {
       yield* requireEnabled
@@ -1310,11 +1225,11 @@ export const makeDevice = Effect.gen(function* () {
         const platform =
           client !== undefined
             ? client.platform
-            : ((yield* devices.list()).find((item) => item.id === paired.id)?.platform ?? null)
+            : ((yield* devices.list()).find((item) => item.id === paired.id || item.workerName === paired.id)?.platform ?? null)
         deviceSummary = {
           id: paired.id,
           name: paired.name ?? null,
-          capabilities: [...paired.capabilities],
+          capability: paired.capability,
           platform,
         }
       }

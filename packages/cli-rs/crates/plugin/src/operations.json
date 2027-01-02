@@ -165,8 +165,6 @@
 "experimental.device.list":{"method":"GET","path":"/api/experimental/device","fields":[],"body":null,"reply":"data"},
 "experimental.device.remove":{"method":"DELETE","path":"/api/experimental/device/:id","fields":[["id","params",false,"string"]],"body":null,"reply":"empty"},
 "experimental.device.self.key":{"method":"PUT","path":"/api/experimental/device/self/key","fields":[["key","payload",false,null],["name","payload",true,null],["platform","payload",true,null]],"body":"object","reply":"data"},
-"experimental.device.self.worker.register":{"method":"POST","path":"/api/experimental/device/self/worker","fields":[["key","payload",false,null],["name","payload",true,null],["platform","payload",true,null]],"body":"object","reply":"data"},
-"experimental.device.self.worker.remove":{"method":"DELETE","path":"/api/experimental/device/self/worker","fields":[],"body":null,"reply":"empty"},
 "experimental.pair.create":{"method":"POST","path":"/api/experimental/pair","fields":[["name","payload",true,null],["workerOnly","payload",true,null]],"body":"object","reply":"data"},
 "experimental.pair.cancel":{"method":"DELETE","path":"/api/experimental/pair/:id","fields":[["id","params",false,"string"]],"body":null,"reply":"empty"},
 "experimental.pair.status":{"method":"GET","path":"/api/experimental/pair/:id","fields":[["id","params",false,"string"]],"body":null,"reply":"data"},

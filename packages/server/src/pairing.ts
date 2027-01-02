@@ -24,7 +24,7 @@ export type InvitationState = "pending" | "claimed" | "paired" | CloseReason
 export type DeviceSummary = {
   readonly id: string
   readonly name?: string
-  readonly capabilities: ReadonlyArray<Device.Capability>
+  readonly capability: Device.Capability
 }
 
 export type PairingStatus =

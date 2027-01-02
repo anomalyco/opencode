@@ -312,13 +312,13 @@ describe("Devices Phase 1 real Effect server integration", () => {
         })
         expect(listRes.status).toBe(200)
         const listBody = (yield* Effect.promise(() => listRes.json())) as {
-          data: Array<{ id: string; name: string | null; capabilities: string[]; legacy?: boolean; current: boolean }>
+          data: Array<{ id: string; name: string | null; capability: string; legacy?: boolean; current: boolean }>
         }
-        const clientEntry = listBody.data.find((d) => d.capabilities.includes("client") && !d.legacy)
+        const clientEntry = listBody.data.find((d) => d.capability === "client" && !d.legacy)
         expect(clientEntry).toBeDefined()
         expect(clientEntry!.id).toMatch(/^dev_/)
         expect(clientEntry!.name).toBe("Test Phone")
-        expect(clientEntry!.capabilities).toEqual(["client"])
+        expect(clientEntry!.capability).toBe("client")
         expect(clientEntry!.current).toBe(true)
 
         // Register a live stream handle for this client in DeviceStreamTracker.
@@ -381,12 +381,12 @@ describe("Devices Phase 1 real Effect server integration", () => {
         })
         expect(pairedRes.status).toBe(200)
         const pairedBody = (yield* Effect.promise(() => pairedRes.json())) as {
-          data: { id: string; status: string; device?: { id: string; name: string | null; capabilities: string[] } }
+          data: { id: string; status: string; device?: { id: string; name: string | null; capability: string } }
         }
         expect(pairedBody.data.status).toBe("paired")
         expect(pairedBody.data.device?.id).toMatch(/^dev_/)
         expect(pairedBody.data.device?.name).toBe("Tablet")
-        expect(pairedBody.data.device?.capabilities).toEqual(["client"])
+        expect(pairedBody.data.device?.capability).toBe("client")
 
         // Second invitation: pending -> cancelled via DELETE.
         const pair2Res = yield* srv.req("/api/pair", {
@@ -586,7 +586,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
         })
         expect(listRes.status).toBe(200)
         const listBody = (yield* Effect.promise(() => listRes.json())) as {
-          data: Array<{ id: string; capabilities: string[]; legacy?: boolean; platform: string | null; current: boolean }>
+          data: Array<{ id: string; capability: string; legacy?: boolean; platform: string | null; current: boolean }>
         }
         const oldEntry = listBody.data.find((d) => d.legacy === true)
         expect(oldEntry).toBeDefined()
@@ -943,149 +943,42 @@ describe("Devices Phase 1 real Effect server integration", () => {
     return { id: enrolled.id, clientKey, duplex, send }
   })
 
-  it.live("6. POST /api/experimental/device/self/worker validates principal/key, registers idempotently, and unifies device list", () =>
-    Effect.gen(function* () {
-      const srv = yield* bootRealEffectServer({ devicesFlag: true })
-      const workerKey1 = new Uint8Array(randomBytes(32))
-      const workerKey2 = new Uint8Array(randomBytes(32))
-      const workerKey1Hex = Buffer.from(workerKey1).toString("hex")
-      const workerKey2Hex = Buffer.from(workerKey2).toString("hex")
-
-      // Password-only and legacy session callers are rejected with 403.
-      const pwRes = yield* srv.req("/api/experimental/device/self/worker", {
-        method: "POST",
-        headers: { authorization: PASSWORD_AUTH, "content-type": "application/json" },
-        body: JSON.stringify({ key: workerKey1Hex }),
-      })
-      expect(pwRes.status).toBe(403)
-
-      const legacyToken = ServerAuth.issueSession({ password: Option.some(PASSWORD), username: "opencode" })!
-      const legacyRes = yield* srv.req("/api/experimental/device/self/worker", {
-        method: "POST",
-        headers: { authorization: basicAuth(legacyToken), "content-type": "application/json" },
-        body: JSON.stringify({ key: workerKey1Hex }),
-      })
-      expect(legacyRes.status).toBe(403)
-
-      const desktop = yield* attachDesktopP2p(srv)
-
-      // Bad key, base64url, or uppercase hex -> 400; claiming own client key -> 409.
-      expect((yield* desktop.send("POST", "/api/experimental/device/self/worker", { key: "bad" })).status).toBe(400)
-      expect(
-        (
-          yield* desktop.send("POST", "/api/experimental/device/self/worker", {
-            key: Devices.encodePublicKey(workerKey1),
-          })
-        ).status,
-      ).toBe(400)
-      expect(
-        (yield* desktop.send("POST", "/api/experimental/device/self/worker", { key: workerKey1Hex.toUpperCase() }))
-          .status,
-      ).toBe(400)
-      expect(
-        (
-          yield* desktop.send("POST", "/api/experimental/device/self/worker", {
-            key: Buffer.from(desktop.clientKey).toString("hex"),
-          })
-        ).status,
-      ).toBe(409)
-
-      // Lowercase hex key registers cleanly; retry is idempotent; new key rotates in place.
-      const reg = yield* desktop.send("POST", "/api/experimental/device/self/worker", {
-        key: workerKey1Hex,
-        name: "Dax MacBook",
-        platform: "darwin/arm64",
-      })
-      expect(reg.status).toBe(200)
-      const regData = (
-        JSON.parse(reg.body) as {
-          data: { id: string; workerId: string; serverPub: string; relays: string[] }
-        }
-      ).data
-      expect(regData.id).toBe(desktop.id)
-      expect(regData.workerId).toBe("dax-macbook")
-      expect("assignedName" in regData).toBe(false)
-      expect("relayUrls" in regData).toBe(false)
-      expect(regData.serverPub).toMatch(/^[0-9a-f]{64}$/)
-      expect(Array.isArray(regData.relays)).toBe(true)
-
-      const retry = yield* desktop.send("POST", "/api/experimental/device/self/worker", {
-        key: workerKey1Hex,
-      })
-      expect(retry.status).toBe(200)
-      expect((JSON.parse(retry.body) as { data: { workerId: string } }).data.workerId).toBe("dax-macbook")
-
-      const rotated = yield* desktop.send("POST", "/api/experimental/device/self/worker", {
-        key: workerKey2Hex,
-      })
-      expect(rotated.status).toBe(200)
-      expect((JSON.parse(rotated.body) as { data: { workerId: string } }).data.workerId).toBe("dax-macbook")
-
-      // Unified device list folds dax-macbook into the desktop row.
-      const list = JSON.parse((yield* desktop.send("GET", "/api/experimental/device")).body) as {
-        data: Array<{ id: string; capabilities: string[]; current: boolean }>
-      }
-      expect(list.data.some((d) => d.id === "dax-macbook")).toBe(false)
-      expect(list.data.find((d) => d.id === desktop.id)).toMatchObject({
-        id: desktop.id,
-        capabilities: ["client", "worker"],
-        current: true,
-      })
-    }),
-  )
-
-  it.live("7. DELETE /api/experimental/device/self/worker unlinks worker capability without disconnecting the client", () =>
-    Effect.gen(function* () {
-      const srv = yield* bootRealEffectServer({ devicesFlag: true })
-      const desktop = yield* attachDesktopP2p(srv)
-      const workerKeyHex = randomBytes(32).toString("hex")
-
-      expect(
-        (
-          yield* desktop.send("POST", "/api/experimental/device/self/worker", {
-            key: workerKeyHex,
-          })
-        ).status,
-      ).toBe(200)
-
-      expect((yield* desktop.send("DELETE", "/api/experimental/device/self/worker")).status).toBe(204)
-      expect(desktop.duplex.destroyed).toBe(false)
-
-      const list = JSON.parse((yield* desktop.send("GET", "/api/experimental/device")).body) as {
-        data: Array<{ id: string; capabilities: string[] }>
-      }
-      const row = list.data.find((d) => d.id === desktop.id)
-      expect(row?.capabilities).toEqual(["client"])
-
-      // Also works via an ocdev_ device token.
-      const tokenClient = yield* srv.devices.createTokenClient({ name: "Web Desktop", platform: "darwin" })
-      const tokenReg = yield* srv.req("/api/experimental/device/self/worker", {
-        method: "POST",
-        headers: { authorization: basicAuth(tokenClient.token), "content-type": "application/json" },
-        body: JSON.stringify({ key: randomBytes(32).toString("hex") }),
-      })
-      expect(tokenReg.status).toBe(200)
-      const tokenDel = yield* srv.req("/api/experimental/device/self/worker", {
-        method: "DELETE",
-        headers: { authorization: basicAuth(tokenClient.token) },
-      })
-      expect(tokenDel.status).toBe(204)
-    }),
-  )
-
-  it.live("8. linked worker connects over device/link and DELETE /api/experimental/device/:id revokes both", () =>
+  it.live("6. client and worker appear as separate rows with independent status and independent removal", () =>
     Effect.gen(function* () {
       const srv = yield* bootRealEffectServer({ devicesFlag: true })
       const desktop = yield* attachDesktopP2p(srv)
       const workerSeed = new Uint8Array(randomBytes(32))
       const workerIdentity = Identity.fromSeed(workerSeed)
 
-      const reg = yield* desktop.send("POST", "/api/experimental/device/self/worker", {
-        key: Buffer.from(workerIdentity.publicKey).toString("hex"),
+      // /api/experimental/device/self/worker is removed.
+      expect(
+        (
+          yield* desktop.send("POST", "/api/experimental/device/self/worker", {
+            key: Buffer.from(workerIdentity.publicKey).toString("hex"),
+          })
+        ).status,
+      ).toBe(404)
+      expect((yield* desktop.send("DELETE", "/api/experimental/device/self/worker")).status).toBe(404)
+
+      yield* srv.devices.enrollP2pDevice({
+        key: workerIdentity.publicKey,
+        role: "worker",
         name: "Dax MacBook",
       })
-      expect(reg.status).toBe(200)
-      // Connect the linked worker directly over an authenticated Link stream.
+
+      // Before the worker connects, the client is online while the worker is independently offline.
+      const initialList = JSON.parse((yield* desktop.send("GET", "/api/experimental/device")).body) as {
+        data: Array<{ id: string; workerName?: string; capability: string; current: boolean; status: { type: string } }>
+      }
+      const initialWorker = initialList.data.find((d) => d.capability === "worker")
+      const initialClient = initialList.data.find((d) => d.id === desktop.id)
+      expect(initialWorker?.id).toMatch(/^dev_/)
+      expect(initialWorker?.workerName).toBe("dax-macbook")
+      expect(initialWorker?.status.type).toBe("offline")
+      expect(initialClient).toMatchObject({ id: desktop.id, capability: "client", current: true })
+      expect(initialClient?.status.type).toBe("online")
+
+      // Connect the worker directly over an authenticated Link stream.
       const machines = Context.get(srv.context, Machines.Service)
       const toHome = yield* Queue.unbounded<Uint8Array, Cause.Done>()
       const toWorker = yield* Queue.unbounded<Uint8Array, Cause.Done>()
@@ -1123,25 +1016,43 @@ describe("Devices Phase 1 real Effect server integration", () => {
         version: "0.3.0",
       })
 
-      // Wait until the unified row shows worker online.
+      // Wait until the worker row shows online (without merging version onto the client row).
       yield* Effect.gen(function* () {
         for (let i = 0; i < 40; i++) {
           const list = JSON.parse((yield* desktop.send("GET", "/api/experimental/device")).body) as {
-            data: Array<{ id: string; status: { type: string; version?: string } }>
+            data: Array<{ id: string; workerName?: string; status: { type: string; version?: string } }>
           }
-          if (list.data.find((d) => d.id === desktop.id)?.status.version === "0.3.0") return
+          if (list.data.find((d) => d.workerName === "dax-macbook")?.status.version === "0.3.0") {
+            expect(list.data.find((d) => d.id === desktop.id)?.status.version).toBeUndefined()
+            return
+          }
           yield* Effect.sleep("25 millis")
         }
-        throw new Error("Linked worker did not come online")
+        throw new Error("Worker did not come online")
       })
 
-      // Atomic DELETE removes both client and linked worker and destroys the live duplex.
-      const del = yield* srv.req(`/api/experimental/device/${desktop.id}`, {
+      // Deleting the client destroys only the client and leaves the worker row intact.
+      const delClient = yield* srv.req(`/api/experimental/device/${desktop.id}`, {
         method: "DELETE",
         headers: { authorization: PASSWORD_AUTH },
       })
-      expect(del.status).toBe(204)
+      expect(delClient.status).toBe(204)
       expect(desktop.duplex.destroyed).toBe(true)
+
+      const afterClientDel = (yield* Effect.promise(() =>
+        srv.req("/api/experimental/device", { headers: { authorization: PASSWORD_AUTH } }).pipe(
+          Effect.flatMap((r) => Effect.promise(() => r.json())),
+          Effect.runPromise,
+        ),
+      )) as { data: Array<{ id: string; workerName?: string }> }
+      expect(afterClientDel.data.map((d) => d.workerName)).toEqual(["dax-macbook"])
+
+      // Deleting the worker by worker_name removes the worker row.
+      const delWorker = yield* srv.req("/api/experimental/device/dax-macbook", {
+        method: "DELETE",
+        headers: { authorization: PASSWORD_AUTH },
+      })
+      expect(delWorker.status).toBe(204)
 
       const finalList = (yield* Effect.promise(() =>
         srv.req("/api/experimental/device", { headers: { authorization: PASSWORD_AUTH } }).pipe(
@@ -1423,11 +1334,11 @@ describe("Devices Phase 1 real Effect server integration", () => {
       // ticket, then flip devices: false and verify teardown, followed by devices: true re-binding cleanly.
       const desktop = yield* attachDesktopP2p(srv)
       const workerIdentity = Identity.fromSeed(new Uint8Array(randomBytes(32)))
-      const reg = yield* desktop.send("POST", "/api/experimental/device/self/worker", {
-        key: Buffer.from(workerIdentity.publicKey).toString("hex"),
+      yield* srv.devices.enrollP2pDevice({
+        key: workerIdentity.publicKey,
+        role: "worker",
         name: "h8-worker",
       })
-      expect(reg.status).toBe(200)
 
       const [wServer, wClient] = MemoryPeerStream.pair(4)
       const wLink = makePairConn(workerIdentity.publicKey, wServer, P2p.PROTOCOL_LINK)
@@ -1452,9 +1363,9 @@ describe("Devices Phase 1 real Effect server integration", () => {
       // Wait until the worker link is registered online.
       for (let i = 0; i < 40; i++) {
         const list = JSON.parse((yield* desktop.send("GET", "/api/experimental/device")).body) as {
-          data: Array<{ id: string; status: { type: string; version?: string } }>
+          data: Array<{ id: string; workerName?: string; status: { type: string; version?: string } }>
         }
-        if (list.data.find((d) => d.id === desktop.id)?.status.version === "0.2.0") break
+        if (list.data.find((d) => d.workerName === "h8-worker")?.status.version === "0.2.0") break
         yield* Effect.sleep("25 millis")
       }
 
@@ -1642,10 +1553,9 @@ describe("Devices Phase 1 real Effect server integration", () => {
       expect(p2pDiff.status).toBe(409)
 
       // Worker key conflict -> 409.
-      const workerKeyHex = randomBytes(32).toString("hex")
-      expect((yield* desktop.send("POST", "/api/experimental/device/self/worker", { key: workerKeyHex })).status).toBe(
-        200,
-      )
+      const workerKeyBytes = new Uint8Array(randomBytes(32))
+      const workerKeyHex = Buffer.from(workerKeyBytes).toString("hex")
+      yield* srv.devices.enrollP2pDevice({ key: workerKeyBytes, role: "worker", name: "conflict-worker" })
       expect((yield* put(srv, basicAuth(otherToken.token), { key: workerKeyHex })).status).toBe(409)
       expect((yield* put(srv, PASSWORD_AUTH, { key: workerKeyHex })).status).toBe(409)
 
@@ -1846,7 +1756,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
       expect(
         yield* srv.pairing.consumeP2p(
           workerInv.id,
-          { id: "linux-gpu", name: "linux-gpu", capabilities: ["worker"] },
+          { id: "linux-gpu", name: "linux-gpu", capability: "worker" },
           claimId,
         ),
       ).toBe(true)
@@ -1857,7 +1767,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
         data: {
           id: workerInv.id,
           status: "paired",
-          device: { id: "linux-gpu", name: "linux-gpu", capabilities: ["worker"], platform: "linux/x64" },
+          device: { id: "linux-gpu", name: "linux-gpu", capability: "worker", platform: "linux/x64" },
         },
       })
 

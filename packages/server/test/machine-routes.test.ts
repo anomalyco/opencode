@@ -143,7 +143,7 @@ it.live("refuses Windows network shares and device paths with 400 before asking 
     yield* Effect.gen(function* () {
       while (true) {
         const list = yield* Effect.promise(() => server.api.experimental.device.list())
-        if (list.some((d) => d.id === "win" && d.status.type === "online")) return
+        if (list.some((d) => d.workerName === "win" && d.status.type === "online")) return
         yield* turn
       }
     })
@@ -200,7 +200,7 @@ it.live("a file ticket reads its one path without credentials and authenticates 
     yield* Effect.gen(function* () {
       while (true) {
         const list = yield* Effect.promise(() => server.api.experimental.device.list())
-        if (list.some((d) => d.id === "gpu" && d.status.type === "online")) return
+        if (list.some((d) => d.workerName === "gpu" && d.status.type === "online")) return
         yield* turn
       }
     })
