@@ -158,32 +158,42 @@ pub fn hide_window(host: &mut dyn WindowsHost, tx: &mut Tx) {
 }
 
 /// Applies the last-window hide/defer policy for a main window given whether `others` remain.
-fn finish_main_close(host: &mut dyn WindowsHost, others: bool, tx: &mut Tx) {
-    #[cfg(target_arch = "wasm32")]
-    let _ = host;
+/// Returns whether the window stays; the caller closes it otherwise.
+#[cfg(not(target_arch = "wasm32"))]
+fn keeps_main_window(host: &mut dyn WindowsHost, others: bool, tx: &mut Tx) -> bool {
     match close_window(others, cfg!(target_os = "macos")) {
-        CloseWindow::Close => {
-            #[cfg(not(target_arch = "wasm32"))]
-            if !cfg!(target_os = "macos") && !others && host.defer_last_close(tx) {
-                return;
-            }
-            tx.close_window();
-        }
-        // A run without the window list (headless) has nothing to hide with.
+        CloseWindow::Close => !cfg!(target_os = "macos") && !others && host.defer_last_close(tx),
         CloseWindow::Hide => {
-            #[cfg(target_arch = "wasm32")]
-            tx.close_window();
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let id = host.window_snapshot().id.to_owned();
-                if registry::contains_open(&id) {
-                    hide_window(host, tx);
-                } else {
-                    tx.close_window();
-                }
+            // A run without the window list (headless) has nothing to hide with.
+            let listed = registry::contains_open(host.window_snapshot().id);
+            if listed {
+                hide_window(host, tx);
             }
+            listed
         }
     }
+}
+
+/// The native close button: whether the window stays (hidden or deferred) instead of closing,
+/// by the same policy as Close Window.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn defers_native_close(host: &mut dyn WindowsHost, tx: &mut Tx) -> bool {
+    if host.window_snapshot().is_settings {
+        return false;
+    }
+    let others = other_windows(host);
+    keeps_main_window(host, others, tx)
+}
+
+/// Closes a main window unless the last-window policy keeps it.
+fn finish_main_close(host: &mut dyn WindowsHost, others: bool, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    let _ = (host, others);
+    #[cfg(not(target_arch = "wasm32"))]
+    if keeps_main_window(host, others, tx) {
+        return;
+    }
+    tx.close_window();
 }
 
 /// ⇧⌘W and Close Window.

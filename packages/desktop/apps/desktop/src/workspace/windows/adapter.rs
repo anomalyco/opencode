@@ -575,6 +575,13 @@ impl App {
         crate::background_notice::holds_quit(self, tx)
     }
 
+    /// The native close button: whether the window stays instead of closing.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn defers_native_close(&mut self, tx: &mut Tx) -> bool {
+        ensure_env();
+        close::defers_native_close(self, tx)
+    }
+
     /// ⇧⌘W and Close Window.
     pub(crate) fn close_window(&mut self, tx: &mut Tx) {
         ensure_env();
