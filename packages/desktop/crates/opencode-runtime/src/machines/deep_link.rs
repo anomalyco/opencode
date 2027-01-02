@@ -91,20 +91,76 @@ pub fn jump(url: &str, own: &str) -> Option<Jump> {
     }
 }
 
-/// The window a `<own>://console/authorized?window=<id>` link names.
-pub fn console_return(url: &str, own: &str) -> Option<String> {
+/// Parses a `<own>://link#<token>`, `opencode://link#<token>`, `opencode-rune://link#<token>`,
+/// or `https://opencode.ai/link#<token>` deep link (also accepting legacy `pair#`), returning
+/// the canonical 22-character token with exact case preserved.
+pub fn pair_code(url: &str, own: &str) -> Option<String> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    if scheme.eq_ignore_ascii_case("https") {
+        let (before, frag) = rest.split_once('#')?;
+        let before = before.split_once('?').map_or(before, |(b, _)| b);
+        let (host, path) = before.split_once('/')?;
+        if !host.eq_ignore_ascii_case("opencode.ai") {
+            return None;
+        }
+        let seg = path.trim_end_matches('/');
+        if !seg.eq_ignore_ascii_case("link") && !seg.eq_ignore_ascii_case("pair") {
+            return None;
+        }
+        let code = frag.trim_ascii();
+        return opencode_kit::pairing::is_pair_token(code).then(|| code.to_owned());
+    }
+    if !scheme.eq_ignore_ascii_case(own)
+        && !scheme.eq_ignore_ascii_case("opencode")
+        && !scheme.eq_ignore_ascii_case("opencode-rune")
+    {
+        return None;
+    }
+    let (before, frag) = rest.split_once('#')?;
+    let host = before.split_once('?').map_or(before, |(h, _)| h).trim_end_matches('/');
+    if !host.eq_ignore_ascii_case("link") && !host.eq_ignore_ascii_case("pair") {
+        return None;
+    }
+    let code = frag.trim_ascii();
+    opencode_kit::pairing::is_pair_token(code).then(|| code.to_owned())
+}
+
+/// A return link from OpenCode Console, carrying the originating window identifier from
+/// `?window=<id>` when present and valid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConsoleReturn {
+    /// `<own>://console/authorized` (optionally `?window=<id>`).
+    Authorized(Option<String>),
+    /// `<own>://go/activated` (optionally `?window=<id>`).
+    GoActivated(Option<String>),
+}
+
+/// Parses a `<own>://console/authorized` or `<own>://go/activated` return link, with or without
+/// `?window=<id>`. Missing or invalid `window` values (empty, over 256 bytes, or containing control
+/// characters) yield `None` so the caller falls back to the main window.
+pub fn console_return(url: &str, own: &str) -> Option<ConsoleReturn> {
     let (scheme, rest) = url.trim().split_once("://")?;
     if !scheme.eq_ignore_ascii_case(own) {
         return None;
     }
     let rest = rest.split_once('#').map_or(rest, |(before, _)| before);
-    let (path, query) = rest.split_once('?')?;
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let (host, tail) = path.split_once('/')?;
-    if !host.eq_ignore_ascii_case("console") || tail.trim_end_matches('/') != "authorized" {
-        return None;
-    }
-    let id = query.split('&').find_map(|pair| pair.strip_prefix("window=")).map(unpercent)?;
-    (!id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)).then_some(id)
+    let tail = tail.trim_end_matches('/');
+    let make: fn(Option<String>) -> ConsoleReturn =
+        if host.eq_ignore_ascii_case("console") && tail == "authorized" {
+            ConsoleReturn::Authorized
+        } else if host.eq_ignore_ascii_case("go") && tail == "activated" {
+            ConsoleReturn::GoActivated
+        } else {
+            return None;
+        };
+    let window = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("window="))
+        .map(unpercent)
+        .filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control));
+    Some(make(window))
 }
 
 /// Whether a notification click id is a single non-empty, non-traversal identifier without path

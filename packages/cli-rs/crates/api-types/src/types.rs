@@ -17,6 +17,22 @@ pub struct ServerInfoCapabilities {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ServerInfoExperimentalDevices {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub management: Option<bool>,
+    #[serde(rename = "p2pPairing", default, skip_serializing_if = "Option::is_none")]
+    pub p2p_pairing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relays: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ServerInfoExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<ServerInfoExperimentalDevices>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ServerInfo {
     pub version: String,
     pub pid: i64,
@@ -26,15 +42,27 @@ pub struct ServerInfo {
     pub paths: ServerInfoPaths,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<ServerInfoCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ServerInfoExperimental>,
 }
 
 /// Output of `Client::server_info`.
 pub type ServerInfoOutput = ServerInfo;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PairingCodeExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(rename = "p2pPublished", default, skip_serializing_if = "Option::is_none")]
+    pub p2p_published: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PairingCode {
     pub code: String,
     pub expires_in: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<PairingCodeExperimental>,
 }
 
 /// Output of `Client::server_pair`.
@@ -44,6 +72,7 @@ pub type ServerPairOutput = PairingCode;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ServerConnectInput {
     pub code: String,
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -9532,8 +9561,6 @@ pub struct JobImage {
     pub progress: Option<JobProgress>,
     pub path: String,
     pub model: String,
-    #[serde(rename = "callID", default, skip_serializing_if = "Option::is_none")]
-    pub call_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -9549,8 +9576,6 @@ pub struct JobVideo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<JobProgress>,
     pub path: String,
-    #[serde(rename = "callID", default, skip_serializing_if = "Option::is_none")]
-    pub call_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -9715,15 +9740,6 @@ impl JobInfo {
         match self {
             Self::Image(value) => Some(value.path.as_str()),
             Self::Video(value) => Some(value.path.as_str()),
-            Self::Shell(_) | Self::Subagent(_) | Self::Codemode(_) | Self::Unknown(_) => None,
-        }
-    }
-
-    /// The `callID` field, of the members that have it.
-    pub fn call_id(&self) -> Option<&str> {
-        match self {
-            Self::Image(value) => value.call_id.as_deref(),
-            Self::Video(value) => value.call_id.as_deref(),
             Self::Shell(_) | Self::Subagent(_) | Self::Codemode(_) | Self::Unknown(_) => None,
         }
     }
@@ -12010,8 +12026,39 @@ pub struct ExperimentalBlobRemoveInput {
     pub blob_id: BlobID,
 }
 
-/// Output of `Client::experimental_browser_tunnel`.
-pub type ExperimentalBrowserTunnelOutput = bool;
+/// Input of `Client::experimental_browser_tunnel_token`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalBrowserTunnelTokenInput {
+    pub x_opencode_ticket: Option<String>,
+    pub connection_id: String,
+    pub protocol: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct BrowserTunnelToken {
+    pub ticket: String,
+    #[serde(rename = "expiresIn")]
+    pub expires_in: i64,
+    pub protocol: i64,
+    pub path: String,
+}
+
+/// Output of `Client::experimental_browser_tunnel_token`.
+pub type ExperimentalBrowserTunnelTokenOutput = BrowserTunnelToken;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct BrowserTunnelTarget {
+    pub host: String,
+    pub port: i64,
+}
+
+/// Input of `Client::experimental_browser_tunnel_grant`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalBrowserTunnelGrantInput {
+    pub connection_id: String,
+    pub target: BrowserTunnelTarget,
+    pub ports: Option<Vec<i64>>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct AutomationTriggerAt {
@@ -12634,117 +12681,88 @@ pub struct ExperimentalArtifactsViewInput {
 }
 
 literal_enum! {
-/// `Job.Kind`
-JobKind {
-    Shell => "shell",
-    Subagent => "subagent",
-    Image => "image",
-    Video => "video",
-    Codemode => "codemode",
+/// `Device.Capability`
+DeviceCapability {
+    Client => "client",
+    Worker => "worker",
 }
-}
-
-/// Input of `Client::experimental_job_list`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ExperimentalJobListInput {
-    pub session_id: Option<SessionID>,
-    pub kind: Option<JobKind>,
-    pub status: Option<JobStatus>,
-    pub descendants: Option<bool>,
-}
-
-/// Output of `Client::experimental_job_list`.
-pub type ExperimentalJobListOutput = Vec<JobInfo>;
-
-/// Input of `Client::experimental_job_cancel`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ExperimentalJobCancelInput {
-    pub id: String,
-    pub quiet: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct MachineStatusUnpaired {
-    pub r#type: tag::Unpaired,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct MachineStatusOffline {
+pub struct DeviceStatusOffline {
     pub r#type: tag::Offline,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct MachineTransportWebsocket {
-    pub r#type: tag::Websocket,
-}
-
 literal_enum! {
-MachineTransportIrohRoutePath {
+DeviceTransportP2pRoutePath {
     Direct => "direct",
     Relayed => "relayed",
 }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MachineTransportIrohRoute {
-    pub path: MachineTransportIrohRoutePath,
-    #[serde(serialize_with = "crate::ser::number")]
-    pub rtt: f64,
+pub struct DeviceTransportP2pRoute {
+    pub path: DeviceTransportP2pRoutePath,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub rtt: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct MachineTransportIroh {
-    pub r#type: tag::Iroh,
+pub struct DeviceTransportP2p {
+    pub r#type: tag::P2p,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub route: Option<MachineTransportIrohRoute>,
+    pub route: Option<DeviceTransportP2pRoute>,
 }
 
-/// `Machine.Transport`, tagged by `type`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct DeviceTransportHttp {
+    pub r#type: tag::Http,
+}
+
+/// `Device.Transport`, tagged by `type`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
-pub enum MachineTransport {
-    Websocket(MachineTransportWebsocket),
-    Iroh(MachineTransportIroh),
+pub enum DeviceTransport {
+    P2p(DeviceTransportP2p),
+    Http(DeviceTransportHttp),
     /// A member this client does not know, kept as it arrived.
     Unknown(serde_json::Value),
 }
 
-impl<'de> Deserialize<'de> for MachineTransport {
+impl<'de> Deserialize<'de> for DeviceTransport {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         crate::de::union(deserializer, Self::from_raw)
     }
 }
 
-impl MachineTransport {
+impl DeviceTransport {
     pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
         match raw.field("type").as_str() {
-            Some("websocket") => raw.variant().map(Self::Websocket),
-            Some("iroh") => raw.variant().map(Self::Iroh),
+            Some("p2p") => raw.variant().map(Self::P2p),
+            Some("http") => raw.variant().map(Self::Http),
             _ => raw.unknown().map(Self::Unknown),
         }
     }
 }
 
-impl MachineTransport {
+impl DeviceTransport {
     /// The `type` tag, also of an unknown member.
     pub fn tag(&self) -> &str {
         match self {
-            Self::Websocket(value) => value.r#type.as_str(),
-            Self::Iroh(value) => value.r#type.as_str(),
+            Self::P2p(value) => value.r#type.as_str(),
+            Self::Http(value) => value.r#type.as_str(),
             Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct MachineStatusOnline {
+pub struct DeviceStatusOnline {
     pub r#type: tag::Online,
-    pub os: String,
-    pub arch: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connection: Option<MachineTransport>,
+    pub connection: Option<DeviceTransport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -12797,33 +12815,31 @@ impl MachineRefusal {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MachineStatusIncompatible {
+pub struct DeviceStatusIncompatible {
     pub r#type: tag::Incompatible,
     pub reason: MachineRefusal,
 }
 
-/// `Machine.Status`, tagged by `type`.
+/// `Device.Status`, tagged by `type`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
-pub enum MachineStatus {
-    Unpaired(MachineStatusUnpaired),
-    Offline(MachineStatusOffline),
-    Online(MachineStatusOnline),
-    Incompatible(MachineStatusIncompatible),
+pub enum DeviceStatus {
+    Offline(DeviceStatusOffline),
+    Online(DeviceStatusOnline),
+    Incompatible(DeviceStatusIncompatible),
     /// A member this client does not know, kept as it arrived.
     Unknown(serde_json::Value),
 }
 
-impl<'de> Deserialize<'de> for MachineStatus {
+impl<'de> Deserialize<'de> for DeviceStatus {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         crate::de::union(deserializer, Self::from_raw)
     }
 }
 
-impl MachineStatus {
+impl DeviceStatus {
     pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
         match raw.field("type").as_str() {
-            Some("unpaired") => raw.variant().map(Self::Unpaired),
             Some("offline") => raw.variant().map(Self::Offline),
             Some("online") => raw.variant().map(Self::Online),
             Some("incompatible") => raw.variant().map(Self::Incompatible),
@@ -12832,11 +12848,10 @@ impl MachineStatus {
     }
 }
 
-impl MachineStatus {
+impl DeviceStatus {
     /// The `type` tag, also of an unknown member.
     pub fn tag(&self) -> &str {
         match self {
-            Self::Unpaired(value) => value.r#type.as_str(),
             Self::Offline(value) => value.r#type.as_str(),
             Self::Online(value) => value.r#type.as_str(),
             Self::Incompatible(value) => value.r#type.as_str(),
@@ -12846,167 +12861,220 @@ impl MachineStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MachineInfo {
+pub struct DeviceInfo {
     pub id: String,
-    pub status: MachineStatus,
-}
-
-/// Output of `Client::experimental_machine_list`.
-pub type ExperimentalMachineListOutput = Vec<MachineInfo>;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct MachineReach {
-    pub r#type: tag::Url,
-    pub url: String,
-}
-
-/// Input of `Client::experimental_machine_add`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ExperimentalMachineAddInput {
-    pub name: String,
-    pub reach: Vec<MachineReach>,
-    pub replace: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct MachineInviteReachItemIroh {
-    pub r#type: tag::Iroh,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub name: Option<Option<String>>,
+    #[serde(rename = "workerName", default, skip_serializing_if = "Option::is_none")]
+    pub worker_name: Option<String>,
+    pub capability: DeviceCapability,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relays: Option<Vec<String>>,
+    pub legacy: Option<bool>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub platform: Option<Option<String>>,
+    #[serde(
+        rename = "pairedAt",
+        default,
+        deserialize_with = "crate::de::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub paired_at: Option<Option<i64>>,
+    #[serde(
+        rename = "lastSeen",
+        default,
+        deserialize_with = "crate::de::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_seen: Option<Option<i64>>,
+    pub current: bool,
+    pub status: DeviceStatus,
+    #[serde(rename = "runningProcesses", default, skip_serializing_if = "Option::is_none")]
+    pub running_processes: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum MachineInviteReachItem {
-    Url(MachineReach),
-    Iroh(MachineInviteReachItemIroh),
-    /// A member this client does not know, kept as it arrived.
-    Unknown(serde_json::Value),
+/// Output of `Client::experimental_device_list`.
+pub type ExperimentalDeviceListOutput = Vec<DeviceInfo>;
+
+/// Input of `Client::experimental_device_remove`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalDeviceRemoveInput {
+    pub id: String,
 }
 
-impl<'de> Deserialize<'de> for MachineInviteReachItem {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        crate::de::union(deserializer, Self::from_raw)
-    }
-}
-
-impl MachineInviteReachItem {
-    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
-        match raw.field("type").as_str() {
-            Some("url") => raw.variant().map(Self::Url),
-            Some("iroh") => raw.variant().map(Self::Iroh),
-            _ => raw.unknown().map(Self::Unknown),
-        }
-    }
-}
-
-impl MachineInviteReachItem {
-    /// The `type` tag, also of an unknown member.
-    pub fn tag(&self) -> &str {
-        match self {
-            Self::Url(value) => value.r#type.as_str(),
-            Self::Iroh(value) => value.r#type.as_str(),
-            Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
-        }
-    }
+/// Input of `Client::experimental_device_self_key`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalDeviceSelfKeyInput {
+    pub key: String,
+    pub name: Option<String>,
+    pub platform: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct MachineInvite {
-    pub name: String,
-    pub join: String,
+pub struct DeviceSelfKeyResult {
+    pub id: String,
+    #[serde(rename = "serverPub")]
+    pub server_pub: String,
+    #[serde(rename = "serverPeerId")]
+    pub server_peer_id: String,
+    pub relays: Vec<String>,
+}
+
+/// Output of `Client::experimental_device_self_key`.
+pub type ExperimentalDeviceSelfKeyOutput = DeviceSelfKeyResult;
+
+/// Input of `Client::experimental_pair_create`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalPairCreateInput {
+    pub name: Option<String>,
+    pub worker_only: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct DevicePairResult {
+    pub id: String,
+    pub code: String,
     pub expires: i64,
-    pub reach: Vec<MachineInviteReachItem>,
+    #[serde(rename = "serverPub", default, skip_serializing_if = "Option::is_none")]
+    pub server_pub: Option<String>,
+    #[serde(rename = "p2pPublished", default, skip_serializing_if = "Option::is_none")]
+    pub p2p_published: Option<bool>,
 }
 
-/// Output of `Client::experimental_machine_add`.
-pub type ExperimentalMachineAddOutput = MachineInvite;
+/// Output of `Client::experimental_pair_create`.
+pub type ExperimentalPairCreateOutput = DevicePairResult;
 
-/// Input of `Client::experimental_machine_remove`.
+/// Input of `Client::experimental_pair_join`.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct ExperimentalMachineRemoveInput {
+pub struct ExperimentalPairJoinInput {
+    pub code: String,
+    pub key: String,
+    pub sig: String,
+    pub name: Option<String>,
+    pub platform: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct DevicePairJoinResult {
+    pub id: String,
     pub name: String,
+    #[serde(rename = "serverPub")]
+    pub server_pub: String,
+}
+
+/// Output of `Client::experimental_pair_join`.
+pub type ExperimentalPairJoinOutput = DevicePairJoinResult;
+
+/// Input of `Client::experimental_pair_cancel`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalPairCancelInput {
+    pub id: String,
+}
+
+/// Input of `Client::experimental_pair_status`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalPairStatusInput {
+    pub id: String,
 }
 
 literal_enum! {
-/// `Machine.UpdateMode`
-MachineUpdateMode {
-    Drain => "drain",
-    Force => "force",
-}
-}
-
-/// Input of `Client::experimental_machine_update`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ExperimentalMachineUpdateInput {
-    pub name: String,
-    pub version: Option<String>,
-    pub mode: Option<MachineUpdateMode>,
-}
-
-string_type!(MachineVersion, "`Machine.Version`");
-
-literal_enum! {
-/// `Machine.UpdateState`
-MachineUpdateState {
-    Downloading => "downloading",
-    Draining => "draining",
-    Restarting => "restarting",
-    UpToDate => "up-to-date",
+/// `Device.PairState`
+DevicePairState {
+    Pending => "pending",
+    Paired => "paired",
+    Cancelled => "cancelled",
+    Expired => "expired",
+    Policy => "policy",
 }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MachineUpdateResult {
-    pub machine: String,
-    pub version: MachineVersion,
-    pub state: MachineUpdateState,
-    #[serde(rename = "runningProcesses", default, skip_serializing_if = "Option::is_none")]
-    pub running_processes: Option<i64>,
-    #[serde(rename = "activeForwards", default, skip_serializing_if = "Option::is_none")]
-    pub active_forwards: Option<i64>,
+pub struct DeviceSummary {
+    pub id: String,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub name: Option<Option<String>>,
+    pub capability: DeviceCapability,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub platform: Option<Option<String>>,
 }
 
-/// Output of `Client::experimental_machine_update`.
-pub type ExperimentalMachineUpdateOutput = MachineUpdateResult;
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DevicePairStatus {
+    pub id: String,
+    pub status: DevicePairState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceSummary>,
+}
 
-/// Input of `Client::experimental_machine_file_ticket`.
+/// Output of `Client::experimental_pair_status`.
+pub type ExperimentalPairStatusOutput = DevicePairStatus;
+
+/// Input of `Client::experimental_device_file_ticket`.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct ExperimentalMachineFileTicketInput {
+pub struct ExperimentalDeviceFileTicketInput {
     pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct MachineFileTicket {
+pub struct DeviceFileTicket {
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<i64>,
 }
 
-/// Output of `Client::experimental_machine_file_ticket`.
-pub type ExperimentalMachineFileTicketOutput = MachineFileTicket;
+/// Output of `Client::experimental_device_file_ticket`.
+pub type ExperimentalDeviceFileTicketOutput = DeviceFileTicket;
 
-/// Input of `Client::experimental_machine_file_read`.
+/// Input of `Client::experimental_device_file_read`.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct ExperimentalMachineFileReadInput {
+pub struct ExperimentalDeviceFileReadInput {
     pub path: String,
     pub ticket: Option<String>,
 }
 
-/// Input of `Client::experimental_machine_file_list`.
+/// Input of `Client::experimental_device_file_list`.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct ExperimentalMachineFileListInput {
+pub struct ExperimentalDeviceFileListInput {
     pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MachineFileEntry {
+pub struct DeviceFileEntry {
     pub path: String,
     pub r#type: FileSystemEntryType,
 }
 
-/// Output of `Client::experimental_machine_file_list`.
-pub type ExperimentalMachineFileListOutput = Vec<MachineFileEntry>;
+/// Output of `Client::experimental_device_file_list`.
+pub type ExperimentalDeviceFileListOutput = Vec<DeviceFileEntry>;
+
+literal_enum! {
+/// `Job.Kind`
+JobKind {
+    Shell => "shell",
+    Subagent => "subagent",
+    Image => "image",
+    Video => "video",
+    Codemode => "codemode",
+}
+}
+
+/// Input of `Client::experimental_job_list`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalJobListInput {
+    pub session_id: Option<SessionID>,
+    pub kind: Option<JobKind>,
+    pub status: Option<JobStatus>,
+    pub descendants: Option<bool>,
+}
+
+/// Output of `Client::experimental_job_list`.
+pub type ExperimentalJobListOutput = Vec<JobInfo>;
+
+/// Input of `Client::experimental_job_cancel`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalJobCancelInput {
+    pub id: String,
+    pub quiet: Option<bool>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PushSettings {
@@ -14225,11 +14293,90 @@ pub struct ConfigEntryDocumentInfoToolOutput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoMcpServersValueObject {
+    pub r#type: String,
+    pub command: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<IndexMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codemode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<ExperimentalMcpAddInputConfigLocalTimeout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<McpProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoMcpServersValueObject2 {
+    pub r#type: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<IndexMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<ExperimentalMcpAddInputConfigRemoteOauth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codemode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<ExperimentalMcpAddInputConfigLocalTimeout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<McpProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigEntryDocumentInfoMcpServersValue {
+    Object(ConfigEntryDocumentInfoMcpServersValueObject),
+    Object2(ConfigEntryDocumentInfoMcpServersValueObject2),
+    Object3(ConfigEntryDocumentInfoLspObjectValueObject),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ConfigEntryDocumentInfoMcpServersValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ConfigEntryDocumentInfoMcpServersValue {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if raw.field("type").as_str() == Some("local") {
+            if let Ok(member) = raw.decode() {
+                return Ok(Self::Object(member));
+            }
+        }
+        if raw.field("type").as_str() == Some("remote") {
+            if let Ok(member) = raw.decode() {
+                return Ok(Self::Object2(member));
+            }
+        }
+        if raw.field("disabled").as_bool() == Some(true) {
+            if let Ok(member) = raw.decode() {
+                return Ok(Self::Object3(member));
+            }
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDocumentInfoMcp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<ExperimentalMcpAddInputConfigLocalTimeout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub servers: Option<IndexMap<String, ExperimentalMcpAddInputConfig>>,
+    pub servers: Option<IndexMap<String, ConfigEntryDocumentInfoMcpServersValue>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -14787,6 +14934,33 @@ impl ConfigEntryDocumentInfoIdentitiesValue {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigEntryDocumentInfoExperimentalFullCodemode {
+    Bool(bool),
+    Object(IndexMap<String, bool>),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ConfigEntryDocumentInfoExperimentalFullCodemode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ConfigEntryDocumentInfoExperimentalFullCodemode {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Bool(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Object(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDocumentInfoExperimentalVideoGenerateObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14882,33 +15056,6 @@ impl ConfigEntryDocumentInfoExperimentalLocationIdleTimeout {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum ConfigEntryDocumentInfoExperimentalMachineRelays {
-    Array(Vec<String>),
-    Bool(bool),
-    /// A shape this client does not know, kept as it arrived.
-    Unknown(serde_json::Value),
-}
-
-impl<'de> Deserialize<'de> for ConfigEntryDocumentInfoExperimentalMachineRelays {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        crate::de::union(deserializer, Self::from_raw)
-    }
-}
-
-impl ConfigEntryDocumentInfoExperimentalMachineRelays {
-    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
-        if let Ok(member) = raw.decode() {
-            return Ok(Self::Array(member));
-        }
-        if let Ok(member) = raw.decode() {
-            return Ok(Self::Bool(member));
-        }
-        raw.unknown().map(Self::Unknown)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14934,13 +15081,11 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_speeds: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub full_codemode: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode_repl: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode_agents: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub machines: Option<bool>,
+    pub devices: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_memory: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14952,8 +15097,6 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bifrost: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub browser_stream_tunnel: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rich_media: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_apps: Option<bool>,
@@ -14963,6 +15106,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub side_threads: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_gui_plugins: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_codemode: Option<ConfigEntryDocumentInfoExperimentalFullCodemode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_generate: Option<ConfigEntryDocumentInfoExperimentalVideoGenerate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14974,7 +15119,7 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location_idle_timeout: Option<ConfigEntryDocumentInfoExperimentalLocationIdleTimeout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub machine_relays: Option<ConfigEntryDocumentInfoExperimentalMachineRelays>,
+    pub device_relays: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policies: Option<Vec<ConfigEntryDocumentInfoPoliciesItem>>,
 }
@@ -15689,15 +15834,27 @@ impl crate::TaggedError for ArtifactNotFoundError {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct MachineNotFoundError {
+pub struct DeviceNotFoundError {
     #[serde(rename = "_tag")]
     pub tag: String,
-    pub machine: String,
+    pub device: String,
     pub message: String,
 }
 
-impl crate::TaggedError for MachineNotFoundError {
-    const TAG: &'static str = "MachineNotFoundError";
+impl crate::TaggedError for DeviceNotFoundError {
+    const TAG: &'static str = "DeviceNotFoundError";
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PairingNotFoundError {
+    #[serde(rename = "_tag")]
+    pub tag: String,
+    pub id: String,
+    pub message: String,
+}
+
+impl crate::TaggedError for PairingNotFoundError {
+    const TAG: &'static str = "PairingNotFoundError";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -15946,15 +16103,15 @@ pub mod tag {
         ExperimentalSpaceResync = "experimental.space.resync", ExperimentalSpaceUpdated = "experimental.space.updated",
         Expired = "expired", External = "external", Failed = "failed", File = "file",
         FilesystemChanged = "filesystem.changed", FormCancelled = "form.cancelled", FormCreated = "form.created",
-        FormReplied = "form.replied", Git = "git", Idle = "idle", Image = "image", Incompatible = "incompatible",
-        Inline = "inline", InstallationUpdateAvailable = "installation.update-available",
+        FormReplied = "form.replied", Git = "git", Http = "http", Idle = "idle", Image = "image",
+        Incompatible = "incompatible", Inline = "inline", InstallationUpdateAvailable = "installation.update-available",
         InstallationUpdated = "installation.updated", Integer = "integer", IntegrationUpdated = "integration.updated",
-        Iroh = "iroh", Json = "json", Key = "key", Local = "local", LocationShutdown = "location.shutdown",
+        Json = "json", Key = "key", Local = "local", LocationShutdown = "location.shutdown",
         LocationSwitched = "location-switched", LogSynced = "log.synced", McpResourcesChanged = "mcp.resources.changed",
         McpStatusChanged = "mcp.status.changed", ModelSwitched = "model-switched", ModelUpdated = "model.updated",
         ModelsDevRefreshed = "models-dev.refreshed", Move = "move", Multiselect = "multiselect", Native = "native",
         NeedsAuth = "needs_auth", None = "none", Number = "number", Oauth = "oauth", Offline = "offline", Oidc = "oidc",
-        Online = "online", Package = "package", Pending = "pending", PermissionAsked = "permission.asked",
+        Online = "online", P2p = "p2p", Package = "package", Pending = "pending", PermissionAsked = "permission.asked",
         PermissionReplied = "permission.replied", PersistentPtyAdded = "persistent-pty.added",
         PersistentPtyRemoved = "persistent-pty.removed", PersistentPtyUpdated = "persistent-pty.updated",
         PluginUpdated = "plugin.updated", Predicate = "predicate", ProjectUpdated = "project.updated",
@@ -16000,8 +16157,8 @@ pub mod tag {
         Snapshot = "snapshot", Streaming = "streaming", String = "string", Subagent = "subagent", Summary = "summary",
         Synthetic = "synthetic", System = "system", Text = "text", Through = "through", Tool = "tool",
         TuiCommandExecute = "tui.command.execute", TuiPromptAppend = "tui.prompt.append",
-        TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show", Unpaired = "unpaired", Uri = "uri",
-        Url = "url", User = "user", VcsBranchUpdated = "vcs.branch.updated", Video = "video", Webrtc = "webrtc",
+        TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show", Uri = "uri", User = "user",
+        VcsBranchUpdated = "vcs.branch.updated", Video = "video", Webrtc = "webrtc",
         WebsearchUpdated = "websearch.updated", Websocket = "websocket", WorktreeResolved = "worktree.resolved",
         WorktreeUpdated = "worktree.updated",
     }

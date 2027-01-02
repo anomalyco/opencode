@@ -23,7 +23,7 @@ import { Effect, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { waitUntil } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
-import { makeWorker } from "../fixture/machine-worker"
+import { enrollWorker, makeWorker } from "../fixture/machine-worker"
 import { organizationPolicy } from "../fixture/policy"
 import { PluginTestLayer } from "../plugin/fixture"
 
@@ -99,6 +99,19 @@ describe("ConfigPolicyPlugin.Plugin", () => {
     }),
   )
 
+  it.effect("applies blanket tool.use denies to requests without resources", () =>
+    Effect.sync(() => {
+      expect(evaluate([document(tool("deny", "*"))], "opencode_list_mcp_resources", []).effect).toBe("deny")
+      expect(evaluate([document(tool("deny", "shell:*"))], "shell", []).effect).toBe("deny")
+      expect(evaluate([document(tool("deny", "shell:git *"))], "shell", []).effect).toBe("allow")
+      const auto = document({ action: "experimental.tool.auto", resource: "shell:*", effect: "deny" })
+      expect(ManagedPolicy.toolPolicy(ManagedPolicy.statements([auto]), { action: "shell", resources: [] })).toEqual({
+        effect: "ask",
+        message: undefined,
+      })
+    }),
+  )
+
   it.effect("matches tool.use file policies without case where file systems ignore it by default", () =>
     Effect.sync(() => {
       const entries = [organizationPolicy([tool("deny", "read:*.env"), tool("deny", "shell:git push*")], "Acme")]
@@ -166,8 +179,8 @@ describe("ConfigPolicyPlugin.Plugin", () => {
       const machines = yield* Machines.Service
       const pair = (name: string, os: "darwin" | "linux", home: string) =>
         Effect.gen(function* () {
-          const id = yield* machines.add(name)
-          const worker = yield* makeWorker({ connect: (c) => machines.connect(id, c) }, undefined, { os, home })
+          const id = yield* enrollWorker(name)
+          const worker = yield* makeWorker({ connect: (c) => machines.connect(id, c) }, { os, home })
           yield* worker.restore
           return worker
         })
@@ -591,5 +604,23 @@ describe("ManagedPolicy", () => {
       effect: "deny",
       message: "Blocked by Acme's policy",
     })
+  })
+
+  test("applies blanket save denies to requests without resources", () => {
+    const statements = ManagedPolicy.statements([
+      document({ action: "experimental.permission.save", resource: "*", effect: "deny" }),
+    ])
+    expect(
+      ManagedPolicy.saveDenied(statements, { action: "opencode_list_mcp_resources", resources: [], save: [] }),
+    ).toBe(true)
+    expect(ManagedPolicy.saveDenied(statements, { action: "opencode_list_mcp_resources", resources: [] })).toBe(true)
+    const actionScoped = ManagedPolicy.statements([
+      document({ action: "experimental.permission.save", resource: "opencode_list_mcp_resources:*", effect: "deny" }),
+    ])
+    expect(ManagedPolicy.saveDenied(actionScoped, { action: "opencode_list_mcp_resources", resources: [] })).toBe(true)
+    const scoped = ManagedPolicy.statements([
+      document({ action: "experimental.permission.save", resource: "edit:/project/*", effect: "deny" }),
+    ])
+    expect(ManagedPolicy.saveDenied(scoped, { action: "edit", resources: [], save: [] })).toBe(false)
   })
 })

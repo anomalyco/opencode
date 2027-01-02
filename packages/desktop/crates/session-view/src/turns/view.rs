@@ -69,11 +69,11 @@ struct NewPlanCall<'a, 'b> { session: &'a str, steps: &'a [Step<'b>], at: &'a [L
 struct VirtualRowSpec {
     session: Rc<str>, group_key: Rc<str>, group_marks: Rc<crate::recall::Marks>,
     start_id: Option<String>, items: Rc<GroupPlan>, span: std::ops::Range<usize>,
-    skip: usize, count: usize, top: f32, live: bool, fade: f32, script_diffs: bool,
+    skip: usize, count: usize, top: f32, live: bool, fade: f32,
 }
 struct StepHostSnap<'a> {
     expanded: &'a crate::disclosure::Disclosures, knobs: &'a rune_knobs::Knobs,
-    detail: crate::detail::Detail, session_dir: Option<&'a str>, source_id: u64, flags: [bool; 10],
+    detail: crate::detail::Detail, session_dir: Option<&'a str>, source_id: u64, flags: [bool; 9],
 }
 trait StepMemoHost: 'static {
     fn step_snap(&self, session: &str) -> StepHostSnap<'_>;
@@ -100,7 +100,7 @@ type DiagramStamp = (Option<u64>, Option<u64>, u32);
 struct StepMemoCtx<'a> {
     host: &'a dyn StepMemoHost, expanded: &'a crate::disclosure::Disclosures, knobs: &'a rune_knobs::Knobs,
     session: &'a str, group_key: &'a str, env_hash: u64,
-    geom: (f32, bool, f32, bool), reduced_motion: bool, detail_thinking: bool, flatten: bool, full_codemode: bool,
+    geom: (f32, bool, f32), reduced_motion: bool, detail_thinking: bool, flatten: bool,
     diff_gaps: std::cell::Cell<Option<bool>>, media: std::cell::Cell<Option<Option<u64>>>,
     text: std::cell::Cell<Option<Option<u64>>>, diagram: std::cell::Cell<Option<DiagramStamp>>,
     col_min: std::cell::Cell<Option<u32>>,
@@ -145,7 +145,6 @@ mod ops {
         fn smooth_timeline(&self) -> bool;
         fn reduced_motion(&self) -> bool;
         fn springing(&self) -> bool;
-        fn full_codemode(&self, session: &str) -> bool;
         fn flatten_code_mode(&self) -> bool;
         fn diagram_open_id(&self) -> Option<u64>;
         fn diagram_width(&self, session: &str) -> f32;
@@ -184,7 +183,7 @@ mod ops {
                     <S as TimelineHost>::smooth_timeline(self), <S as TimelineHost>::reduced_motion(self),
                     crate::disclosure::springing(self), <S as TimelineHost>::assistive(self),
                     <S as TimelineHost>::timeline_tiles(self), <S as TimelineHost>::flatten_code_mode(self),
-                    <S as TimelineHost>::full_codemode(self, session), <S as TimelineHost>::screen_reader(self),
+                    <S as TimelineHost>::screen_reader(self),
                 ],
             }
         }
@@ -216,7 +215,6 @@ mod ops {
         fn smooth_timeline(&self) -> bool { <S as TimelineHost>::smooth_timeline(self) }
         fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
         fn springing(&self) -> bool { crate::disclosure::springing(self) }
-        fn full_codemode(&self, session: &str) -> bool { <S as TimelineHost>::full_codemode(self, session) }
         fn flatten_code_mode(&self) -> bool { <S as TimelineHost>::flatten_code_mode(self) }
         fn diagram_open_id(&self) -> Option<u64> { <S as TimelineHost>::diagrams(self).open_id() }
         fn diagram_width(&self, session: &str) -> f32 { crate::genui::diagram_width_for(self, Some(session)) }
@@ -245,7 +243,7 @@ mod ops {
             let spec = VirtualRowSpec {
                 session: v.prep.session, group_key: v.prep.group_key, group_marks: v.prep.group_marks,
                 start_id: v.start_id.map(str::to_owned), items: Rc::clone(v.plan), span: v.turn,
-                skip, count: v.count, top: v.top, live, fade, script_diffs: v.script_diffs,
+                skip, count: v.count, top: v.top, live, fade,
             };
             let list = finish_group_list(
                 v.prep.list_base.virtual_rows_key_with(
@@ -337,7 +335,7 @@ fn group_inner(s: &dyn ops::GroupOps, p: &Pal, a: GroupCall<'_, '_>) -> El {
         let row = draw_group(s, p, DrawGroupCall { session, key, heading: &plan.heading, plan: Some(&plan), turn, start_id: start_id.as_deref(), live, fade });
         return with_apps(s, p, session, row, steps);
     }
-    let heading = Heading::new(steps, activity::activity_with(steps, s.full_codemode(session)));
+    let heading = Heading::new(steps, activity::activity(steps));
     let row = draw_group(s, p, DrawGroupCall { session, key, heading: &heading, plan: None, turn, start_id: None, live, fade });
     with_apps(s, p, session, row, steps)
 }
@@ -374,7 +372,7 @@ fn with_apps(s: &dyn ops::GroupOps, p: &Pal, session: &str, row: El, steps: &[St
 fn planned_group_inner(s: &dyn ops::GroupOps, p: &Pal, a: PlannedGroupCall<'_>) -> El {
     let PlannedGroupCall { session, key, plan, messages, turn, live, fade } = a;
     let apps = plan.deps.mcp_apps.then(|| {
-        crate::timeline::group_hash::steps_from_locs(&plan.at, &messages[turn.clone()], s.full_codemode(session))
+        crate::timeline::group_hash::steps_from_locs(&plan.at, &messages[turn.clone()])
     }).flatten();
     let start_id = messages.get(turn.start).map(opencode_kit::model::Message::id);
     let row = draw_group(s, p, DrawGroupCall { session, key, heading: &plan.heading, plan: Some(plan), turn, start_id, live, fade });
@@ -461,7 +459,6 @@ fn prepare_open_group(
     plan: &Rc<GroupPlan>,
     win: &chrome::GroupTailWindow,
     open: bool,
-    script_diffs: bool,
     flatten: bool,
     stamps: OpenGroupStamps,
 ) -> OpenGroupPrep {
@@ -477,11 +474,9 @@ fn prepare_open_group(
     let group_key: Rc<str> = Rc::from(key);
     let sight = (win.rising_tail && open)
         .then(|| (Rc::clone(&session_owned), Rc::clone(&group_key), Rc::clone(plan)));
-    let flat = script_diffs && !flatten;
     let version = chrome::hash_group_rows_version(
         key,
         keys,
-        flat,
         flatten,
         stamps.media,
         stamps.diagram,
@@ -501,11 +496,11 @@ fn prepare_open_group(
 
 impl<'a> StepMemoCtx<'a> {
     #[inline(never)]
-    fn new(host: &'a dyn StepMemoHost, p: &Pal, scope: (&'a str, &'a str, usize), geom: (f32, bool, f32, bool)) -> Self {
+    fn new(host: &'a dyn StepMemoHost, p: &Pal, scope: (&'a str, &'a str, usize), geom: (f32, bool, f32)) -> Self {
         use std::cell::Cell;
         use std::hash::{DefaultHasher, Hash, Hasher};
         let snap = host.step_snap(scope.0);
-        let (top, live, fade, script_diffs) = geom;
+        let (top, live, fade) = geom;
         let fold = crate::disclosure::fold(snap.knobs);
         let tile_knobs = if snap.flags[6] { crate::activity::tiles::knobs_stamp(snap.knobs) } else { 0u16 };
         let mut h = DefaultHasher::new();
@@ -514,7 +509,7 @@ impl<'a> StepMemoCtx<'a> {
             (opencode_ui::readability::stamp(), rune::text::font_epoch(), opencode_i18n::locale().id(), opencode_i18n::direction() as u8),
             (crate::scroller::device_scale().to_bits(), crate::style::hover_none(), crate::style::content_w().to_bits(), crate::style::narrow()),
             (snap.flags, snap.detail, snap.source_id, snap.session_dir),
-            (top.to_bits(), live, fade.to_bits(), script_diffs),
+            (top.to_bits(), live, fade.to_bits()),
             [fold.duration.to_bits(), fold.bounce.to_bits(), snap.knobs.get(&crate::disclosure::FOLD_FEATHER).to_bits(), snap.knobs.get(&crate::knobs::ROW_GROWTH).to_bits()],
             (live.then(|| crate::knobs::working_shimmer_knobs(snap.knobs)), tile_knobs),
             [rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()],
@@ -523,7 +518,7 @@ impl<'a> StepMemoCtx<'a> {
             host, expanded: snap.expanded, knobs: snap.knobs, session: scope.0, group_key: scope.1,
             env_hash: h.finish(), geom, reduced_motion: snap.flags[3],
             detail_thinking: snap.detail.expanded(crate::detail::Category::Thinking),
-            flatten: snap.flags[7], full_codemode: snap.flags[8],
+            flatten: snap.flags[7],
             diff_gaps: Cell::new(None), media: Cell::new(None), text: Cell::new(None), diagram: Cell::new(None), col_min: Cell::new(None),
         }
     }
@@ -536,7 +531,7 @@ fn build_virtual_row_ops(s: &dyn ops::GroupOps, pal: &Pal, r: &VirtualRowSpec, j
             pal, step_memo: s.step_memo(),
             group_marks: &r.group_marks, items: &r.items, span: &r.span,
             start_id: r.start_id.as_deref(), session: &r.session, group_key: &r.group_key,
-            skip: r.skip, count: r.count, j, top: r.top, live: r.live, fade: r.fade, script_diffs: r.script_diffs,
+            skip: r.skip, count: r.count, j, top: r.top, live: r.live, fade: r.fade,
         },
         &|f| s.visit_transcript(&r.session, f),
         &|cx, steps, step_fade| step_item(s, pal, StepItemCall {
@@ -561,7 +556,6 @@ fn draw_group(s: &dyn ops::GroupOps, p: &Pal, a: DrawGroupCall<'_>) -> El {
             smooth_timeline: &|| s.smooth_timeline(),
             reduced_motion: &|| s.reduced_motion(),
             springing: &|| s.springing(),
-            full_codemode: &|| s.full_codemode(session),
             flatten_code_mode: &|| s.flatten_code_mode(),
             diagram_open_id: &|| s.diagram_open_id(),
             diagram_width: &|| s.diagram_width(session),

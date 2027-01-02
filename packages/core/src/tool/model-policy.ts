@@ -1,6 +1,9 @@
-import type { Model } from "@opencode/schema/model"
+import { Model } from "../model.js"
+import { Provider } from "../provider.js"
 
 const fullCodeModeHidden = ["glob", "grep"] as const
+// Built-ins that always register Code Mode metadata; requests without full Code Mode keep them direct.
+const fullCodeModeDirect = ["edit", "patch", "read", "shell", "websearch", "write"]
 
 export interface ModelTools {
   readonly hidden: Set<string>
@@ -23,9 +26,11 @@ export function modelTools(input: {
   // GPT-5+ edits with patch; every other model edits with edit and write.
   if (input.model) {
     for (const name of usesPatch(input.model) ? ["edit", "write"] : ["patch"]) hidden.add(name)
+    // OpenCode's free tier does not support stateless generate.text calls.
+    if (input.model.providerID === Provider.ID.opencode && Model.isFree(input.model)) hidden.add("generate_text")
   }
 
-  return { hidden, direct: new Set<string>() }
+  return { hidden, direct: new Set(input.fullCodeMode ? [] : fullCodeModeDirect) }
 }
 
 function usesPatch(model: Model.Info) {

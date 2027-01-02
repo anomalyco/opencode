@@ -1,6 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { testRender } from "@opentui/solid"
-import { expect, test } from "bun:test"
+import * as Open from "@opencode/util/open"
+import { expect, spyOn, test } from "bun:test"
 import { onMount } from "solid-js"
 import { DialogMcp } from "../../../src/component/dialog-mcp"
 import { ConfigProvider } from "../../../src/config"
@@ -18,6 +19,7 @@ import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
 
 test.each(["enter", "space"])("starts OAuth with %s for an MCP server requiring authentication", async (key) => {
+  using _openSpy = spyOn(Open, "openUrl").mockResolvedValue(undefined as never)
   const fixture = await renderMcp()
 
   try {
@@ -35,6 +37,7 @@ test.each(["enter", "space"])("starts OAuth with %s for an MCP server requiring 
 })
 
 test("returns to the MCP server list after OAuth completes", async () => {
+  using _openSpy = spyOn(Open, "openUrl").mockResolvedValue(undefined as never)
   const fixture = await renderMcp({ complete: true })
 
   try {

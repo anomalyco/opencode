@@ -2602,11 +2602,11 @@ fn media_protocol_google_images_and_sizing_edge_cases() {
 async fn media_caller_http_headers_override_auth_and_json_content_type() {
     use crate::HttpOptions;
     use crate::client::RunOptions;
+    use crate::media::execute_media_http;
     use crate::media::multipart::MultipartForm;
     use crate::media::protocol::{
         call_followup, make_poll_context, resolve_exchange, submit_media_body,
     };
-    use crate::media::{MediaBody as SharedMediaBody, execute_media_http};
 
     // HttpOptions::merge replaces matching keys case-insensitively regardless of BTreeMap order.
     let base = HttpOptions::default().header("authorization", "Bearer model");
@@ -2639,7 +2639,7 @@ async fn media_caller_http_headers_override_auth_and_json_content_type() {
         &model,
         "POST",
         "/audio/speech",
-        Some(SharedMediaBody::json(
+        Some(MediaBody::json(
             serde_json::json!({ "input": "hi" })
                 .as_object()
                 .unwrap()
@@ -2660,7 +2660,7 @@ async fn media_caller_http_headers_override_auth_and_json_content_type() {
         &model,
         "POST",
         "/audio/transcriptions",
-        Some(SharedMediaBody::Multipart { form }),
+        Some(MediaBody::multipart(form)),
         &[],
         &caller_http,
         None,
@@ -2683,7 +2683,7 @@ async fn media_caller_http_headers_override_auth_and_json_content_type() {
         &model,
         &exchange,
         "/images/generations",
-        &MediaBody::Json(
+        &MediaBody::json(
             serde_json::json!({ "prompt": "hi" })
                 .as_object()
                 .unwrap()
@@ -2700,7 +2700,7 @@ async fn media_caller_http_headers_override_auth_and_json_content_type() {
         &model,
         &exchange,
         "/images/edits",
-        &MediaBody::Multipart(form2),
+        &MediaBody::multipart(form2),
     )
     .await
     .unwrap();
@@ -2751,4 +2751,590 @@ async fn media_caller_http_headers_override_auth_and_json_content_type() {
             .unwrap()
             .starts_with("multipart/form-data; boundary=")
     );
+}
+
+#[cfg(feature = "alibaba")]
+#[tokio::test]
+async fn alibaba_video_submit_poll_cancel_and_status_mapping() {
+    use crate::error::AiErrorReason;
+    use crate::generation::GenerationStatus;
+    use crate::media::video::VideoRequest;
+    use crate::providers::alibaba::{Alibaba, AlibabaVideoOptions};
+    use crate::schema::media::MediaAsset;
+    use crate::schema::options::{AspectRatio, HttpOptions, Resolution};
+
+    let seen = Arc::new(Mutex::new(Vec::<HttpRequest>::new()));
+    let seen_clone = seen.clone();
+    let client = Client::builder()
+        .transport(Arc::new(CaptureTransport(move |req: HttpRequest| {
+            let idx = {
+                let mut guard = seen_clone.lock().unwrap();
+                guard.push(req.clone());
+                guard.len()
+            };
+            let body = if idx == 1 {
+                serde_json::json!({
+                    "output": { "task_id": "task-1", "task_status": "PENDING" },
+                    "request_id": "submit-1"
+                })
+            } else if req.method == "POST" && req.url.ends_with("/cancel") {
+                serde_json::json!("req-cancel-1")
+            } else {
+                serde_json::json!({
+                    "output": {
+                        "task_id": "task-1",
+                        "task_status": "SUCCEEDED",
+                        "video_url": "https://oss.example/video.mp4",
+                        "output_format": "mp4",
+                        "orig_prompt": "a white cat",
+                        "actual_prompt": "a white cat on a sunny balcony"
+                    },
+                    "usage": {
+                        "duration": 8,
+                        "input_video_duration": 3,
+                        "output_video_duration": 5,
+                        "ratio": "16:9",
+                        "SR": 720
+                    },
+                    "request_id": "poll-2"
+                })
+            };
+            static_http_response(
+                200,
+                &[("content-type", "application/json")],
+                Bytes::from(body.to_string()),
+            )
+        })))
+        .build()
+        .unwrap();
+
+    let model = Alibaba::region("ap-southeast-1")
+        .unwrap()
+        .api_key("test")
+        .video("happywan");
+
+    let mut http = HttpOptions::default();
+    http.headers.insert("x-request".into(), "yes".into());
+    let req = VideoRequest::new(model.clone(), "a white cat sunning on a balcony")
+        .start(MediaAsset::from_url("https://example.test/first.png"))
+        .end(MediaAsset::from_url("https://example.test/last.png"))
+        .references([
+            MediaAsset::url_opt("https://example.test/style.png", Some("image/png"), None),
+            MediaAsset::url_opt("https://example.test/clip.mp4", Some("video/mp4"), None),
+            MediaAsset::url_opt("https://example.test/sound.wav", Some("audio/wav"), None),
+        ])
+        .aspect(AspectRatio::Auto)
+        .resolution(Resolution::P720)
+        .duration(Duration::from_secs(5))
+        .sound(true)
+        .native(
+            AlibabaVideoOptions::new()
+                .seed(7)
+                .negative_prompt("blurry")
+                .prompt_extend(true)
+                .watermark(false)
+                .reference_task_type("auto"),
+        )
+        .http(http);
+
+    let response = client.video().generate(req).await.unwrap();
+    client.video().cancel(&model, "task/1").await.unwrap();
+
+    let calls = seen.lock().unwrap().clone();
+    assert!(calls.len() >= 3);
+    assert_eq!(calls[0].method, "POST");
+    assert_eq!(
+        calls[0].url,
+        "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis"
+    );
+    assert_eq!(
+        calls[0]
+            .headers
+            .get("x-dashscope-async")
+            .map(String::as_str),
+        Some("enable")
+    );
+    assert_eq!(
+        calls[0].headers.get("authorization").map(String::as_str),
+        Some("Bearer test")
+    );
+    assert_eq!(
+        calls[0].headers.get("x-request").map(String::as_str),
+        Some("yes")
+    );
+    let sent_body: serde_json::Value =
+        serde_json::from_slice(calls[0].body.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        sent_body,
+        serde_json::json!({
+            "model": "happywan",
+            "input": {
+                "prompt": "a white cat sunning on a balcony",
+                "negative_prompt": "blurry",
+                "media": [
+                    { "type": "first_frame", "url": "https://example.test/first.png" },
+                    { "type": "last_frame", "url": "https://example.test/last.png" },
+                    { "type": "reference_image", "url": "https://example.test/style.png" },
+                    { "type": "reference_video", "url": "https://example.test/clip.mp4" },
+                    { "type": "reference_audio", "url": "https://example.test/sound.wav" }
+                ]
+            },
+            "parameters": {
+                "resolution": "720P",
+                "duration": 5,
+                "audio": true,
+                "seed": 7,
+                "prompt_extend": true,
+                "watermark": false,
+                "reference_task_type": "auto"
+            }
+        })
+    );
+
+    // Neither poll GETs nor cancel POST may carry X-DashScope-Async.
+    for call in &calls[1..] {
+        assert!(
+            !call
+                .headers
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case("x-dashscope-async")),
+            "unexpected X-DashScope-Async on {} {}",
+            call.method,
+            call.url
+        );
+    }
+    assert_eq!(calls[1].method, "GET");
+    assert_eq!(
+        calls[1].url,
+        "https://dashscope-intl.aliyuncs.com/api/v1/tasks/task-1"
+    );
+    let cancel_call = calls.last().unwrap();
+    assert_eq!(cancel_call.method, "POST");
+    assert_eq!(
+        cancel_call.url,
+        "https://dashscope-intl.aliyuncs.com/api/v1/tasks/task%2F1/cancel"
+    );
+
+    assert_eq!(response.videos.len(), 1);
+    assert_eq!(response.videos[0].media_type, "video/mp4");
+    assert_eq!(
+        response.videos[0]
+            .info
+            .as_ref()
+            .and_then(|i| i.duration_seconds),
+        Some(5.0)
+    );
+    assert!(response.videos[0].expires_at.is_some());
+    let video_usage = response.usage.unwrap().video.unwrap();
+    assert_eq!(video_usage.input.unwrap().seconds, Some(3.0));
+    assert_eq!(video_usage.output.unwrap().seconds, Some(5.0));
+    let meta = response.native.unwrap();
+    let alibaba_meta = meta.get("alibaba").unwrap();
+    assert_eq!(
+        alibaba_meta.get("taskID").and_then(|v| v.as_str()),
+        Some("task-1")
+    );
+    assert_eq!(
+        alibaba_meta.get("requestID").and_then(|v| v.as_str()),
+        Some("poll-2")
+    );
+    assert_eq!(
+        alibaba_meta.get("ratio").and_then(|v| v.as_str()),
+        Some("16:9")
+    );
+    assert_eq!(
+        alibaba_meta.get("origPrompt").and_then(|v| v.as_str()),
+        Some("a white cat")
+    );
+    assert_eq!(
+        alibaba_meta.get("actualPrompt").and_then(|v| v.as_str()),
+        Some("a white cat on a sunny balcony")
+    );
+
+    // Token Plan host-root base URL + 4K uppercasing.
+    let tp_seen = Arc::new(Mutex::new(Vec::<HttpRequest>::new()));
+    let tp_clone = tp_seen.clone();
+    let tp_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(move |req: HttpRequest| {
+            tp_clone.lock().unwrap().push(req);
+            static_http_response(
+                200,
+                &[("content-type", "application/json")],
+                Bytes::from_static(br#"{"output":{"task_id":"tp-1"}}"#),
+            )
+        })))
+        .build()
+        .unwrap();
+    let tp_model = Alibaba::from_base_url("https://token-plan.maas.qwencloudapi.com")
+        .api_key("test")
+        .video("happyhorse-1.1-t2v");
+    let job = tp_client
+        .video()
+        .start(VideoRequest::new(tp_model, "waves").resolution(Resolution::K4))
+        .await
+        .unwrap();
+    assert_eq!(job.id, "tp-1");
+    let tp_call = tp_seen.lock().unwrap()[0].clone();
+    assert_eq!(
+        tp_call.url,
+        "https://token-plan.maas.qwencloudapi.com/api/v1/services/aigc/video-generation/video-synthesis"
+    );
+    let tp_body: serde_json::Value =
+        serde_json::from_slice(tp_call.body.as_deref().unwrap()).unwrap();
+    assert_eq!(tp_body["parameters"]["resolution"], "4K");
+
+    // Status and failure classification.
+    let status_of = |payload: serde_json::Value| {
+        let model = model.clone();
+        async move {
+            let text = payload.to_string();
+            let c = Client::builder()
+                .transport(Arc::new(CaptureTransport(move |_| {
+                    static_http_response(
+                        200,
+                        &[("content-type", "application/json")],
+                        Bytes::from(text.clone()),
+                    )
+                })))
+                .build()
+                .unwrap();
+            c.video().status(&model, "task-1").await.unwrap()
+        }
+    };
+    assert!(matches!(
+        status_of(serde_json::json!({ "output": { "task_status": "PENDING" } })).await,
+        GenerationStatus::Running(_)
+    ));
+    assert!(matches!(
+        status_of(serde_json::json!({ "output": { "task_status": "RUNNING" } })).await,
+        GenerationStatus::Running(_)
+    ));
+    assert!(matches!(
+        status_of(serde_json::json!({ "output": { "task_status": "CANCELED" } })).await,
+        GenerationStatus::Cancelled
+    ));
+    assert!(matches!(
+        status_of(serde_json::json!({ "output": { "task_status": "UNKNOWN" } })).await,
+        GenerationStatus::Expired
+    ));
+
+    for (code, check) in [
+        (
+            "InvalidParameter.Duration",
+            (|r: &AiErrorReason| matches!(r, AiErrorReason::InvalidRequest { .. }))
+                as fn(&AiErrorReason) -> bool,
+        ),
+        ("InvalidApiKey", |r| {
+            matches!(r, AiErrorReason::Authentication)
+        }),
+        ("Throttling.RateQuota", |r| {
+            matches!(r, AiErrorReason::RateLimit { .. })
+        }),
+        ("DataInspectionFailed", |r| {
+            matches!(r, AiErrorReason::ContentFilter)
+        }),
+        ("IPInfringementSuspect", |r| {
+            matches!(r, AiErrorReason::ContentFilter)
+        }),
+        ("OutputVideoSensitiveContentDetected", |r| {
+            matches!(r, AiErrorReason::ContentFilter)
+        }),
+        ("InternalError.Algo", |r| {
+            matches!(r, AiErrorReason::Provider { .. })
+        }),
+    ] {
+        let status = status_of(serde_json::json!({
+            "output": { "task_status": "FAILED", "code": code, "message": "boom" }
+        }))
+        .await;
+        match status {
+            GenerationStatus::Failed { error } => {
+                assert!(
+                    check(error.reason()),
+                    "unexpected reason for {code}: {:?}",
+                    error.reason()
+                );
+            }
+            other => panic!("expected failed for {code}, got {other:?}"),
+        }
+    }
+
+    // Succeeded without video_url -> InvalidOutput.
+    let no_url_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(|_| {
+            static_http_response(
+                200,
+                &[("content-type", "application/json")],
+                Bytes::from_static(br#"{"output":{"task_status":"SUCCEEDED"}}"#),
+            )
+        })))
+        .build()
+        .unwrap();
+    let err = no_url_client
+        .video()
+        .result(&model, "task-1")
+        .await
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+}
+
+#[cfg(feature = "alibaba")]
+#[test]
+fn alibaba_video_encodes_legacy_wan26_wan27_and_edit_wire_shapes() {
+    use crate::error::AiErrorReason;
+    use crate::media::protocol::VideoRouteProtocol;
+    use crate::media::video::VideoRequest;
+    use crate::protocols::alibaba_video::AlibabaVideoProtocol;
+    use crate::providers::alibaba::Alibaba;
+    use crate::schema::media::MediaAsset;
+    use crate::schema::options::{AspectRatio, Resolution};
+
+    let provider = Alibaba::region("ap-southeast-1").unwrap().api_key("test");
+    let encode = |req: VideoRequest| {
+        serde_json::Value::Object(
+            AlibabaVideoProtocol
+                .encode_start(&req)
+                .unwrap()
+                .json_object()
+                .unwrap()
+                .clone(),
+        )
+    };
+
+    // wan2.6-i2v-flash: img_url + audio_url, resolution only (no ratio).
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.6-i2v-flash"), "rap")
+                .start(MediaAsset::from_url("https://example.test/first.png"))
+                .reference(MediaAsset::url_opt(
+                    "https://example.test/rap.mp3",
+                    Some("audio/mpeg"),
+                    None,
+                ))
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("16:9"))
+                .sound(true),
+        ),
+        serde_json::json!({
+            "model": "wan2.6-i2v-flash",
+            "input": {
+                "prompt": "rap",
+                "img_url": "https://example.test/first.png",
+                "audio_url": "https://example.test/rap.mp3"
+            },
+            "parameters": { "resolution": "720P", "audio": true }
+        })
+    );
+
+    // wan2.6-r2v: reference_urls + size from resolution & aspect.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.6-r2v"), "duet")
+                .references([
+                    MediaAsset::url_opt("https://example.test/a.mp4", Some("video/mp4"), None),
+                    MediaAsset::url_opt("https://example.test/b.png", Some("image/png"), None),
+                ])
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("9:16")),
+        ),
+        serde_json::json!({
+            "model": "wan2.6-r2v",
+            "input": {
+                "prompt": "duet",
+                "reference_urls": ["https://example.test/a.mp4", "https://example.test/b.png"]
+            },
+            "parameters": { "size": "720*1280" }
+        })
+    );
+
+    // wan2.6-t2v: audio_url + default 1080P tier when only aspect is set, and explicit WxH normalization.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.6-t2v"), "fox")
+                .reference(MediaAsset::url_opt(
+                    "https://example.test/bg.mp3",
+                    Some("audio/mpeg"),
+                    None,
+                ))
+                .aspect(AspectRatio::from("1:1")),
+        ),
+        serde_json::json!({
+            "model": "wan2.6-t2v",
+            "input": { "prompt": "fox", "audio_url": "https://example.test/bg.mp3" },
+            "parameters": { "size": "1440*1440" }
+        })
+    );
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.6-t2v"), "fox")
+                .resolution(Resolution::Other("1280x720".to_owned())),
+        ),
+        serde_json::json!({
+            "model": "wan2.6-t2v",
+            "input": { "prompt": "fox" },
+            "parameters": { "size": "1280*720" }
+        })
+    );
+
+    // Unsupported legacy size fails typed.
+    let err = AlibabaVideoProtocol
+        .encode_start(
+            &VideoRequest::new(provider.video("wan2.6-t2v"), "fox")
+                .resolution(Resolution::K4)
+                .aspect(AspectRatio::from("16:9")),
+        )
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::Unsupported { .. }));
+
+    // wan2.7-i2v: input.media with first_clip + driving_audio, no ratio.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.7-i2v"), "continue")
+                .start(MediaAsset::from_url("https://example.test/first.png"))
+                .references([
+                    MediaAsset::url_opt("https://example.test/clip.mp4", Some("video/mp4"), None),
+                    MediaAsset::url_opt("https://example.test/beat.wav", Some("audio/wav"), None),
+                ])
+                .resolution(Resolution::P1080)
+                .aspect(AspectRatio::from("16:9")),
+        ),
+        serde_json::json!({
+            "model": "wan2.7-i2v",
+            "input": {
+                "prompt": "continue",
+                "media": [
+                    { "type": "first_frame", "url": "https://example.test/first.png" },
+                    { "type": "first_clip", "url": "https://example.test/clip.mp4" },
+                    { "type": "driving_audio", "url": "https://example.test/beat.wav" }
+                ]
+            },
+            "parameters": { "resolution": "1080P" }
+        })
+    );
+
+    // wan2.7-t2v: audio_url + resolution & ratio.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.7-t2v"), "rain")
+                .reference(MediaAsset::url_opt(
+                    "https://example.test/rain.mp3",
+                    Some("audio/mpeg"),
+                    None,
+                ))
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("16:9")),
+        ),
+        serde_json::json!({
+            "model": "wan2.7-t2v",
+            "input": { "prompt": "rain", "audio_url": "https://example.test/rain.mp3" },
+            "parameters": { "resolution": "720P", "ratio": "16:9" }
+        })
+    );
+
+    // Video-edit models: source video uses type "video"; happyhorse omits ratio, wan2.7-videoedit keeps it.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("happyhorse-1.0-video-edit"), "add sweater")
+                .references([
+                    MediaAsset::url_opt("https://example.test/src.mp4", Some("video/mp4"), None),
+                    MediaAsset::url_opt(
+                        "https://example.test/sweater.webp",
+                        Some("image/webp"),
+                        None,
+                    ),
+                ])
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("16:9")),
+        ),
+        serde_json::json!({
+            "model": "happyhorse-1.0-video-edit",
+            "input": {
+                "prompt": "add sweater",
+                "media": [
+                    { "type": "video", "url": "https://example.test/src.mp4" },
+                    { "type": "reference_image", "url": "https://example.test/sweater.webp" }
+                ]
+            },
+            "parameters": { "resolution": "720P" }
+        })
+    );
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.7-videoedit"), "restyle")
+                .reference(MediaAsset::url_opt(
+                    "https://example.test/src.mp4",
+                    Some("video/mp4"),
+                    None,
+                ))
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("9:16")),
+        ),
+        serde_json::json!({
+            "model": "wan2.7-videoedit",
+            "input": {
+                "prompt": "restyle",
+                "media": [{ "type": "video", "url": "https://example.test/src.mp4" }]
+            },
+            "parameters": { "resolution": "720P", "ratio": "9:16" }
+        })
+    );
+
+    // happyhorse-1.1-i2v: omits ratio.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("happyhorse-1.1-i2v"), "run")
+                .start(MediaAsset::from_url("https://example.test/first.png"))
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("16:9")),
+        ),
+        serde_json::json!({
+            "model": "happyhorse-1.1-i2v",
+            "input": {
+                "prompt": "run",
+                "media": [{ "type": "first_frame", "url": "https://example.test/first.png" }]
+            },
+            "parameters": { "resolution": "720P" }
+        })
+    );
+    // Non-media shapes (and wan2.7-r2v standalone audio) reject inputs they cannot carry instead of dropping them.
+    let img = || MediaAsset::url_opt("https://example.test/a.png", Some("image/png"), None);
+    let aud = || MediaAsset::url_opt("https://example.test/a.mp3", Some("audio/mpeg"), None);
+    let untyped = || MediaAsset::from_url("https://example.test/blob");
+    let rejected = [
+        VideoRequest::new(provider.video("wan2.6-t2v"), "p").start(img()),
+        VideoRequest::new(provider.video("wan2.6-t2v"), "p").end(img()),
+        VideoRequest::new(provider.video("wan2.7-t2v"), "p").start(img()),
+        VideoRequest::new(provider.video("wan2.7-t2v"), "p").reference(img()),
+        VideoRequest::new(provider.video("wan2.7-t2v"), "p").reference(untyped()),
+        VideoRequest::new(provider.video("wan2.7-t2v"), "p").references([aud(), aud()]),
+        VideoRequest::new(provider.video("wan2.6-i2v"), "p")
+            .start(img())
+            .end(img()),
+        VideoRequest::new(provider.video("wan2.6-i2v"), "p")
+            .start(img())
+            .reference(img()),
+        VideoRequest::new(provider.video("wan2.6-i2v"), "p").reference(untyped()),
+        VideoRequest::new(provider.video("wan2.6-i2v"), "p")
+            .start(img())
+            .references([aud(), aud()]),
+        VideoRequest::new(provider.video("wan2.6-r2v"), "p")
+            .start(img())
+            .reference(img()),
+        VideoRequest::new(provider.video("wan2.6-r2v"), "p")
+            .end(img())
+            .reference(img()),
+        VideoRequest::new(provider.video("wan2.6-r2v"), "p").reference(aud()),
+        VideoRequest::new(provider.video("wan2.7-r2v"), "p").references([img(), aud()]),
+    ];
+    for req in rejected {
+        let model_id = req.model.id().as_str().to_owned();
+        let err = AlibabaVideoProtocol
+            .encode_start(&req)
+            .expect_err(&format!("expected Unsupported for {model_id}"));
+        assert!(
+            matches!(err.reason(), AiErrorReason::Unsupported { .. }),
+            "expected Unsupported for {model_id}, got {:?}",
+            err.reason()
+        );
+    }
 }

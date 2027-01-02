@@ -143,7 +143,7 @@ describe("Flag-driven tool reloads", () => {
       // Not gated on full_codemode.
       expect((yield* tools.list()).map((tool) => tool.id)).toContain(CancelTool.name)
       expect((yield* tools.list()).map((tool) => tool.id)).toContain("opencode_session_interrupt")
-      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain("websearch")
+      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).not.toContain("websearch")
 
       yield* config.setEntries([new Document({ type: "document", info: new Info({ shell: "/bin/sh" }) })])
       yield* bus.publish(Event.Updated, {})
@@ -154,7 +154,7 @@ describe("Flag-driven tool reloads", () => {
         new Document({
           type: "document",
           info: new Info({
-            experimental: new ConfigExperimental.Info({ todo: true, artifacts: true, full_codemode: true }),
+            experimental: new ConfigExperimental.Info({ todo: true, artifacts: true, full_codemode: false }),
           }),
         }),
       ])
@@ -165,6 +165,7 @@ describe("Flag-driven tool reloads", () => {
       expect((yield* tools.list()).map((tool) => tool.id)).toContain("opencode_artifact_create")
       // A top-level tool even with full_codemode.
       expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain(CancelTool.name)
+      // Always registered with Code Mode metadata; model policy keeps it direct when full_codemode is off.
       expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).not.toContain("websearch")
 
       yield* config.setEntries([])
@@ -172,7 +173,7 @@ describe("Flag-driven tool reloads", () => {
       yield* drain
       expect(builds.count).toBe(initial + 2)
       expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(TodoTool.name)
-      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain("websearch")
+      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).not.toContain("websearch")
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   )
 })

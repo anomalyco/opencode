@@ -1,0 +1,130 @@
+namespace worker_proto
+
+test "machine-v3 golden fixture (to_worker + from_worker)" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("../core/test/fixture/machine-v3.json")?
+        let doc = std.json.decode<std.json.Value>(raw)?
+        let .Some(to_w) = doc.get_view("to_worker") else { assert false; return () }
+        assert to_w.len() == 5u64
+        for i: u64 in 0u64..to_w.len() {
+            let .Some(item) = to_w.at_view(i) else { continue }
+            let s = std.json.encode(item)
+            let _ = decode_to_worker(s)?
+        }
+        let h_bytes = encode_from_worker(FromWorker.Hello {
+            hello: Hello {
+                protocol: WIRE_PROTOCOL,
+                os: "linux",
+                arch: "x64",
+                home: "/home/worker",
+                shell: .None,
+                instance: "i1",
+                processes: [],
+                version: .None,
+                capabilities: [],
+            }
+        })
+        let h_str = std.text.from_utf8(h_bytes)?
+        assert h_str == "{\"type\":\"hello\",\"protocol\":5,\"os\":\"linux\",\"arch\":\"x64\",\"home\":\"/home/worker\",\"instance\":\"i1\",\"processes\":[]}"
+    }
+}
+
+test "length-prefixed framing: incremental pop, slicing, and 0 / oversized rejection" {
+    let f1 = encode_length_prefixed(std.bytes.of_str("{}").view_of(), LINK_MAX_MESSAGE)?
+    let f2 = encode_length_prefixed(std.bytes.of_str("test").view_of(), LINK_MAX_MESSAGE)?
+
+    let buf = std.bytes.Bytes.with_capacity(64u64)
+    buf.push_bytes(f1.view_of()[0..2])
+    assert try_pop_frame(mut buf, LINK_MAX_MESSAGE) is .NeedMore
+    buf.push_bytes(f1.view_of()[2..5])
+    assert try_pop_frame(mut buf, LINK_MAX_MESSAGE) is .NeedMore
+    buf.push_bytes(f1.view_of()[5..f1.len()])
+    buf.push_bytes(f2.view_of())
+
+    match try_pop_frame(mut buf, LINK_MAX_MESSAGE) {
+        .Frame { body } => assert std.text.from_utf8(body)? == "{}",
+        _ => assert false,
+    }
+    match try_pop_frame(mut buf, LINK_MAX_MESSAGE) {
+        .Frame { body } => assert std.text.from_utf8(body)? == "test",
+        _ => assert false,
+    }
+    assert try_pop_frame(mut buf, LINK_MAX_MESSAGE) is .NeedMore
+
+    let empty: [u8; 0] = []
+    let empty_res: Result<Vec<u8>, LinkFrameError> = try {
+        .Ok(encode_length_prefixed(empty, LINK_MAX_MESSAGE)?)
+    } catch {
+        e => .Err(e)
+    }
+    assert empty_res == .Err(LinkFrameError.BadFrame)
+
+    let zero_buf = std.bytes.Bytes.with_capacity(4u64)
+    zero_buf.push_u32_be(0u32)
+    assert try_pop_frame(mut zero_buf, LINK_MAX_MESSAGE) is .BadFrame
+
+    let big_buf = std.bytes.Bytes.with_capacity(4u64)
+    big_buf.push_u32_be((LINK_MAX_BULK_HEADER + 1u64).to_u32())
+    assert try_pop_frame(mut big_buf, LINK_MAX_BULK_HEADER) is .BadFrame
+
+    let chunks = slice_into_frames(std.bytes.of_str("abcdefghij").view_of(), 4u64)
+    assert chunks.len() == 3u64
+    assert std.text.from_utf8(chunks[0].clone())? == "abcd"
+    assert std.text.from_utf8(chunks[1].clone())? == "efgh"
+    assert std.text.from_utf8(chunks[2].clone())? == "ij"
+}
+
+test "bulk stream open, ack, and outcome JSON codecs" {
+    let ro = BulkOpen.BulkRead { path: "/tmp/a.bin", range: .Some(BulkRange { offset: 10u64, length: 20u64 }) }
+    let ro_bytes = encode_bulk_open(ro)
+    assert decode_bulk_open(ro_bytes.view_of())? == ro
+
+    let wo = BulkOpen.BulkWrite { path: "/tmp/b.bin", mode: BulkWriteMode.Append }
+    let wo_bytes = encode_bulk_open(wo)
+    assert decode_bulk_open(wo_bytes.view_of())? == wo
+
+    let bad: Result<BulkOpen, LinkFrameError> = try {
+        .Ok(decode_bulk_open(std.bytes.of_str("{\"kind\":\"unknown\",\"path\":\"/x\"}").view_of())?)
+    } catch {
+        e => .Err(e)
+    }
+    assert bad == .Err(LinkFrameError.BadFrame)
+
+    let ack_ok = encode_bulk_open_ack(BulkOpenAck.Ok {
+        info: .Some(FileInfo { kind: FileType.File, size: 42u64, mtime_ms: 1000i64 }),
+    })
+    assert std.text.from_utf8(ack_ok)? == "{\"ok\":true,\"info\":{\"type\":\"file\",\"size\":42,\"mtimeMs\":1000}}"
+
+    let out_ok = encode_bulk_write_outcome(true, .None)
+    assert std.text.from_utf8(out_ok)? == "{\"ok\":true}"
+}
+
+test "token pairing input parsing via p2p_pair" {
+    let a = parse_join_input("https://host.example/auth/connect/ABEiM0RVZneImaq7zN3u_w?x=1")?
+    assert a == JoinInput.Token { canonical: "ABEiM0RVZneImaq7zN3u_w" }
+    let b = parse_join_input("https://opencode.ai/pair#ABEiM0RVZneImaq7zN3u_w")?
+    assert b == JoinInput.Token { canonical: "ABEiM0RVZneImaq7zN3u_w" }
+    let c = parse_join_input("  -_79_Pv6-fj39vX08_Lx8g\r\n")?
+    assert c == JoinInput.Token { canonical: "-_79_Pv6-fj39vX08_Lx8g" }
+    // Case-sensitive: never lowercased
+    let d = parse_join_input("abeiM0RVZneImaq7zN3u_w")?
+    assert d == JoinInput.Token { canonical: "abeiM0RVZneImaq7zN3u_w" }
+    assert d != a
+    let e = parse_join_input("  ocjoin_abc123 ")?
+    assert e == JoinInput.LegacyOcJoin
+
+    let bad_inputs = [
+        "",
+        "ABEiM0RVZneImaq7zN3u_",
+        "ABEiM0RVZneImaq7zN3u_w==",
+        "AAAAAAAAAAAAAAAAAAAAAB",
+        "https://ABEiM0RVZneImaq7zN3u_w",
+        "violin-garden-tiger-lamp",
+    ]
+    for i: u64 in 0u64..bad_inputs.len() {
+        let r: Result<JoinInput, p2p_pair.PairErr> = try { .Ok(parse_join_input(bad_inputs[i])?) } catch { err => .Err(err) }
+        assert r is .Err(_)
+    }
+    let non_ascii: Result<JoinInput, p2p_pair.PairErr> = try { .Ok(parse_join_input("AAAAAAAAAAAAAAAAAAAAAé")?) } catch { err => .Err(err) }
+    assert non_ascii == .Err(p2p_pair.PairErr.NonAscii)
+}

@@ -148,7 +148,7 @@ fn preview_spec_is_hidden(spec: &PreviewSpec) -> bool {
     }
 }
 
-fn preview_spec_display_url(spec: &PreviewSpec) -> String {
+pub fn preview_spec_display_url(spec: &PreviewSpec) -> String {
     match spec {
         PreviewSpec::Local { root, document } => {
             let doc = document.replace('\\', "/");
@@ -216,6 +216,41 @@ fn retarget_workspace_doc(
 
 fn doc_parent(doc: &str) -> &str {
     doc.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+/// Whether `next` can navigate in place inside an already-open preview tab anchored at `stored`
+/// without widening its grant scope or consuming a hidden-entry token.
+pub fn can_navigate_preview_in_place(stored: &PreviewSpec, next: &PreviewSpec, home: Option<&str>) -> bool {
+    match (stored, next) {
+        (
+            PreviewSpec::Local { root, document },
+            PreviewSpec::Local { root: next_root, document: next_doc },
+        ) if same_preview_root(root, next_root) => {
+            let stored_norm = document.replace('\\', "/");
+            let next_norm = next_doc.replace('\\', "/");
+            let next_rel = next_norm.trim_start_matches('/');
+            browser_pane::policy::preview::preview_path_valid(next_rel, cfg!(windows))
+                && preview_allowed(root, stored_norm.trim_start_matches('/'), next_rel, false, home)
+        }
+        (
+            PreviewSpec::Remote { root, session_prefix, document, scope: RemoteScope::Workspace },
+            PreviewSpec::Remote { root: next_root, session_prefix: next_prefix, document: next_doc, scope: RemoteScope::Workspace },
+        ) if same_preview_root(root, next_root) && session_prefix.eq_ignore_ascii_case(next_prefix) => {
+            let stored_norm = document.replace('\\', "/");
+            let next_norm = next_doc.replace('\\', "/");
+            let next_rel = next_norm.trim_start_matches('/');
+            browser_pane::policy::preview::preview_path_valid(next_rel, root_is_windows(root))
+                && preview_allowed(root, stored_norm.trim_start_matches('/'), next_rel, false, None)
+        }
+        (
+            PreviewSpec::Artifact { artifact_id, .. },
+            PreviewSpec::Artifact { artifact_id: next_id, path },
+        ) if artifact_id == next_id => {
+            let clean = path.trim_start_matches('/');
+            clean.is_empty() || browser_pane::policy::preview::preview_path_valid(clean, true)
+        }
+        _ => false,
+    }
 }
 
 fn same_preview_root(a: &str, b: &str) -> bool {

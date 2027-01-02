@@ -377,9 +377,12 @@ impl Inner {
         self.settle();
         self.floating.set(false);
         let visible = !shown;
-        let value = if visible { "hide" } else { "auto" };
         // Showing and hiding is layout, kept beside the tabs' widths, not a config edit.
-        crate::frame::save_layout(tui, crate::frame::SIDEBAR_LAYOUT, json!(value), None);
+        // On a narrow terminal the sidebar is a temporary overlay, so leave the saved layout alone.
+        if Self::wide(tui) {
+            let value = if visible { "hide" } else { "auto" };
+            crate::frame::save_layout(tui, crate::frame::SIDEBAR_LAYOUT, json!(value), None);
+        }
         self.open.set(!visible);
         if !visible && tui.panels.current().is_some_and(|panel| panel.session == self.session.0) {
             tui.panels.close(tui);

@@ -127,3 +127,25 @@ async fn forks_replace_inherited_grants_with_the_requested_list() {
     );
     assert_eq!(sessions["ses_source"]["permissions"], rules(vec![grant(&old)]));
 }
+
+#[tokio::test]
+async fn revokes_the_grants_a_symlinked_directory_resolved_to_after_the_link_is_gone() {
+    let acp = start_wire(WireOptions::default()).await;
+    let mut linked = make_session("ses_linked", "/workspace");
+    linked["metadata"] =
+        json!({ (KEY): ["/missing/link"], "opencode.acp.additionalDirectoryRoots": ["/missing/link", "/secret"] });
+    linked["permissions"] = rules(vec![grant("/missing/link"), grant("/secret")]);
+    acp.server.state().sessions.insert("ses_linked".to_owned(), linked);
+    acp.initialize(json!({})).await;
+
+    acp.request(
+        "session/resume",
+        json!({ "cwd": "/workspace", "sessionId": "ses_linked", "additionalDirectories": [] }),
+    )
+    .await
+    .unwrap();
+
+    let saved = acp.server.state().sessions["ses_linked"].clone();
+    assert_eq!(saved["metadata"], json!({}));
+    assert_eq!(saved["permissions"], rules(vec![]));
+}

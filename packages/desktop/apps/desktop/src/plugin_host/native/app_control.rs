@@ -1,8 +1,11 @@
-//! The host's own MCP tools for agents, which need no plugin: the ⌥⇧⌘K knobs (`knobs_list`,
-//! `knobs_set`, `knobs_reset`, when built with the `knobs` feature) and Settings (`settings_get`,
-//! `settings_set`). The client MCP lists them beside the plugins' own tools on local sidecar
-//! connections, and [`call`] answers them before a plugin's, so they work in a window whose
-//! plugins never started.
+//! The host's own MCP tools for agents, which need no plugin: session-scoped tab focusing
+//! (`focus_tab`, served on both local and remote servers), the ⌥⇧⌘K knobs (`knobs_list`,
+//! `knobs_set`, `knobs_reset`, when built with the `knobs` feature), and Settings (`settings_get`,
+//! `settings_set`, local sidecar only). The client MCP lists them beside the plugins' own tools,
+//! and [`call`] answers them before a plugin's, so they work in a window whose plugins never
+//! started.
+
+mod focus_tab;
 
 use opencode_kit::client_mcp::{McpCall, McpResult, McpTool};
 use rune::Tx;
@@ -40,7 +43,8 @@ fn schema(raw: &str) -> Value {
 
 /// The host's MCP tools, listed with the plugins' own (`tools.rune.*` in Code Mode).
 pub fn tools() -> Vec<McpTool> {
-    let mut list = Vec::with_capacity(5);
+    let mut list = Vec::with_capacity(6);
+    list.push(focus_tab::tool());
     #[cfg(feature = "knobs")]
     list.extend([
         McpTool::new(
@@ -75,8 +79,9 @@ pub fn tools() -> Vec<McpTool> {
 }
 
 /// Answers `call` when it names one of the host's tools, leaving the call for the plugins otherwise.
-pub fn call(app: &mut App, call: McpCall, tx: &mut Tx) -> Option<McpCall> {
+pub fn call(app: &mut App, session_id: &str, call: McpCall, tx: &mut Tx) -> Option<McpCall> {
     let result = match call.name.as_str() {
+        "focus_tab" => focus_tab::call(app, session_id, &call.arguments, tx),
         #[cfg(feature = "knobs")]
         "knobs_list" => knobs_list(app, &call.arguments),
         #[cfg(feature = "knobs")]

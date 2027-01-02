@@ -211,6 +211,7 @@ fn decode_field_answer(
 
 /// Settings for [`cloudflare_workers_ai_extraction_model`].
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct CloudflareExtractionSettings {
     /// Account ID.
     pub account_id: Option<String>,

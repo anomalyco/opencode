@@ -26,7 +26,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
 export async function docsExample() {
   // #region docs
   const { images } = await ai.image.generate({
-    model: openai().image("gpt-image-2"),
+    model: openai().image("gpt-image-2.6-sunburst"),
     prompt: "A red lighthouse on a rock, flat illustration",
     aspect: "1:1",
   })

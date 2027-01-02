@@ -17,6 +17,7 @@ pub mod error;
 mod execute;
 pub(crate) mod fallback;
 mod files;
+mod generate;
 mod lists;
 mod log;
 pub mod media;
@@ -317,7 +318,8 @@ fn render_route<S: TimelineHost>(
         ops::ToolRoute::FlatExecute => execute::execute(s, p, cx, &as_flat_execute(c), after_changes),
         ops::ToolRoute::ScriptTool => codemode::script_tool(s, p, cx, c),
         ops::ToolRoute::CodemodeSearch => codemode::codemode_search_tool(s, p, cx, c),
-        ops::ToolRoute::CodemodeLlm => codemode::codemode_llm_tool(s, p, cx, c),
+        ops::ToolRoute::GenerateText => generate::text_tool(s, p, cx, c),
+        ops::ToolRoute::Classify => generate::classify_tool(s, p, cx, c),
         ops::ToolRoute::Files => files::group(s, p, cx, &[*c]),
         ops::ToolRoute::RepeatedRead => codemode::repeated_read_tool(s, p, cx, c),
         ops::ToolRoute::Read => lists::read(s, p, cx, c),
@@ -343,7 +345,7 @@ pub(crate) fn view_in<S: TimelineHost>(
     // shimmers while the command runs (`SessionShellMessage` passes its own status).
     let (cx, is_shell_msg) = ops::normalize_shell_ctx(cx, c);
     cached_with(s, p, cx, &[*c], after_changes, (0, inset.to_bits() as u64), || {
-        render_route(s, p, cx, c, ops::classify_tool(s, cx, c, is_shell_msg), (after_changes, inset))
+        render_route(s, p, cx, c, ops::classify_tool(s, c, is_shell_msg), (after_changes, inset))
     })
 }
 

@@ -35,6 +35,7 @@ const DEFAULT_BIT_RATE: u32 = 128000;
 
 /// Typed provider-native options for Cartesia Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CartesiaSpeechOptions {
     /// Sample rate.
     #[serde(rename = "sampleRate", skip_serializing_if = "Option::is_none")]
@@ -54,6 +55,11 @@ pub struct CartesiaSpeechOptions {
 }
 
 impl CartesiaSpeechOptions {
+    /// Create a new `CartesiaSpeechOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Set sample rate.
     pub fn sample_rate(mut self, rate: u32) -> Self {
         self.sample_rate = Some(rate);
@@ -69,6 +75,18 @@ impl CartesiaSpeechOptions {
     /// Set encoding.
     pub fn encoding(mut self, encoding: impl Into<String>) -> Self {
         self.encoding = Some(encoding.into());
+        self
+    }
+
+    /// Set generation config.
+    pub fn generation_config(mut self, generation_config: Value) -> Self {
+        self.generation_config = Some(generation_config);
+        self
+    }
+
+    /// Set pronunciation dict id.
+    pub fn pronunciation_dict_id(mut self, pronunciation_dict_id: impl Into<String>) -> Self {
+        self.pronunciation_dict_id = Some(pronunciation_dict_id.into());
         self
     }
 }

@@ -1,0 +1,1623 @@
+/// Dynamic-URL cloud provider configuration and request builders (`namespace ai`, prefix `aicld_`).
+/// Mirrors upstream `packages/ai/src/providers/{azure,google-vertex,amazon-bedrock}.ts` for cloud
+/// routes that reuse the four existing core wire codecs (`OpenAiChat`, `OpenAiResponses`,
+/// `Anthropic`, `Google`) with zero dependencies and zero capabilities.
+///
+/// `CloudHttpRequest` carries the resolved protocol, provider ID, exact wire `url`, and
+/// `headers` so callers get query parameters (such as Azure `api-version`) and non-standard path
+/// shapes (such as Vertex tuned `endpoints/<id>` routes) without modifying `src/transport.blood`.
+/// For `.Anthropic` routes, `request_headers` reuses `ProviderConfig.build_headers` (emitting
+/// `anthropic-version` and `anthropic-beta` alongside the provider's auth header).
+/// Also covers Amazon Bedrock Converse/Mantle auth (Bearer, SigV4, Keyless), Vertex Anthropic
+/// `:streamRawPredict`, Azure/Vertex decisions routing, Alibaba, and Cloudflare providers.
+namespace ai
+
+priv const AICLD_AZURE_OPENAI_SUFFIX: str = ".openai.azure.com"
+priv const AICLD_VERTEX_EXPRESS_BASE_URL: str = "https://aiplatform.googleapis.com/v1/publishers/google"
+priv const AICLD_VERTEX_TUNED_PREFIX: str = "endpoints/"
+priv const VERTEX_ANTHROPIC_VERSION: str = "vertex-2023-10-16"
+priv const CLOUDFLARE_WORKERS_AI_PREFIX: str = "workers-ai/"
+
+/// Resolved cloud provider request target carrying the exact wire URL and HTTP headers (including
+/// query strings and tuned-model paths that `ProviderConfig.endpoint_url` does not encode directly).
+/// Retains no separate `ProviderConfig` or `api_key` field (though `headers` may carry wire auth
+/// credentials), so callers cannot bypass cloud-specific URL
+/// routing, headers, body rewriting, or signing via `ProviderConfig.build_post`; inspect
+/// `protocol()` or `provider_id()`, and build a finalized `HttpPost` with the cloud config's
+/// `build_post` (or `CloudflareAiGatewayConfig.build_routed_post`).
+priv struct CloudHttpRequest {
+    priv wire_protocol: Protocol,
+    priv provider: str,
+    pub url: str,
+    pub headers: Vec<Header>,
+}
+
+/// Returns the wire protocol selected for this resolved cloud request.
+priv fn cloud_req_protocol(req: CloudHttpRequest) -> Protocol {
+    req.wire_protocol
+}
+
+/// Returns the canonical provider identifier for this resolved cloud request.
+priv fn cloud_req_provider_id(req: CloudHttpRequest) -> str {
+    req.provider.clone()
+}
+
+/// Internal resolution result retaining `ProviderConfig` for `encode_base_post` and same-namespace
+/// tests without exposing it on `CloudHttpRequest`.
+priv struct ResolvedCloudReq {
+    priv config: ProviderConfig,
+    priv url: str,
+    priv headers: Vec<Header>,
+}
+
+/// Internal pre-finalization step: encodes `req` with `resolved.config` and applies request-aware
+/// `anthropic_beta_header` on `.Anthropic` routes. Kept `priv` on `ResolvedCloudReq` (and
+/// `to_config` is omitted on configs with extra routing, headers, rewriting, or signing) so callers
+/// go through each cloud config's `build_post` finalizer (or `build_routed_post`) and Vertex
+/// Anthropic body rewriting, gateway/caller headers, query parameters, and Bedrock Mantle SigV4
+/// signing run when required.
+priv fn ResolvedCloudReq.encode_base_post(resolved: ResolvedCloudReq, req: Request) -> HttpPost fails { Error } {
+    let body = try_encode_request(req, resolved.config)?
+    let headers = resolved.headers.clone()
+    if resolved.config.protocol == .Anthropic {
+        merge_anthropic_beta_header(mut headers, anthropic_beta_header(resolved.config, req))
+    }
+    ait_apply_header_overrides(mut headers, req.headers)
+    HttpPost {
+        url: resolved.url.clone(),
+        headers,
+        body,
+    }
+}
+
+/// Authentication mode for Azure OpenAI and Azure AI Foundry endpoints.
+///
+/// `ApiKey` sends `api-key` for OpenAI Chat/Responses and `x-api-key` for Foundry Anthropic
+/// Messages (Foundry rejects `api-key`). `Keyless` mirrors upstream `apiKey: false` and emits no
+/// auth header so callers can supply their own `Authorization` header (for example an Entra ID token).
+/// Intentionally omits `Copy` and `Show` because it may carry secret credentials.
+@derive(Eq)
+priv enum AzureAuth {
+    ApiKey { key: str },
+    Keyless,
+}
+
+/// Configuration for Azure OpenAI (`OpenAiResponses`, `OpenAiChat`) and Azure AI Foundry
+/// (`Anthropic`). Mirrors upstream `packages/ai/src/providers/azure.ts`.
+///
+/// Set either `base_url` or `resource_name` (`base_url` wins when both are non-empty). For
+/// `*.openai.azure.com` hosts, `base_url` is the `/openai` root (matching upstream); non-Azure
+/// or `*.services.ai.azure.com` Foundry/proxy URLs are used verbatim without appending `/v1` or a
+/// default `api-version` unless `use_deployment_based_urls` is `true`. Trailing slashes are trimmed.
+/// Intentionally omits `Copy` and `Show` because it carries `AzureAuth`.
+@derive(Eq)
+priv struct AzureConfig {
+    pub auth: AzureAuth,
+    pub resource_name: str = "",
+    pub base_url: str = "",
+    pub protocol: Protocol = .OpenAiResponses,
+    pub api_version: str = "v1",
+    pub use_deployment_based_urls: bool = false,
+    pub query_params: Vec<QueryParam> = [],
+}
+
+/// Authentication mode for Google Vertex AI endpoints.
+///
+/// `AccessToken` sends `Authorization: Bearer <token>`. `ApiKey` selects Express Mode
+/// (`x-goog-api-key`) and is valid only for non-tuned `.Google` models. `Keyless` mirrors upstream
+/// `apiKey: false` and emits no auth header so callers can attach their own `Authorization` header.
+/// Intentionally omits `Copy` and `Show` because it may carry secret credentials.
+@derive(Eq)
+priv enum VertexAuth {
+    AccessToken { token: str },
+    ApiKey { key: str },
+    Keyless,
+}
+
+/// Configuration for Google Vertex AI (`.Google` streaming, `.OpenAiChat`, `.OpenAiResponses`, and
+/// `.Anthropic`).
+/// Mirrors upstream `packages/ai/src/providers/google-vertex.ts`.
+///
+/// Google Vertex `.Google` always streams via `:streamGenerateContent?alt=sse`. Standard OAuth
+/// routes default `r#region` to `"global"` (`aiplatform.googleapis.com`), map `"eu"` / `"us"` to
+/// `aiplatform.<loc>.rep.googleapis.com`, and map regional names to `<loc>-aiplatform.googleapis.com`.
+/// OpenAI-compatible MaaS endpoints always target `aiplatform.googleapis.com/.../endpoints/openapi`.
+/// `.Anthropic` routes to
+/// `.../v1/projects/<p>/locations/<l>/publishers/anthropic/models/<m>:streamRawPredict`
+/// (OAuth `AccessToken` or `Keyless` only); `VertexConfig.build_post` rewrites the encoded JSON body
+/// via `vertex_rewrite_anthropic_body` to omit `model` and set `anthropic_version`.
+/// Intentionally omits `Copy` and `Show` because it carries `VertexAuth`.
+@derive(Eq)
+priv struct VertexConfig {
+    pub auth: VertexAuth,
+    pub project: str = "",
+    pub r#region: str = "global",
+    pub base_url: str = "",
+    pub protocol: Protocol = .Google,
+}
+
+/// Builds a `VertexConfig` targeting the Anthropic Messages `:streamRawPredict` entrypoint,
+/// mirroring `packages/ai/src/providers/google-vertex-messages.ts`. Blank `region` defaults to `"global"`.
+priv fn vertex_messages_config(move auth: VertexAuth, project: str, r#region: str) -> VertexConfig {
+    let reg: str = r#region.trim()
+    VertexConfig {
+        auth: move auth,
+        project: project.clone(),
+        r#region: if reg.len() == 0u64 { "global" } else { reg },
+        protocol: .Anthropic,
+    }
+}
+
+/// Explicit authentication mode selector for `resolve_bedrock_auth`.
+@derive(Copy, Eq, Show)
+priv enum BedrockAuthMode {
+    Auto,
+    Bearer,
+    SigV4,
+}
+
+/// Resolved authentication strategy for Amazon Bedrock Converse and Mantle requests.
+/// Intentionally omits `Copy` and `Show` because it may carry secret credentials.
+priv enum BedrockAuth {
+    Bearer { token: str },
+    SigV4 { creds: AwsCredentials, timestamp_unix_s: i64 },
+    Keyless,
+}
+
+/// Inputs for `resolve_bedrock_auth`, mirroring upstream `amazon-bedrock.ts` without reading env.
+/// `timestamp_unix_s` is required whenever SigV4 is selected (pass `.Some(0i64)` explicitly for
+/// deterministic epoch vectors). `keyless: true` cannot be combined with a non-empty `api_key` or
+/// an explicit `mode`.
+/// Intentionally omits `Copy` and `Show` because it may carry secret credentials.
+priv struct BedrockAuthInput {
+    pub mode: BedrockAuthMode = .Auto,
+    pub keyless: bool = false,
+    pub api_key: str = "",
+    pub env_bearer_token: str = "",
+    pub credentials: Option<AwsCredentials> = .None,
+    pub timestamp_unix_s: Option<i64> = .None,
+}
+
+/// Configuration for Amazon Bedrock Runtime Converse / ConverseStream requests.
+/// Intentionally omits `Copy` and `Show` because it carries `BedrockAuth`.
+priv struct BedrockConverseConfig {
+    pub auth: BedrockAuth,
+    pub r#region: str = "us-east-1",
+    pub base_url: str = "",
+    pub headers: Vec<Header> = [],
+}
+
+/// Configuration for Amazon Bedrock Mantle across `.OpenAiResponses` (default), `.OpenAiChat`, and
+/// `.Anthropic`. Mirrors upstream `packages/ai/src/providers/amazon-bedrock.ts` (Mantle routes).
+///
+/// Defaults `r#region` to `"us-east-1"`, targeting `https://bedrock-mantle.<region>.api.aws/v1`
+/// for Responses/Chat and `.../anthropic/v1` for Messages. Set `base_url` (for example ending in
+/// `/openai/v1`) to override the computed path prefix; trailing slashes are trimmed.
+/// When `auth` is `.None`, `api_key` is required as a Bearer token; set `auth` (leaving `api_key`
+/// empty) to select explicit `.Bearer`, `.SigV4` (service `"bedrock-mantle"`), or `.Keyless`.
+/// Intentionally omits `Copy` and `Show` because it may carry secret credentials.
+priv struct BedrockMantleConfig {
+    pub api_key: str = "",
+    pub r#region: str = "us-east-1",
+    pub base_url: str = "",
+    pub protocol: Protocol = .OpenAiResponses,
+    pub auth: Option<BedrockAuth> = .None,
+    pub headers: Vec<Header> = [],
+}
+
+/// Configuration for Alibaba Model Studio (`packages/ai/src/providers/alibaba.ts`).
+/// Intentionally omits `Copy` and `Show` because it may carry `api_key`.
+priv struct AlibabaConfig {
+    pub api_key: str = "",
+    pub r#region: str = "",
+    pub workspace_id: str = "",
+    pub base_url: str = "",
+    pub protocol: Protocol = .OpenAiChat,
+}
+
+/// Routed protocol and upstream model ID returned by `CloudflareAiGatewayConfig.route_model`.
+@derive(Eq, Show)
+priv struct CloudflareGatewayRoute {
+    pub protocol: Protocol,
+    pub model: str,
+    pub is_workers_ai: bool,
+}
+
+/// Configuration for Cloudflare AI Gateway (`packages/ai/src/providers/cloudflare-ai-gateway.ts`).
+/// Intentionally omits `Copy` and `Show` because it may carry API tokens.
+priv struct CloudflareAiGatewayConfig {
+    pub account_id: str = "",
+    pub gateway_id: str = "default",
+    pub base_url: str = "",
+    pub api_key: str = "",
+    pub gateway_api_key: str = "",
+    pub protocol: Protocol = .OpenAiChat,
+    pub metadata_json: Option<str> = .None,
+    pub cache_ttl: Option<u64> = .None,
+    pub cache_key: Option<str> = .None,
+    pub skip_cache: Option<bool> = .None,
+    pub collect_log: Option<bool> = .None,
+    pub headers: Vec<Header> = [],
+}
+
+/// Configuration for Cloudflare Workers AI (`packages/ai/src/providers/cloudflare-workers-ai.ts`).
+/// Intentionally omits `Copy` and `Show` because it may carry `api_key`.
+priv struct CloudflareWorkersAiConfig {
+    pub account_id: str = "",
+    pub base_url: str = "",
+    pub api_key: str = "",
+    pub protocol: Protocol = .OpenAiChat,
+}
+
+priv struct BedrockSignTarget {
+    priv url: str,
+    priv body: str,
+    priv service: str,
+    priv r#region: str,
+}
+
+priv struct CloudflareGatewayAuth {
+    priv gateway: str,
+    priv is_passthrough: bool,
+    priv auth: AicldAuth,
+}
+
+priv struct AicldAuth {
+    api_key: str,
+    auth_header: str,
+    auth_prefix: str,
+    is_express: bool = false,
+}
+
+priv fn aicld_has_bad_segment(s: str) -> bool {
+    let n: u64 = s.len()
+    for i: u64 in 0u64..n {
+        let b: u8 = s.byte(i)
+        if b <= 0x20u8
+            || b == 0x7fu8
+            || b == '/'
+            || b == '\\'
+            || b == '?'
+            || b == '#'
+            || b == '@'
+            || b == ':'
+            || b == '%'
+        {
+            return true
+        }
+    }
+    false
+}
+
+priv fn aicld_is_valid_ipv6(url: str, lo: u64, hi: u64) -> bool {
+    if hi <= lo { return false }
+    let literal: str = url[lo..hi].clone()
+    try {
+        let _ = std.sys.Ipv6Addr.parse(literal)?
+        true
+    } catch {
+        std.Malformed { .. } => false,
+    }
+}
+
+/// Validates an `http://` or `https://` URL with `std.url.parse_view` (rejecting userinfo,
+/// backslashes, invalid ASCII `reg-name` bytes, UTF-8 C1 controls, `IPvFuture`, and
+/// empty/`:0`/leading-zero or `> 65535` ports, while accepting raw non-ASCII UTF-8 outside C1).
+/// Returns `(host_start, host_end, has_query_or_fragment)`.
+priv fn aicld_validate_http_url(url: str, provider: str) -> (u64, u64, bool) fails { Error } {
+    if has_ctl_or_space(url) {
+        fail ais_invalid_req("${provider} base_url must not contain whitespace or control characters")
+    }
+    let .Some(host_start) = http_scheme_host_offset(url) else {
+        fail ais_invalid_req("${provider} base_url must start with http:// or https://")
+    }
+    let u: std.url.View = try {
+        std.url.parse_view(url)?
+    } catch {
+        std.Malformed { .. } => fail ais_invalid_req("${provider} base_url is malformed"),
+    }
+    let h_len: u64 = u.host.len()
+    if h_len == 0u64 {
+        fail ais_invalid_req("${provider} base_url must include a host")
+    }
+    if u.userinfo.len() > 0u64 || url.byte(host_start) == '@' {
+        fail ais_invalid_req("${provider} base_url must not contain userinfo")
+    }
+    let host_end: u64 = host_start + h_len
+    if url.byte(host_start) == '[' && !aicld_is_valid_ipv6(url, host_start + 1u64, host_end - 1u64) {
+        fail ais_invalid_req("${provider} base_url must include a valid IPv6 host")
+    }
+    if host_end < url.len() && url.byte(host_end) == ':' {
+        let p0: u64 = host_end + 1u64
+        if p0 >= url.len() || url.byte(p0) < '1' || url.byte(p0) > '9' || u.port is .None {
+            fail ais_invalid_req("${provider} base_url has an invalid port")
+        }
+    }
+    (host_start, host_end, !(u.query is .None) || !(u.fragment is .None))
+}
+
+priv fn aicld_normalize_base_url(raw: str, provider: str) -> Option<str> fails { Error } {
+    let trimmed: str = raw.trim()
+    if trimmed.len() == 0u64 { return .None }
+    let cleaned: str = ais_trim_trailing_slashes(trimmed)
+    let (_, _, has_qf) = aicld_validate_http_url(cleaned, provider)?
+    if has_qf {
+        fail ais_invalid_req("${provider} base_url must not contain query string or fragment")
+    }
+    .Some(cleaned)
+}
+
+priv fn aicld_is_azure_openai_url(url: str) -> bool {
+    let (h_lo, h_hi, _) = try {
+        aicld_validate_http_url(url, "azure")?
+    } catch {
+        Error { .. } => return false,
+    }
+    if url.byte(h_lo) == '[' { return false }
+    let s_len: u64 = AICLD_AZURE_OPENAI_SUFFIX.len()
+    if h_hi - h_lo <= s_len { return false }
+    let base: u64 = h_hi - s_len
+    for i: u64 in 0u64..s_len {
+        if std.text.ascii_lower(url.byte(base + i)) != AICLD_AZURE_OPENAI_SUFFIX.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn aicld_require_segment(raw: str, label: str) -> str fails { Error } {
+    let trimmed: str = raw.trim()
+    if trimmed.len() == 0u64 {
+        fail ais_invalid_req("${label} must not be empty")
+    }
+    if trimmed == "." || trimmed == ".." {
+        fail ais_invalid_req("${label} must not be a dot path segment")
+    }
+    if aicld_has_bad_segment(trimmed) {
+        fail ais_invalid_req("${label} contains invalid URL characters")
+    }
+    trimmed
+}
+
+priv fn aicld_require_model_segment(raw: str, label: str) -> str fails { Error } {
+    let trimmed: str = raw.trim()
+    if trimmed.len() == 0u64 {
+        fail ais_invalid_req("${label} requires a non-empty model")
+    }
+    let n: u64 = raw.len()
+    for i: u64 in 0u64..n {
+        let b: u8 = raw.byte(i)
+        if b <= 0x20u8 || b == 0x7fu8 || b == '?' || b == '#' || b == '\\' {
+            fail ais_invalid_req("${label} model contains invalid URL characters")
+        }
+    }
+    if ais_has_empty_or_dot_segment(raw) {
+        fail ais_invalid_req("${label} model contains empty or dot path segments")
+    }
+    raw.clone()
+}
+
+priv fn aicld_require_single_model_segment(raw: str, label: str) -> str fails { Error } {
+    let mdl: str = aicld_require_model_segment(raw, label)?
+    if mdl.contains("/") {
+        fail ais_invalid_req("${label} model must be a single path segment")
+    }
+    mdl
+}
+
+priv fn percent_encode_component(s: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, s, .Component)
+    out
+}
+
+/// Percent-encodes a Vertex Anthropic model ID as a single path segment while preserving literal
+/// `@` (RFC 3986 `pchar`) for versioned IDs such as `vendor-model@20260101`, matching upstream
+/// `google-vertex.ts`.
+priv fn encode_vertex_anthropic_model(model: str) -> str {
+    let n = model.len()
+    let out = ""
+    let start = 0u64
+    let i = 0u64
+    while i <= n {
+        let at_end = i == n
+        if at_end || model.byte(i) == '@' {
+            if i > start {
+                std.enc.push_percent(mut out, model[start..i].clone(), .Component)
+            }
+            if !at_end {
+                out.push("@")
+            }
+            start = i + 1u64
+        }
+        if at_end { break }
+        i += 1u64
+    }
+    out
+}
+
+priv fn merge_caller_headers(mut hs: Vec<Header>, extra: Vec<Header>) fails { Error } {
+    let saw_beta = false
+    let extra_betas: Vec<str> = []
+    for h in extra {
+        validate_http_header(h)?
+        let is_beta = std.text.eq_ignore_ascii_case(h.name, "anthropic-beta")
+        if is_beta && saw_beta {
+            extra_betas.push(h.value.clone())
+        } else {
+            set_header_ci(mut hs, h.name, h.value)
+            saw_beta = saw_beta || is_beta
+        }
+    }
+    if extra_betas.len() > 0u64 {
+        merge_anthropic_beta_header(mut hs, std.text.join(extra_betas, ","))
+    }
+}
+
+/// Merges caller-supplied headers, then re-applies `Content-Type: application/json` and any
+/// configured auth header from `pcfg` so caller headers cannot override them (matching upstream
+/// `route/send.ts` and `buildJsonPost`). Keyless configs (`pcfg.api_key == ""`) keep caller auth.
+priv fn apply_caller_headers(
+    mut hs: Vec<Header>,
+    extra: Vec<Header>,
+    pcfg: ProviderConfig,
+) fails { Error } {
+    if extra.len() == 0u64 { return }
+    merge_caller_headers(mut hs, extra)?
+    set_header_ci(mut hs, "Content-Type", "application/json")
+    if pcfg.api_key.len() > 0u64 {
+        set_header_ci(mut hs, pcfg.auth_header, "${pcfg.auth_prefix}${pcfg.api_key}")
+    }
+}
+
+priv fn optional_bearer_auth(
+    raw_key: str,
+    header_name: str,
+    label: str,
+) -> AicldAuth fails { Error } {
+    if raw_key.len() == 0u64 {
+        return AicldAuth { api_key: "", auth_header: "", auth_prefix: "" }
+    }
+    let validated = require_secret(raw_key, label)?
+    AicldAuth { api_key: validated, auth_header: header_name.clone(), auth_prefix: "Bearer " }
+}
+
+priv fn aicld_seen_param_before(params: Vec<QueryParam>, idx: u64) -> bool {
+    for j: u64 in 0u64..idx {
+        if params[j].name == params[idx].name { return true }
+    }
+    false
+}
+
+priv fn aicld_last_param_index(params: Vec<QueryParam>, idx: u64) -> u64 {
+    let last: u64 = idx
+    let n: u64 = params.len()
+    for j: u64 in (idx + 1u64)..n {
+        if params[j].name == params[idx].name { last = j }
+    }
+    last
+}
+
+priv fn aicld_append_query(
+    url: str,
+    default_api_version: Option<str>,
+    extra: Vec<QueryParam>,
+) -> str fails { Error } {
+    let n: u64 = extra.len()
+    if default_api_version.is_none() && n == 0u64 {
+        return url.clone()
+    }
+    let override_idx: Option<u64> = .None
+    for i: u64 in 0u64..n {
+        if extra[i].name.len() == 0u64 {
+            fail ais_invalid_req("azure query_params name must not be empty")
+        }
+        if extra[i].name == "api-version" {
+            override_idx = .Some(i)
+        }
+    }
+    let out = url.clone()
+    let wrote_any = url.contains("?")
+    let has_default_version = match default_api_version {
+        .Some(ver) => {
+            out.push(if wrote_any { "&" } else { "?" })
+            wrote_any = true
+            out.push("api-version=")
+            match override_idx {
+                .Some(idx) => std.enc.push_percent(mut out, extra[idx].value, .Component),
+                .None => std.enc.push_percent(mut out, ver, .Component),
+            }
+            true
+        },
+        .None => false,
+    }
+    for i in 0u64..n {
+        if has_default_version && extra[i].name == "api-version" { continue }
+        if aicld_seen_param_before(extra, i) { continue }
+        let last = aicld_last_param_index(extra, i)
+        out.push(if wrote_any { "&" } else { "?" })
+        wrote_any = true
+        std.enc.push_percent(mut out, extra[i].name, .Component)
+        out.push("=")
+        std.enc.push_percent(mut out, extra[last].value, .Component)
+    }
+    out
+}
+
+priv fn aicld_apply_auth(id: str, protocol: Protocol, base_url: str, auth: AicldAuth) -> ProviderConfig {
+    let pcfg: ProviderConfig = provider_with_protocol(id, protocol, base_url, auth.api_key)
+    pcfg.auth_header = auth.auth_header.clone()
+    pcfg.auth_prefix = auth.auth_prefix.clone()
+    pcfg
+}
+
+priv fn aicld_request_headers(id: str, protocol: Protocol, auth: AicldAuth) -> Vec<Header> {
+    let pcfg: ProviderConfig = aicld_apply_auth(id, protocol, "", auth)
+    provider_config_build_headers(pcfg)
+}
+
+priv fn aicld_resolve_req(move pcfg: ProviderConfig, move url: str) -> ResolvedCloudReq {
+    let headers: Vec<Header> = provider_config_build_headers(pcfg)
+    ResolvedCloudReq { config: move pcfg, url: move url, headers }
+}
+
+priv fn aicld_to_public(move resolved: ResolvedCloudReq) -> CloudHttpRequest {
+    let ResolvedCloudReq { config, url, headers } = resolved
+    let wire_protocol: Protocol = config.protocol
+    let provider: str = config.id.clone()
+    CloudHttpRequest { wire_protocol, provider, url, headers }
+}
+
+priv fn aicld_azure_auth(protocol: Protocol, auth: AzureAuth) -> AicldAuth fails { Error } {
+    let key_header: str = match protocol {
+        .OpenAiResponses | .OpenAiChat => "api-key",
+        .Anthropic => "x-api-key",
+        .Google => { fail ais_unsupported("azure does not support the google protocol") }
+    }
+    match auth {
+        .ApiKey { key } => {
+            let validated: str = require_secret(key, "azure api_key")?
+            AicldAuth { api_key: validated, auth_header: key_header, auth_prefix: "" }
+        }
+        .Keyless => AicldAuth { api_key: "", auth_header: "", auth_prefix: "" },
+    }
+}
+
+priv fn AzureConfig.openai_base(
+    cfg: AzureConfig,
+    base_opt: Option<str>,
+    model: str,
+) -> (str, Option<str>) fails { Error } {
+    let (root, is_proxy) = match base_opt {
+        .Some(custom) => {
+            let proxy = !aicld_is_azure_openai_url(custom)
+            (custom.clone(), proxy)
+        },
+        .None => {
+            let res_name = aicld_require_segment(cfg.resource_name, "azure resource_name")?
+            ("https://${res_name}.openai.azure.com/openai", false)
+        },
+    }
+    if cfg.use_deployment_based_urls {
+        let dep = aicld_require_single_model_segment(model, "azure deployment-based URL")?
+        let enc_dep = ait_encode_google_model(dep)
+        let ver = require_nonempty_token(cfg.api_version, "azure api_version")?
+        return ("${root}/deployments/${enc_dep}", .Some(ver))
+    }
+    if is_proxy {
+        return (root, .None)
+    }
+    let ver = require_nonempty_token(cfg.api_version, "azure api_version")?
+    ("${root}/v1", .Some(ver))
+}
+
+priv fn aicld_azure_resolve(cfg: AzureConfig, model: str) -> (ProviderConfig, str) fails { Error } {
+    let resolved_auth = aicld_azure_auth(cfg.protocol, cfg.auth)?
+    let base_opt = aicld_normalize_base_url(cfg.base_url, "azure")?
+    let (resolved_base, default_ver): (str, Option<str>) = match cfg.protocol {
+        .Anthropic => {
+            let b = match base_opt {
+                .Some(custom) => custom,
+                .None => {
+                    let res_name = aicld_require_segment(cfg.resource_name, "azure resource_name")?
+                    "https://${res_name}.services.ai.azure.com/anthropic/v1"
+                },
+            }
+            (b, .None)
+        },
+        .OpenAiResponses | .OpenAiChat => cfg.openai_base(base_opt, model)?,
+        .Google => { fail ais_unsupported("azure does not support the google protocol") },
+    }
+    let pcfg = aicld_apply_auth("azure", cfg.protocol, resolved_base, resolved_auth)
+    let raw_url = provider_config_endpoint_url(pcfg, model)
+    let url = aicld_append_query(raw_url, default_ver, cfg.query_params)?
+    (pcfg, url)
+}
+
+/// Returns the exact Azure endpoint URL (including path and query parameters) for `model`.
+priv fn azure_endpoint_url(config: AzureConfig, model: str) -> str fails { Error } {
+    let (_, url): (ProviderConfig, str) = aicld_azure_resolve(config, model)?
+    url
+}
+
+/// Returns the HTTP request headers for `config` after validating protocol and authentication.
+priv fn azure_request_headers(config: AzureConfig) -> Vec<Header> fails { Error } {
+    let resolved_auth: AicldAuth = aicld_azure_auth(config.protocol, config.auth)?
+    aicld_request_headers("azure", config.protocol, resolved_auth)
+}
+
+/// Resolves `config` and `model` into a `CloudHttpRequest` with the exact URL and headers.
+priv fn azure_build_request(config: AzureConfig, model: str) -> CloudHttpRequest fails { Error } {
+    let (pcfg, url): (ProviderConfig, str) = aicld_azure_resolve(config, model)?
+    aicld_to_public(aicld_resolve_req(move pcfg, move url))
+}
+
+/// Resolves `config` for `req.model`, encodes `req`, and returns a ready-to-send `HttpPost`.
+priv fn azure_build_post(config: AzureConfig, req: Request) -> HttpPost fails { Error } {
+    let (pcfg, url): (ProviderConfig, str) = aicld_azure_resolve(config, req.model)?
+    let resolved: ResolvedCloudReq = aicld_resolve_req(move pcfg, move url)
+    resolved.encode_base_post(req)?
+}
+
+priv fn aicld_azure_openai_base(config: AzureConfig, model: str) -> (str, Option<str>) fails { Error } {
+    let base_opt = aicld_normalize_base_url(config.base_url, "azure")?
+    config.openai_base(base_opt, model)?
+}
+
+/// Builds an Azure OpenAI `/decisions` `HttpPost` (matching upstream `azure.ts` `decision` route).
+/// Uses `api-key` for `AzureAuth.ApiKey` and omits auth headers for `AzureAuth.Keyless` so callers
+/// can attach their own `Authorization` header (for example an Entra ID bearer token).
+priv fn build_azure_decision_request(
+    config: AzureConfig,
+    model: str,
+    body: str,
+) -> HttpPost fails { Error } {
+    let resolved_auth = aicld_azure_auth(.OpenAiResponses, config.auth)?
+    let (resolved_base, default_ver) = aicld_azure_openai_base(config, model)?
+    let url = aicld_append_query("${resolved_base}/decisions", default_ver, config.query_params)?
+    let headers = aicld_request_headers("azure", .OpenAiResponses, resolved_auth)
+    HttpPost { url, headers, body: body.clone() }
+}
+
+priv fn aicld_vertex_host(loc: str) -> str {
+    if loc == "global" { return "aiplatform.googleapis.com" }
+    if loc == "eu" || loc == "us" { return "aiplatform.${loc}.rep.googleapis.com" }
+    "${loc}-aiplatform.googleapis.com"
+}
+
+priv fn aicld_vertex_auth(protocol: Protocol, auth: VertexAuth) -> AicldAuth fails { Error } {
+    match auth {
+        .AccessToken { token } => {
+            let validated = require_secret(token, "google-vertex access_token")?
+            AicldAuth { api_key: validated, auth_header: "Authorization", auth_prefix: "Bearer " }
+        },
+        .ApiKey { key } => {
+            if protocol == .Anthropic {
+                fail ais_invalid_req("Google Vertex Messages does not support API keys")
+            }
+            if protocol != .Google {
+                fail ais_invalid_req(
+                    "google-vertex Express Mode api_key is only supported for the google protocol",
+                )
+            }
+            let validated = require_secret(key, "google-vertex api_key")?
+            AicldAuth {
+                api_key: validated,
+                auth_header: "x-goog-api-key",
+                auth_prefix: "",
+                is_express: true,
+            }
+        },
+        .Keyless => AicldAuth { api_key: "", auth_header: "", auth_prefix: "" },
+    }
+}
+
+/// Rewrites an encoded Anthropic Messages JSON object for Google Vertex `:streamRawPredict` by
+/// removing top-level `"model"` (and any prior `"anthropic_version"`) and appending
+/// `"anthropic_version":"vertex-2023-10-16"`.
+priv fn vertex_rewrite_anthropic_body(body: str) -> str fails { Error } {
+    let (at_end, rewritten) = try {
+        let cur = std.json.Cursor.new(body)
+        let out = std.bytes.Bytes.with_capacity(body.len() + 40u64)
+        out.push_byte('{')
+        let wrote_any = false
+        while true {
+            let .Some(field) = cur.next_field()? else { break }
+            if field.key_eq("model") || field.key_eq("anthropic_version") {
+                continue
+            }
+            let val_raw = field.value.raw()?
+            if wrote_any { out.push_byte(',') }
+            out.push_byte('"')
+            out.push_bytes(field.key_raw)
+            out.push_str("\":")
+            out.push_bytes(val_raw)
+            wrote_any = true
+        }
+        let done = cur.at_end()
+        if wrote_any { out.push_byte(',') }
+        out.push_str("\"anthropic_version\":\"")
+        out.push_str(VERTEX_ANTHROPIC_VERSION)
+        out.push_str("\"}")
+        (done, out.to_str() ?? "")
+    } catch {
+        std.json.Bad { .. } => {
+            fail ais_invalid_req("google-vertex anthropic body must be a valid JSON object")
+        },
+    }
+    if !at_end {
+        fail ais_invalid_req("google-vertex anthropic body has trailing data")
+    }
+    rewritten
+}
+
+priv fn aicld_vertex_resolve(cfg: VertexConfig, model: str) -> (ProviderConfig, str) fails { Error } {
+    let resolved_auth: AicldAuth = aicld_vertex_auth(cfg.protocol, cfg.auth)?
+    let base_opt: Option<str> = aicld_normalize_base_url(cfg.base_url, "google-vertex")?
+    match cfg.protocol {
+        .Google => {
+            let is_tuned: bool = model.starts_with(AICLD_VERTEX_TUNED_PREFIX)
+            let mdl: str = if is_tuned {
+                let plen: u64 = AICLD_VERTEX_TUNED_PREFIX.len()
+                if model.len() == plen {
+                    fail ais_invalid_req("google-vertex tuned model endpoint id must not be empty")
+                }
+                let id_raw: str = model[plen..model.len()].clone()
+                aicld_require_single_model_segment(id_raw, "google-vertex tuned endpoint")?
+            } else {
+                aicld_require_single_model_segment(model, "google-vertex google")?
+            }
+            if resolved_auth.is_express && is_tuned {
+                fail ais_invalid_req("google-vertex tuned models do not support Express Mode api_key")
+            }
+            let resolved_base: str = match base_opt {
+                .Some(custom) => custom,
+                .None => {
+                    if resolved_auth.is_express {
+                        AICLD_VERTEX_EXPRESS_BASE_URL
+                    } else {
+                        let loc: str = aicld_require_segment(cfg.r#region, "google-vertex region")?
+                        let proj: str = aicld_require_segment(cfg.project, "google-vertex project")?
+                        let host: str = aicld_vertex_host(loc)
+                        if is_tuned {
+                            "https://${host}/v1beta1/projects/${proj}/locations/${loc}"
+                        } else {
+                            "https://${host}/v1beta1/projects/${proj}/locations/${loc}/publishers/google"
+                        }
+                    }
+                }
+            }
+            let pcfg: ProviderConfig = aicld_apply_auth("google-vertex", cfg.protocol, resolved_base, resolved_auth)
+            let url: str = if is_tuned {
+                let enc_id: str = ait_encode_google_model(mdl)
+                "${pcfg.base_url}/endpoints/${enc_id}:streamGenerateContent?alt=sse"
+            } else {
+                provider_config_endpoint_url(pcfg, mdl)
+            }
+            (pcfg, url)
+        }
+        .OpenAiChat | .OpenAiResponses => {
+            let resolved_base: str = match base_opt {
+                .Some(custom) => custom,
+                .None => {
+                    let loc: str = aicld_require_segment(cfg.r#region, "google-vertex region")?
+                    let proj: str = aicld_require_segment(cfg.project, "google-vertex project")?
+                    "https://aiplatform.googleapis.com/v1/projects/${proj}/locations/${loc}/endpoints/openapi"
+                }
+            }
+            let pcfg: ProviderConfig = aicld_apply_auth("google-vertex", cfg.protocol, resolved_base, resolved_auth)
+            let url: str = provider_config_endpoint_url(pcfg, model)
+            (pcfg, url)
+        }
+        .Anthropic => {
+            let mdl = aicld_require_model_segment(model, "google-vertex anthropic")?
+            let resolved_base = match base_opt {
+                .Some(custom) => custom,
+                .None => {
+                    let loc = aicld_require_segment(cfg.r#region, "google-vertex region")?
+                    let proj = aicld_require_segment(cfg.project, "google-vertex project")?
+                    let host = aicld_vertex_host(loc)
+                    let prefix = "https://${host}/v1/projects/${proj}/locations/${loc}"
+                    "${prefix}/publishers/anthropic/models"
+                },
+            }
+            let pcfg = aicld_apply_auth("google-vertex", .Anthropic, resolved_base, resolved_auth)
+            let enc_model = encode_vertex_anthropic_model(mdl)
+            let url = "${pcfg.base_url}/${enc_model}:streamRawPredict"
+            (pcfg, url)
+        },
+    }
+}
+
+/// Returns the exact Google Vertex AI streaming endpoint URL for `model`.
+priv fn vertex_endpoint_url(config: VertexConfig, model: str) -> str fails { Error } {
+    let (_, url): (ProviderConfig, str) = aicld_vertex_resolve(config, model)?
+    url
+}
+
+/// Returns the HTTP request headers for `config` after validating protocol and authentication.
+priv fn vertex_request_headers(config: VertexConfig) -> Vec<Header> fails { Error } {
+    let resolved_auth: AicldAuth = aicld_vertex_auth(config.protocol, config.auth)?
+    aicld_request_headers("google-vertex", config.protocol, resolved_auth)
+}
+
+/// Resolves `config` and `model` into a `CloudHttpRequest` with the exact URL and headers.
+/// For `.Anthropic`, use `VertexConfig.build_post` (or pass a manually encoded body through
+/// `vertex_rewrite_anthropic_body`) so top-level `model` is stripped and `anthropic_version` is set.
+priv fn vertex_build_request(config: VertexConfig, model: str) -> CloudHttpRequest fails { Error } {
+    let (pcfg, url): (ProviderConfig, str) = aicld_vertex_resolve(config, model)?
+    aicld_to_public(aicld_resolve_req(move pcfg, move url))
+}
+
+/// Resolves `config` for `req.model`, encodes `req`, and returns a ready-to-send `HttpPost`.
+/// For `.Anthropic`, rewrites the body via `vertex_rewrite_anthropic_body`.
+priv fn vertex_build_post(config: VertexConfig, req: Request) -> HttpPost fails { Error } {
+    let (pcfg, url): (ProviderConfig, str) = aicld_vertex_resolve(config, req.model)?
+    let resolved = aicld_resolve_req(move pcfg, move url)
+    let post = resolved.encode_base_post(req)?
+    if config.protocol == .Anthropic {
+        post.body = vertex_rewrite_anthropic_body(post.body)?
+    }
+    post
+}
+
+@derive(Copy, Eq)
+priv enum AicldVertexSurface {
+    Publisher,
+    Tuned,
+    Interactions,
+}
+
+priv fn aicld_vertex_base(
+    config: VertexConfig,
+    is_express: bool,
+    surface: AicldVertexSurface,
+) -> str fails { Error } {
+    let base_opt = aicld_normalize_base_url(config.base_url, "google-vertex")?
+    if base_opt is .Some(custom) {
+        return custom
+    }
+    if surface == .Publisher && is_express {
+        return AICLD_VERTEX_EXPRESS_BASE_URL
+    }
+    if surface == .Tuned && is_express {
+        fail ais_invalid_req("google-vertex tuned models do not support Express Mode api_key")
+    }
+    let loc = aicld_require_segment(config.r#region, "google-vertex region")?
+    let host = aicld_vertex_host(loc)
+    if surface == .Interactions && is_express {
+        return "https://${host}/v1beta1/locations/${loc}"
+    }
+    let proj = aicld_require_segment(config.project, "google-vertex project")?
+    match surface {
+        .Publisher => "https://${host}/v1beta1/projects/${proj}/locations/${loc}/publishers/google",
+        .Tuned | .Interactions => "https://${host}/v1beta1/projects/${proj}/locations/${loc}",
+    }
+}
+
+/// Builds a Google Vertex AI `/decisions` `HttpPost` (matching upstream `google-vertex.ts`
+/// `decision` route). Supports `AccessToken` (Bearer), `ApiKey` (Express Mode `x-goog-api-key`,
+/// targeting `/v1beta1/locations/<loc>/decisions`), and `Keyless`.
+priv fn build_vertex_decision_request(config: VertexConfig, body: str) -> HttpPost fails { Error } {
+    let resolved_auth = aicld_vertex_auth(.Google, config.auth)?
+    let resolved_base = aicld_vertex_base(config, resolved_auth.is_express, .Interactions)?
+    let headers = aicld_request_headers("google-vertex", .Google, resolved_auth)
+    HttpPost { url: "${resolved_base}/decisions", headers, body: body.clone() }
+}
+
+priv fn resolve_bedrock_bearer(input: BedrockAuthInput) -> Option<BedrockAuth> fails { Error } {
+    if input.api_key.len() > 0u64 {
+        let token = require_secret(input.api_key, "amazon-bedrock api_key")?
+        return .Some(.Bearer { token })
+    }
+    if input.env_bearer_token.len() > 0u64 {
+        let token = require_secret(input.env_bearer_token, "amazon-bedrock api_key")?
+        return .Some(.Bearer { token })
+    }
+    .None
+}
+
+priv fn resolve_bedrock_sigv4(
+    creds: AwsCredentials,
+    timestamp_unix_s: Option<i64>,
+) -> BedrockAuth fails { Error } {
+    let .Some(ts) = timestamp_unix_s else {
+        fail ais_invalid_req("Amazon Bedrock SigV4 auth requires timestamp_unix_s")
+    }
+    let validated = validate_aws_credentials(creds, "amazon-bedrock")?
+    .SigV4 { creds: validated, timestamp_unix_s: ts }
+}
+
+/// Resolves Amazon Bedrock authentication matching upstream `amazon-bedrock.ts` and
+/// `bedrock-auth.ts` (including `apiKey: false` keyless mode).
+priv fn resolve_bedrock_auth(input: BedrockAuthInput) -> BedrockAuth fails { Error } {
+    let has_key = input.api_key.len() > 0u64
+    if input.keyless {
+        if input.mode != .Auto {
+            fail ais_invalid_req("Amazon Bedrock auth cannot be combined with apiKey: false")
+        }
+        if has_key {
+            fail ais_invalid_req("Amazon Bedrock apiKey cannot be combined with apiKey: false")
+        }
+        return .Keyless
+    }
+    match input.mode {
+        .SigV4 => {
+            if has_key {
+                fail ais_invalid_req("Amazon Bedrock SigV4 auth does not accept apiKey")
+            }
+            let .Some(creds) = input.credentials else {
+                fail ais_invalid_req("Amazon Bedrock SigV4 auth requires AWS credentials")
+            }
+            resolve_bedrock_sigv4(creds, input.timestamp_unix_s)?
+        },
+        .Bearer => {
+            let .Some(auth) = resolve_bedrock_bearer(input)? else {
+                fail ais_invalid_req("Amazon Bedrock bearer auth requires apiKey")
+            }
+            auth
+        },
+        .Auto => {
+            if resolve_bedrock_bearer(input)? is .Some(auth) {
+                return auth
+            }
+            if input.credentials is .Some(creds) {
+                return resolve_bedrock_sigv4(creds, input.timestamp_unix_s)?
+            }
+            fail ais_invalid_req("Amazon Bedrock requires either bearer auth or AWS credentials")
+        },
+    }
+}
+
+priv fn apply_bedrock_auth(
+    auth: BedrockAuth,
+    target: BedrockSignTarget,
+    base_headers: Vec<Header>,
+) -> Vec<Header> fails { Error } {
+    let hs = base_headers.clone()
+    match auth {
+        .Bearer { token } => {
+            let validated = require_secret(token, "amazon-bedrock api_key")?
+            set_header_ci(mut hs, "Authorization", "Bearer ${validated}")
+            hs
+        },
+        .SigV4 { creds, timestamp_unix_s } => {
+            set_header_ci(mut hs, "content-type", "application/json")
+            let signed = sigv4_sign(
+                SigV4Request {
+                    method: "POST",
+                    url: target.url.clone(),
+                    headers: hs,
+                    body: target.body.clone(),
+                    service: target.service.clone(),
+                    r#region: target.r#region.clone(),
+                    timestamp_unix_s,
+                },
+                creds,
+            )?
+            signed.headers
+        },
+        .Keyless => hs,
+    }
+}
+
+/// Builds an Amazon Bedrock Runtime Converse (or ConverseStream) `HttpPost`, reusing
+/// `bedrock_converse_endpoint` when `config.base_url` is empty and applying Bearer, SigV4 (service
+/// `"bedrock"`), or Keyless authentication.
+priv fn build_bedrock_converse_request(
+    config: BedrockConverseConfig,
+    model_id: str,
+    body: str,
+    streaming: bool,
+) -> HttpPost fails { Error } {
+    let mdl = aicld_require_model_segment(model_id, "amazon-bedrock converse")?
+    let loc_trim = config.r#region.trim()
+    let loc = if loc_trim.len() == 0u64 {
+        "us-east-1"
+    } else {
+        aicld_require_segment(loc_trim, "amazon-bedrock region")?
+    }
+    let base_opt = aicld_normalize_base_url(config.base_url, "amazon-bedrock")?
+    let url = match base_opt {
+        .Some(custom) => {
+            let enc = ait_encode_google_model(mdl)
+            let suffix = if streaming { "converse-stream" } else { "converse" }
+            "${custom}/model/${enc}/${suffix}"
+        },
+        .None => bedrock_converse_endpoint(loc, mdl, streaming),
+    }
+    let hs = Vec.new<Header>()
+    merge_caller_headers(mut hs, config.headers)?
+    set_header_ci(mut hs, "content-type", "application/json")
+    let target = BedrockSignTarget {
+        url: url.clone(),
+        body: body.clone(),
+        service: "bedrock",
+        r#region: loc,
+    }
+    let headers = apply_bedrock_auth(config.auth, target, hs)?
+    HttpPost { url, headers, body: body.clone() }
+}
+
+/// Encodes `req` with `options` via `bedrock_converse_encode_request` and builds a ready-to-send
+/// Amazon Bedrock Runtime Converse (or ConverseStream) `HttpPost` with `config`'s authentication.
+priv fn bedrock_converse_build_post(
+    config: BedrockConverseConfig,
+    req: Request,
+    options: BedrockConverseOptions,
+    streaming: bool,
+) -> HttpPost fails { Error } {
+    let body = bedrock_converse_encode_request(req, options)?
+    build_bedrock_converse_request(config, req.model, body, streaming)?
+}
+
+priv fn aicld_mantle_auth(cfg: BedrockMantleConfig) -> AicldAuth fails { Error } {
+    match cfg.protocol {
+        .OpenAiResponses | .OpenAiChat | .Anthropic => (),
+        .Google => {
+            fail ais_unsupported("amazon-bedrock mantle does not support the google protocol")
+        },
+    }
+    if cfg.auth.is_some() && cfg.api_key.len() > 0u64 {
+        fail ais_invalid_req("amazon-bedrock mantle api_key cannot be combined with auth")
+    }
+    match cfg.auth {
+        .None => {
+            let validated = require_secret(cfg.api_key, "amazon-bedrock mantle api_key")?
+            AicldAuth { api_key: validated, auth_header: "Authorization", auth_prefix: "Bearer " }
+        },
+        .Some(.Bearer { token }) => {
+            let validated = require_secret(token, "amazon-bedrock mantle api_key")?
+            AicldAuth { api_key: validated, auth_header: "Authorization", auth_prefix: "Bearer " }
+        },
+        .Some(.SigV4 { creds, .. }) => {
+            let _ = validate_aws_credentials(creds, "amazon-bedrock")?
+            AicldAuth { api_key: "", auth_header: "", auth_prefix: "" }
+        },
+        .Some(.Keyless) => AicldAuth { api_key: "", auth_header: "", auth_prefix: "" },
+    }
+}
+
+priv fn aicld_mantle_resolve(
+    cfg: BedrockMantleConfig,
+    model: str,
+) -> (ProviderConfig, str) fails { Error } {
+    let resolved_auth = aicld_mantle_auth(cfg)?
+    let base_opt = aicld_normalize_base_url(cfg.base_url, "amazon-bedrock mantle")?
+    let resolved_base = match base_opt {
+        .Some(custom) => custom,
+        .None => {
+            let loc = aicld_require_segment(cfg.r#region, "amazon-bedrock mantle region")?
+            match cfg.protocol {
+                .OpenAiResponses | .OpenAiChat => "https://bedrock-mantle.${loc}.api.aws/v1",
+                .Anthropic => "https://bedrock-mantle.${loc}.api.aws/anthropic/v1",
+                .Google => {
+                    fail ais_unsupported(
+                        "amazon-bedrock mantle does not support the google protocol",
+                    )
+                },
+            }
+        },
+    }
+    let pcfg = aicld_apply_auth("amazon-bedrock", cfg.protocol, resolved_base, resolved_auth)
+    let url = provider_config_endpoint_url(pcfg, model)
+    (pcfg, url)
+}
+
+priv fn BedrockMantleConfig.base_headers(
+    cfg: BedrockMantleConfig,
+    pcfg: ProviderConfig,
+) -> Vec<Header> fails { Error } {
+    let hs = provider_config_build_headers(pcfg)
+    apply_caller_headers(mut hs, cfg.headers, pcfg)?
+    hs
+}
+
+/// Returns the exact Amazon Bedrock Mantle endpoint URL for `model`.
+priv fn bedrock_mantle_endpoint_url(config: BedrockMantleConfig, model: str) -> str fails { Error } {
+    let (_, url) = aicld_mantle_resolve(config, model)?
+    url
+}
+
+/// Returns the HTTP request headers for `config` after validating protocol and authentication.
+/// For `.SigV4`, returns unsigned base headers; use `build_post` or `build_bedrock_mantle_request`
+/// to sign the exact request body.
+priv fn bedrock_mantle_request_headers(config: BedrockMantleConfig) -> Vec<Header> fails { Error } {
+    let resolved_auth = aicld_mantle_auth(config)?
+    let pcfg = aicld_apply_auth("amazon-bedrock", config.protocol, "", resolved_auth)
+    config.base_headers(pcfg)?
+}
+
+/// Resolves `config` and `model` into a `CloudHttpRequest` with the exact URL and headers.
+/// When `.SigV4` is configured, the returned `headers` are unsigned base headers; use
+/// `build_post` or `build_bedrock_mantle_request` so the exact request body is signed.
+priv fn bedrock_mantle_build_request(
+    config: BedrockMantleConfig,
+    model: str,
+) -> CloudHttpRequest fails { Error } {
+    let resolved = config.resolve_req(model)?
+    aicld_to_public(move resolved)
+}
+
+priv fn BedrockMantleConfig.resolve_req(
+    cfg: BedrockMantleConfig,
+    model: str,
+) -> ResolvedCloudReq fails { Error } {
+    let (pcfg, url) = aicld_mantle_resolve(cfg, model)?
+    let headers = cfg.base_headers(pcfg)?
+    ResolvedCloudReq { config: move pcfg, url: move url, headers }
+}
+
+priv fn BedrockMantleConfig.sign_post(
+    cfg: BedrockMantleConfig,
+    mut post: HttpPost,
+) fails { Error } {
+    let .Some(auth) = cfg.auth else { return }
+    if auth is .SigV4 {
+        let loc_trim = cfg.r#region.trim()
+        let sign_region = if loc_trim.len() == 0u64 {
+            "us-east-1"
+        } else {
+            aicld_require_segment(loc_trim, "amazon-bedrock mantle region")?
+        }
+        let target = BedrockSignTarget {
+            url: post.url.clone(),
+            body: post.body.clone(),
+            service: "bedrock-mantle",
+            r#region: sign_region,
+        }
+        let headers = apply_bedrock_auth(auth, target, post.headers)?
+        post.headers = headers
+    }
+}
+
+/// Builds an Amazon Bedrock Mantle `HttpPost` from a pre-encoded JSON `body`, signing with SigV4
+/// (service `"bedrock-mantle"`) when `config.auth` is `.Some(.SigV4 { .. })`.
+priv fn build_bedrock_mantle_request(
+    config: BedrockMantleConfig,
+    model: str,
+    body: str,
+) -> HttpPost fails { Error } {
+    let CloudHttpRequest { url, headers, .. } = bedrock_mantle_build_request(config, model)?
+    let post = HttpPost { url, headers, body: body.clone() }
+    config.sign_post(mut post)?
+    post
+}
+
+/// Resolves `config` for `req.model`, encodes `req`, and returns a ready-to-send `HttpPost`
+/// (signed with SigV4 service `"bedrock-mantle"` when `config.auth` is `.Some(.SigV4 { .. })`).
+priv fn bedrock_mantle_build_post(
+    config: BedrockMantleConfig,
+    req: Request,
+) -> HttpPost fails { Error } {
+    let resolved = config.resolve_req(req.model)?
+    let post = resolved.encode_base_post(req)?
+    config.sign_post(mut post)?
+    post
+}
+
+priv fn alibaba_region_host(loc: str) -> Option<str> {
+    match loc {
+        "ap-southeast-1" => .Some("dashscope-intl.aliyuncs.com"),
+        "cn-beijing" => .Some("dashscope.aliyuncs.com"),
+        "cn-hongkong" => .Some("cn-hongkong.dashscope.aliyuncs.com"),
+        "us-east-1" => .Some("dashscope-us.aliyuncs.com"),
+        _ => .None,
+    }
+}
+
+priv fn AlibabaConfig.build_cfg(cfg: AlibabaConfig) -> ProviderConfig fails { Error } {
+    if cfg.protocol == .Google {
+        fail ais_unsupported("alibaba does not support the google protocol")
+    }
+    let resolved_auth = optional_bearer_auth(cfg.api_key, "Authorization", "alibaba api_key")?
+    let pcfg = aicld_apply_auth("alibaba", cfg.protocol, "", resolved_auth)
+    if cfg.protocol == .OpenAiChat {
+        pcfg.emit_strict = false
+    } else if cfg.protocol == .Anthropic {
+        // Upstream `alibaba-messages.ts` uses `AnthropicMessages.compatibleApi` (no beta header).
+        pcfg.anthropic_beta = ""
+    }
+    pcfg
+}
+
+priv fn aicld_alibaba_base(cfg: AlibabaConfig, suffix: str) -> str fails { Error } {
+    let base_opt = aicld_normalize_base_url(cfg.base_url, "alibaba")?
+    match base_opt {
+        .Some(custom) => custom,
+        .None => {
+            let loc_trim = cfg.r#region.trim()
+            if loc_trim.len() == 0u64 {
+                fail ais_invalid_req("Alibaba requires region or baseURL")
+            }
+            let loc = aicld_require_segment(loc_trim, "alibaba region")?
+            let ws_trim = cfg.workspace_id.trim()
+            let host = if ws_trim.len() > 0u64 {
+                let ws = aicld_require_segment(ws_trim, "alibaba workspace_id")?
+                "${ws}.${loc}.maas.aliyuncs.com"
+            } else {
+                let .Some(h) = alibaba_region_host(loc) else {
+                    fail ais_invalid_req("Alibaba region ${loc} requires workspaceID or baseURL")
+                }
+                h
+            }
+            "https://${host}${suffix}"
+        },
+    }
+}
+
+priv fn AlibabaConfig.resolve(cfg: AlibabaConfig, model: str) -> (ProviderConfig, str) fails { Error } {
+    let pcfg = cfg.build_cfg()?
+    let suffix = if cfg.protocol == .Anthropic {
+        "/apps/anthropic/v1"
+    } else {
+        "/compatible-mode/v1"
+    }
+    pcfg.base_url = aicld_alibaba_base(cfg, suffix)?
+    let url = provider_config_endpoint_url(pcfg, model)
+    (pcfg, url)
+}
+
+/// Builds a `ProviderConfig` for Alibaba Model Studio.
+priv fn alibaba_to_config(config: AlibabaConfig, model: str) -> ProviderConfig fails { Error } {
+    let (pcfg, _) = config.resolve(model)?
+    pcfg
+}
+
+/// Returns the exact Alibaba Model Studio endpoint URL for `model`.
+priv fn alibaba_endpoint_url(config: AlibabaConfig, model: str) -> str fails { Error } {
+    let (_, url) = config.resolve(model)?
+    url
+}
+
+/// Returns the HTTP request headers for `config` after validating protocol and authentication.
+priv fn alibaba_request_headers(config: AlibabaConfig) -> Vec<Header> fails { Error } {
+    let pcfg = config.build_cfg()?
+    provider_config_build_headers(pcfg)
+}
+
+/// Resolves `config` and `model` into a `CloudHttpRequest` with the exact URL and headers.
+priv fn alibaba_build_request(config: AlibabaConfig, model: str) -> CloudHttpRequest fails { Error } {
+    let (pcfg, url) = config.resolve(model)?
+    aicld_to_public(aicld_resolve_req(move pcfg, move url))
+}
+
+/// Resolves `config` for `req.model`, encodes `req`, and returns a ready-to-send `HttpPost`.
+priv fn alibaba_build_post(config: AlibabaConfig, req: Request) -> HttpPost fails { Error } {
+    let (pcfg, url) = config.resolve(req.model)?
+    let resolved = aicld_resolve_req(move pcfg, move url)
+    resolved.encode_base_post(req)?
+}
+
+priv fn cloudflare_display_name(provider_id: str) -> str {
+    if provider_id == "cloudflare-ai-gateway" {
+        "CloudflareAIGateway"
+    } else {
+        "CloudflareWorkersAI"
+    }
+}
+
+priv fn cloudflare_require_account(account_id: str, provider_id: str) -> str fails { Error } {
+    let trimmed = account_id.trim()
+    if trimmed.len() == 0u64 {
+        let name = cloudflare_display_name(provider_id)
+        fail ais_invalid_req("${name}.configure requires accountId unless baseURL is supplied")
+    }
+    aicld_require_segment(trimmed, "${provider_id} account_id")?
+}
+
+priv fn cloudflare_ai_base_url(
+    account_id: str,
+    base_url: str,
+    provider_id: str,
+) -> str fails { Error } {
+    let base_opt = aicld_normalize_base_url(base_url, provider_id)?
+    if base_opt is .Some(custom) {
+        return custom
+    }
+    let account = cloudflare_require_account(account_id, provider_id)?
+    let enc = percent_encode_component(account)
+    "https://api.cloudflare.com/client/v4/accounts/${enc}/ai/v1"
+}
+
+priv fn cloudflare_run_base_url(
+    account_id: str,
+    base_url: str,
+    provider_id: str,
+) -> str fails { Error } {
+    let base = cloudflare_ai_base_url(account_id, base_url, provider_id)?
+    if !base.ends_with("/ai/v1") {
+        let name = cloudflare_display_name(provider_id)
+        fail ais_invalid_req(
+            "${name} needs accountId or a baseURL ending in /ai/v1 to derive the Run API base",
+        )
+    }
+    let prefix = base[0u64..(base.len() - 3u64)].clone()
+    "${prefix}/run"
+}
+
+priv fn CloudflareAiGatewayConfig.gateway_name(cfg: CloudflareAiGatewayConfig) -> str fails { Error } {
+    let trimmed = cfg.gateway_id.trim()
+    if trimmed.len() == 0u64 { return "default" }
+    aicld_require_segment(trimmed, "cloudflare-ai-gateway gateway_id")?
+}
+
+priv fn CloudflareAiGatewayConfig.append_gateway_headers(
+    cfg: CloudflareAiGatewayConfig,
+    mut hs: Vec<Header>,
+) fails { Error } {
+    if cfg.metadata_json is .Some(meta) {
+        validate_http_header(Header { name: "cf-aig-metadata", value: meta.clone() })?
+        set_header_ci(mut hs, "cf-aig-metadata", meta)
+    }
+    if cfg.cache_ttl is .Some(ttl) {
+        set_header_ci(mut hs, "cf-aig-cache-ttl", "${ttl}")
+    }
+    if cfg.cache_key is .Some(ck) {
+        validate_http_header(Header { name: "cf-aig-cache-key", value: ck.clone() })?
+        set_header_ci(mut hs, "cf-aig-cache-key", ck)
+    }
+    if cfg.skip_cache is .Some(skip) {
+        set_header_ci(mut hs, "cf-aig-skip-cache", if skip { "true" } else { "false" })
+    }
+    if cfg.collect_log is .Some(collect) {
+        set_header_ci(mut hs, "cf-aig-collect-log", if collect { "true" } else { "false" })
+    }
+}
+
+priv fn CloudflareAiGatewayConfig.resolve_auth(
+    cfg: CloudflareAiGatewayConfig,
+    protocol: Protocol,
+) -> CloudflareGatewayAuth fails { Error } {
+    if protocol == .Google {
+        fail ais_unsupported("cloudflare-ai-gateway does not support the google protocol")
+    }
+    let gateway = cfg.gateway_name()?
+    let raw_key = if cfg.gateway_api_key.len() > 0u64 {
+        cfg.gateway_api_key.clone()
+    } else {
+        cfg.api_key.clone()
+    }
+    let native = cfg.base_url.trim().len() == 0u64
+    let is_passthrough = native && (protocol == .OpenAiResponses || protocol == .Anthropic)
+    let auth_hdr = if is_passthrough { "cf-aig-authorization" } else { "Authorization" }
+    let auth = optional_bearer_auth(raw_key, auth_hdr, "cloudflare-ai-gateway api_key")?
+    CloudflareGatewayAuth { gateway, is_passthrough, auth }
+}
+
+priv fn CloudflareAiGatewayConfig.build_headers_for(
+    cfg: CloudflareAiGatewayConfig,
+    pcfg: ProviderConfig,
+    plan: CloudflareGatewayAuth,
+) -> Vec<Header> fails { Error } {
+    let hs = provider_config_build_headers(pcfg)
+    if !plan.is_passthrough {
+        set_header_ci(mut hs, "cf-aig-gateway-id", plan.gateway)
+    }
+    cfg.append_gateway_headers(mut hs)?
+    apply_caller_headers(mut hs, cfg.headers, pcfg)?
+    hs
+}
+
+priv fn is_cloudflare_workers_ai_model(model_id: str) -> bool {
+    model_id.starts_with(CLOUDFLARE_WORKERS_AI_PREFIX)
+}
+
+priv fn aicld_cf_gateway_resolve(
+    cfg: CloudflareAiGatewayConfig,
+    protocol: Protocol,
+    model: str,
+) -> ResolvedCloudReq fails { Error } {
+    let id = "cloudflare-ai-gateway"
+    let plan = cfg.resolve_auth(protocol)?
+    let base_opt = aicld_normalize_base_url(cfg.base_url, id)?
+    let resolved_base = if plan.is_passthrough {
+        let account = cloudflare_require_account(cfg.account_id, id)?
+        let enc_acct = percent_encode_component(account)
+        let enc_gw = percent_encode_component(plan.gateway)
+        let provider_path = if protocol == .Anthropic { "anthropic/v1" } else { "openai" }
+        "https://gateway.ai.cloudflare.com/v1/${enc_acct}/${enc_gw}/${provider_path}"
+    } else {
+        match base_opt {
+            .Some(custom) => custom,
+            .None => cloudflare_ai_base_url(cfg.account_id, "", id)?,
+        }
+    }
+    let pcfg = aicld_apply_auth(id, protocol, resolved_base, plan.auth)
+    if protocol == .OpenAiChat {
+        pcfg.use_max_tokens = true
+        pcfg.emit_strict = false
+        if is_cloudflare_workers_ai_model(model) {
+            pcfg.require_assistant_content = true
+        }
+    }
+    let url = provider_config_endpoint_url(pcfg, model)
+    let headers = cfg.build_headers_for(pcfg, plan)?
+    ResolvedCloudReq { config: move pcfg, url: move url, headers }
+}
+
+/// Routes a prefixed Cloudflare AI Gateway model ID (`openai/`, `anthropic/`, `workers-ai/`, or
+/// bare) to its protocol and upstream model ID, matching upstream `cloudflare-ai-gateway.ts`.
+priv fn cf_gateway_route_model(
+    config: CloudflareAiGatewayConfig,
+    model_id: str,
+) -> CloudflareGatewayRoute {
+    let native = config.base_url.trim().len() == 0u64
+    if model_id.starts_with("openai/") {
+        let mdl = if native {
+            model_id[7u64..model_id.len()].clone()
+        } else {
+            model_id.clone()
+        }
+        return CloudflareGatewayRoute {
+            protocol: .OpenAiResponses,
+            model: mdl,
+            is_workers_ai: false,
+        }
+    }
+    if model_id.starts_with("anthropic/") {
+        let mdl = if native {
+            let stripped = model_id[10u64..model_id.len()].clone()
+            std.text.replace_ascii_byte(stripped, '.', '-')
+        } else {
+            model_id.clone()
+        }
+        return CloudflareGatewayRoute { protocol: .Anthropic, model: mdl, is_workers_ai: false }
+    }
+    if is_cloudflare_workers_ai_model(model_id) {
+        let mdl = model_id[CLOUDFLARE_WORKERS_AI_PREFIX.len()..model_id.len()].clone()
+        return CloudflareGatewayRoute { protocol: .OpenAiChat, model: mdl, is_workers_ai: true }
+    }
+    CloudflareGatewayRoute { protocol: .OpenAiChat, model: model_id.clone(), is_workers_ai: false }
+}
+
+/// Resolves `model_id` using `route_model` and returns `(CloudHttpRequest, rewritten_model_id)`.
+priv fn cf_gateway_build_routed_request(
+    config: CloudflareAiGatewayConfig,
+    model_id: str,
+) -> (CloudHttpRequest, str) fails { Error } {
+    let route = cf_gateway_route_model(config, model_id)
+    let resolved = aicld_cf_gateway_resolve(config, route.protocol, model_id)?
+    (aicld_to_public(move resolved), route.model)
+}
+
+/// Routes `req.model` using `route_model`, resolves the target protocol, URL, headers, and
+/// `workers-ai/` `require_assistant_content` flag against the original prefixed model ID, encodes
+/// `req` with the rewritten upstream model ID, and returns a finalized `HttpPost` (including
+/// request-aware `anthropic-beta` on routed `.Anthropic` requests).
+priv fn cf_gateway_build_routed_post(
+    config: CloudflareAiGatewayConfig,
+    req: Request,
+) -> HttpPost fails { Error } {
+    let route = cf_gateway_route_model(config, req.model)
+    let resolved = aicld_cf_gateway_resolve(config, route.protocol, req.model)?
+    if route.model == req.model {
+        return resolved.encode_base_post(req)?
+    }
+    let routed_req = req.clone()
+    routed_req.model = route.model
+    resolved.encode_base_post(routed_req)?
+}
+
+/// Returns the Cloudflare Run API (`/ai/run`) base URL derived from `account_id` or `base_url`.
+priv fn cf_gateway_run_base_url(config: CloudflareAiGatewayConfig) -> str fails { Error } {
+    cloudflare_run_base_url(config.account_id, config.base_url, "cloudflare-ai-gateway")?
+}
+
+/// Returns the exact Cloudflare AI Gateway endpoint URL for `model` on `config.protocol`.
+priv fn cf_gateway_endpoint_url(
+    config: CloudflareAiGatewayConfig,
+    model: str,
+) -> str fails { Error } {
+    let resolved = aicld_cf_gateway_resolve(config, config.protocol, model)?
+    resolved.url
+}
+
+/// Returns the HTTP request headers for `config` on `config.protocol` (including `cf-aig-*` headers).
+priv fn cf_gateway_request_headers(
+    config: CloudflareAiGatewayConfig,
+) -> Vec<Header> fails { Error } {
+    let plan = config.resolve_auth(config.protocol)?
+    let pcfg = aicld_apply_auth("cloudflare-ai-gateway", config.protocol, "", plan.auth)
+    config.build_headers_for(pcfg, plan)?
+}
+
+/// Resolves `config` and `model` into a `CloudHttpRequest` on `config.protocol`.
+priv fn cf_gateway_build_request(
+    config: CloudflareAiGatewayConfig,
+    model: str,
+) -> CloudHttpRequest fails { Error } {
+    let resolved = aicld_cf_gateway_resolve(config, config.protocol, model)?
+    aicld_to_public(move resolved)
+}
+
+/// Resolves `config` for `req.model`, encodes `req`, and returns a ready-to-send `HttpPost`.
+priv fn cf_gateway_build_post(
+    config: CloudflareAiGatewayConfig,
+    req: Request,
+) -> HttpPost fails { Error } {
+    let resolved = aicld_cf_gateway_resolve(config, config.protocol, req.model)?
+    resolved.encode_base_post(req)?
+}
+
+priv fn CloudflareWorkersAiConfig.build_cfg(
+    cfg: CloudflareWorkersAiConfig,
+) -> ProviderConfig fails { Error } {
+    if cfg.protocol != .OpenAiChat {
+        fail ais_unsupported("cloudflare-workers-ai supports only the openai-chat protocol")
+    }
+    let resolved_auth = optional_bearer_auth(
+        cfg.api_key,
+        "Authorization",
+        "cloudflare-workers-ai api_key",
+    )?
+    let pcfg = aicld_apply_auth("cloudflare-workers-ai", .OpenAiChat, "", resolved_auth)
+    pcfg.use_max_tokens = true
+    pcfg.require_assistant_content = true
+    pcfg
+}
+
+priv fn CloudflareWorkersAiConfig.resolve(
+    cfg: CloudflareWorkersAiConfig,
+    model: str,
+) -> (ProviderConfig, str) fails { Error } {
+    let pcfg = cfg.build_cfg()?
+    let resolved_base = cloudflare_ai_base_url(
+        cfg.account_id,
+        cfg.base_url,
+        "cloudflare-workers-ai",
+    )?
+    pcfg.base_url = resolved_base
+    let url = provider_config_endpoint_url(pcfg, model)
+    (pcfg, url)
+}
+
+/// Returns the Cloudflare Workers AI Run API (`/ai/run`) base URL.
+priv fn cf_workers_run_base_url(config: CloudflareWorkersAiConfig) -> str fails { Error } {
+    cloudflare_run_base_url(config.account_id, config.base_url, "cloudflare-workers-ai")?
+}
+
+/// Builds a `ProviderConfig` for Cloudflare Workers AI.
+priv fn cf_workers_to_config(
+    config: CloudflareWorkersAiConfig,
+    model: str,
+) -> ProviderConfig fails { Error } {
+    let (pcfg, _) = config.resolve(model)?
+    pcfg
+}
+
+/// Returns the exact Cloudflare Workers AI endpoint URL for `model`.
+priv fn cf_workers_endpoint_url(
+    config: CloudflareWorkersAiConfig,
+    model: str,
+) -> str fails { Error } {
+    let (_, url) = config.resolve(model)?
+    url
+}
+
+/// Returns the HTTP request headers for `config` after validating protocol and authentication.
+priv fn cf_workers_request_headers(
+    config: CloudflareWorkersAiConfig,
+) -> Vec<Header> fails { Error } {
+    let pcfg = config.build_cfg()?
+    provider_config_build_headers(pcfg)
+}
+
+/// Resolves `config` and `model` into a `CloudHttpRequest` with the exact URL and headers.
+priv fn cf_workers_build_request(
+    config: CloudflareWorkersAiConfig,
+    model: str,
+) -> CloudHttpRequest fails { Error } {
+    let (pcfg, url) = config.resolve(model)?
+    aicld_to_public(aicld_resolve_req(move pcfg, move url))
+}
+
+/// Resolves `config` for `req.model`, encodes `req`, and returns a ready-to-send `HttpPost`.
+priv fn cf_workers_build_post(
+    config: CloudflareWorkersAiConfig,
+    req: Request,
+) -> HttpPost fails { Error } {
+    let (pcfg, url) = config.resolve(req.model)?
+    let resolved = aicld_resolve_req(move pcfg, move url)
+    resolved.encode_base_post(req)?
+}

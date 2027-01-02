@@ -2,6 +2,7 @@
 //! `SESSIONS_STACK` / visibility predicates so split `wasm32` builds evict them behind
 //! `#[rune::split("pinned_tabs")]`.
 
+use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -272,8 +273,8 @@ pub(super) fn horizontal(s: &App, p: &Pal) -> Option<El> {
 
 struct SessionDisplay<'a> {
     title: String,
-    project: Option<&'a model::Project>,
-    dir: &'a str,
+    project: Option<Cow<'a, model::Project>>,
+    dir: Cow<'a, str>,
     status: Option<TabItemStatus>,
     muted: bool,
     active: bool,
@@ -282,23 +283,50 @@ struct SessionDisplay<'a> {
 
 fn resolve_session<'a>(s: &'a App, r: &PinRef, nav_order: &[&str], tabs: &pins::TabIndex<'a>, marks: Option<&MarksSnapshot<'_>>) -> SessionDisplay<'a> {
     let tab = tabs.get(r);
-    let info = (r.server == *crate::servers::runtime::active(s)).then(|| s.session_untracked(&r.session_id)).flatten();
+    let is_active = r.server == *crate::servers::runtime::active(s);
+    let info = is_active.then(|| s.session_untracked(&r.session_id)).flatten();
+    let parked = (!is_active)
+        .then(|| {
+            crate::servers::runtime::with_parked_session_data(s, &r.server, |sessions, _| {
+                sessions.iter().find(|i| i.id.as_str() == r.session_id).map(|i| {
+                    (
+                        crate::tabs::tab_title(&i.title),
+                        (!i.project.is_empty()).then(|| i.project.as_str().to_owned()),
+                        i.directory.as_str().to_owned(),
+                    )
+                })
+            })
+            .flatten()
+        })
+        .flatten();
+    let (parked_title, parked_pid, parked_dir) = match parked {
+        Some((t, pid, d)) => (Some(t), pid, Some(d)),
+        None => (None, None, None),
+    };
     let closed = s.gestures.closed.entries().find(|c| c.tab.is(&r.server, &r.session_id));
-    let raw_title = info
-        .map(|i| &*i.title)
-        .or_else(|| tab.map(|t| t.title.as_str()))
-        .or_else(|| closed.map(|c| c.tab.title.as_str()))
-        .unwrap_or("");
-    let title = crate::tabs::tab_title(raw_title);
+    let title = parked_title.unwrap_or_else(|| {
+        let raw = info
+            .map(|i| &*i.title)
+            .or_else(|| tab.map(|t| t.title.as_str()))
+            .or_else(|| closed.map(|c| c.tab.title.as_str()))
+            .unwrap_or("");
+        crate::tabs::tab_title(raw)
+    });
     let project = info
         .and_then(|i| s.project_for_session(i))
         .or_else(|| tab.and_then(|t| crate::view::tab_strip::face(s, t).project))
-        .or_else(|| s.checkout.project(&r.server, &r.session_id));
+        .or_else(|| s.checkout.project(&r.server, &r.session_id))
+        .map(Cow::Borrowed)
+        .or_else(|| {
+            let d = parked_dir.as_deref()?;
+            s.checkout.parked_project_for_dir(&r.server, parked_pid.as_deref(), d).map(Cow::Owned)
+        });
     let dir = info
-        .map(|i| i.directory.as_str())
-        .or_else(|| tab.map(|t| t.directory.as_str()))
-        .or_else(|| closed.map(|c| c.tab.directory.as_str()))
-        .unwrap_or("");
+        .map(|i| Cow::Borrowed(i.directory.as_str()))
+        .or_else(|| parked_dir.map(Cow::Owned))
+        .or_else(|| tab.map(|t| Cow::Borrowed(t.directory.as_str())))
+        .or_else(|| closed.map(|c| Cow::Borrowed(c.tab.directory.as_str())))
+        .unwrap_or(Cow::Borrowed(""));
     let status = pins::status_of_tab(s, r, tab, marks).map(|st| match st {
         crate::TabStatus::Busy => TabItemStatus::Busy,
         crate::TabStatus::Attention => TabItemStatus::Attention,
@@ -324,10 +352,10 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
     let panel_controls =
         d.active && !s.narrow() && s.nav_surface() == crate::tabs::actions::NavSurface::Tabs;
     // A projectless session's folder is its scratch dir: label it "No project" as other rows do.
-    let project_label = match d.project {
-        Some(pr) => std::borrow::Cow::Borrowed(pr.name.as_str()),
-        None if s.settings.new_navigation.show_project => std::borrow::Cow::Owned(crate::view::project_or_dir(None, d.dir)),
-        None => std::borrow::Cow::Borrowed(""),
+    let project_label = match d.project.as_deref() {
+        Some(pr) => Cow::Borrowed(pr.name.as_str()),
+        None if s.settings.new_navigation.show_project => Cow::Owned(crate::view::project_or_dir(None, &d.dir)),
+        None => Cow::Borrowed(""),
     };
     let details = PinDetails::of(s, &r.server, &r.session_id, Some(project_label.as_ref()), ctx.recent, ctx.actions.contains(&RowAction::HideUntilReply));
     // The project's tile leads the row unless its name is shown, as on every other row; a
@@ -336,7 +364,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
     let build_row = |editing: Option<El>| {
         let not_editing = editing.is_none();
         let show_draft = has_draft && not_editing;
-        let avatar = crate::icons::tab_badge(s, p, d.project, &d.title, d.shortcut, ctx.show_hints);
+        let avatar = crate::icons::tab_badge(s, p, d.project.as_deref(), &d.title, d.shortcut, ctx.show_hints);
         let mark = match d.status {
             // Recent rows share the sidebar's busy ink with Running; side tabs keep their brighter glyph.
             Some(TabItemStatus::Busy) => Some(if ctx.recent {
@@ -409,7 +437,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             build_row(Some(field)).key(k)
         });
     }
-    let project_key = d.project.map(|pr| {
+    let project_key = d.project.as_deref().map(|pr| {
         (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
     });
     let mut h = DefaultHasher::new();
@@ -445,7 +473,7 @@ fn horizontal_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], show_hin
     let avatar = if d.status == Some(TabItemStatus::Busy) && !show_hints {
         session_view::style::tab_busy_glyph(&crate::palette::kit(p), 14.0)
     } else {
-        crate::icons::tab_badge(s, p, d.project, &d.title, d.shortcut, show_hints)
+        crate::icons::tab_badge(s, p, d.project.as_deref(), &d.title, d.shortcut, show_hints)
     };
     let dot = match d.status {
         Some(TabItemStatus::Attention) => Some(Dot::Attention),

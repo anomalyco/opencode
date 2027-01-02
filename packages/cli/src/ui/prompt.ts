@@ -18,7 +18,22 @@ export function requireInteractive(message: string) {
 export const openUrl = Effect.fn("cli.prompt.open-url")(function* (url: string) {
   const browser = yield* Effect.promise(() => import("@opencode/util/open"))
   // Best effort: headless environments may lack a browser opener, and the caller already printed the URL.
-  yield* Effect.tryPromise(() => browser.openUrl(url)).pipe(Effect.ignore)
+  return yield* Effect.tryPromise(() => browser.openUrl(url)).pipe(
+    Effect.flatMap((child) => {
+      if (child.exitCode !== null) return Effect.succeed(child.exitCode === 0)
+      return Effect.callback<boolean>((resume) => {
+        const onError = () => resume(Effect.succeed(false))
+        const onExit = (code: number | null) => resume(Effect.succeed(code === 0))
+        child.once("error", onError)
+        child.once("exit", onExit)
+        return Effect.sync(() => {
+          child.off("error", onError)
+          child.off("exit", onExit)
+        })
+      }).pipe(Effect.raceFirst(Effect.sleep("500 millis").pipe(Effect.as(true))))
+    }),
+    Effect.orElseSucceed(() => false),
+  )
 })
 
 export function handlePromptErrors<A, E, R>(effect: Effect.Effect<A, E, R>) {

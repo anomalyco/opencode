@@ -1,0 +1,525 @@
+/// Disk-backed 2-segment output ring (`<output_dir>/<opaque>/seg-0.bin`, `seg-1.bin`).
+///
+/// Record layout: 5-byte header `[u8 stream (0=stdout, 1=stderr)][u32 BE len]` + `len` payload bytes.
+/// Default cap is 1 GiB split evenly into two 512 MiB rotating segment files; a smaller limit can
+/// be configured for tests. Structurally linear so segment file descriptors are always closed.
+namespace worker_engine
+
+pub const DISK_OUTPUT_HEADER_BYTES: u64 = 5u64
+pub const DISK_OUTPUT_MAX_BYTES: u64 = 1024u64 * 1024u64 * 1024u64
+pub const DISK_OUTPUT_REPLAY_BATCH: u64 = 1024u64 * 1024u64
+pub const DISK_OUTPUT_CHUNK_SIZE: u64 = 64u64 * 1024u64
+
+@derive(std.Eq, std.Show)
+pub enum DiskOutputError {
+    Discarded { first: u64 },
+    Corrupt,
+    Io { message: str },
+}
+
+priv struct DiskSegment {
+    fd: std.os.Fd,
+    path: str,
+    start: u64,
+    size: u64,
+}
+
+@derive(std.Eq, std.Show, Copy)
+priv struct ReplayCursor {
+    cursor: u64,
+    segment_start: u64,
+    position: u64,
+    left: u64,
+    stream: worker_proto.OutputStream,
+}
+
+pub struct DiskOutput {
+    priv seg0: Option<DiskSegment>,
+    priv seg1: Option<DiskSegment>,
+    priv current: u8,
+    pub dir: str,
+    priv dir_created: bool,
+    pub segment_limit: u64,
+    pub failed: bool,
+    pub end: u64,
+    priv replay: Option<ReplayCursor>,
+}
+
+priv fn stream_to_tag(s: worker_proto.OutputStream) -> u8 {
+    match s {
+        .Stdout => 0u8,
+        .Stderr => 1u8,
+    }
+}
+
+priv fn tag_to_stream(tag: u8) -> Option<worker_proto.OutputStream> {
+    if tag == 0u8 { return .Some(worker_proto.OutputStream.Stdout) }
+    if tag == 1u8 { return .Some(worker_proto.OutputStream.Stderr) }
+    .None
+}
+
+priv fn decode_u32_be(b: [u8], off: u64) -> u32 {
+    let b0 = b[off].to_u32() << 24
+    let b1 = b[off + 1u64].to_u32() << 16
+    let b2 = b[off + 2u64].to_u32() << 8
+    let b3 = b[off + 3u64].to_u32()
+    b0 | b1 | b2 | b3
+}
+
+priv fn remove_file_if_present(path: str) needs { std.sys.Fs } {
+    let exists = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if exists {
+        let _removed: bool = try {
+            std.sys.Fs.remove(path)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    }
+}
+
+priv fn drop_segment(move seg: Option<DiskSegment>) needs { std.sys.Fs } {
+    match move seg {
+        .Some(s) => {
+            let DiskSegment { fd, path, .. } = move s
+            std.sys.Fs.close_quiet(move fd)
+            remove_file_if_present(path)
+        }
+        .None => (),
+    }
+}
+
+priv fn segment_filename(slot: u8) -> str {
+    if slot == 0u8 { "seg-0.bin" } else { "seg-1.bin" }
+}
+
+/// Removes any stale `<state>/output` directory from a previous worker run and recreates it.
+pub fn DiskOutput.prepare_output_dir(state_dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(state_dir, "output")
+    std.sys.Fs.remove_tree(dir)?
+    std.sys.Fs.make_dir_all(dir)?
+    dir
+}
+
+pub fn DiskOutput.new(dir: str, limit: u64) -> DiskOutput {
+    let half = limit / 2u64
+    let seg_limit = if half > DISK_OUTPUT_HEADER_BYTES { half } else { DISK_OUTPUT_HEADER_BYTES + 1u64 }
+    DiskOutput {
+        seg0: Option.None,
+        seg1: Option.None,
+        current: 0u8,
+        dir: dir.clone(),
+        dir_created: false,
+        segment_limit: seg_limit,
+        failed: false,
+        end: 0u64,
+        replay: .None,
+    }
+}
+
+pub fn DiskOutput.with_default_limit(dir: str) -> DiskOutput {
+    DiskOutput.new(dir, DISK_OUTPUT_MAX_BYTES)
+}
+
+pub fn DiskOutput.first_offset(out: DiskOutput) -> u64 {
+    let has_any = false
+    let min_start = out.end
+    if out.seg0 is .Some(s0) {
+        has_any = true
+        min_start = s0.start
+    }
+    if out.seg1 is .Some(s1) {
+        if !has_any || s1.start < min_start {
+            min_start = s1.start
+        }
+        has_any = true
+    }
+    if has_any { min_start } else { out.end }
+}
+
+pub fn DiskOutput.end_offset(out: DiskOutput) -> u64 {
+    out.end
+}
+
+pub fn DiskOutput.cancel_replay(mut out: DiskOutput) {
+    out.replay = .None
+}
+
+priv fn open_segment(dir: str, slot: u8, start: u64) -> DiskSegment needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let path = std.path.join(dir, segment_filename(slot))
+    let os_path = std.path.OsPath.from_str(path)
+    // 384 == 0o600
+    let fd = std.sys.Fs.open_mode_os(os_path, std.sys.OpenHow.ReadWriteCreateTrunc, 384u32)?
+    DiskSegment { fd, path, start, size: 0u64 }
+}
+
+priv fn write_record_to_segment(
+    mut seg: DiskSegment,
+    stream: worker_proto.OutputStream,
+    bytes: [u8],
+    from: u64,
+    take: u64,
+) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rec = std.bytes.Bytes.with_capacity(DISK_OUTPUT_HEADER_BYTES + take)
+    rec.push_byte(stream_to_tag(stream))
+    rec.push_u32_be(take.to_u32())
+    if take > 0u64 {
+        rec.resize(DISK_OUTPUT_HEADER_BYTES + take, 0u8)
+        rec.copy_from_slice(DISK_OUTPUT_HEADER_BYTES, bytes, from, take)
+    }
+    let _written = std.sys.Fs.write_at(seg.fd, seg.size, rec.view_of())?
+    seg.size += DISK_OUTPUT_HEADER_BYTES + take
+}
+
+priv fn disk_write_bytes(
+    mut out: DiskOutput,
+    stream: worker_proto.OutputStream,
+    bytes: [u8],
+) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pos: u64 = 0u64
+    let max_u32: u64 = 4294967295u64
+    while pos < bytes.len {
+        let need_rotate = if out.current == 0u8 {
+            if out.seg0 is .Some(s0) { s0.size + DISK_OUTPUT_HEADER_BYTES >= out.segment_limit } else { false }
+        } else {
+            if out.seg1 is .Some(s1) { s1.size + DISK_OUTPUT_HEADER_BYTES >= out.segment_limit } else { false }
+        }
+        if need_rotate {
+            out.current = 1u8 - out.current
+            if out.current == 0u8 {
+                drop_segment(move std.mem.take(mut out.seg0))
+            } else {
+                drop_segment(move std.mem.take(mut out.seg1))
+            }
+        }
+
+        if out.current == 0u8 {
+            if out.seg0 is .None {
+                let s = open_segment(out.dir, 0u8, out.end)?
+                out.dir_created = true
+                drop_segment(move std.mem.replace(mut out.seg0, Option.Some(move s)))
+            }
+            let seg_opt = std.mem.take(mut out.seg0)
+            match move seg_opt {
+                .Some(seg) => {
+                    let avail = out.segment_limit - seg.size - DISK_OUTPUT_HEADER_BYTES
+                    let left = bytes.len - pos
+                    let take = if left < avail { left } else { avail }
+                    let take = if take < max_u32 { take } else { max_u32 }
+                    let write_err: Option<std.sys.IoError> = try {
+                        write_record_to_segment(mut seg, stream, bytes, pos, take)?
+                        .None
+                    } catch {
+                        e => .Some(e),
+                    }
+                    drop_segment(move std.mem.replace(mut out.seg0, Option.Some(move seg)))
+                    if write_err is .Some(e) { fail e }
+                    out.end += take
+                    pos += take
+                }
+                .None => break,
+            }
+        } else {
+            if out.seg1 is .None {
+                let s = open_segment(out.dir, 1u8, out.end)?
+                out.dir_created = true
+                drop_segment(move std.mem.replace(mut out.seg1, Option.Some(move s)))
+            }
+            let seg_opt = std.mem.take(mut out.seg1)
+            match move seg_opt {
+                .Some(seg) => {
+                    let avail = out.segment_limit - seg.size - DISK_OUTPUT_HEADER_BYTES
+                    let left = bytes.len - pos
+                    let take = if left < avail { left } else { avail }
+                    let take = if take < max_u32 { take } else { max_u32 }
+                    let write_err: Option<std.sys.IoError> = try {
+                        write_record_to_segment(mut seg, stream, bytes, pos, take)?
+                        .None
+                    } catch {
+                        e => .Some(e),
+                    }
+                    drop_segment(move std.mem.replace(mut out.seg1, Option.Some(move seg)))
+                    if write_err is .Some(e) { fail e }
+                    out.end += take
+                    pos += take
+                }
+                .None => break,
+            }
+        }
+    }
+}
+
+/// Appends `bytes` for `stream` to the disk ring.
+/// On the first I/O failure, retention stops, segment files are deleted, and the error is returned once.
+pub fn DiskOutput.append(
+    mut out: DiskOutput,
+    stream: worker_proto.OutputStream,
+    bytes: [u8],
+) -> Option<str> needs { std.sys.Fs } {
+    if bytes.len == 0u64 { return .None }
+    let target_end = out.end + bytes.len
+    if out.failed {
+        out.end = target_end
+        return .None
+    }
+    let err: Option<str> = try {
+        disk_write_bytes(mut out, stream, bytes)?
+        .None
+    } catch {
+        std.sys.IoError { path, .. } => .Some("disk output write failed: ${path}"),
+    }
+    if err is .Some(_) {
+        out.failed = true
+        drop_segment(move std.mem.take(mut out.seg0))
+        drop_segment(move std.mem.take(mut out.seg1))
+        out.end = target_end
+        out.replay = .None
+    }
+    err
+}
+
+priv fn read_record_header(
+    fd: std.os.Fd,
+    at: u64,
+    path: str,
+) -> (worker_proto.OutputStream, u64) needs { std.sys.Fs } fails { DiskOutputError } {
+    let raw = try {
+        std.sys.Fs.read_exact_at(fd, at, DISK_OUTPUT_HEADER_BYTES)?
+    } catch {
+        std.sys.IoError { .. } => { fail DiskOutputError.Io { message: "failed to read header in ${path}" } }
+    }
+    let .Some(stream) = tag_to_stream(raw[0]) else {
+        fail DiskOutputError.Corrupt
+    }
+    let len = decode_u32_be(raw.view_of(), 1u64).to_u64()
+    (stream, len)
+}
+
+priv fn has_segment_starting_at(out: DiskOutput, start: u64) -> bool {
+    if out.seg0 is .Some(s0) {
+        if s0.start == start { return true }
+    }
+    if out.seg1 is .Some(s1) {
+        if s1.start == start { return true }
+    }
+    false
+}
+
+/// Returns which slot (`0` or `1`) holds the segment containing `from_offset` (largest `start <= from_offset`).
+priv fn find_slot_for_offset(out: DiskOutput, from_offset: u64) -> Option<u8> {
+    let best_slot: Option<u8> = .None
+    let best_start: u64 = 0u64
+    if out.seg0 is .Some(s0) {
+        if s0.start <= from_offset {
+            best_slot = .Some(0u8)
+            best_start = s0.start
+        }
+    }
+    if out.seg1 is .Some(s1) {
+        if s1.start <= from_offset {
+            if best_slot is .None || s1.start > best_start {
+                best_slot = .Some(1u8)
+                best_start = s1.start
+            }
+        }
+    }
+    let _ = best_start
+    best_slot
+}
+
+/// Returns which slot (`0` or `1`) has `seg.start == target_start`.
+priv fn find_slot_by_start(out: DiskOutput, target_start: u64) -> Option<u8> {
+    if out.seg0 is .Some(s0) {
+        if s0.start == target_start { return .Some(0u8) }
+    }
+    if out.seg1 is .Some(s1) {
+        if s1.start == target_start { return .Some(1u8) }
+    }
+    .None
+}
+
+/// Returns the start offset of the next segment after `current_start`, if any.
+priv fn find_next_segment_start(out: DiskOutput, current_start: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    if out.seg0 is .Some(s0) {
+        if s0.start > current_start {
+            best = .Some(s0.start)
+        }
+    }
+    if out.seg1 is .Some(s1) {
+        if s1.start > current_start {
+            if best is .Some(b) {
+                if s1.start < b { best = .Some(s1.start) }
+            } else {
+                best = .Some(s1.start)
+            }
+        }
+    }
+    best
+}
+
+priv fn scan_segment_cursor(seg: DiskSegment, from_offset: u64) -> ReplayCursor needs { std.sys.Fs } fails { DiskOutputError } {
+    let position: u64 = 0u64
+    let offset = seg.start
+    let left: u64 = 0u64
+    let stream = worker_proto.OutputStream.Stdout
+    while offset < from_offset && position < seg.size {
+        let (rec_stream, length) = read_record_header(seg.fd, position, seg.path)?
+        position += DISK_OUTPUT_HEADER_BYTES
+        if offset + length <= from_offset {
+            position += length
+            offset += length
+            left = 0u64
+        } else {
+            let skip = from_offset - offset
+            position += skip
+            left = length - skip
+            stream = rec_stream
+            offset = from_offset
+        }
+    }
+    ReplayCursor {
+        cursor: from_offset,
+        segment_start: seg.start,
+        position,
+        left,
+        stream,
+    }
+}
+
+priv fn read_from_segment(
+    seg: DiskSegment,
+    mut rc: ReplayCursor,
+    mut remaining: u64,
+    mut chunks: Vec<OutputChunk>,
+) needs { std.sys.Fs } fails { DiskOutputError } {
+    while remaining > 0u64 && rc.position < seg.size {
+        if rc.left == 0u64 {
+            let (rec_stream, length) = read_record_header(seg.fd, rc.position, seg.path)?
+            rc.stream = rec_stream
+            rc.position += DISK_OUTPUT_HEADER_BYTES
+            rc.left = length
+            if length == 0u64 { continue }
+        }
+        let take = if rc.left < remaining { rc.left } else { remaining }
+        let take = if take < DISK_OUTPUT_CHUNK_SIZE { take } else { DISK_OUTPUT_CHUNK_SIZE }
+        let payload = try {
+            std.sys.Fs.read_exact_at(seg.fd, rc.position, take)?
+        } catch {
+            std.sys.IoError { .. } => { fail DiskOutputError.Io { message: "failed to read payload in ${seg.path}" } }
+        }
+        let coalesced = false
+        if !chunks.is_empty() {
+            let last_idx = chunks.len() - 1u64
+            if chunks[last_idx].stream == rc.stream && chunks[last_idx].data.len() + payload.len() <= DISK_OUTPUT_CHUNK_SIZE {
+                std.Vec.push_bytes(mut chunks[last_idx].data, payload.view_of())
+                coalesced = true
+            }
+        }
+        if !coalesced {
+            chunks.push(OutputChunk {
+                offset: rc.cursor,
+                stream: rc.stream,
+                data: payload,
+            })
+        }
+        rc.left -= take
+        rc.position += take
+        rc.cursor += take
+        remaining -= take
+    }
+}
+
+/// Reads at most `max_bytes` of buffered output starting at `from_offset`, returning
+/// `(chunks, next_offset)` without loading whole segment files into memory.
+pub fn DiskOutput.replay_batch(
+    mut out: DiskOutput,
+    from_offset: u64,
+    max_bytes: u64,
+) -> (Vec<OutputChunk>, u64) needs { std.sys.Fs } fails { DiskOutputError } {
+    let first = out.first_offset()
+    if from_offset < first {
+        fail DiskOutputError.Discarded { first }
+    }
+    if from_offset >= out.end || max_bytes == 0u64 {
+        return (Vec.new<OutputChunk>(), from_offset)
+    }
+
+    let cached = out.replay
+    out.replay = .None
+    let rc = if cached is .Some(c) && c.cursor == from_offset && has_segment_starting_at(out, c.segment_start) {
+        c
+    } else {
+        let .Some(slot) = find_slot_for_offset(out, from_offset) else {
+            fail DiskOutputError.Discarded { first }
+        }
+        if slot == 0u8 {
+            let .Some(s0) = out.seg0 else { fail DiskOutputError.Discarded { first } }
+            scan_segment_cursor(s0, from_offset)?
+        } else {
+            let .Some(s1) = out.seg1 else { fail DiskOutputError.Discarded { first } }
+            scan_segment_cursor(s1, from_offset)?
+        }
+    }
+
+    let chunks = Vec.new<OutputChunk>()
+    let remaining = max_bytes
+    while remaining > 0u64 && rc.cursor < out.end {
+        let .Some(slot) = find_slot_by_start(out, rc.segment_start) else {
+            fail DiskOutputError.Discarded { first: out.first_offset() }
+        }
+        let seg_size = if slot == 0u8 {
+            if out.seg0 is .Some(s0) { s0.size } else { 0u64 }
+        } else {
+            if out.seg1 is .Some(s1) { s1.size } else { 0u64 }
+        }
+        if rc.left == 0u64 && rc.position >= seg_size {
+            let .Some(next_start) = find_next_segment_start(out, rc.segment_start) else {
+                break
+            }
+            rc.segment_start = next_start
+            rc.position = 0u64
+            continue
+        }
+        if slot == 0u8 {
+            if out.seg0 is .Some(s0) {
+                read_from_segment(s0, mut rc, mut remaining, mut chunks)?
+            } else {
+                break
+            }
+        } else {
+            if out.seg1 is .Some(s1) {
+                read_from_segment(s1, mut rc, mut remaining, mut chunks)?
+            } else {
+                break
+            }
+        }
+    }
+
+    let next_offset = rc.cursor
+    if next_offset < out.end {
+        out.replay = .Some(rc)
+    } else {
+        out.replay = .None
+    }
+    (chunks, next_offset)
+}
+
+/// Closes segment descriptors, deletes segment files, and removes this process's segment directory.
+pub fn DiskOutput.cleanup(move out: DiskOutput) needs { std.sys.Fs } {
+    let DiskOutput { seg0, seg1, dir, dir_created, .. } = move out
+    drop_segment(move seg0)
+    drop_segment(move seg1)
+    if !dir_created { return () }
+    let _cleaned: bool = try {
+        std.sys.Fs.remove_tree(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}

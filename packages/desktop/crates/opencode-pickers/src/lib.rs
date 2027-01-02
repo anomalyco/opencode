@@ -120,7 +120,8 @@ pub struct Item {
     pub group: String,
     /// What the header says where that differs from the identity: a provider's name.
     pub heading: String,
-    /// Faint after the label: a model's provider in Favorites and Recent.
+    /// Faint after the label: a model's id where another model of its provider has the same name,
+    /// and its provider in Favorites and Recent.
     pub note: String,
     pub free: bool,
     pub latest: bool,

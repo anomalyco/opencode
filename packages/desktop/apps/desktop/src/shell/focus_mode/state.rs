@@ -24,6 +24,28 @@ pub enum PanelLayout {
     Expanded,
 }
 
+/// Layout to restore when leaving [`PanelLayout::Expanded`] via the panel toggle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReturnLayout {
+    #[default]
+    Closed,
+    Split,
+}
+
+impl ReturnLayout {
+    pub const fn toggle_target(self, current: PanelLayout, expand: bool) -> PanelLayout {
+        match current {
+            PanelLayout::Expanded => match self {
+                Self::Closed => PanelLayout::Closed,
+                Self::Split => PanelLayout::Split,
+            },
+            PanelLayout::Closed | PanelLayout::Split if expand => PanelLayout::Expanded,
+            PanelLayout::Closed => PanelLayout::Split,
+            PanelLayout::Split => PanelLayout::Closed,
+        }
+    }
+}
+
 /// Explicit state machine for the hover 3-option layout tray under the right-panel toggle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToggleTray {
@@ -301,6 +323,7 @@ pub enum BodyScroll {
 pub struct FocusState {
     mode: FocusMode,
     pub tray: ToggleTray,
+    pub before_full: Cell<ReturnLayout>,
     pub tray_aim: Cell<TrayAim>,
     pub page_tone: PageTone,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -321,6 +344,14 @@ impl FocusState {
         match self.mode {
             FocusMode::Off => None,
             FocusMode::Active(a) => Some(a),
+        }
+    }
+
+    pub fn record_before_full(&self, from: PanelLayout) {
+        match from {
+            PanelLayout::Closed => self.before_full.set(ReturnLayout::Closed),
+            PanelLayout::Split => self.before_full.set(ReturnLayout::Split),
+            PanelLayout::Expanded => {}
         }
     }
 }

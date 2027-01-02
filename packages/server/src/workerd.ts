@@ -17,11 +17,10 @@ import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import type { LayerNode } from "@opencode/util/effect/layer-node"
 import { Npm } from "@opencode/util/npm"
 import { ServerFetch } from "./fetch"
-import { MachinesFlag } from "./handlers/machine"
+import { DevicesFlag } from "./handlers/device"
 import type { ServerOptions } from "./options"
 import { withoutParentSpan } from "./request-tracing"
 import { createRoutes } from "./routes"
-import { WorkerdMachineLink } from "./workerd-machine-link"
 
 /**
  * The workerd runtime profile: boots opencode core and server inside a
@@ -44,10 +43,6 @@ import { WorkerdMachineLink } from "./workerd-machine-link"
  * - Blob storage and video generation report themselves unsupported: blobs are files on a local disk.
  * - Config is injected as a string (no filesystem); plugin discovery is
  *   precompiled-only, and stdio MCP reports the same no-plane failure as Shell.
- * - With the `machines` flag on, workers dial in to `machine.link` as on Node,
- *   upgraded through a `WebSocketPair` (see `WorkerdMachineLink`). Given the
- *   Durable Object's `state`, links use WebSocket Hibernation: an idle link
- *   leaves the object free to hibernate, and a wake carries it on unchanged.
  *
  * Bundle with the `workerd` condition, e.g.
  * `bun build src/workerd.ts --conditions=workerd --target=node`
@@ -61,17 +56,8 @@ export type ImageResizer = Image.Resizer
 export interface Options {
   /** Durable Object storage whose SQLite database backs the opencode database. */
   readonly storage: DurableObjectStorage
-  /**
-   * The Durable Object's `ctx`, to accept machine links with WebSocket Hibernation. Forward the object's
-   * `webSocketMessage`, `webSocketClose` and `webSocketError` to the handler's methods of the same name. Omit it and
-   * links are `accept()`ed, keeping the object awake while any is open.
-   *
-   * Build at most one live handler per `ctx`, for example once inside `ctx.blockConcurrencyWhile` in the Durable
-   * Object's constructor: a second leaves the links the first holds alone, and receives none of their messages.
-   */
-  readonly state?: WorkerdMachineLink.State
   readonly app?: ServerOptions["app"]
-  /** Enforces HTTP Basic auth (user `opencode`) on every route but the machine link; omit to serve unauthenticated. */
+  /** Enforces HTTP Basic auth (user `opencode`) on every route; omit to serve unauthenticated. */
   readonly password?: string
   /** Extra browser origins allowed to call the API across sites, on top of localhost and opencode.ai. */
   readonly cors?: ServerOptions["cors"]
@@ -92,7 +78,7 @@ export interface Options {
   readonly image?: ImageResizer
 }
 
-export interface Handler extends WorkerdMachineLink.Hibernation {
+export interface Handler {
   (request: Request): Promise<Response>
   /** Suspends any workspaces past their idle threshold; call from the Durable Object's `alarm()` method. */
   readonly alarm: () => Promise<void>
@@ -124,31 +110,19 @@ export function routes(options: Options, overrides: LayerNode.Replacements = [])
 }
 
 /**
- * Serves a context built from `routes`: with `state`, carries on the machine links the Durable Object hibernated with,
- * then resumes suspended Sessions, which may reach those machines, and answers machine-link upgrades through a
- * `WebSocketPair` and every other request through the routes behind the `RequestSite` and CORS middleware.
+ * Serves a context built from `routes`: resumes suspended Sessions and answers requests through the routes behind
+ * the `RequestSite` and CORS middleware.
  */
 export const serve = Effect.fn("ServerWorkerd.serve")(function* (
   context: Context.Context<Layer.Success<ReturnType<typeof routes>>>,
-  options: Pick<Options, "cors" | "state">,
+  options: Pick<Options, "cors">,
 ) {
-  // The links first: a Session that resumes below may reach a machine, which must be online already.
-  const link = yield* WorkerdMachineLink.make(options).pipe(Effect.provide(context))
   const handler = yield* ServerFetch.serve(context, ServerFetch.middleware(options))
   const run = Effect.runPromiseWith(yield* withoutParentSpan(Effect.context()))
   const workspace = Context.get(context, Workspace.Service)
-  const served: Handler = Object.assign(
-    (request: Request) => {
-      const upgrade = link(request)
-      return upgrade ? run(upgrade) : handler(request)
-    },
-    {
-      alarm: () => run(Effect.asVoid(workspace.suspendIdle())),
-      webSocketMessage: link.webSocketMessage,
-      webSocketClose: link.webSocketClose,
-      webSocketError: link.webSocketError,
-    },
-  )
+  const served: Handler = Object.assign((request: Request) => handler(request), {
+    alarm: () => run(Effect.asVoid(workspace.suspendIdle())),
+  })
   return served
 })
 
@@ -173,9 +147,9 @@ export function replacements(options: Options): LayerNode.Replacements {
   return [
     Database.node.replace(Database.configuredClient(sqliteLayer({ storage: options.storage }))),
     Identity.node.replace(Identity.kvNode),
-    // Evaluate `experimental.machines` directly from inline config + overrides so waking a DO with hibernated
+    // Evaluate `experimental.devices` directly from inline config + overrides so waking a DO with hibernated
     // sockets never boots the config Location or arms `LocationActivity`'s idle-sweep timer.
-    MachinesFlag.node.replace(MachinesFlag.inline(options.config?.content)),
+    DevicesFlag.node.replace(DevicesFlag.inline(options.config?.content)),
     Workspace.node.replace(
       Workspace.configured({
         keepWarm: 0,

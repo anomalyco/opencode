@@ -13,9 +13,9 @@ import { it } from "./lib/effect"
 const migrated = Database.layer().pipe(Layer.provide(Layer.succeed(Global.Service, Global.make())))
 
 const database = Database.Service.use((service) => Effect.succeed(service.db))
-const machines = (db: Database.Interface["db"]) => db.all<{ id: string }>(sql`SELECT id FROM machine ORDER BY id`)
+const machines = (db: Database.Interface["db"]) => db.all<{ id: string }>(sql`SELECT id FROM device ORDER BY id`)
 const addMachine = (db: Database.Interface["db"], id: string) =>
-  db.run(sql`INSERT INTO machine (id, time_created) VALUES (${id}, 0)`)
+  db.run(sql`INSERT INTO device (id, capability, time_created) VALUES (${id}, 'client', 0)`)
 
 describe("TestDatabase", () => {
   it.live("a raw deserialized copy starts with foreign keys and the busy timeout off", () =>

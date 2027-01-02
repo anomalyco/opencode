@@ -6,7 +6,7 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value, value::RawValue};
 
 use super::codemode::{
-    CODEMODE_LLM_TOOL, ExecuteSummary, ExecuteSummaryBuilder, InnerQuickInput, inner_status,
+    ExecuteSummary, ExecuteSummaryBuilder, InnerQuickInput, inner_status,
 };
 use super::summary::{
     CustomInputSummary, InputScanBuilder, InputScanResult, count_write_lines, one_line_prefix,
@@ -25,7 +25,10 @@ fn is_always_builtin(raw_tool: &str) -> bool {
             | "bash"
             | "execute"
             | "codemode_search"
-            | "codemode_llm"
+            | "generate_text"
+            | "generate_image"
+            | "generate_video"
+            | "classify"
             | "edit"
             | "multiedit"
             | "write"
@@ -137,7 +140,6 @@ struct RawInputFlags {
     edit: bool,
     write: bool,
     exec: bool,
-    llm: bool,
     question: bool,
 }
 
@@ -152,8 +154,6 @@ enum RawInputField {
     Command,
     Description,
     Prompt,
-    Label,
-    Model,
     Url,
     Name,
     Id,
@@ -177,9 +177,6 @@ struct RawInputState<'de> {
     persistent: Option<bool>,
     old_str: Option<Cow<'de, str>>,
     new_str: Option<Cow<'de, str>>,
-    llm_label: Option<Box<str>>,
-    llm_model: Option<Box<str>>,
-    llm_prompt: Option<Box<str>>,
 }
 
 impl<'de> RawInputState<'de> {
@@ -191,16 +188,12 @@ impl<'de> RawInputState<'de> {
                 edit: matches!(raw_tool, "edit" | "multiedit"),
                 write: raw_tool == "write",
                 exec: raw_tool == "execute",
-                llm: matches!(raw_tool, "llm" | CODEMODE_LLM_TOOL),
                 question: raw_tool == "question",
             },
             scan: InputScanBuilder::empty(),
             persistent: None,
             old_str: None,
             new_str: None,
-            llm_label: None,
-            llm_model: None,
-            llm_prompt: None,
         }
     }
 
@@ -216,8 +209,6 @@ impl<'de> RawInputState<'de> {
             "command" => Some(RawInputField::Command),
             "description" => Some(RawInputField::Description),
             "prompt" => Some(RawInputField::Prompt),
-            "label" if self.flags.llm => Some(RawInputField::Label),
-            "model" if self.flags.llm => Some(RawInputField::Model),
             "url" => Some(RawInputField::Url),
             "name" => Some(RawInputField::Name),
             "id" => Some(RawInputField::Id),
@@ -250,35 +241,9 @@ impl<'de> RawInputState<'de> {
             RawInputField::Description => self.scan.f.description = atom.into_boxed_str(),
             RawInputField::Prompt => {
                 if let Some(p) = atom.as_str() {
-                    let line = p.lines().next().unwrap_or("").trim();
+                    let line = p.trim_start().lines().next().unwrap_or("").trim();
                     self.scan.f.prompt_title_line = Some(truncate_line(line).into_boxed_str());
-                    if self.flags.llm {
-                        let l = p.trim().lines().next().unwrap_or("").trim();
-                        self.llm_prompt = (!l.is_empty()).then(|| {
-                            if l.len() > 100 {
-                                let mut it = l.char_indices();
-                                if let Some((idx, _)) = it.nth(99)
-                                    && it.next().is_some()
-                                {
-                                    let mut out =
-                                        String::with_capacity(idx + '\u{2026}'.len_utf8());
-                                    out.push_str(&l[..idx]);
-                                    out.push('\u{2026}');
-                                    return out.into_boxed_str();
-                                }
-                            }
-                            l.into()
-                        });
-                    }
-                } else if self.flags.llm {
-                    self.llm_prompt = None;
                 }
-            }
-            RawInputField::Label => {
-                self.llm_label = atom.as_str().map(str::trim).filter(|s| !s.is_empty()).map(Box::from);
-            }
-            RawInputField::Model => {
-                self.llm_model = atom.as_str().map(str::trim).filter(|s| !s.is_empty()).map(Box::from);
             }
             RawInputField::Url => self.scan.f.url = atom.into_boxed_str(),
             RawInputField::Name => self.scan.f.input_name = atom.into_boxed_str(),
@@ -296,8 +261,7 @@ impl<'de> RawInputState<'de> {
             RawInputField::Code => {
                 if let Some(code) = atom.as_str() {
                     self.scan.has_code = !code.trim_end().is_empty();
-                    self.scan.f.code_first_line =
-                        code.lines().map(str::trim).find(|l| !l.is_empty()).map(Box::from);
+                    self.scan.f.code_first_line = first_code_line(code).map(Box::from);
                 } else {
                     self.scan.has_code = false;
                     self.scan.f.code_first_line = None;
@@ -320,9 +284,6 @@ impl<'de> RawInputState<'de> {
                 (Some(false), _) | (_, Some(false)) => Some(false),
                 (None, None) => None,
             };
-        }
-        if self.flags.llm {
-            self.scan.f.llm_subtitle = self.llm_label.or(self.llm_model).or(self.llm_prompt);
         }
         if self.scan.has_non_empty_path() {
             self.scan.input_draws_card = if self.flags.edit {
@@ -547,7 +508,7 @@ fn finish_call_item(ctx: &mut CallItemSeed<'_>, state: CallItemState<'_>) {
             && ctx.builder.collapsed.is_some()
             && !matches!(
                 state.raw_tool.as_deref(),
-                Some("Bun" | "fetch" | "search" | "agent" | "llm")
+                Some("Bun" | "fetch" | "search" | "agent")
             )
             && state.metadata_raw.is_some_and(|s| s.trim().starts_with('{'));
         if meta_used {
@@ -607,4 +568,49 @@ impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
         }
         Ok(())
     }
+}
+
+// Mirrors `OPENER` and `trimCloser` in `packages/core/src/codemode/input-blocks.ts`.
+fn first_code_line(code: &str) -> Option<&str> {
+    let mut lines = code.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line));
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(tag) = parse_input_block_tag(trimmed) {
+            lines.find(|next| next.trim_end_matches([' ', '\t']) == tag)?;
+            continue;
+        }
+        return Some(trimmed);
+    }
+    None
+}
+
+fn parse_input_block_tag(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix("//")?.trim_start();
+    let rest = rest.strip_prefix("@input:")?.trim_start();
+    let (_, rest) = split_ident(rest)?;
+    let rest = rest.trim_start().strip_prefix("<<")?.trim_start();
+    let (quote, rest) = match rest.as_bytes().first().copied() {
+        Some(q @ (b'\'' | b'"')) => (Some(q as char), &rest[1..]),
+        _ => (None, rest),
+    };
+    let (tag, rest) = split_ident(rest)?;
+    let rest = match quote {
+        Some(q) => rest.strip_prefix(q)?,
+        None => rest,
+    };
+    rest.trim().is_empty().then_some(tag)
+}
+
+fn split_ident(s: &str) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    let first = *bytes.first()?;
+    if !(first.is_ascii_alphabetic() || first == b'_' || first == b'$') {
+        return None;
+    }
+    let end =
+        bytes.iter().position(|&b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'$')).unwrap_or(bytes.len());
+    Some(s.split_at(end))
 }

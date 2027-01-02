@@ -8,13 +8,12 @@ import { WorkerClient } from "@opencode/core/machine/worker-client"
 import { Environment } from "@opencode/schema/environment"
 import { Workspace } from "@opencode/schema/workspace"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
-import { Cause, Deferred, Effect, Exit, Fiber, Queue, Schema, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import {
   type Driver,
   EnvironmentDriver,
   type ExecProcess,
-  type WebSocketLike,
   WorkerTransport,
   WorkspaceProvider,
 } from "../src/environment/index"
@@ -33,122 +32,10 @@ const readableFrom = (chunks: ReadonlyArray<Uint8Array>) =>
     },
   })
 
-interface MockSocketSide extends WebSocketLike {
-  readyState: number
-  peer: MockSocketSide | undefined
-  lastCloseCode: number | undefined
-  open(): void
-  dispatch(type: string, event?: unknown): void
-}
-
-function makeMockWebSocketPair(initialState = 1) {
-  const makeSide = (): MockSocketSide => {
-    const listeners = new Map<string, Set<(...args: unknown[]) => void>>()
-    const side: MockSocketSide = {
-      readyState: initialState,
-      binaryType: "arraybuffer",
-      peer: undefined,
-      lastCloseCode: undefined,
-      open() {
-        if (side.readyState !== 0) return
-        side.readyState = 1
-        side.dispatch("open")
-      },
-      send(data: Uint8Array<ArrayBuffer>) {
-        if (side.readyState !== 1) throw new Error("socket not open")
-        const copy = new Uint8Array(data)
-        queueMicrotask(() => {
-          if (side.peer && side.peer.readyState === 1) {
-            side.peer.dispatch("message", { data: copy })
-          }
-        })
-      },
-      close(code = 1000) {
-        if (side.readyState >= 2) return
-        side.readyState = 3
-        side.lastCloseCode = code
-        side.dispatch("close")
-        if (side.peer && side.peer.readyState < 2) {
-          side.peer.readyState = 3
-          side.peer.lastCloseCode = code
-          side.peer.dispatch("close")
-        }
-      },
-      addEventListener(type: string, listener: ((event: { readonly data: unknown }) => void) | (() => void)) {
-        let set = listeners.get(type)
-        if (!set) {
-          set = new Set()
-          listeners.set(type, set)
-        }
-        set.add(listener as (...args: unknown[]) => void)
-      },
-      removeEventListener(type: string, listener: ((event: { readonly data: unknown }) => void) | (() => void)) {
-        listeners.get(type)?.delete(listener as (...args: unknown[]) => void)
-      },
-      dispatch(type: string, event?: unknown) {
-        for (const listener of [...(listeners.get(type) ?? [])]) listener(event)
-      },
-    }
-    return side
-  }
-  const a = makeSide()
-  const b = makeSide()
-  a.peer = b
-  b.peer = a
-  return { a, b }
-}
-
 const makeSigner = (key: Identity.Key): Identity.Signer => ({
   publicKey: () => Effect.succeed(key.publicKey),
   sign: (payload) => Effect.succeed(key.sign(payload)),
 })
-
-const startMockWorker = (
-  side: MockSocketSide,
-  toWorkerQueue: Queue.Queue<Uint8Array, Cause.Done>,
-  homeKey: Identity.Key,
-  workerKey: Identity.Key,
-) => {
-  side.addEventListener("message", (event) => {
-    Queue.offerUnsafe(toWorkerQueue, event.data as Uint8Array)
-  })
-  side.addEventListener("close", () => Queue.endUnsafe(toWorkerQueue))
-  const workerCarrier: Link.Carrier = {
-    send: (frame) => Effect.sync(() => side.send(new Uint8Array(frame))),
-    receive: Queue.take(toWorkerQueue).pipe(Effect.mapError(() => new Link.Closed())),
-  }
-  const done = Deferred.makeUnsafe<void>()
-  Effect.runFork(
-    Effect.scoped(
-      Effect.gen(function* () {
-        const linked = yield* Link.connect(workerCarrier, { home: homeKey.publicKey, identity: workerKey })
-        linked.send({
-          type: "hello",
-          protocol: 3,
-          os: "linux",
-          arch: "x64",
-          home: "/home/sandbox",
-          shell: "/bin/sh",
-          instance: Instance.make(crypto.randomUUID()),
-          processes: [],
-        })
-        yield* Stream.runForEach(linked.messages, (msg) =>
-          Effect.sync(() => {
-            if (msg.type === "fs" && msg.call === "stat") {
-              linked.send({
-                type: "fs",
-                req: msg.req,
-                ok: true,
-                result: { type: "file", size: 9, mtimeMs: 1 },
-              })
-            }
-          }),
-        )
-      }),
-    ).pipe(Effect.ensuring(Effect.sync(() => Deferred.doneUnsafe(done, Exit.void))), Effect.ignore),
-  )
-  return done
-}
 
 describe("@opencode/sdk/environment — EnvironmentDriver", () => {
   test("adapts exec, stdin, file overrides, memoized options, and stream reuse guards", async () => {
@@ -584,91 +471,6 @@ describe("@opencode/sdk/environment — WorkspaceProvider", () => {
 })
 
 describe("@opencode/sdk/environment — WorkerTransport", () => {
-  test("fromWebSocket attaches listeners synchronously on an already-OPEN socket and closes with scope", async () => {
-    const homeKey = Identity.fromSeed(new Uint8Array(randomBytes(32)))
-    const workerKey = Identity.fromSeed(new Uint8Array(randomBytes(32)))
-
-    // Queue the worker's Noise message 1 FIRST, then call fromWebSocket in the SAME synchronous turn:
-    // message 1's delivery microtask is ahead of anything deferred, so any `await` before
-    // `addEventListener("message")` would drop message 1 and stall the handshake.
-    const openPair = makeMockWebSocketPair(1)
-    const openQueue = await Effect.runPromise(Queue.unbounded<Uint8Array, Cause.Done>())
-    const openDone = startMockWorker(openPair.b, openQueue, homeKey, workerKey)
-    const openPromise = WorkerTransport.fromWebSocket({
-      id: Workspace.ID.create(),
-      socket: openPair.a,
-      peerKey: workerKey.publicKey,
-      hostIdentity: {
-        publicKey: async () => homeKey.publicKey,
-        sign: async (payload) => homeKey.sign(payload),
-      },
-    })
-    const handle = await openPromise
-    await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const core = yield* acquireDriver(handle)
-          expect(yield* makeFiles(core).stat("/probe")).toEqual({ type: "file", size: 9, mtimeMs: 1 })
-        }),
-      ),
-    )
-    expect(openPair.a.lastCloseCode).toBe(1000)
-    await Effect.runPromise(Deferred.await(openDone))
-  })
-
-  test("fromWebSocket handles CONNECTING sockets, rejects wrong peerKey, and dialWebSocket rejects bad URLs", async () => {
-    const homeKey = Identity.fromSeed(new Uint8Array(randomBytes(32)))
-    const workerKey = Identity.fromSeed(new Uint8Array(randomBytes(32)))
-    const otherKey = Identity.fromSeed(new Uint8Array(randomBytes(32)))
-
-    const connectingPair = makeMockWebSocketPair(0)
-    const connectingPromise = WorkerTransport.fromWebSocket({
-      id: Workspace.ID.create(),
-      socket: connectingPair.a,
-      peerKey: workerKey.publicKey,
-      hostIdentity: {
-        publicKey: async () => homeKey.publicKey,
-        sign: async (payload) => homeKey.sign(payload),
-      },
-    })
-    connectingPair.a.open()
-    connectingPair.b.open()
-    const connectingQueue = await Effect.runPromise(Queue.unbounded<Uint8Array, Cause.Done>())
-    const connectingDone = startMockWorker(connectingPair.b, connectingQueue, homeKey, workerKey)
-    const connectingHandle = await connectingPromise
-    await connectingHandle.close()
-    expect(connectingPair.a.lastCloseCode).toBe(1000)
-    await Effect.runPromise(Deferred.await(connectingDone))
-
-    const badKeyPair = makeMockWebSocketPair(1)
-    const badKeyQueue = await Effect.runPromise(Queue.unbounded<Uint8Array, Cause.Done>())
-    const badKeyDone = startMockWorker(badKeyPair.b, badKeyQueue, homeKey, workerKey)
-    const badKeyPromise = WorkerTransport.fromWebSocket({
-      id: Workspace.ID.create(),
-      socket: badKeyPair.a,
-      peerKey: otherKey.publicKey,
-      hostIdentity: {
-        publicKey: async () => homeKey.publicKey,
-        sign: async (payload) => homeKey.sign(payload),
-      },
-    })
-    await expect(badKeyPromise).rejects.toThrow()
-    expect(badKeyPair.a.lastCloseCode).toBe(1000)
-    await Effect.runPromise(Deferred.await(badKeyDone))
-
-    await expect(
-      WorkerTransport.dialWebSocket({
-        id: Workspace.ID.create(),
-        url: "not-a-valid-websocket-url",
-        peerKey: workerKey.publicKey,
-        hostIdentity: {
-          publicKey: async () => homeKey.publicKey,
-          sign: async (payload) => homeKey.sign(payload),
-        },
-      }),
-    ).rejects.toThrow()
-  })
-
   test("fromStdio speaks length-prefixed JSON, handles standalone close, and rejects refused hello", async () => {
     const makePipe = async (hello: FromWorker | Uint8Array) => {
       let stdoutController!: ReadableStreamDefaultController<Uint8Array>
@@ -721,7 +523,7 @@ describe("@opencode/sdk/environment — WorkerTransport", () => {
 
     const validHello: FromWorker = {
       type: "hello",
-      protocol: 3,
+      protocol: 5,
       os: "linux",
       arch: "x64",
       home: "/root",

@@ -1,0 +1,469 @@
+/// Canonical provider-agnostic LLM streaming schema (`namespace ai`, prefix `ais_`).
+/// Mirrors `@opencode/ai/src/schema/*` without Effect/Promise duality or OpenCode coupling.
+namespace ai
+
+@derive(Eq, Show, Copy)
+pub enum Role {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+@derive(Eq, Show, Copy)
+pub enum FinishReason {
+    Stop,
+    Length,
+    ToolCalls,
+    ContentFilter,
+    Error,
+    Unknown,
+}
+
+pub fn FinishReason.wire(r: FinishReason) -> str {
+    match r {
+        .Stop => "stop"
+        .Length => "length"
+        .ToolCalls => "tool-calls"
+        .ContentFilter => "content-filter"
+        .Error => "error"
+        .Unknown => "unknown"
+    }
+}
+
+/// Controls how a streaming codec finalizes at stream end.
+///
+/// In `CodecState.finish` and the four core `*_finish` functions (`openai_chat_finish`,
+/// `openai_responses_finish`, `anthropic_finish`, and `google_finish`), `.RequireReason`
+/// propagates any already-latched feed error before failing with `.IncompleteStream`
+/// (`retryable: true`) on a missing terminal finish reason, and permits releasing eligible
+/// buffered tool calls. `.AllowPartial` is cleanup mode: it skips replaying latched errors and
+/// suppresses buffered/pending tool calls even when a terminal finish reason was received.
+///
+/// By contrast, the three standalone extended-protocol partial entry points
+/// (`bedrock_converse_finish_partial`, `cohere_finish_partial`, and
+/// `google_interactions_finish_partial`) reuse `FinishMode` internally and still replay any
+/// latched feed error while suppressing buffered/pending tool calls.
+@derive(Copy, Eq, Show)
+pub enum FinishMode {
+    RequireReason,
+    AllowPartial,
+}
+
+/// One media attachment: raw base64 in `data_base64` (without a `data:` prefix),
+/// an `http://`/`https://` `url`, or a provider `file_uri` (such as `gs://...` or a file id).
+///
+/// `media_type` must be a bare RFC 6838 `type/subtype` (no whitespace or parameters), and may
+/// be left empty only when inferred from a `data:` URI. Inline standard base64 payloads have
+/// ASCII whitespace stripped and trailing `=` padding restored on encode. `application/pdf` is
+/// intentionally encoded as native provider document/file blocks (`document` on Anthropic,
+/// `file` on OpenAI Chat, `input_file` on OpenAI Responses, and `inlineData`/`fileData` on
+/// Google). Malformed or provider-unsupported media parts are omitted by wire encoders; callers
+/// that rewrite them into model-visible error text (such as `oc_ai`'s `transform_messages`) do
+/// so before encoding.
+@derive(Eq, Show)
+pub struct MediaPart {
+    pub media_type: str,
+    pub data_base64: str = "",
+    pub url: str = "",
+    pub file_uri: str = "",
+    pub filename: Option<str> = .None,
+    pub detail: Option<str> = .None,
+}
+
+/// One ordered item inside `Part.ToolResult.parts`.
+@derive(Eq, Show)
+pub enum ToolResultPart {
+    Text { text: str }
+    Media { media: MediaPart }
+}
+
+pub enum Part {
+    Text { text: str, thought_signature: Option<str> = .None }
+    Reasoning { text: str, field: str = "reasoning_content", signature: Option<str> = .None, protocol: str = "" }
+    ToolCall { id: str, name: str, arguments_json: str, thought_signature: Option<str> = .None }
+    ToolResult { call_id: str, tool_name: str = "", content: str = "", is_error: bool = false, parts: Vec<ToolResultPart> = [] }
+    /// Media attachment. `blood-ai` is a faithful wire encoder and does not silently prune or
+    /// evict caller-supplied media; callers (such as `oc_session` history budgeting in
+    /// `blood-opencode`) enforce aggregate image, clip, and byte caps before encoding.
+    Media { media: MediaPart }
+}
+
+pub struct Message {
+    pub role: Role,
+    pub parts: Vec<Part>,
+    pub cache: Option<CacheHint> = .None,
+}
+
+priv struct ToolDef {
+    pub name: str,
+    pub description: str,
+    pub parameters_json: str,
+    pub cache: Option<CacheHint> = .None,
+}
+
+/// Manual inline cache hint targeting `Request.messages[message_index].parts[part_index]`.
+@derive(Copy, Eq, Show)
+priv struct PartCacheHint {
+    pub message_index: u64,
+    pub part_index: u64,
+    pub hint: CacheHint,
+}
+
+@derive(Eq, Show)
+pub enum ToolChoice {
+    Auto,
+    Disabled,
+    Required,
+    Named { name: str },
+}
+
+/// Wire encoding shape for per-request reasoning options on Chat Completions endpoints.
+@derive(Copy, Eq, Show)
+pub enum ReasoningWire {
+    Auto,
+    OpenAiEffort,
+    DeepSeekThinking,
+    OpenRouter,
+}
+
+/// Optional per-request reasoning configuration faithfully encoded by supporting protocols.
+@derive(Eq, Show)
+pub struct RequestReasoning {
+    pub enabled: bool = true,
+    pub effort: str = "",
+    pub budget_tokens: Option<u64> = .None,
+    pub level: str = "",
+    pub include_thoughts: Option<bool> = .None,
+    pub summary: str = "",
+    pub wire: ReasoningWire = .Auto,
+    pub adaptive: bool = false,
+    pub display: str = "",
+    pub block_binding: Option<bool> = .None,
+}
+
+/// Optional per-request ephemeral prompt-cache markers reusing `CacheTtl`.
+@derive(Copy, Eq, Show)
+priv struct RequestCache {
+    pub system_ephemeral: bool = false,
+    pub top_level_ephemeral: bool = false,
+    pub ttl: Option<CacheTtl> = .None,
+}
+
+/// Anthropic Messages protocol-specific per-request passthrough fields.
+@derive(Eq, Show)
+pub struct AnthropicRequestOptions {
+    pub speed: str = "",
+    pub inference_geo: str = "",
+}
+
+/// Provider-agnostic LLM request passed to wire encoders.
+/// `blood-ai` is a faithful wire encoder and does not silently prune or evict caller-supplied
+/// media; callers (such as `oc_session` history budgeting in `blood-opencode`) enforce aggregate
+/// image, clip, and byte caps before encoding.
+priv struct Request {
+    pub model: str,
+    pub system: str = "",
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolDef> = [],
+    pub tool_choice: Option<ToolChoice> = .None,
+    pub max_tokens: Option<u64> = .None,
+    pub temperature_raw: Option<str> = .None,
+    pub top_p_raw: Option<str> = .None,
+    pub top_k: Option<u64> = .None,
+    pub stop_sequences: Vec<str> = [],
+    pub frequency_penalty_raw: Option<str> = .None,
+    pub presence_penalty_raw: Option<str> = .None,
+    pub seed: Option<u64> = .None,
+    pub disable_parallel_tool_use: bool = false,
+    pub store: Option<bool> = .None,
+    pub include: Option<Vec<str>> = .None,
+    pub prompt_cache_key: str = "",
+    pub service_tier: str = "",
+    pub metadata_user_id: str = "",
+    pub reasoning: Option<RequestReasoning> = .None,
+    /// Portable reasoning effort (e.g. `"none"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`),
+    /// lowered in `try_encode_request` via `lower_reasoning` when `reasoning` is `.None`.
+    pub reasoning_effort: str = "",
+    /// Optional model reasoning capabilities passed to `lower_reasoning` when `reasoning_effort` is set.
+    pub reasoning_capabilities: Option<ReasoningCapabilities> = .None,
+    pub cache: Option<RequestCache> = .None,
+    pub system_cache: Option<CacheHint> = .None,
+    pub part_cache_hints: Vec<PartCacheHint> = [],
+    pub cache_policy: Option<CachePolicy> = .None,
+    pub cache_explicit: Option<ExplicitCache> = .None,
+    /// Gemini/Vertex `cachedContent` resource name; when non-empty, `systemInstruction`, `tools`,
+    /// and `toolConfig` are omitted because the cached resource already carries them.
+    pub cached_content: str = "",
+    /// Caller-supplied per-request HTTP header overlay; overrides `Auth`-generated and default
+    /// headers ASCII case-insensitively in `build_post`.
+    pub headers: Vec<Header> = [],
+    pub anthropic: AnthropicRequestOptions = AnthropicRequestOptions {},
+}
+
+@derive(Copy, Eq, Show)
+pub struct Usage {
+    pub input_tokens: u64 = 0,
+    pub output_tokens: u64 = 0,
+    pub reasoning_tokens: u64 = 0,
+    pub cache_read_tokens: u64 = 0,
+    pub cache_write_tokens: u64 = 0,
+    pub total_tokens: u64 = 0,
+    pub cost_usd: f64 = 0.0,
+    pub has_cost: bool = false,
+}
+
+pub enum StreamEvent {
+    StepStart { index: u32 }
+    ReasoningStart { id: str, field: str = "reasoning_content" }
+    ReasoningDelta { id: str, text: str, field: str = "reasoning_content" }
+    ReasoningEnd { id: str, signature: Option<str> = .None }
+    TextStart { id: str }
+    TextDelta { id: str, text: str }
+    TextEnd { id: str, thought_signature: Option<str> = .None }
+    ToolInputStart { id: str, name: str, provider_executed: bool = false }
+    ToolInputDelta { id: str, name: str, text: str }
+    ToolInputEnd { id: str, name: str, arguments: Option<str> = .None }
+    ToolInputError { id: str, name: str, raw_input: str, error: str }
+    ToolCall { id: str, name: str, arguments_json: str, thought_signature: Option<str> = .None, provider_executed: bool = false }
+    ToolResult { id: str, name: str, result_json: str, is_error: bool = false, provider_executed: bool = false }
+    Compaction { id: str, encrypted: str }
+    StepFinish { index: u32, reason: FinishReason, raw_reason: str, usage: Usage }
+    Finish { reason: FinishReason, raw_reason: str, usage: Usage }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ErrorKind {
+    RateLimit,
+    QuotaExceeded,
+    ContextOverflow,
+    PayloadTooLarge,
+    MediaLimit,
+    InvalidReasoning,
+    InvalidRequest,
+    Authentication,
+    ContentFilter,
+    ProviderInternal,
+    IncompleteStream,
+    ProviderUnknown,
+    InvalidOutput,
+    Timeout,
+    Network,
+    Cancelled,
+    Unsupported,
+}
+
+pub struct Error {
+    pub kind: ErrorKind,
+    pub status: u16 = 0,
+    pub message: str,
+    pub retryable: bool = false,
+    pub retry_after_ms: Option<u64> = .None,
+}
+
+impl std.Show for Error {
+    fn show(x: Self, mut s: str) {
+        s.push("${x.kind}")
+        if x.status > 0u16 {
+            s.push(" (HTTP ")
+            s.push_u64(x.status.to_u64())
+            s.push(")")
+        }
+        if x.message.len() > 0u64 {
+            s.push(": ")
+            s.push(x.message)
+        }
+    }
+}
+
+/// Whether `err` is eligible for automatic retry.
+pub fn Error.is_retryable(err: Error) -> bool {
+    err.retryable
+}
+
+/// Whether `err` represents a model context-window overflow.
+pub fn Error.is_context_overflow(err: Error) -> bool {
+    err.kind == .ContextOverflow
+}
+
+
+/// Tool declaration supplied to `TextOptions` and `LoopOptions`.
+pub struct Tool {
+    pub name: str,
+    pub description: str,
+    pub parameters_json: str,
+    pub cache: Option<CacheHint> = .None,
+}
+
+/// Builds a `Role.User` message containing one text part.
+pub fn Message.user(text: str) -> Message {
+    Message { role: .User, parts: [.Text { text: text.clone() }] }
+}
+
+/// Builds a `Role.Assistant` message containing one text part.
+pub fn Message.assistant(text: str) -> Message {
+    Message { role: .Assistant, parts: [.Text { text: text.clone() }] }
+}
+
+/// Builds a `Role.System` message containing one text part.
+pub fn Message.system(text: str) -> Message {
+    Message { role: .System, parts: [.Text { text: text.clone() }] }
+}
+
+/// Builds a `Role.Tool` result message matching `call_id`.
+pub fn Message.tool(call_id: str, tool_name: str, content: str, is_error: bool = false) -> Message {
+    Message {
+        role: .Tool,
+        parts: [
+            .ToolResult {
+                call_id: call_id.clone(),
+                tool_name: tool_name.clone(),
+                content: content.clone(),
+                is_error,
+            },
+        ],
+    }
+}
+
+/// Sums two `Usage` records using saturating token arithmetic.
+pub fn Usage.add(a: Usage, b: Usage) -> Usage {
+    add_usage(.Some(a), .Some(b)) ?? Usage {}
+}
+
+/// Returns a cloned copy of `err` for latching and replaying stream failures across codecs.
+priv fn ais_copy_error(err: Error) -> Error {
+    Error {
+        kind: err.kind,
+        status: err.status,
+        message: err.message.clone(),
+        retryable: err.retryable,
+        retry_after_ms: err.retry_after_ms,
+    }
+}
+
+priv fn ais_invalid_req(message: str) -> Error {
+    Error { kind: .InvalidRequest, message: message.clone() }
+}
+
+priv fn ais_invalid_out(message: str) -> Error {
+    Error { kind: .InvalidOutput, message: message.clone() }
+}
+
+priv fn ais_unsupported(message: str) -> Error {
+    Error { kind: .Unsupported, message: message.clone() }
+}
+
+priv fn ais_content_filter(message: str) -> Error {
+    Error { kind: .ContentFilter, message: message.clone() }
+}
+
+/// Buffered tool call awaiting a clean, tool-eligible terminal finish before emission.
+priv struct BufferedToolCall {
+    id: str,
+    name: str,
+    arguments_json: str,
+    thought_signature: Option<str> = .None,
+    provider_executed: bool = false,
+}
+
+/// Whether a finish reason confirms completed tool calls for finalization or dispatch.
+priv fn can_finalize_tools(r: FinishReason) -> bool {
+    match r {
+        .Stop | .ToolCalls => true,
+        .Length | .ContentFilter | .Error | .Unknown => false,
+    }
+}
+
+/// Whether a terminal finish reason permits emitting buffered tool calls.
+priv fn ais_reason_allows_tools(reason: Option<FinishReason>) -> bool {
+    match reason {
+        .Some(r) => can_finalize_tools(r),
+        .None => false,
+    }
+}
+
+priv fn ais_tool_result_has_media(parts: Vec<ToolResultPart>) -> bool {
+    for i: u64 in 0u64..parts.len() {
+        if parts[i] is .Media { return true }
+    }
+    false
+}
+
+priv fn ais_tool_result_text_joined(content: str, parts: Vec<ToolResultPart>, sep: str) -> str {
+    if parts.len() == 0u64 { return content.clone() }
+    let out = std.bytes.Bytes.with_capacity(content.len())
+    let wrote: bool = false
+    if content.len() > 0u64 {
+        out.push_str(content)
+        wrote = true
+    }
+    for i: u64 in 0u64..parts.len() {
+        if parts[i] is .Text { text } {
+            if wrote && sep.len() > 0u64 { out.push_str(sep) }
+            out.push_str(text)
+            wrote = true
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn ais_tool_result_text(content: str, parts: Vec<ToolResultPart>) -> str {
+    ais_tool_result_text_joined(content, parts, "")
+}
+
+/// Formats a mid-conversation `Role.System` message as non-privileged, XML-escaped user text
+/// (`<system-update>\n...\n</system-update>`), matching `oc_ai`. Returns `""` when empty.
+priv fn ais_wrap_system_update(parts: Vec<Part>) -> str {
+    let raw = std.bytes.Bytes.new()
+    let wrote: bool = false
+    for pi: u64 in 0u64..parts.len() {
+        if parts[pi] is .Text { text, .. } {
+            if text.len() > 0u64 {
+                if wrote { raw.push_byte(10u8) }
+                raw.push_str(text)
+                wrote = true
+            }
+        }
+    }
+    let joined: str = raw.to_str() ?? ""
+    if joined.len() == 0u64 { return "" }
+    let out = std.bytes.Bytes.with_capacity(joined.len() + 33u64)
+    out.push_str("<system-update>\n")
+    for i: u64 in 0u64..joined.len() {
+        let b: u8 = joined.byte(i)
+        if b == 38u8 {
+            out.push_str("&amp;")
+        } else if b == 60u8 {
+            out.push_str("&lt;")
+        } else if b == 62u8 {
+            out.push_str("&gt;")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_str("\n</system-update>")
+    out.to_str() ?? ""
+}
+
+priv const AIS_OPENAI_PROMPT_CACHE_KEY_MAX_LEN: u64 = 64u64
+
+/// Returns `req.prompt_cache_key` clamped to 64 Unicode code points, or `""` when caching is
+/// disabled (`cache_policy: .Some(.Disabled)`), matching upstream `ProviderShared.promptCacheKey`.
+priv fn ais_prompt_cache_key(req: Request) -> str {
+    if req.cache_policy is .Some(.Disabled) { return "" }
+    let s: str = req.prompt_cache_key
+    let n: u64 = s.len()
+    if n <= AIS_OPENAI_PROMPT_CACHE_KEY_MAX_LEN { return s.clone() }
+    let cps: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        if (s.byte(i) & 0xC0u8) != 0x80u8 {
+            if cps == AIS_OPENAI_PROMPT_CACHE_KEY_MAX_LEN {
+                return s[0u64..i].clone()
+            }
+            cps += 1u64
+        }
+        i += 1u64
+    }
+    s.clone()
+}

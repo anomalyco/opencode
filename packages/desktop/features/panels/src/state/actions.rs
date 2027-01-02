@@ -90,8 +90,15 @@ pub fn keeping_keyboard<H: PanelsHost, R>(host: &mut H, open: impl FnOnce(&mut H
 /// `was` they began with.
 fn animate_if_panes_moved(host: &dyn PanelsHost, was: (bool, bool), tx: &mut Tx) -> bool {
     if panes_shown(host) != was {
-        tx.animated();
-        super::flight::note_moved(host);
+        // Under reduced motion the slot width/height snaps immediately; commit instantly too so
+        // opacity and newly mounted presence tracks don't fade a panel in over an empty void.
+        if host.reduced_motion() || opencode_ui::style::settled_software() {
+            tx.instant();
+            super::flight::cancel(host);
+        } else {
+            tx.animated();
+            super::flight::note_moved(host);
+        }
         true
     } else {
         false
@@ -344,6 +351,9 @@ pub fn toggle_side_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
 
 /// Toggles the right-hand side region from the header/strip panel toggle button itself.
 pub fn press_side_toggle(host: &mut dyn PanelsHost, tx: &mut Tx) {
+    if host.toggle_panel_layout(true, tx) {
+        return;
+    }
     toggle_side_region_inner(host, tx, true);
 }
 

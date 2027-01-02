@@ -87,7 +87,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
                 .duration(std::time::Duration::from_secs(3)),
         );
         if !tui.local.connected() {
-            crate::dialogs::integration::show(&tui.local, None);
+            crate::dialogs::integration::show(&tui.local, Some(crate::dialogs::integration::show_models()));
         }
         return false;
     };

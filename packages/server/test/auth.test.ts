@@ -33,23 +33,26 @@ test("file tickets are scoped to one path, expire, resist tampering, and never p
   const config = { password: Option.some("secret"), username: "opencode" }
   const now = Date.now()
   const path = "gpu:~/clip.mp4"
-  const issued = ServerAuth.issueFileTicket(config, path, now)
+  const issued = ServerAuth.issuePrincipalFileTicket(config, path, ServerAuth.PASSWORD_PRINCIPAL_ID, now)
   if (!issued) throw new Error("Expected a file ticket")
   const { ticket } = issued
   expect(issued.expires).toBe((Math.floor(now / 1000) + ServerAuth.FILE_TICKET_TTL_SECONDS) * 1000)
-  expect(ServerAuth.verifyFileTicket(ticket, path, config, now)).toBe(true)
-  expect(ServerAuth.verifyFileTicket(ticket, "gpu:~/other.mp4", config, now)).toBe(false)
-  expect(ServerAuth.verifyFileTicket(ticket, path, config, issued.expires)).toBe(false)
-  expect(ServerAuth.verifyFileTicket(`${ticket}x`, path, config, now)).toBe(false)
+  expect(ServerAuth.decodePrincipalFileTicket(ticket, path, config, now)).toEqual({
+    principalId: ServerAuth.PASSWORD_PRINCIPAL_ID,
+    expires: issued.expires,
+  })
+  expect(ServerAuth.decodePrincipalFileTicket(ticket, "gpu:~/other.mp4", config, now)).toBeUndefined()
+  expect(ServerAuth.decodePrincipalFileTicket(ticket, path, config, issued.expires)).toBeUndefined()
+  expect(ServerAuth.decodePrincipalFileTicket(`${ticket}x`, path, config, now)).toBeUndefined()
   const parts = ticket.split(".")
-  expect(ServerAuth.verifyFileTicket(`${Number(parts[0]) + 1}.${parts[1]}`, path, config, now)).toBe(false)
-  expect(ServerAuth.verifyFileTicket(ticket, path, { ...config, password: Option.some("rotated") }, now)).toBe(false)
+  expect(ServerAuth.decodePrincipalFileTicket(`${Number(parts[0]) + 1}.${parts[1]}.${parts[2]}`, path, config, now)).toBeUndefined()
+  expect(ServerAuth.decodePrincipalFileTicket(ticket, path, { ...config, password: Option.some("rotated") }, now)).toBeUndefined()
   expect(ServerAuth.verifySession(ticket, config)).toBe(false)
   expect(ServerAuth.authorized({ username: "opencode", password: Redacted.make(ticket) }, config)).toBe(false)
   const session = ServerAuth.issueSession(config, now)
   if (!session) throw new Error("Expected a session token")
-  expect(ServerAuth.verifyFileTicket(session, path, config, now)).toBe(false)
-  expect(ServerAuth.issueFileTicket({ ...config, password: Option.none() }, path)).toBeUndefined()
+  expect(ServerAuth.decodePrincipalFileTicket(session, path, config, now)).toBeUndefined()
+  expect(ServerAuth.issuePrincipalFileTicket({ ...config, password: Option.none() }, path, ServerAuth.PASSWORD_PRINCIPAL_ID)).toBeUndefined()
 })
 
 test("empty passwords disable auth consistently and non-canonical expiry strings are rejected", () => {
@@ -58,19 +61,19 @@ test("empty passwords disable auth consistently and non-canonical expiry strings
   expect(ServerAuth.authorized({ username: "opencode", password: Redacted.make("") }, empty)).toBe(false)
   expect(ServerAuth.issueSession(empty)).toBeUndefined()
   expect(ServerAuth.verifySession("1.abc", empty)).toBe(false)
-  expect(ServerAuth.issueFileTicket(empty, "gpu:~/a.png")).toBeUndefined()
-  expect(ServerAuth.verifyFileTicket("1.abc", "gpu:~/a.png", empty)).toBe(false)
+  expect(ServerAuth.issuePrincipalFileTicket(empty, "gpu:~/a.png", ServerAuth.PASSWORD_PRINCIPAL_ID)).toBeUndefined()
+  expect(ServerAuth.decodePrincipalFileTicket("1.cGFzc3dvcmQ.abc", "gpu:~/a.png", empty)).toBeUndefined()
 
   const config = { password: Option.some("secret"), username: "opencode" }
   const now = Date.now()
   const session = ServerAuth.issueSession(config, now)
-  const file = ServerAuth.issueFileTicket(config, "gpu:~/a.png", now)
+  const file = ServerAuth.issuePrincipalFileTicket(config, "gpu:~/a.png", ServerAuth.PASSWORD_PRINCIPAL_ID, now)
   if (!session || !file) throw new Error("Expected tokens")
   const [sessionExp, sessionMac] = session.split(".")
-  const [fileExp, fileMac] = file.ticket.split(".")
+  const [fileExp, filePrincipal, fileMac] = file.ticket.split(".")
   expect(ServerAuth.verifySession(` ${sessionExp}.${sessionMac}`, config)).toBe(false)
   expect(ServerAuth.verifySession(`+${sessionExp}.${sessionMac}`, config)).toBe(false)
   expect(ServerAuth.verifySession(`0x${Number(sessionExp).toString(16)}.${sessionMac}`, config)).toBe(false)
-  expect(ServerAuth.verifyFileTicket(` ${fileExp}.${fileMac}`, "gpu:~/a.png", config, now)).toBe(false)
-  expect(ServerAuth.verifyFileTicket(`+${fileExp}.${fileMac}`, "gpu:~/a.png", config, now)).toBe(false)
+  expect(ServerAuth.decodePrincipalFileTicket(` ${fileExp}.${filePrincipal}.${fileMac}`, "gpu:~/a.png", config, now)).toBeUndefined()
+  expect(ServerAuth.decodePrincipalFileTicket(`+${fileExp}.${filePrincipal}.${fileMac}`, "gpu:~/a.png", config, now)).toBeUndefined()
 })

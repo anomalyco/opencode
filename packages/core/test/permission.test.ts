@@ -14,6 +14,7 @@ import { FileAccess } from "@opencode/core/file-access"
 import { FileWrite } from "@opencode/core/file-write"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
+import { Devices } from "@opencode/core/device"
 import { Machines } from "@opencode/core/machine/machines"
 import { Workspace } from "@opencode/core/workspace"
 import { Permission } from "@opencode/core/permission"
@@ -33,7 +34,7 @@ import { Tool } from "@opencode/core/tool"
 import { Wildcard } from "@opencode/core/util/wildcard"
 import { eq } from "drizzle-orm"
 import { location } from "./fixture/location"
-import { makeWorker } from "./fixture/machine-worker"
+import { enrollWorker, makeWorker } from "./fixture/machine-worker"
 import { organizationPolicy } from "./fixture/policy"
 import { toolIdentity } from "./lib/tool"
 import { testEffect } from "./lib/effect"
@@ -289,6 +290,16 @@ describe("Permission.isActionDenied", () => {
       ),
     ).toEqual([])
   })
+
+  test("evaluates requests without resources against wildcard rules", () => {
+    expect(Permission.Policy.evaluateAll(Permission.Policy.empty, "opencode_list_mcp_resources", [])).toBe("ask")
+    const scoped = Permission.Policy.fromRules([{ action: "read", resource: "src/**", effect: "deny" }])
+    expect(Permission.Policy.evaluateAll(scoped, "opencode_list_mcp_resources", [])).toBe("ask")
+    const deny = Permission.Policy.fromRules([{ action: "*", resource: "*", effect: "deny" }])
+    expect(Permission.Policy.evaluateAll(deny, "opencode_list_mcp_resources", [])).toBe("deny")
+    const allow = Permission.Policy.fromRules([{ action: "*", resource: "*", effect: "allow" }])
+    expect(Permission.Policy.evaluateAll(allow, "opencode_list_mcp_resources", [])).toBe("allow")
+  })
 })
 
 describe("Permission", () => {
@@ -321,6 +332,22 @@ describe("Permission", () => {
         .assert(assertion())
         .pipe(Effect.provideService(Permission.Unattended, []), Effect.flip)
       expect(error).toBeInstanceOf(Permission.BlockedError)
+    }),
+  )
+
+  it.effect("allows empty-resource requests when Unattended explicitly allows wildcards", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "read", resource: "*", effect: "allow" }])
+      const hooks = yield* PluginHooks.Service
+      const service = yield* Permission.Service
+      yield* hooks.register("permission", "evaluate", (event) =>
+        Effect.sync(() => {
+          event.effect = "ask"
+        }),
+      )
+      yield* service
+        .assert(assertion({ resources: [] }))
+        .pipe(Effect.provideService(Permission.Unattended, [{ action: "*", resource: "*", effect: "allow" }]))
     }),
   )
 
@@ -529,7 +556,7 @@ describe("Permission", () => {
   it.effect("uses each paired machine's reported OS case-sensitivity across connects and transient disconnects", () =>
     Effect.gen(function* () {
       const bareLayer = AppNodeBuilder.build(
-        LayerNode.group([Database.node, Machines.node, PermissionSaved.node, Agent.node, Permission.node]),
+        LayerNode.group([Database.node, Devices.node, Machines.node, PermissionSaved.node, Agent.node, Permission.node]),
         [
           Location.node.replace(current),
           Environment.node.replace(Layer.succeed(Environment.Service, Environment.bare())),
@@ -546,8 +573,8 @@ describe("Permission", () => {
         const machines = yield* Machines.Service
         const pair = (name: string, os: "darwin" | "linux", home: string) =>
           Effect.gen(function* () {
-            const id = yield* machines.add(name)
-            const worker = yield* makeWorker({ connect: (c) => machines.connect(id, c) }, undefined, { os, home })
+            const id = yield* enrollWorker(name)
+            const worker = yield* makeWorker({ connect: (c) => machines.connect(id, c) }, { os, home })
             yield* worker.restore
             return worker
           })
@@ -1078,6 +1105,17 @@ describe("Permission", () => {
       const first = yield* ask("first", "msg_one")
       yield* ask("sibling", "msg_one")
       const other = yield* ask("other", "msg_two")
+      yield* service.reply({ requestID: first.id, reply: "reject" })
+      expect((yield* service.list()).map((request) => request.id)).toEqual([other.id])
+    }),
+  )
+
+  it.effect("rejecting a request without a source leaves other sourceless requests pending", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const first = yield* service.ask(assertion({ id: Permission.ID.create("per_first") }))
+      const other = yield* service.ask(assertion({ id: Permission.ID.create("per_other") }))
       yield* service.reply({ requestID: first.id, reply: "reject" })
       expect((yield* service.list()).map((request) => request.id)).toEqual([other.id])
     }),
@@ -1697,7 +1735,7 @@ describe("Permission path rules", () => {
       : posixEnv
     const dir = AbsolutePath.make(opts.dir ?? "/project")
     const ref: Location.Ref = workspaceID ? { directory: dir, workspaceID } : { directory: dir }
-    const base = [Database.node, PermissionSaved.node, Agent.node, Machines.node, FileAccess.node] as const
+    const base = [Database.node, Devices.node, PermissionSaved.node, Agent.node, Machines.node, FileAccess.node] as const
     return testEffect(
       Layer.merge(
         AppNodeBuilder.build(LayerNode.group([...base, FileWrite.node, Permission.node]), [
@@ -1706,7 +1744,7 @@ describe("Permission path rules", () => {
           Config.node.replace(config),
         ]),
         config,
-      ).pipe(Layer.provide(Layer.succeed(Flag.Overrides, opts.machines === false ? "-machines" : "machines"))),
+      ).pipe(Layer.provide(Layer.succeed(Flag.Overrides, opts.machines === false ? "-devices" : "devices"))),
     )
   }
   const posix = runner()
@@ -1916,8 +1954,8 @@ describe("Permission path rules", () => {
       ] as const
       yield* Effect.forEach(peers, ([name, os, home, raw, save]) =>
         Effect.gen(function* () {
-          const id = yield* machines.add(name)
-          const worker = yield* makeWorker({ connect: (c) => machines.connect(id, c) }, undefined, { os, home })
+          const id = yield* enrollWorker(name)
+          const worker = yield* makeWorker({ connect: (c) => machines.connect(id, c) }, { os, home })
           yield* worker.restore
           const target = yield* access.resolve({ path: raw, kind: "file" })
           const aliases = FileAccess.aliases([target])

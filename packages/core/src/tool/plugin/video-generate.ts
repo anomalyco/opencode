@@ -8,7 +8,6 @@ import type { VideoID } from "@opencode/schema/generate"
 import { Global } from "@opencode/util/global"
 import { Effect, Schema, Scope, Stream } from "effect"
 import { toolFailure } from "../runtime.js"
-import { CodeModeTool } from "../../codemode/tool.js"
 import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
@@ -25,8 +24,6 @@ import { MediaModel } from "./media-model.js"
 
 export const name = "generate_video"
 export const MAX_INPUT_BYTES = 100 * 1024 * 1024
-/** Bounds in-flight chunk reads to stay under workerd's 8 MiB link waiting limit and 128 MiB DO isolate heap. */
-const READ_IN_FLIGHT = 4 * 1024 * 1024
 const URL_TYPES: Record<string, string> = {
   mp4: "video/mp4",
   mov: "video/quicktime",
@@ -115,7 +112,6 @@ export const track = Effect.fnUntraced(function* (input: {
   readonly videoID: VideoID
   readonly path: string
   readonly title?: string
-  readonly callID: string
   readonly authorization?: TrackAuthorization
 }) {
   const auth = input.authorization
@@ -179,13 +175,12 @@ export const track = Effect.fnUntraced(function* (input: {
     notificationID: input.notificationID,
     type: name,
     title: input.title ?? input.path,
-    metadata: { sessionID: input.sessionID, path: input.path, callID: input.callID },
+    metadata: { sessionID: input.sessionID, path: input.path },
     recovery: {
       kind: "video",
       sessionID: input.sessionID,
       path: input.path,
       videoID: input.videoID,
-      callID: input.callID,
       ...(auth
         ? {
             target: {
@@ -276,7 +271,7 @@ export const Plugin = {
           })
         : yield* Effect.gen(function* () {
             const target = yield* access.authorizeRead(value, context)
-            const bytes = yield* readMediaBytes(target.environment.files, target.absolute, value)
+            const bytes = yield* MediaModel.readFileBytes(target.environment.files, target.absolute, value, MAX_INPUT_BYTES)
             const mime = Media.detectMediaType(bytes)
             if (mime === undefined)
               return yield* new ToolFailure({ message: `${value} is not a supported image, video or audio file.` })
@@ -312,9 +307,13 @@ export const Plugin = {
     yield* ctx.tool
       .transform((editor) => {
         if (!enabled() || videoGenerate(loaded.entries) === false) return
+        editor.namespace({
+          name: "generate",
+          description: "Generate text, or generate and edit images and videos",
+        })
         editor.add({
-          name,
-          options: { codemode: { pinned: true } },
+          name: "video",
+          options: { namespace: "generate", codemode: { pinned: true } },
           description,
           input: Input,
           output: Output,
@@ -405,7 +404,6 @@ export const Plugin = {
                 videoID: id,
                 path: file,
                 title: input.prompt,
-                callID: (yield* CodeModeTool.Parent) ?? context.id,
                 ...(target && sibling && base
                   ? {
                       authorization: {
@@ -434,56 +432,6 @@ export const Plugin = {
       .pipe(Effect.orDie)
   }),
 }
-
-// Stream local media inputs in bounded chunks into a single pre-sized buffer so large files over remote machine links
-// never materialize a whole-file base64 JSON message on the heap.
-const readMediaBytes = Effect.fn("VideoGenerateTool.readMediaBytes")(function* (
-  files: Environment.Files,
-  absolute: string,
-  value: string,
-) {
-  const info = yield* files
-    .stat(absolute)
-    .pipe(Effect.catchTag("Environment.NotFound", () => new ToolFailure({ message: `File not found: ${value}` })))
-  const tooLarge = () => new ToolFailure({ message: `${value} is larger than 100 MiB.` })
-  if (info.type !== "symlink" && info.size > MAX_INPUT_BYTES) return yield* tooLarge()
-  const state: { buffer?: Uint8Array; knownSize: number; written: number } = {
-    knownSize: info.type === "symlink" ? 0 : info.size,
-    written: 0,
-  }
-  yield* Environment.readAhead(
-    { offset: 0, bytesToRead: MAX_INPUT_BYTES + 1 },
-    (offset, length) =>
-      files.read(absolute, { offset, length }).pipe(
-        Effect.catchTag("Environment.NotFound", () => new ToolFailure({ message: `File not found: ${value}` })),
-        Effect.flatMap((result) => {
-          if (result.info.size > MAX_INPUT_BYTES) return Effect.fail(tooLarge())
-          state.knownSize = result.info.size
-          return Effect.succeed(result.bytes)
-        }),
-      ),
-    READ_IN_FLIGHT,
-  ).pipe(
-    Stream.runForEach((chunk) => {
-      const next = state.written + chunk.byteLength
-      if (next > MAX_INPUT_BYTES) return Effect.fail(tooLarge())
-      if (state.buffer === undefined)
-        state.buffer = new Uint8Array(Math.min(MAX_INPUT_BYTES, Math.max(state.knownSize, next)))
-      if (next > state.buffer.byteLength) {
-        const grown = new Uint8Array(
-          Math.min(MAX_INPUT_BYTES, Math.max(state.knownSize, next, state.buffer.byteLength * 2)),
-        )
-        grown.set(state.buffer.subarray(0, state.written), 0)
-        state.buffer = grown
-      }
-      state.buffer.set(chunk, state.written)
-      state.written = next
-      return Effect.void
-    }),
-  )
-  if (state.buffer === undefined) return new Uint8Array(0)
-  return state.written === state.buffer.byteLength ? state.buffer : state.buffer.slice(0, state.written)
-})
 
 // Read per field so a later config that sets other experimental options doesn't hide this one.
 function videoGenerate(entries: readonly Entry[]) {

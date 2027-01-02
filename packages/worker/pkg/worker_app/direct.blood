@@ -1,0 +1,901 @@
+/// Direct HTTP pairing and WebSocket transport for `opencode-link --server <url>`.
+///
+/// Connects straight to an OpenCode server's `POST /api/experimental/pair/join` and
+/// `GET /api/experimental/device/direct` endpoints, bypassing `blood-p2p`, relays, STUN, and UDP.
+namespace worker_app
+
+pub const DIRECT_MAX_FRAME: u64 = 65497u64
+pub const DIRECT_CLOSE_REVOKED: u16 = 4401u16
+pub const DIRECT_CLOSE_WRONG_ROLE: u16 = 4402u16
+pub const DIRECT_CLOSE_POLICY: u16 = 4403u16
+pub const DIRECT_CLOSE_HELLO_REFUSED: u16 = 4409u16
+pub const DIRECT_CLOSE_BULK_RESET: u16 = 4410u16
+pub const DIRECT_HELLO_REFUSED_BACKOFF_MS: u64 = 60000u64
+pub const DIRECT_PING_INTERVAL_NS: u64 = 20u64 * 1000000000u64
+pub const DIRECT_PONG_TIMEOUT_NS: u64 = 45u64 * 1000000000u64
+pub const DIRECT_BULK_IDLE_TIMEOUT_MS: u64 = 60000u64
+pub const DIRECT_MAX_CONCURRENT_BULKS: u64 = 16u64
+pub const DIRECT_MAX_QUEUED_BULKS: u64 = 64u64
+
+priv const PAIR_JOIN_DOMAIN: str = "opencode-link-direct.v1.pair-join"
+priv const WORKER_AUTH_DOMAIN: str = "opencode-link-direct.v1.worker-auth"
+priv const SERVER_AUTH_DOMAIN: str = "opencode-link-direct.v1.server-auth"
+
+/// Validates and normalizes an `--server` URL (`http://` or `https://`, trailing slashes stripped).
+pub fn normalize_server_url(raw: str) -> str fails { CliError } {
+    let t = raw.trim()
+    let prefix_len: u64 = if t.starts_with("https://") {
+        8u64
+    } else if t.starts_with("http://") {
+        7u64
+    } else {
+        fail CliError.BadArgs { message: "--server must start with http:// or https://" }
+    }
+    let end = t.len()
+    while end > prefix_len && t.byte(end - 1u64) == 47u8 {
+        end -= 1u64
+    }
+    if end <= prefix_len || t.byte(prefix_len) == 47u8 {
+        fail CliError.BadArgs { message: "--server must include a host" }
+    }
+    for i: u64 in prefix_len..end {
+        let c = t.byte(i)
+        if c <= 32u8 || c == 127u8 || c == 63u8 || c == 35u8 {
+            fail CliError.BadArgs { message: "--server must not contain whitespace, query, or fragment" }
+        }
+    }
+    t[0u64..end].clone()
+}
+
+/// Converts a normalized `http(s)://` server base URL into its direct worker WebSocket URL.
+pub fn direct_ws_url(base_url: str) -> str {
+    if base_url.starts_with("https://") {
+        return "wss://${base_url[8u64..base_url.len()]}/api/experimental/device/direct"
+    }
+    if base_url.starts_with("http://") {
+        return "ws://${base_url[7u64..base_url.len()]}/api/experimental/device/direct"
+    }
+    "${base_url}/api/experimental/device/direct"
+}
+
+/// Builds the one-time bulk WebSocket URL for a server-issued token.
+pub fn direct_bulk_ws_url(base_url: str, token: str) -> str {
+    "${direct_ws_url(base_url)}?bulk=${token}"
+}
+
+/// WebSocket dial config for an explicitly configured `--server` URL (allows private/LAN IPs for both ws and wss).
+pub fn direct_ws_dial_config(url: str, connect_timeout_ms: u64) -> http.WsDialConfig {
+    http.WsDialConfig {
+        allow_insecure: url.starts_with("ws://"),
+        allow_private_ips: true,
+        connect_timeout_ms,
+        client: http.WsClientConfig {},
+    }
+}
+
+priv fn direct_deadline_ms(ms: u64) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() + ms * 1000000u64
+}
+
+priv fn direct_decode_json(txt: str) -> Option<std.json.Value> {
+    try {
+        .Some(std.json.decode<std.json.Value>(txt)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+priv fn direct_random_32() -> Option<[u8; 32]> needs { std.sys.Random } {
+    let v = std.sys.Random.bytes(32u64) catch {
+        std.os.Errno { .. } => return .None
+    }
+    if v.len() != 32u64 { return .None }
+    let out: [u8; 32] = [0u8; 32]
+    for i: u64 in 0u64..32u64 { out[i] = v[i] }
+    .Some(out)
+}
+
+priv fn is_lower_hex(s: str, expected_len: u64) -> bool {
+    if s.len() != expected_len { return false }
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        let is_digit = c >= 48u8 && c <= 57u8
+        let is_af = c >= 97u8 && c <= 102u8
+        if !is_digit && !is_af { return false }
+    }
+    true
+}
+
+priv fn decode_hex_32(s: str) -> Option<[u8; 32]> {
+    if !is_lower_hex(s, 64u64) { return .None }
+    let out: [u8; 32] = [0u8; 32]
+    let n = try { std.enc.hex_decode(s, mut out)? } catch { std.Malformed { .. } => return .None }
+    if n != 32u64 { return .None }
+    .Some(out)
+}
+
+priv fn decode_hex_64(s: str) -> Option<[u8; 64]> {
+    if !is_lower_hex(s, 128u64) { return .None }
+    let out: [u8; 64] = [0u8; 64]
+    let n = try { std.enc.hex_decode(s, mut out)? } catch { std.Malformed { .. } => return .None }
+    if n != 64u64 { return .None }
+    .Some(out)
+}
+
+priv fn build_pair_join_preimage(code: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(PAIR_JOIN_DOMAIN.len() + 1u64 + code.len())
+    b.push_str(PAIR_JOIN_DOMAIN)
+    b.push_byte(0u8)
+    b.push_str(code)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn build_auth_preimage(domain: str, a: [u8; 32], b: [u8; 32], c: [u8; 32]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(domain.len() + 1u64 + 96u64)
+    out.push_str(domain)
+    out.push_byte(0u8)
+    out.push_bytes(a)
+    out.push_bytes(b)
+    out.push_bytes(c)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn extract_error_message(body: str) -> Option<str> {
+    let .Some(doc) = direct_decode_json(body) else { return .None }
+    if doc.get_view("message") is .Some(mv) {
+        if mv.as_str() is .Some(ms) && !ms.is_empty() {
+            return .Some(ms.clone())
+        }
+    }
+    .None
+}
+
+/// Pairs directly with an OpenCode server over `POST <server_url>/api/experimental/pair/join`.
+pub fn direct_pair_join(
+    server_url: str,
+    canonical_code: str,
+    identity_seed: [u8; 32],
+    proposed_name: str,
+) -> worker_engine.SavedHome needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls, crypto.Crypto } fails { P2pWorkerError } {
+    let pub_key = try {
+        crypto.Crypto.ed25519_public_key(identity_seed)?
+    } catch {
+        _ => { fail P2pWorkerError.PairingFailed { message: "failed to derive ed25519 public key" } }
+    }
+    let pre = build_pair_join_preimage(canonical_code)
+    let sig = try {
+        crypto.Crypto.ed25519_sign(identity_seed, pre.view_of())?
+    } catch {
+        _ => { fail P2pWorkerError.PairingFailed { message: "failed to sign pairing code" } }
+    }
+    let payload = "{\"code\":${json_quote(canonical_code)},\"key\":${json_quote(std.enc.hex_32(pub_key))},\"sig\":${json_quote(std.enc.hex_str(sig))},\"name\":${json_quote(proposed_name)},\"platform\":${json_quote(platform_name())}}"
+    let endpoint = "${server_url}/api/experimental/pair/join"
+    let timeout = http.ClientTimeout {
+        connect_ms: 10000u64,
+        headers_ms: 15000u64,
+        total_ms: 20000u64,
+        idle_ms: 15000u64,
+    }
+    let req = http.ClientRequest.post(endpoint)
+        .with_json_body(payload)
+        .with_timeout(timeout)
+        .with_max_response_bytes(65536u64)
+    let cfg = http.ClientFetchConfig {
+        allow_http: server_url.starts_with("http://"),
+        allow_private_ips: true,
+    }
+    let resp_res: Result<http.ClientResponse, http.ClientError> = provide { http.ClientFetch(cfg) } {
+        try {
+            .Ok(http.Client.execute(req)?)
+        } catch {
+            e => .Err(e)
+        }
+    }
+    let .Ok(resp) = resp_res else {
+        fail P2pWorkerError.PairingFailed { message: "could not reach server ${server_url}" }
+    }
+    let body_res: Result<str, std.Malformed> = try { .Ok(std.text.from_utf8(resp.body.clone())?) } catch { e => .Err(e) }
+    let body_text = match body_res {
+        .Ok(s) => s,
+        .Err(_) => "",
+    }
+    if resp.status == 401u16 || resp.status == 404u16 {
+        if extract_error_message(body_text) is .Some(msg) {
+            if msg.contains("signature") {
+                fail P2pWorkerError.PairingFailed { message: msg }
+            }
+        }
+        fail P2pWorkerError.LookupNotFound
+    }
+    if resp.status < 200u16 || resp.status >= 300u16 {
+        let msg = extract_error_message(body_text) ?? "server rejected pairing (HTTP ${resp.status})"
+        fail P2pWorkerError.PairingFailed { message: msg }
+    }
+    let .Some(doc) = direct_decode_json(body_text) else {
+        fail P2pWorkerError.PairingFailed { message: "invalid JSON response from server" }
+    }
+    let .Some(data) = doc.get_view("data") else {
+        fail P2pWorkerError.PairingFailed { message: "missing data in pairing response" }
+    }
+    let .Some(id_v) = data.get_view("id") else {
+        fail P2pWorkerError.PairingFailed { message: "missing id in pairing response" }
+    }
+    let .Some(id_s) = id_v.as_str() else {
+        fail P2pWorkerError.PairingFailed { message: "invalid id in pairing response" }
+    }
+    let .Some(name_v) = data.get_view("name") else {
+        fail P2pWorkerError.PairingFailed { message: "missing name in pairing response" }
+    }
+    let .Some(name_s) = name_v.as_str() else {
+        fail P2pWorkerError.PairingFailed { message: "invalid name in pairing response" }
+    }
+    let .Some(pub_v) = data.get_view("serverPub") else {
+        fail P2pWorkerError.PairingFailed { message: "missing serverPub in pairing response" }
+    }
+    let .Some(pub_s) = pub_v.as_str() else {
+        fail P2pWorkerError.PairingFailed { message: "invalid serverPub in pairing response" }
+    }
+    let .Some(server_pub) = decode_hex_32(pub_s) else {
+        fail P2pWorkerError.PairingFailed { message: "invalid serverPub hex in pairing response" }
+    }
+    worker_engine.SavedHome {
+        home_pub: server_pub,
+        relays: Vec.new<str>(),
+        machine: name_s.clone(),
+        device_id: .Some(id_s.clone()),
+        url: .Some(server_url.clone()),
+    }
+}
+
+priv enum DirectPoll {
+    Event { ev: http.WsEvent },
+    Timeout,
+    Eof,
+}
+
+priv fn direct_poll_ws(
+    mut ws: http.WsConn,
+    slice_ms: u64,
+) -> DirectPoll needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let res: Result<Option<http.WsEvent>, http.WsConnError> = try {
+        .Ok(ws.next_event(direct_deadline_ms(slice_ms))?)
+    } catch {
+        e => .Err(e)
+    }
+    match res {
+        .Ok(.Some(ev)) => DirectPoll.Event { ev },
+        .Ok(.None) => DirectPoll.Eof,
+        .Err(http.WsConnError.Transport(http.FetchError.Timeout {})) => DirectPoll.Timeout,
+        .Err(http.WsConnError.Transport(http.FetchError.Network { err })) => {
+            if err.kind is .TimedOut || err.kind is .WouldBlock { DirectPoll.Timeout } else { DirectPoll.Eof }
+        }
+        .Err(_) => DirectPoll.Eof,
+    }
+}
+
+priv fn direct_send_text(
+    mut ws: http.WsConn,
+    text: str,
+    timeout_ms: u64,
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let res: Result<(), http.WsConnError> = try {
+        ws.send_text(text, direct_deadline_ms(timeout_ms))?
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    res is .Ok(())
+}
+
+priv fn direct_send_binary(
+    mut ws: http.WsConn,
+    data: [u8],
+    timeout_ms: u64,
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let res: Result<(), http.WsConnError> = try {
+        ws.send_binary(data, direct_deadline_ms(timeout_ms))?
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    res is .Ok(())
+}
+
+@derive(std.Eq, std.Show)
+pub enum DirectStepOutcome {
+    Alive,
+    Disconnected,
+    HelloRefused,
+    Revoked { reason: str },
+}
+
+priv fn direct_send_ping(
+    mut ws: http.WsConn,
+    timeout_ms: u64,
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let res: Result<(), http.WsConnError> = try {
+        ws.send_ping([], direct_deadline_ms(timeout_ms))?
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    res is .Ok(())
+}
+
+/// Classifies a direct WebSocket close frame. Only treats `4401`/`4402` as permanent revocation
+/// after `saved.home_pub` has been cryptographically verified (`authed == true`).
+pub fn classify_direct_close(
+    closed: http.WsClosed,
+    authed: bool,
+    machine: str,
+    logger: WorkerLogger,
+) -> DirectStepOutcome needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    if closed is .Clean(c) && c is .Status { code, reason } {
+        if code == DIRECT_CLOSE_REVOKED || code == DIRECT_CLOSE_WRONG_ROLE {
+            if !authed {
+                logger.log("Direct server closed before authentication (${machine}, code ${code}); retrying with backoff.")
+                return .Disconnected
+            }
+            if code == DIRECT_CLOSE_REVOKED {
+                return .Revoked { reason: "removed" }
+            }
+            return .Revoked { reason: "wrong-role" }
+        }
+        if code == DIRECT_CLOSE_HELLO_REFUSED {
+            logger.log("Home refused hello for ${machine} (backing off).")
+            return .HelloRefused
+        }
+        if code == DIRECT_CLOSE_POLICY {
+            logger.log("Disconnected (${machine}): ${reason}")
+            return .Disconnected
+        }
+    }
+    .Disconnected
+}
+
+priv enum DirectPhase {
+    WaitChallenge { deadline_ns: u64 },
+    WaitAuthed {
+        server_nonce: [u8; 32],
+        worker_nonce: [u8; 32],
+        worker_pub: [u8; 32],
+        deadline_ns: u64,
+    },
+    Live,
+}
+
+/// Active direct WebSocket control connection (handshake + `opencode-link/1` control stream).
+pub struct DirectLink {
+    priv ws: http.WsConn,
+    priv base_url: str,
+    priv phase: DirectPhase,
+    priv drv: StreamDriver,
+    priv pending_bulks: Vec<str>,
+    pub live: bool,
+    pub live_since_ns: u64,
+    priv last_rx_ns: u64,
+    priv last_ping_ns: u64,
+}
+
+pub fn DirectLink.new(move ws: http.WsConn, base_url: str) -> DirectLink needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    DirectLink {
+        ws,
+        base_url: base_url.clone(),
+        phase: DirectPhase.WaitChallenge { deadline_ns: now + 10000u64 * 1000000u64 },
+        drv: StreamDriver.new(),
+        pending_bulks: Vec.new<str>(),
+        live: false,
+        live_since_ns: 0u64,
+        last_rx_ns: now,
+        last_ping_ns: now,
+    }
+}
+
+/// Whether this direct link has proven healthy enough to reset reconnect backoff (either received
+/// a valid control frame or stayed live for `LINK_HEALTHY_NS`).
+pub fn DirectLink.is_healthy(link: DirectLink, now_ns: u64) -> bool {
+    link.live && (link.drv.saw_valid_control || now_ns.saturating_sub(link.live_since_ns) >= LINK_HEALTHY_NS)
+}
+
+/// Whether this direct link has pending incremental `attach` replay work below the TX watermark.
+pub fn DirectLink.has_ready_work(link: DirectLink, pm: worker_engine.ProcessManager) -> bool {
+    link.live && pm.has_pending_replay() && link.drv.ctrl_tx_bytes < CTRL_REPLAY_WATERMARK_BYTES
+}
+
+pub fn DirectLink.close(move link: DirectLink) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let DirectLink { ws, drv, .. } = move link
+    ws.close(http.WsClose.normal(), 500u64)
+    StreamDriver.close(move drv)
+}
+
+pub fn DirectLink.close_abort(move link: DirectLink) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    let DirectLink { ws, drv, .. } = move link
+    ws.abort()
+    StreamDriver.close(move drv)
+}
+
+/// Drains any bulk WebSocket URLs requested by the server during the last step.
+pub fn DirectLink.take_bulk_urls(mut link: DirectLink) -> Vec<str> {
+    if link.pending_bulks.is_empty() { return Vec.new<str>() }
+    std.mem.take(mut link.pending_bulks)
+}
+
+priv fn flush_direct_control(
+    mut link: DirectLink,
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    while link.drv.ctrl_tx_head < link.drv.ctrl_tx.len() {
+        let frame = link.drv.ctrl_tx[link.drv.ctrl_tx_head].clone()
+        if !direct_send_binary(mut link.ws, frame.view_of(), 10000u64) {
+            return false
+        }
+        let frame_len = frame.len()
+        link.drv.ctrl_tx_head += 1u64
+        link.drv.ctrl_tx_bytes = link.drv.ctrl_tx_bytes.saturating_sub(frame_len)
+    }
+    link.drv.compact_ctrl_tx()
+    true
+}
+
+/// Runs one non-blocking reactor slice for a `DirectLink`.
+pub fn step_direct_link(
+    mut link: DirectLink,
+    saved: worker_engine.SavedHome,
+    identity_seed: [u8; 32],
+    mut pm: worker_engine.ProcessManager,
+    instance: str,
+    logger: WorkerLogger,
+    ws_slice_ms: u64,
+    proc_poll_ns: u64,
+) -> DirectStepOutcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } {
+    match link.phase {
+        .WaitChallenge { deadline_ns } => {
+            if std.sys.Clock.now() >= deadline_ns {
+                logger.log("Timed out waiting for direct server challenge (${saved.machine}); retrying...")
+                return .Disconnected
+            }
+            match direct_poll_ws(mut link.ws, ws_slice_ms) {
+                .Timeout => return .Alive,
+                .Eof => return .Disconnected,
+                .Event { ev } => {
+                    if ev is .Closed(closed) {
+                        return classify_direct_close(closed, false, saved.machine, logger)
+                    }
+                    let .Message(.Text(txt)) = ev else { return .Alive }
+                    let .Some(doc) = direct_decode_json(txt) else { return .Disconnected }
+                    let is_ch = doc.get_view("type") is .Some(tv) && tv.as_str() == .Some("challenge")
+                    if !is_ch { return .Disconnected }
+                    let .Some(nv) = doc.get_view("nonce") else { return .Disconnected }
+                    let .Some(ns) = nv.as_str() else { return .Disconnected }
+                    let .Some(server_nonce) = decode_hex_32(ns) else { return .Disconnected }
+                    let .Some(pv) = doc.get_view("serverPub") else { return .Disconnected }
+                    let .Some(ps) = pv.as_str() else { return .Disconnected }
+                    let .Some(server_pub) = decode_hex_32(ps) else { return .Disconnected }
+                    if server_pub != saved.home_pub {
+                        logger.log("Direct server public key mismatch for ${saved.machine}; refusing connection.")
+                        return .Disconnected
+                    }
+                    let .Some(worker_nonce) = direct_random_32() else { return .Disconnected }
+                    let pub_res: Result<[u8; 32], crypto.Error> = try { .Ok(crypto.Crypto.ed25519_public_key(identity_seed)?) } catch { e => .Err(e) }
+                    let .Ok(worker_pub) = pub_res else { return .Disconnected }
+                    let pre = build_auth_preimage(WORKER_AUTH_DOMAIN, server_nonce, worker_nonce, server_pub)
+                    let sig_res: Result<[u8; 64], crypto.Error> = try { .Ok(crypto.Crypto.ed25519_sign(identity_seed, pre.view_of())?) } catch { e => .Err(e) }
+                    let .Ok(sig) = sig_res else { return .Disconnected }
+                    let auth_json = "{\"type\":\"auth\",\"key\":\"${std.enc.hex_32(worker_pub)}\",\"nonce\":\"${std.enc.hex_32(worker_nonce)}\",\"sig\":\"${std.enc.hex_str(sig)}\"}"
+                    if !direct_send_text(mut link.ws, auth_json, 5000u64) {
+                        return .Disconnected
+                    }
+                    link.phase = DirectPhase.WaitAuthed {
+                        server_nonce,
+                        worker_nonce,
+                        worker_pub,
+                        deadline_ns: direct_deadline_ms(10000u64),
+                    }
+                    return .Alive
+                }
+            }
+        }
+        .WaitAuthed { server_nonce, worker_nonce, worker_pub, deadline_ns } => {
+            if std.sys.Clock.now() >= deadline_ns {
+                logger.log("Timed out waiting for direct server auth (${saved.machine}); retrying...")
+                return .Disconnected
+            }
+            match direct_poll_ws(mut link.ws, ws_slice_ms) {
+                .Timeout => return .Alive,
+                .Eof => return .Disconnected,
+                .Event { ev } => {
+                    if ev is .Closed(closed) {
+                        return classify_direct_close(closed, false, saved.machine, logger)
+                    }
+                    let .Message(.Text(txt)) = ev else { return .Alive }
+                    let .Some(doc) = direct_decode_json(txt) else { return .Disconnected }
+                    let is_ok = doc.get_view("type") is .Some(tv) && tv.as_str() == .Some("authed")
+                    if !is_ok { return .Disconnected }
+                    let .Some(sv) = doc.get_view("sig") else { return .Disconnected }
+                    let .Some(ss) = sv.as_str() else { return .Disconnected }
+                    let .Some(sig) = decode_hex_64(ss) else { return .Disconnected }
+                    let pre = build_auth_preimage(SERVER_AUTH_DOMAIN, worker_nonce, server_nonce, worker_pub)
+                    if !crypto.Crypto.ed25519_verify(saved.home_pub, pre.view_of(), sig) {
+                        logger.log("Direct server signature verification failed for ${saved.machine}; refusing connection.")
+                        return .Disconnected
+                    }
+                    let hello_msg = build_hello(pm, instance, worker_proto.WIRE_PROTOCOL)
+                    if !link.drv.queue_control(hello_msg, DIRECT_MAX_FRAME) {
+                        return .Disconnected
+                    }
+                    if !flush_direct_control(mut link) {
+                        return .Disconnected
+                    }
+                    let now = std.sys.Clock.now()
+                    link.phase = DirectPhase.Live
+                    link.live = true
+                    link.live_since_ns = now
+                    link.last_rx_ns = now
+                    link.last_ping_ns = now
+                    logger.log("Connected to home as ${saved.machine} (direct, ${link.base_url}, v4)")
+                    return .Alive
+                }
+            }
+        }
+        .Live => {
+            let now = std.sys.Clock.now()
+            if now.saturating_sub(link.last_rx_ns) >= DIRECT_PONG_TIMEOUT_NS {
+                logger.log("Direct WebSocket idle timeout for ${saved.machine}; reconnecting...")
+                return .Disconnected
+            }
+            if now.saturating_sub(link.last_rx_ns) >= DIRECT_PING_INTERVAL_NS
+                && now.saturating_sub(link.last_ping_ns) >= DIRECT_PING_INTERVAL_NS
+            {
+                if !direct_send_ping(mut link.ws, 5000u64) {
+                    return .Disconnected
+                }
+                link.last_ping_ns = now
+            }
+            let pevs = pm.poll(proc_poll_ns)
+            for pev in move pevs {
+                if !link.drv.queue_control(pev, DIRECT_MAX_FRAME) {
+                    return .Disconnected
+                }
+            }
+            if !link.drv.pump_replays(mut pm, DIRECT_MAX_FRAME) {
+                return .Disconnected
+            }
+            if !flush_direct_control(mut link) {
+                return .Disconnected
+            }
+            let poll_ms = if pm.has_pending_replay() { 1u64 } else { ws_slice_ms }
+            match direct_poll_ws(mut link.ws, poll_ms) {
+                .Timeout => return .Alive,
+                .Eof => return .Disconnected,
+                .Event { ev } => {
+                    // WsConn auto-replies to server Ping frames; any received frame proves liveness.
+                    link.last_rx_ns = std.sys.Clock.now()
+                    if ev is .Closed(closed) {
+                        return classify_direct_close(closed, true, saved.machine, logger)
+                    }
+                    if ev is .Message(msg) {
+                        match msg {
+                            .Binary(bytes) => {
+                                match link.drv.on_control_bytes(mut pm, bytes.view_of(), DIRECT_MAX_FRAME) {
+                                    .Ok => {
+                                        if !flush_direct_control(mut link) { return .Disconnected }
+                                    }
+                                    .Refused { reason } => {
+                                        logger.log("Home refused hello for ${saved.machine}: ${reason}")
+                                        return .HelloRefused
+                                    }
+                                    .BadFrame => return .Disconnected,
+                                }
+                            }
+                            .Text(txt) => {
+                                if direct_decode_json(txt) is .Some(doc) {
+                                    if doc.get_view("type") is .Some(tv) && tv.as_str() == .Some("bulk") {
+                                        if doc.get_view("token") is .Some(tkv) && tkv.as_str() is .Some(tok) {
+                                            if is_lower_hex(tok, 64u64) && link.pending_bulks.len() < DIRECT_MAX_QUEUED_BULKS {
+                                                link.pending_bulks.push(direct_bulk_ws_url(link.base_url, tok))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return .Alive
+                }
+            }
+        }
+    }
+}
+
+priv fn send_bulk_json_frame(
+    mut ws: http.WsConn,
+    json_bytes: [u8],
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let framed_res: Result<Vec<u8>, worker_proto.LinkFrameError> = try {
+        .Ok(worker_proto.encode_length_prefixed(json_bytes, worker_proto.LINK_MAX_BULK_HEADER)?)
+    } catch {
+        e => .Err(e)
+    }
+    let .Ok(framed) = move framed_res else { return false }
+    let chunks = worker_proto.slice_into_frames(framed.view_of(), DIRECT_MAX_FRAME)
+    for c in move chunks {
+        if !direct_send_binary(mut ws, c.view_of(), 30000u64) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn close_bulk_reset(
+    move ws: http.WsConn,
+    code: u8,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let _ = direct_send_text(mut ws, "rst:${code}", 1000u64)
+    let close_res: Result<http.WsClose, http.WsError> = try {
+        .Ok(http.WsClose.try_new(DIRECT_CLOSE_BULK_RESET, "reset")?)
+    } catch {
+        e => .Err(e)
+    }
+    let close_opt: Option<http.WsClose> = match close_res {
+        .Ok(c) => .Some(c),
+        .Err(_) => .None,
+    }
+    match close_opt {
+        .Some(c) => ws.close(c, 500u64),
+        .None => ws.abort(),
+    }
+}
+
+/// Runs one short-lived direct bulk WebSocket (`bulk-read` or `bulk-write`) to completion.
+pub fn run_direct_bulk(
+    url: str,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    let cfg = direct_ws_dial_config(url, 10000u64)
+    let ws_res: Result<http.WsConn, http.WsConnError> = try {
+        .Ok(http.WsConn.connect(url, [], .None, cfg)?)
+    } catch {
+        e => .Err(e)
+    }
+    let .Ok(ws) = move ws_res else { return () }
+
+    // Read the single 4-byte-BE length-prefixed `BulkOpen` header.
+    let buf = std.bytes.Bytes.with_capacity(512u64)
+    let header_opt: Option<Vec<u8>> = .None
+    let got_fin = false
+    let header_dl = direct_deadline_ms(10000u64)
+    while header_opt is .None {
+        if std.tasks.scope_cancelled() || std.sys.Clock.now() >= header_dl {
+            ws.abort()
+            return ()
+        }
+        match direct_poll_ws(mut ws, 200u64) {
+            .Timeout => continue,
+            .Eof => { ws.abort(); return () }
+            .Event { ev } => {
+                if ev is .Closed(_) { ws.abort(); return () }
+                if ev is .Message(msg) {
+                    match msg {
+                        .Binary(bytes) => {
+                            if bytes.len() > 0u64 { buf.push_bytes(bytes.view_of()) }
+                            match worker_proto.try_pop_frame(mut buf, worker_proto.LINK_MAX_BULK_HEADER) {
+                                .NeedMore => (),
+                                .BadFrame => {
+                                    close_bulk_reset(move ws, worker_proto.ResetCode.ProtocolError.to_u8())
+                                    return ()
+                                }
+                                .Frame { body } => {
+                                    header_opt = .Some(move body)
+                                }
+                            }
+                        }
+                        .Text(txt) => {
+                            if txt == "fin" {
+                                got_fin = true
+                                close_bulk_reset(move ws, worker_proto.ResetCode.ProtocolError.to_u8())
+                                return ()
+                            }
+                            ws.abort()
+                            return ()
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let .Some(header) = move header_opt else { ws.abort(); return () }
+    let trailing = std.bytes.Bytes.into_vec(move buf)
+
+    let open_res: Result<worker_proto.BulkOpen, worker_proto.LinkFrameError> = try {
+        .Ok(worker_proto.decode_bulk_open(header.view_of())?)
+    } catch {
+        e => .Err(e)
+    }
+    let .Ok(open) = open_res else {
+        let ack = worker_proto.encode_bulk_open_ack(worker_proto.BulkOpenAck.Err {
+            code: worker_proto.ResetCode.ProtocolError.to_u8(),
+            message: "invalid bulk stream header",
+            fs_error: .None,
+        })
+        let _ = send_bulk_json_frame(mut ws, ack.view_of())
+        let _ = direct_send_text(mut ws, "fin", 2000u64)
+        ws.close(http.WsClose.normal(), 1000u64)
+        return ()
+    }
+
+    match open {
+        .BulkRead { path, range } => {
+            let opened: Result<worker_engine.BulkReader, worker_proto.FsError> = try {
+                .Ok(worker_engine.BulkReader.open(path, range)?)
+            } catch {
+                fe => .Err(fe)
+            }
+            match move opened {
+                .Err(fe) => {
+                    let ack = worker_proto.encode_bulk_open_ack(worker_proto.BulkOpenAck.Err {
+                        code: worker_proto.ResetCode.IoError.to_u8(),
+                        message: fe.message.clone(),
+                        fs_error: .Some(fe),
+                    })
+                    let _ = send_bulk_json_frame(mut ws, ack.view_of())
+                    let _ = direct_send_text(mut ws, "fin", 2000u64)
+                    ws.close(http.WsClose.normal(), 1000u64)
+                }
+                .Ok(reader) => {
+                    let info = reader.info()
+                    let ack = worker_proto.encode_bulk_open_ack(worker_proto.BulkOpenAck.Ok { info: .Some(info) })
+                    if !send_bulk_json_frame(mut ws, ack.view_of()) {
+                        worker_engine.BulkReader.close(move reader)
+                        ws.abort()
+                        return ()
+                    }
+                    let read_state: u8 = 0u8 // 0 = reading, 1 = eof, 2 = io_err, 3 = abort
+                    while read_state == 0u8 {
+                        if std.tasks.scope_cancelled() {
+                            read_state = 3u8
+                            break
+                        }
+                        let chunk_res: Result<Option<Vec<u8>>, worker_proto.FsError> = try {
+                            .Ok(reader.read_next(DIRECT_MAX_FRAME)?)
+                        } catch {
+                            e => .Err(e)
+                        }
+                        match move chunk_res {
+                            .Ok(.Some(bytes)) => {
+                                if !direct_send_binary(mut ws, bytes.view_of(), 60000u64) {
+                                    read_state = 3u8
+                                }
+                            }
+                            .Ok(.None) => {
+                                read_state = 1u8
+                            }
+                            .Err(_) => {
+                                read_state = 2u8
+                            }
+                        }
+                    }
+                    worker_engine.BulkReader.close(move reader)
+                    if read_state == 1u8 {
+                        if direct_send_text(mut ws, "fin", 10000u64) {
+                            ws.close(http.WsClose.normal(), 2000u64)
+                        } else {
+                            ws.abort()
+                        }
+                    } else if read_state == 2u8 {
+                        close_bulk_reset(move ws, worker_proto.ResetCode.IoError.to_u8())
+                    } else {
+                        ws.abort()
+                    }
+                }
+            }
+        }
+        .BulkWrite { path, mode } => {
+            let opened: Result<worker_engine.BulkWriter, worker_proto.FsError> = try {
+                .Ok(worker_engine.BulkWriter.open(path, mode)?)
+            } catch {
+                fe => .Err(fe)
+            }
+            match move opened {
+                .Err(fe) => {
+                    let ack = worker_proto.encode_bulk_open_ack(worker_proto.BulkOpenAck.Err {
+                        code: worker_proto.ResetCode.IoError.to_u8(),
+                        message: fe.message.clone(),
+                        fs_error: .Some(fe),
+                    })
+                    let _ = send_bulk_json_frame(mut ws, ack.view_of())
+                    let _ = direct_send_text(mut ws, "fin", 2000u64)
+                    ws.close(http.WsClose.normal(), 1000u64)
+                }
+                .Ok(writer) => {
+                    let ack = worker_proto.encode_bulk_open_ack(worker_proto.BulkOpenAck.Ok { info: .None })
+                    if !send_bulk_json_frame(mut ws, ack.view_of()) {
+                        worker_engine.BulkWriter.abort(move writer)
+                        ws.abort()
+                        return ()
+                    }
+                    if trailing.len() > 0u64 {
+                        let w_err: Option<worker_proto.FsError> = try {
+                            writer.write_chunk(trailing.view_of())?
+                            .None
+                        } catch {
+                            fe => .Some(fe)
+                        }
+                        if w_err is .Some(fe) {
+                            worker_engine.BulkWriter.abort(move writer)
+                            let outcome = worker_proto.encode_bulk_write_outcome(false, .Some(fe))
+                            let _ = send_bulk_json_frame(mut ws, outcome.view_of())
+                            let _ = direct_send_text(mut ws, "fin", 2000u64)
+                            ws.close(http.WsClose.normal(), 1000u64)
+                            return ()
+                        }
+                    }
+                    let idle_dl = direct_deadline_ms(DIRECT_BULK_IDLE_TIMEOUT_MS)
+                    while !got_fin {
+                        if std.tasks.scope_cancelled() || std.sys.Clock.now() >= idle_dl {
+                            worker_engine.BulkWriter.abort(move writer)
+                            ws.abort()
+                            return ()
+                        }
+                        match direct_poll_ws(mut ws, 200u64) {
+                            .Timeout => continue,
+                            .Eof => {
+                                worker_engine.BulkWriter.abort(move writer)
+                                ws.abort()
+                                return ()
+                            }
+                            .Event { ev } => {
+                                idle_dl = direct_deadline_ms(DIRECT_BULK_IDLE_TIMEOUT_MS)
+                                if ev is .Closed(_) {
+                                    worker_engine.BulkWriter.abort(move writer)
+                                    ws.abort()
+                                    return ()
+                                }
+                                if ev is .Message(msg) {
+                                    match msg {
+                                        .Binary(bytes) => {
+                                            let w_err: Option<worker_proto.FsError> = try {
+                                                writer.write_chunk(bytes.view_of())?
+                                                .None
+                                            } catch {
+                                                fe => .Some(fe)
+                                            }
+                                            if w_err is .Some(fe) {
+                                                worker_engine.BulkWriter.abort(move writer)
+                                                let outcome = worker_proto.encode_bulk_write_outcome(false, .Some(fe))
+                                                let _ = send_bulk_json_frame(mut ws, outcome.view_of())
+                                                let _ = direct_send_text(mut ws, "fin", 2000u64)
+                                                ws.close(http.WsClose.normal(), 1000u64)
+                                                return ()
+                                            }
+                                        }
+                                        .Text(txt) => {
+                                            if txt == "fin" {
+                                                got_fin = true
+                                            } else {
+                                                worker_engine.BulkWriter.abort(move writer)
+                                                ws.abort()
+                                                return ()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let commit_err: Option<worker_proto.FsError> = try {
+                        let _ = worker_engine.BulkWriter.commit(move writer)?
+                        .None
+                    } catch {
+                        fe => .Some(fe)
+                    }
+                    let outcome = match commit_err {
+                        .None => worker_proto.encode_bulk_write_outcome(true, .None),
+                        .Some(fe) => worker_proto.encode_bulk_write_outcome(false, .Some(fe)),
+                    }
+                    let _ = send_bulk_json_frame(mut ws, outcome.view_of())
+                    let _ = direct_send_text(mut ws, "fin", 5000u64)
+                    ws.close(http.WsClose.normal(), 2000u64)
+                }
+            }
+        }
+    }
+}

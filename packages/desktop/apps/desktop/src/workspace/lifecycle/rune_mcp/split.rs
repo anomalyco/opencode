@@ -21,11 +21,9 @@ mod wake;
 
 use std::sync::{Arc, Mutex};
 
-#[cfg(not(target_arch = "wasm32"))]
-use opencode_feature_workspace_tools::rune_mcp::RPC_ATTACHED_BROWSER_MCP_ERROR;
 use opencode_feature_workspace_tools::rune_mcp::{
-    McpRoute, McpTab, REMOTE_BROWSER_MCP_ERROR, REMOTE_HOST_CONTROL_MCP_ERROR, RuneMcpHost,
-    WindowMcp, is_host_control_tool, tools,
+    McpRoute, McpTab, REMOTE_HOST_CONTROL_MCP_ERROR, RuneMcpHost, WindowMcp, is_host_control_tool,
+    tools,
 };
 use opencode_kit::client::Server;
 use opencode_kit::client_mcp::{McpCall, McpResult, McpTool};
@@ -37,7 +35,7 @@ use rune::Waker;
 
 use crate::{App, Route, Source};
 
-/// The host's own tools (knobs, settings) ahead of the plugins', so a window without a woken
+/// The host's own tools (focus_tab, knobs, settings) ahead of the plugins', so a window without a woken
 /// plugin still serves them. Cached by plugin tool generation so `reconcile_locked` shares one
 /// immutable `Arc<[McpTool]>` instead of deep-cloning tool schemas per folder.
 fn catalog() -> Arc<[McpTool]> {
@@ -99,7 +97,7 @@ impl RuneMcpHost for App {
     }
 
     fn is_launch_waiting(&self) -> bool {
-        crate::launch::waiting(self)
+        crate::launch::waiting(self) || crate::launch::offline(self)
     }
 
     fn is_stage(&self) -> bool {
@@ -111,6 +109,9 @@ impl RuneMcpHost for App {
     }
 
     fn live_server(&self) -> Option<(&Server, bool)> {
+        if crate::servers::runtime::signed_out(self.checkout.active_untracked()) {
+            return None;
+        }
         match &*self.source {
             Source::Live { server, allow_send, .. } => Some((server, *allow_send)),
             Source::Fixture => None,
@@ -208,24 +209,6 @@ impl RuneMcpHost for App {
         crate::servers::runtime::active(self)
     }
 
-    fn browser_mcp_refusal(&self, session_id: &str) -> Option<&'static str> {
-        let server_key = crate::servers::runtime::active(self);
-        if !is_same_machine(self, server_key) {
-            return Some(REMOTE_BROWSER_MCP_ERROR);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
-            self,
-            server_key,
-            Some(session_id),
-        ) {
-            return Some(RPC_ATTACHED_BROWSER_MCP_ERROR);
-        }
-        #[cfg(target_arch = "wasm32")]
-        let _session_id = session_id;
-        None
-    }
-
     fn host_control_mcp_refusal(&self) -> Option<&'static str> {
         let server_key = crate::servers::runtime::active(self);
         (!is_same_machine(self, server_key)).then_some(REMOTE_HOST_CONTROL_MCP_ERROR)
@@ -239,7 +222,7 @@ impl RuneMcpHost for App {
             return None;
         }
         // The host's own tools answer before any plugin's, woken or not.
-        let call = crate::plugin_host::native::app_control::call(self, call, tx)?;
+        let call = crate::plugin_host::native::app_control::call(self, session_id, call, tx)?;
         crate::plugin_host::mcp_call(self, session_id, call, tx)
     }
 

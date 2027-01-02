@@ -8,7 +8,7 @@ import { Instructions } from "../instructions/index.js"
 import { Machines } from "./machines.js"
 
 // An online and an offline machine are one entry, so a connection that drops and returns appends nothing; a call on an
-// offline machine says so. Only a machine that needs someone to act, one not yet joined or refused, is listed apart.
+// offline machine says so. Only a machine that needs someone to act, one whose worker was refused, is listed apart.
 const Entry = Schema.Struct({ name: Schema.String, availability: Schema.Literals(["usable", "needs-you"]) })
 type Entry = typeof Entry.Type
 
@@ -71,16 +71,13 @@ const layer = Layer.effect(
 
     return Service.of({
       load: Effect.fn("MachineInstructions.load")(function* () {
-        const enabled = environment.id === Environment.localID && (yield* flags.enabled("machines"))
+        const enabled = environment.id === Environment.localID && (yield* flags.enabled("devices"))
         const entries = enabled
           ? (yield* machines.list())
               .map(
                 (machine): Entry => ({
                   name: machine.id,
-                  availability:
-                    machine.status.type === "unpaired" || machine.status.type === "incompatible"
-                      ? "needs-you"
-                      : "usable",
+                  availability: machine.status.type === "incompatible" ? "needs-you" : "usable",
                 }),
               )
               .toSorted((left, right) => left.name.localeCompare(right.name))

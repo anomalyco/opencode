@@ -11,7 +11,7 @@ use crate::error::{AiError, Result};
 use crate::protocols::anthropic_messages;
 use crate::protocols::regional_shared::{parse_opt_obj, parse_opt_str};
 use crate::schema::events::EventStream;
-use crate::schema::options::{Capabilities, ExplicitCacheCapability, ToolUpdateKind};
+use crate::schema::options::{Capabilities, ExplicitCacheCapability};
 use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
@@ -47,28 +47,18 @@ pub fn api() -> Api {
 }
 
 impl LanguageProtocol for ZaiMessagesProtocol {
+    fn base(&self) -> Option<&dyn LanguageProtocol> {
+        Some(&anthropic_messages::PlainAnthropicMessagesProtocol {
+            version_header: anthropic_messages::VersionHeader::Send,
+        })
+    }
+
     fn id(&self) -> &'static str {
         ADAPTER
     }
 
     fn path(&self) -> &'static str {
         anthropic_messages::PATH
-    }
-
-    fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
-        &[("anthropic-version", "2023-06-01")]
-    }
-
-    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
-        anthropic_messages::AnthropicMessagesProtocol.supports_effort_updates(request)
-    }
-
-    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
-        anthropic_messages::AnthropicMessagesProtocol.tool_update_kinds()
-    }
-
-    fn tool_update_placeable(&self, request: &TextRequest, index: usize) -> bool {
-        anthropic_messages::AnthropicMessagesProtocol.tool_update_placeable(request, index)
     }
 
     fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {

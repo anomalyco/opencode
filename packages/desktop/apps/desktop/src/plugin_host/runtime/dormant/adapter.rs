@@ -633,7 +633,7 @@ impl PluginDormancyHost for App {
             Page::General => SettingsPage::General,
             Page::Extensions => SettingsPage::Extensions,
             Page::Shortcuts => SettingsPage::Shortcuts,
-            Page::Servers => SettingsPage::Servers,
+            Page::Link => SettingsPage::Servers,
             Page::Plugin(key) => SettingsPage::Plugin(key.as_str()),
             other => SettingsPage::Other(other.id()),
         })

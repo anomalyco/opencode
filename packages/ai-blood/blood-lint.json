@@ -1,0 +1,7 @@
+{
+  "allow": [
+    "shared_core_fan_in"
+  ],
+  "affine": [],
+  "lexicon": true
+}

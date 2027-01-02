@@ -1,0 +1,1928 @@
+/// Pure Sans-I/O speech (TTS) and transcription (STT) protocol detection and codecs
+/// (`namespace ai`, prefix `aia_`). Depends only on `std`, `src/schema.blood`, and the shared
+/// `aim_next_sse_event` helper in `src/media_common.blood` (`caps: []`).
+///
+/// Protocol notes aligned with upstream `@opencode/ai` speech/transcription codecs and recordings:
+/// - Speech (`SpeechProtocol`):
+///   - `OpenAi`: `POST <base>/audio/speech` (`{ model, input, voice, response_format?, speed? }`).
+///     Decodes raw `audio/*` / `application/octet-stream` payloads or `text/event-stream`
+///     (`speech.audio.delta` base64 chunks terminated by `speech.audio.done`). Rejects `language`.
+///   - `ElevenLabs`: `POST <base>/v1/text-to-speech/<voice>[/stream][/with-timestamps]`
+///     (`{ text, model_id, language_code?, voice_settings?: { speed } }`; `output_format` travels
+///     in the query string). Decodes raw audio, single JSON `{ audio_base64 }`, or newline-delimited
+///     JSON (`content-type: application/json`) streams.
+///   - `Deepgram`: `POST <base>/v1/speak` (`{ text }`; `model`, `encoding`, `container`, and
+///     `speed` travel in query parameters). Decodes raw audio only. Rejects `voice` and `language`.
+///   - `Cartesia`: `POST <base>/tts/bytes` or `/tts/sse` (`{ model_id, transcript, voice,
+///     output_format, language?, generation_config?: { speed } }`). Decodes raw audio or SSE
+///     (`chunk` base64 `data` terminated by `done`; `error` classified via `classify_http_error`).
+///   - `Google`: `POST <base>/models/<model-tts>:(stream)generateContent` (`{ contents,
+///     generationConfig: { responseModalities: ["AUDIO"], speechConfig } }`) and Cloud TTS
+///     `/text:synthesize`. Decodes JSON/SSE `candidates[].content.parts[].inlineData` base64 audio
+///     (requiring `finishReason` and rejecting safety blocks/`MAX_TOKENS`) or Cloud TTS
+///     `{ audioContent }`. Rejects `speed` and explicit formats other than `"pcm"`.
+///   - `Xai`: `POST <base>/v1/tts` (`{ text, voice_id, language, output_format: { codec,
+///     sample_rate }, speed? }`; defaults `voice_id` to `"eve"` and `language` to `"auto"`).
+///     Decodes raw audio or timestamped JSON `{ audio, content_type? }`.
+/// - Transcription (`TranscriptionProtocol`):
+///   - `OpenAi`: `POST <base>/audio/transcriptions`. Decodes JSON (`text`, `language` /
+///     `languages[0].code`, `duration`, `segments` or fallback `words`) or SSE
+///     (`transcript.text.delta` / `transcript.text.segment` / `transcript.text.done`).
+///   - `AssemblyAi`: `POST <base>/v2/transcript` (submit) and `GET <base>/v2/transcript/<id>`
+///     (poll), including regional hosts (`api.eu.assemblyai.com`). Preserves lowercased job status
+///     (`"queued"`, `"processing"`, `"completed"`) and `job_id`, converts millisecond `utterances`
+///     (or fallback `words`) to seconds, and fails with `Error` when `status == "error"`.
+///   - `Deepgram`: `POST <base>/v1/listen`. Decodes `results.channels[0].alternatives[0]` and
+///     splits each `results.utterances` entry at speaker changes using `words` when present
+///     (falling back to utterance transcript or `alternatives[0].words`).
+///   - `ElevenLabs`: `POST <base>/v1/speech-to-text`. Groups `word`/`spacing` tokens into
+///     speaker turns when `speaker_id` is present; otherwise emits timed `word` segments.
+///   - `Google`: `POST <base>/models/<model-transcribe>:(stream)generateContent`. Decodes JSON or
+///     SSE `candidates[].content.parts[].audioTranscription` turns with proto `"<sec>s"` word
+///     offsets, requiring `finishReason` and rejecting safety blocks/`MAX_TOKENS`.
+namespace ai
+
+priv const AIA_CR: u8 = 13u8
+priv const AIA_LF: u8 = 10u8
+
+/// Wire protocol family for a speech synthesis (TTS) request or response.
+@derive(Copy, Eq, Show)
+pub enum SpeechProtocol {
+    OpenAi,
+    ElevenLabs,
+    Deepgram,
+    Cartesia,
+    Google,
+    Xai,
+}
+
+/// Wire protocol family for a speech transcription (STT) request or response.
+@derive(Copy, Eq, Show)
+pub enum TranscriptionProtocol {
+    OpenAi,
+    AssemblyAi,
+    Deepgram,
+    ElevenLabs,
+    Google,
+}
+
+/// Provider-agnostic speech synthesis request body input.
+priv struct SpeechRequest {
+    pub model: str,
+    pub text: str,
+    pub voice: str,
+    pub format: Option<str> = .None,
+    pub speed: Option<f64> = .None,
+    pub language: Option<str> = .None,
+    /// Allows `language` on `SpeechProtocol.OpenAi` for hosts such as `opencode` that accept it.
+    pub allow_language: bool = false,
+}
+
+/// Decoded speech synthesis response payload holding raw audio bytes (both for raw `audio/*` and
+/// `application/octet-stream` responses and for base64-decoded JSON, NDJSON, and SSE responses).
+pub struct SpeechResponse {
+    pub protocol: SpeechProtocol,
+    pub media_type: str,
+    pub bytes: Vec<u8>,
+}
+
+/// One timed transcript segment (or word when a provider returns only word-level timings).
+pub struct TranscriptSegment {
+    pub text: str,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub speaker: Option<str> = .None,
+}
+
+/// Decoded transcription response (completed inline/SSE result or queued async job snapshot).
+pub struct TranscriptionResponse {
+    pub protocol: TranscriptionProtocol,
+    pub text: str,
+    pub language: Option<str>,
+    pub duration_sec: Option<f64>,
+    pub segments: Vec<TranscriptSegment>,
+    pub job_id: Option<str>,
+    pub status: str,
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+
+priv struct AiaB64Acc {
+    decoded: buf<u8>,
+}
+
+priv fn aia_b64_new() -> AiaB64Acc {
+    AiaB64Acc {
+        decoded: std.buf.new<u8>(),
+    }
+}
+
+priv fn aia_incomplete(message: str) -> Error {
+    Error { kind: .IncompleteStream, message: message.clone(), retryable: true }
+}
+
+priv fn aia_slice_trimmed(s: str, start: u64, end: u64) -> str {
+    let (lo, hi): (u64, u64) = ais_trim_bounds(s, start, end)
+    if lo >= hi { return "" }
+    s[lo..hi].clone()
+}
+
+priv fn aia_dup_opt_str(opt: Option<str>) -> Option<str> {
+    match opt {
+        .Some(s) => .Some(s.clone()),
+        .None => .None,
+    }
+}
+
+priv fn aia_opt_str_eq(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .None => b.is_none(),
+        .Some(x) => match b {
+            .Some(y) => x == y,
+            .None => false,
+        },
+    }
+}
+
+priv fn aia_push_kv_f64(mut b: std.bytes.Bytes, key: str, val: f64) {
+    let encoded: str = std.json.encode<f64>(val)
+    ais_push_kv(mut b, key, encoded)
+}
+
+priv fn aia_require_str_field(v: std.json.Value, key: str, label: str) fails { Error } {
+    match json_get(v, key) {
+        .Some(.Str) => (),
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.List) | .Some(.Object) => {
+            fail ais_invalid_out("missing or invalid ${label}")
+        }
+    }
+}
+
+priv fn aia_opt_lower_str(v: std.json.Value, key: str, label: str) -> Option<str> fails { Error } {
+    match ais_opt_str_strict(v, key, label)? {
+        .Some(s) => .Some(std.text.ascii_lower_str(s)),
+        .None => .None,
+    }
+}
+
+priv fn aia_opt_list(v: std.json.Value, key: str, label: str) -> Option<std.json.Value> fails { Error } {
+    match json_get(v, key) {
+        .None | .Some(.Null) => .None,
+        .Some(.List { items }) => .Some(.List { items }),
+        .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
+            fail ais_invalid_out("${label} must be a JSON array")
+        }
+    }
+}
+
+priv fn aia_req_list(v: std.json.Value, key: str, label: str) -> std.json.Value fails { Error } {
+    match json_get(v, key) {
+        .Some(.List { items }) => .List { items },
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
+            fail ais_invalid_out("missing or invalid ${label}")
+        }
+    }
+}
+
+priv fn aia_req_f64(v: std.json.Value, key: str, label: str) -> f64 fails { Error } {
+    match json_get(v, key) {
+        .Some(.Number { value }) => ais_parse_f64_finite(value.text, label)?,
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Str) | .Some(.List) | .Some(.Object) => {
+            fail ais_invalid_out("missing or invalid ${label}")
+        }
+    }
+}
+
+priv fn aia_opt_speaker_label(v: std.json.Value, key: str, label: str) -> Option<str> fails { Error } {
+    match json_get(v, key) {
+        .None | .Some(.Null) => .None,
+        .Some(.Number { value }) => .Some(value.text.clone()),
+        .Some(.Str { value }) => .Some(value.clone()),
+        .Some(.Bool) | .Some(.List) | .Some(.Object) => {
+            fail ais_invalid_out("${label} must be a number or string")
+        }
+    }
+}
+
+priv fn aia_b64_push(mut acc: AiaB64Acc, b64: str) fails { Error } {
+    if b64.len() == 0u64 { return }
+    let raw: Vec<u8> = std.bytes.of_str(b64)
+    try {
+        let _ = std.enc.base64_decode(raw.view_of(), std.enc.Base64.Standard, mut acc.decoded)?
+    } catch {
+        std.Malformed { .. } => fail ais_invalid_out("invalid base64 audio payload"),
+    }
+}
+
+priv fn aia_b64_finish(acc: AiaB64Acc) -> Vec<u8> fails { Error } {
+    if acc.decoded.len() == 0u64 {
+        fail ais_invalid_out("speech response contained no audio data")
+    }
+    let out: Vec<u8> = Vec.with_capacity(acc.decoded.len())
+    out.push_bytes(acc.decoded.view_of())
+    out
+}
+
+/// Extracts `data:` payloads from an SSE body (handling LF and CRLF), skipping `[DONE]` and
+/// known proxy keepalives (`"null"` and `": keepalive"`).
+priv fn aia_extract_sse_data(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur: std.bytes.Bytes = std.bytes.Bytes.new()
+    let pos: u64 = 0u64
+    loop {
+        if !aim_next_sse_event(body, mut pos, mut cur) { break }
+        let payload: str = cur.to_str() ?? ""
+        if payload.trim() != "[DONE]" && !is_sse_proxy_keepalive(payload) {
+            out.push(payload)
+        }
+    }
+    out
+}
+
+priv fn aia_looks_like_sse(trimmed: str) -> bool {
+    trimmed.starts_with("data:") || trimmed.starts_with("event:") || trimmed.starts_with(":")
+}
+
+priv fn aia_is_binary_audio_ct(ct_base: str) -> bool {
+    ct_base.starts_with("audio/") || ct_base == "application/octet-stream"
+}
+
+priv fn aia_is_sse_ct(ct_base: str) -> bool {
+    ct_base == "text/event-stream"
+}
+
+priv fn aia_is_json_ct(ct_base: str) -> bool {
+    ct_base == "application/json"
+        || ct_base == "application/x-ndjson"
+        || ct_base == "application/ndjson"
+        || ct_base.ends_with("+json")
+}
+
+// ---------------------------------------------------------------------------
+// URL parsing & protocol detection
+// ---------------------------------------------------------------------------
+
+priv fn aia_extract_google_model(path: str) -> Option<str> {
+    let suffix_len: u64 = if path.ends_with(":streamgeneratecontent") {
+        22u64
+    } else if path.ends_with(":generatecontent") {
+        16u64
+    } else {
+        return .None
+    }
+    let colon: u64 = path.len() - suffix_len
+    let slash: u64 = colon
+    let found_slash: bool = false
+    while slash > 0u64 {
+        slash -= 1u64
+        if path.byte(slash) == '/' {
+            found_slash = true
+            break
+        }
+    }
+    if !found_slash || slash < 7u64 { return .None }
+    if !std.text.matches_at(path, slash - 7u64, "/models/") { return .None }
+    let start: u64 = slash + 1u64
+    if start >= colon { return .None }
+    .Some(path[start..colon].clone())
+}
+
+priv fn aia_is_model_sep(b: u8) -> bool {
+    b == '-' || b == '_' || b == '.'
+}
+
+priv fn aia_has_model_token(model: str, token: str) -> bool {
+    let tlen: u64 = token.len()
+    if tlen == 0u64 || model.len() < tlen { return false }
+    let from: u64 = 0u64
+    loop {
+        let .Some(at) = ais_find_from(model, token, from) else { return false }
+        let left_ok: bool = at == 0u64 || aia_is_model_sep(model.byte(at - 1u64))
+        let end: u64 = at + tlen
+        let right_ok: bool = end >= model.len() || aia_is_model_sep(model.byte(end))
+        if left_ok && right_ok { return true }
+        from = at + 1u64
+    }
+}
+
+/// Detects the speech synthesis wire protocol from an endpoint `url` and optional `content_type`
+/// (request or response header). Rejects `multipart/*` payloads and ordinary Gemini chat or
+/// transcription endpoints.
+priv fn detect_speech_protocol(url: str, content_type: str) -> Option<SpeechProtocol> {
+    let ct_base: str = ais_base_media_type(content_type)
+    if ct_base.starts_with("multipart/") {
+        return .None
+    }
+    let (host, path): (str, str) = ais_split_url_host_path(url)
+    if path.len() == 0u64 {
+        return .None
+    }
+    if path.ends_with("/audio/speech") {
+        return .Some(.OpenAi)
+    }
+    if path.ends_with("/text-to-speech") || path.contains("/text-to-speech/") {
+        return .Some(.ElevenLabs)
+    }
+    if path.ends_with("/speak") {
+        return .Some(.Deepgram)
+    }
+    if path.ends_with("/tts/bytes") || path.ends_with("/tts/sse") {
+        return .Some(.Cartesia)
+    }
+    if path.ends_with("/tts") {
+        if ais_host_matches(host, "cartesia.ai") {
+            return .Some(.Cartesia)
+        }
+        return .Some(.Xai)
+    }
+    if path.ends_with("/text:synthesize") {
+        return .Some(.Google)
+    }
+    if aia_extract_google_model(path) is .Some(model) {
+        if aia_has_model_token(model, "tts") {
+            return .Some(.Google)
+        }
+        if ct_base.starts_with("audio/") && !model.contains("transcribe") {
+            return .Some(.Google)
+        }
+    }
+    .None
+}
+
+priv fn aia_detect_google_trans_obj(root: std.json.Value) -> bool {
+    if json_get(root, "generationConfig") is .Some(gc) {
+        if ais_is_object(gc) {
+            if json_get(gc, "audioTranscriptionConfig") is .Some(atc) {
+                if ais_is_object(atc) { return true }
+            }
+        }
+    }
+    if json_get(root, "candidates") is .Some(.List { items }) {
+        let cn: u64 = items.len()
+        for ci: u64 in 0u64..cn {
+            let cand: std.json.Value = items.get(ci)
+            if json_get(cand, "content") is .Some(content) {
+                if json_get(content, "parts") is .Some(.List { items: parts }) {
+                    let pn: u64 = parts.len()
+                    for pi: u64 in 0u64..pn {
+                        if json_get(parts.get(pi), "audioTranscription") is .Some(at) {
+                            if ais_is_object(at) { return true }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn aia_is_assemblyai_status(s: str) -> bool {
+    match s {
+        "queued" | "processing" | "completed" | "error" => true,
+        _ => false,
+    }
+}
+
+priv fn aia_detect_trans_from_obj(root: std.json.Value) -> Option<TranscriptionProtocol> {
+    if !ais_is_object(root) { return .None }
+    if json_get(root, "results") is .Some(res) {
+        if ais_is_object(res) {
+            if json_get(res, "channels") is .Some(ch) {
+                if ais_is_list(ch) { return .Some(.Deepgram) }
+            }
+        }
+    }
+    if aia_detect_google_trans_obj(root) {
+        return .Some(.Google)
+    }
+    if json_str(root, "audio_url").is_some() {
+        let has_aai_req: bool = json_get(root, "speech_models").is_some()
+            || json_get(root, "language_detection").is_some()
+            || json_get(root, "speaker_labels").is_some()
+        if has_aai_req {
+            return .Some(.AssemblyAi)
+        }
+    }
+    if json_str(root, "id").is_some() && json_get(root, "object").is_none() {
+        if json_str(root, "status") is .Some(st) {
+            let st_low: str = std.text.ascii_lower_str(st.trim())
+            if aia_is_assemblyai_status(st_low) {
+                let has_aai_key: bool = json_get(root, "text").is_some()
+                    || json_get(root, "audio_url").is_some()
+                    || json_get(root, "audio_duration").is_some()
+                    || json_get(root, "utterances").is_some()
+                    || json_get(root, "speech_models").is_some()
+                    || json_get(root, "speech_model_used").is_some()
+                    || json_get(root, "language_code").is_some()
+                if has_aai_key {
+                    return .Some(.AssemblyAi)
+                }
+            }
+        }
+    }
+    if json_str(root, "text").is_some() {
+        let has_el_key: bool = json_str(root, "transcription_id").is_some()
+            || json_f64(root, "audio_duration_secs").is_some()
+            || json_f64(root, "language_probability").is_some()
+        if has_el_key {
+            return .Some(.ElevenLabs)
+        }
+        if json_get(root, "words") is .Some(wv) {
+            if ais_is_list(wv) {
+                if ais_opt_at(wv, 0u64) is .Some(w0) {
+                    if json_str(w0, "type") is .Some(wt) {
+                        if wt == "word" || wt == "spacing" || wt == "audio_event" {
+                            return .Some(.ElevenLabs)
+                        }
+                    }
+                    if json_str(w0, "word").is_some() {
+                        return .Some(.OpenAi)
+                    }
+                }
+            }
+        }
+        if json_str(root, "task") is .Some(task) {
+            if task == "transcribe" || task == "translate" {
+                return .Some(.OpenAi)
+            }
+        }
+        if json_get(root, "segments") is .Some(sv) {
+            if ais_is_list(sv) { return .Some(.OpenAi) }
+        }
+        if json_get(root, "languages") is .Some(lv) {
+            if ais_is_list(lv) {
+                if ais_opt_at(lv, 0u64) is .Some(l0) {
+                    if json_str(l0, "code").is_some() { return .Some(.OpenAi) }
+                }
+            }
+        }
+        if json_str(root, "language").is_some() || json_f64(root, "duration").is_some() {
+            return .Some(.OpenAi)
+        }
+        if json_get(root, "usage") is .Some(uv) {
+            if json_str(uv, "type") is .Some(ut) {
+                if ut == "duration" || ut == "tokens" {
+                    return .Some(.OpenAi)
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn aia_detect_trans_from_sse(body: str) -> Option<TranscriptionProtocol> {
+    let frames: Vec<str> = aia_extract_sse_data(body)
+    let n: u64 = frames.len()
+    for i: u64 in 0u64..n {
+        if ais_decode_json_opt(frames[i]) is .Some(root) {
+            if ais_is_object(root) {
+                if json_str(root, "type") is .Some(t) {
+                    if t == "transcript.text.delta"
+                        || t == "transcript.text.segment"
+                        || t == "transcript.text.done" {
+                        return .Some(.OpenAi)
+                    }
+                }
+                if aia_detect_google_trans_obj(root) {
+                    return .Some(.Google)
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Detects the transcription wire protocol from an endpoint `url`, optional `content_type`, and
+/// optional request/response `body` (JSON, SSE, or multipart form body).
+/// AssemblyAI `/v2/upload` returns `.None` because it uploads raw media rather than returning a
+/// transcription job or transcript.
+priv fn detect_transcription_protocol(url: str, content_type: str, body: str) -> Option<TranscriptionProtocol> {
+    let (_, path): (str, str) = ais_split_url_host_path(url)
+    if path.ends_with("/audio/transcriptions") {
+        return .Some(.OpenAi)
+    }
+    if path.ends_with("/transcript") || path.contains("/transcript/") {
+        return .Some(.AssemblyAi)
+    }
+    if path.ends_with("/listen") {
+        return .Some(.Deepgram)
+    }
+    if path.ends_with("/speech-to-text") {
+        return .Some(.ElevenLabs)
+    }
+    if aia_extract_google_model(path) is .Some(model) {
+        if model.contains("transcribe") {
+            return .Some(.Google)
+        }
+    }
+    let ct_base: str = ais_base_media_type(content_type)
+    if aia_is_binary_audio_ct(ct_base) {
+        return .None
+    }
+    if ct_base == "multipart/form-data" {
+        if body.contains("name=\"file\"") {
+            if body.contains("name=\"model_id\"") {
+                return .Some(.ElevenLabs)
+            }
+            if body.contains("name=\"model\"") {
+                return .Some(.OpenAi)
+            }
+        }
+        return .None
+    }
+    let trimmed: str = body.trim()
+    if trimmed.len() == 0u64 {
+        return .None
+    }
+    if aia_is_sse_ct(ct_base) || aia_looks_like_sse(trimmed) {
+        return aia_detect_trans_from_sse(body)
+    }
+    match ais_decode_json_opt(trimmed) {
+        .Some(root) => aia_detect_trans_from_obj(root),
+        .None => .None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Speech request encoding
+// ---------------------------------------------------------------------------
+
+priv fn aia_encode_openai_speech(
+    req: SpeechRequest,
+    model: str,
+    voice: str,
+    fmt_opt: Option<str>,
+    lang_opt: Option<str>,
+) -> str fails { Error } {
+    if model.len() == 0u64 {
+        fail ais_invalid_req("OpenAI speech requires a non-empty model")
+    }
+    if voice.len() == 0u64 {
+        fail ais_invalid_req("OpenAI speech requires a non-empty voice")
+    }
+    if lang_opt.is_some() && !req.allow_language {
+        fail ais_unsupported("OpenAI speech does not support language")
+    }
+    if fmt_opt is .Some(fmt) {
+        match fmt {
+            "mp3" | "opus" | "aac" | "flac" | "wav" | "pcm" => (),
+            _ => fail ais_unsupported("OpenAI speech supports mp3, opus, aac, flac, wav, and pcm formats, not \"${fmt}\""),
+        }
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(req.text.len() + 96u64)
+    ais_push_kv_str(mut b, "model", model)
+    ais_push_kv_str(mut b, "input", req.text)
+    ais_push_kv_str(mut b, "voice", voice)
+    if fmt_opt is .Some(fmt) {
+        ais_push_kv_str(mut b, "response_format", fmt)
+    }
+    if req.speed is .Some(sp) {
+        aia_push_kv_f64(mut b, "speed", sp)
+    }
+    if lang_opt is .Some(lang) {
+        ais_push_kv_str(mut b, "language", lang)
+    }
+    ais_wrap_object(mut b)
+}
+
+priv fn aia_encode_elevenlabs_speech(
+    req: SpeechRequest,
+    model: str,
+    voice: str,
+    fmt_opt: Option<str>,
+    lang_opt: Option<str>,
+) -> str fails { Error } {
+    if model.len() == 0u64 {
+        fail ais_invalid_req("ElevenLabs speech requires a non-empty model")
+    }
+    if voice.len() == 0u64 {
+        fail ais_invalid_req("ElevenLabs speech requires a non-empty voice")
+    }
+    if fmt_opt is .Some(fmt) {
+        match fmt {
+            "mp3" | "pcm" | "wav" | "opus" => (),
+            _ => fail ais_unsupported("ElevenLabs speech has no default output format for \"${fmt}\""),
+        }
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(req.text.len() + 96u64)
+    ais_push_kv_str(mut b, "text", req.text)
+    ais_push_kv_str(mut b, "model_id", model)
+    if lang_opt is .Some(lang) {
+        ais_push_kv_str(mut b, "language_code", lang)
+    }
+    if req.speed is .Some(sp) {
+        let vs: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32u64)
+        aia_push_kv_f64(mut vs, "speed", sp)
+        ais_push_kv(mut b, "voice_settings", ais_wrap_object(mut vs))
+    }
+    ais_wrap_object(mut b)
+}
+
+priv fn aia_encode_deepgram_speech(
+    req: SpeechRequest,
+    voice: str,
+    fmt_opt: Option<str>,
+    lang_opt: Option<str>,
+) -> str fails { Error } {
+    if voice.len() > 0u64 {
+        fail ais_unsupported("Deepgram speech does not support voice; select a voice via model")
+    }
+    if lang_opt.is_some() {
+        fail ais_unsupported("Deepgram speech does not support language")
+    }
+    if fmt_opt is .Some(fmt) {
+        match fmt {
+            "mp3" | "wav" | "pcm" | "opus" | "flac" | "aac" => (),
+            _ => fail ais_unsupported("Deepgram speech has no encoding for format \"${fmt}\""),
+        }
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(req.text.len() + 24u64)
+    ais_push_kv_str(mut b, "text", req.text)
+    ais_wrap_object(mut b)
+}
+
+priv fn aia_encode_cartesia_speech(
+    req: SpeechRequest,
+    model: str,
+    voice: str,
+    fmt_opt: Option<str>,
+    lang_opt: Option<str>,
+) -> str fails { Error } {
+    if model.len() == 0u64 {
+        fail ais_invalid_req("Cartesia speech requires a non-empty model")
+    }
+    if voice.len() == 0u64 {
+        fail ais_invalid_req("Cartesia speech requires a non-empty voice")
+    }
+    let fmt: str = match fmt_opt {
+        .Some(f) => f.clone(),
+        .None => "mp3",
+    }
+    let of: std.bytes.Bytes = std.bytes.Bytes.with_capacity(80u64)
+    match fmt {
+        "mp3" => {
+            ais_push_kv_str(mut of, "container", "mp3")
+            ais_push_kv_u64(mut of, "sample_rate", 44100u64)
+            ais_push_kv_u64(mut of, "bit_rate", 128000u64)
+        }
+        "wav" => {
+            ais_push_kv_str(mut of, "container", "wav")
+            ais_push_kv_str(mut of, "encoding", "pcm_s16le")
+            ais_push_kv_u64(mut of, "sample_rate", 44100u64)
+        }
+        "pcm" => {
+            ais_push_kv_str(mut of, "container", "raw")
+            ais_push_kv_str(mut of, "encoding", "pcm_s16le")
+            ais_push_kv_u64(mut of, "sample_rate", 44100u64)
+        }
+        _ => fail ais_unsupported("Cartesia speech supports pcm, wav, and mp3 formats, not \"${fmt}\""),
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(req.text.len() + 192u64)
+    ais_push_kv_str(mut b, "model_id", model)
+    ais_push_kv_str(mut b, "transcript", req.text)
+    ais_push_kv_str(mut b, "voice", voice)
+    ais_push_kv(mut b, "output_format", ais_wrap_object(mut of))
+    if lang_opt is .Some(lang) {
+        ais_push_kv_str(mut b, "language", lang)
+    }
+    if req.speed is .Some(sp) {
+        let gc: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32u64)
+        aia_push_kv_f64(mut gc, "speed", sp)
+        ais_push_kv(mut b, "generation_config", ais_wrap_object(mut gc))
+    }
+    ais_wrap_object(mut b)
+}
+
+priv fn aia_encode_google_speech(
+    req: SpeechRequest,
+    voice: str,
+    fmt_opt: Option<str>,
+    lang_opt: Option<str>,
+) -> str fails { Error } {
+    if req.speed.is_some() {
+        fail ais_unsupported("Google speech does not support speed")
+    }
+    if fmt_opt is .Some(fmt) {
+        if fmt != "pcm" {
+            fail ais_unsupported("Google speech only accepts pcm as an explicit format, not \"${fmt}\"")
+        }
+    }
+    let part: std.bytes.Bytes = std.bytes.Bytes.with_capacity(req.text.len() + 16u64)
+    ais_push_kv_str(mut part, "text", req.text)
+    let part_json: str = ais_wrap_object(mut part)
+    let parts_json: str = "[${part_json}]"
+    let content: std.bytes.Bytes = std.bytes.Bytes.with_capacity(parts_json.len() + 32u64)
+    ais_push_kv_str(mut content, "role", "user")
+    ais_push_kv(mut content, "parts", parts_json)
+    let content_json: str = ais_wrap_object(mut content)
+    let contents_json: str = "[${content_json}]"
+
+    let sc: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64)
+    if voice.len() > 0u64 {
+        let pvc: std.bytes.Bytes = std.bytes.Bytes.with_capacity(voice.len() + 24u64)
+        ais_push_kv_str(mut pvc, "voiceName", voice)
+        let vc: std.bytes.Bytes = std.bytes.Bytes.with_capacity(pvc.len() + 32u64)
+        ais_push_kv(mut vc, "prebuiltVoiceConfig", ais_wrap_object(mut pvc))
+        ais_push_kv(mut sc, "voiceConfig", ais_wrap_object(mut vc))
+    }
+    if lang_opt is .Some(lang) {
+        ais_push_kv_str(mut sc, "languageCode", lang)
+    }
+
+    let gc: std.bytes.Bytes = std.bytes.Bytes.with_capacity(sc.len() + 64u64)
+    ais_push_kv(mut gc, "responseModalities", "[\"AUDIO\"]")
+    ais_push_kv(mut gc, "speechConfig", ais_wrap_object(mut sc))
+
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(contents_json.len() + gc.len() + 48u64)
+    ais_push_kv(mut b, "contents", contents_json)
+    ais_push_kv(mut b, "generationConfig", ais_wrap_object(mut gc))
+    ais_wrap_object(mut b)
+}
+
+priv fn aia_encode_xai_speech(
+    req: SpeechRequest,
+    voice: str,
+    fmt_opt: Option<str>,
+    lang_opt: Option<str>,
+) -> str fails { Error } {
+    let codec: str = match fmt_opt {
+        .Some(f) => f.clone(),
+        .None => "mp3",
+    }
+    match codec {
+        "mp3" | "wav" | "pcm" | "mulaw" | "alaw" => (),
+        _ => fail ais_unsupported("xAI speech supports mp3, wav, pcm, mulaw, and alaw formats, not \"${codec}\""),
+    }
+    let of: std.bytes.Bytes = std.bytes.Bytes.with_capacity(48u64)
+    ais_push_kv_str(mut of, "codec", codec)
+    ais_push_kv_u64(mut of, "sample_rate", 24000u64)
+
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(req.text.len() + 144u64)
+    ais_push_kv_str(mut b, "text", req.text)
+    if voice.len() > 0u64 {
+        ais_push_kv_str(mut b, "voice_id", voice)
+    } else {
+        ais_push_kv_str(mut b, "voice_id", "eve")
+    }
+    if lang_opt is .Some(lang) {
+        ais_push_kv_str(mut b, "language", lang)
+    } else {
+        ais_push_kv_str(mut b, "language", "auto")
+    }
+    ais_push_kv(mut b, "output_format", ais_wrap_object(mut of))
+    if req.speed is .Some(sp) {
+        aia_push_kv_f64(mut b, "speed", sp)
+    }
+    ais_wrap_object(mut b)
+}
+
+/// Encodes a `SpeechRequest` into compact RFC 8259 JSON for `proto`.
+///
+/// Fails with `Error` (`kind: .InvalidRequest`) for blank `text`, non-finite or non-positive
+/// `speed`, explicit blank `format`, or missing required `model`/`voice`. Fails with
+/// `Error` (`kind: .Unsupported`) for formats or parameters the target protocol rejects
+/// (`language` on `OpenAi`/`Deepgram`, non-empty `voice` on `Deepgram`, `speed` on `Google`).
+priv fn encode_speech_request(proto: SpeechProtocol, req: SpeechRequest) -> str fails { Error } {
+    if req.text.trim().len() == 0u64 {
+        fail ais_invalid_req("speech request text must not be empty")
+    }
+    if req.speed is .Some(sp) {
+        if !std.f64.is_finite(sp) || sp <= 0.0 {
+            fail ais_invalid_req("speech request speed must be finite and greater than 0")
+        }
+    }
+    let fmt_opt: Option<str> = match req.format {
+        .None => .None,
+        .Some(raw_fmt) => {
+            let norm: str = std.text.ascii_lower_str(raw_fmt.trim())
+            if norm.len() == 0u64 {
+                fail ais_invalid_req("speech request format must not be empty")
+            }
+            .Some(norm)
+        }
+    }
+    let lang_opt: Option<str> = match req.language {
+        .None => .None,
+        .Some(raw_lang) => {
+            let lt: str = raw_lang.trim()
+            if lt.len() == 0u64 { .None } else { .Some(lt) }
+        }
+    }
+    let model: str = req.model.trim()
+    let voice: str = req.voice.trim()
+    match proto {
+        .OpenAi => aia_encode_openai_speech(req, model, voice, fmt_opt, lang_opt)?,
+        .ElevenLabs => aia_encode_elevenlabs_speech(req, model, voice, fmt_opt, lang_opt)?,
+        .Deepgram => aia_encode_deepgram_speech(req, voice, fmt_opt, lang_opt)?,
+        .Cartesia => aia_encode_cartesia_speech(req, model, voice, fmt_opt, lang_opt)?,
+        .Google => aia_encode_google_speech(req, voice, fmt_opt, lang_opt)?,
+        .Xai => aia_encode_xai_speech(req, voice, fmt_opt, lang_opt)?,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Google shared candidate checks
+// ---------------------------------------------------------------------------
+
+priv fn aia_check_google_prompt_feedback(root: std.json.Value) fails { Error } {
+    let .Some(fb) = ais_opt_obj(root, "promptFeedback", "promptFeedback")? else { return }
+    let .Some(reason) = ais_opt_str_strict(fb, "blockReason", "promptFeedback.blockReason")? else { return }
+    match ais_opt_str_strict(fb, "blockReasonMessage", "promptFeedback.blockReasonMessage")? {
+        .Some(msg) => fail Error { kind: .ContentFilter, message: "Google blocked the request (${reason}): ${msg}" },
+        .None => fail Error { kind: .ContentFilter, message: "Google blocked the request (${reason})" },
+    }
+}
+
+priv fn aia_check_google_finish_reason(reason: str) fails { Error } {
+    if ais_is_google_finish_filter_code(reason) {
+        fail Error { kind: .ContentFilter, message: "Google withheld its output (${reason})" }
+    }
+    if reason == "MAX_TOKENS" {
+        fail Error { kind: .IncompleteStream, message: "Google stopped at its output token limit (${reason})", retryable: false }
+    }
+}
+
+priv fn aia_google_first_candidate(root: std.json.Value) -> Option<std.json.Value> fails { Error } {
+    let .Some(cands) = aia_opt_list(root, "candidates", "candidates")? else { return .None }
+    let .Some(c0) = ais_opt_at(cands, 0u64) else { return .None }
+    if !ais_is_object(c0) {
+        fail ais_invalid_out("candidates[0] must be a JSON object")
+    }
+    .Some(c0)
+}
+
+// ---------------------------------------------------------------------------
+// Speech response decoding
+// ---------------------------------------------------------------------------
+
+priv fn aia_decode_binary_speech(proto: SpeechProtocol, media_type: str, resp_bytes: [u8]) -> SpeechResponse {
+    let bytes: Vec<u8> = Vec.with_capacity(resp_bytes.len())
+    bytes.push_bytes(resp_bytes)
+    SpeechResponse {
+        protocol: proto,
+        media_type: media_type.clone(),
+        bytes,
+    }
+}
+
+/// Maps a speech `response_format` token (ASCII case-insensitive, trimmed) to its canonical
+/// audio media type (`pcm`, `wav`, `opus`, `flac`, `aac`, or `mp3`/empty defaulting to `audio/mpeg`).
+priv fn speech_media_type(response_format: str) -> str {
+    match std.text.ascii_lower_str(response_format.trim()) {
+        "pcm" => "audio/pcm",
+        "wav" => "audio/wav",
+        "opus" => "audio/opus",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        _ => "audio/mpeg",
+    }
+}
+
+priv fn aia_decode_openai_speech_sse(body: str, response_format: str) -> SpeechResponse fails { Error } {
+    let frames: Vec<str> = aia_extract_sse_data(body)
+    let n: u64 = frames.len()
+    let acc: AiaB64Acc = aia_b64_new()
+    let saw_done: bool = false
+    for i: u64 in 0u64..n {
+        let root: std.json.Value = ais_decode_json_obj(frames[i], "OpenAI speech SSE frame")?
+        let ev_type: str = ais_req_str(root, "type", "OpenAI speech event type")?
+        match ev_type {
+            "speech.audio.delta" => {
+                let chunk: str = ais_req_str(root, "audio", "speech.audio.delta.audio")?
+                aia_b64_push(mut acc, chunk)?
+            }
+            "speech.audio.done" => {
+                saw_done = true
+            }
+            "error" => {
+                fail classify_http_error(0u16, frames[i], .None, .None)
+            }
+            _ => ()
+        }
+    }
+    if !saw_done {
+        fail aia_incomplete("OpenAI speech SSE stream ended without speech.audio.done")
+    }
+    let bytes: Vec<u8> = aia_b64_finish(acc)?
+    SpeechResponse {
+        protocol: .OpenAi,
+        media_type: speech_media_type(response_format),
+        bytes,
+    }
+}
+
+priv fn aia_elevenlabs_speech_record(root: std.json.Value, mut acc: AiaB64Acc) fails { Error } {
+    let b64: str = ais_req_str(root, "audio_base64", "ElevenLabs audio_base64")?
+    aia_b64_push(mut acc, b64)?
+}
+
+priv fn aia_elevenlabs_media_type(response_format: str) -> str {
+    let (lo, hi): (u64, u64) = ais_trim_bounds(response_format, 0u64, response_format.len())
+    if lo >= hi { return "audio/mpeg" }
+    let end: u64 = match ais_find_from(response_format, "_", lo) {
+        .Some(idx) => if idx < hi { idx } else { hi },
+        .None => hi,
+    }
+    let codec: str = ais_ascii_lower_range(response_format, lo, end)
+    match codec {
+        "opus" => "audio/ogg",
+        "ulaw" => "audio/mulaw",
+        "alaw" => "audio/alaw",
+        _ => speech_media_type(codec),
+    }
+}
+
+priv fn aia_decode_elevenlabs_speech_json(trimmed: str, response_format: str) -> SpeechResponse fails { Error } {
+    let acc: AiaB64Acc = aia_b64_new()
+    match ais_decode_json_opt(trimmed) {
+        .Some(root) => {
+            if !ais_is_object(root) {
+                fail ais_invalid_out("ElevenLabs speech response must be a JSON object")
+            }
+            aia_elevenlabs_speech_record(root, mut acc)?
+        }
+        .None => {
+            let n: u64 = trimmed.len()
+            let pos: u64 = 0u64
+            let records: u64 = 0u64
+            while pos < n {
+                let nl: u64 = pos
+                while nl < n && trimmed.byte(nl) != AIA_LF {
+                    nl += 1u64
+                }
+                let line_end: u64 = if nl > pos && trimmed.byte(nl - 1u64) == AIA_CR { nl - 1u64 } else { nl }
+                let line: str = aia_slice_trimmed(trimmed, pos, line_end)
+                if line.len() > 0u64 {
+                    let rec: std.json.Value = ais_decode_json_obj(line, "ElevenLabs speech record")?
+                    aia_elevenlabs_speech_record(rec, mut acc)?
+                    records += 1u64
+                }
+                pos = if nl < n { nl + 1u64 } else { n }
+            }
+            if records == 0u64 {
+                fail ais_invalid_out("ElevenLabs speech response is empty")
+            }
+        }
+    }
+    let bytes: Vec<u8> = aia_b64_finish(acc)?
+    SpeechResponse {
+        protocol: .ElevenLabs,
+        media_type: aia_elevenlabs_media_type(response_format),
+        bytes,
+    }
+}
+
+priv fn aia_decode_cartesia_speech_sse(body: str) -> SpeechResponse fails { Error } {
+    let frames: Vec<str> = aia_extract_sse_data(body)
+    let n: u64 = frames.len()
+    let acc: AiaB64Acc = aia_b64_new()
+    let saw_done: bool = false
+    for i: u64 in 0u64..n {
+        let root: std.json.Value = ais_decode_json_obj(frames[i], "Cartesia speech SSE frame")?
+        let ev_type: str = ais_req_str(root, "type", "Cartesia speech event type")?
+        match ev_type {
+            "chunk" => {
+                if ais_opt_str_strict(root, "data", "Cartesia chunk.data")? is .Some(chunk) {
+                    aia_b64_push(mut acc, chunk)?
+                }
+            }
+            "done" => {
+                saw_done = true
+            }
+            "error" => {
+                let status_u16: u16 = match ais_opt_u64_strict(root, "status_code", "Cartesia error status_code")? {
+                    .Some(code) => if code >= 100u64 && code <= 599u64 { code.to_u16() } else { 0u16 },
+                    .None => 0u16,
+                }
+                fail classify_http_error(status_u16, frames[i], .None, .None)
+            }
+            _ => ()
+        }
+    }
+    if !saw_done {
+        fail aia_incomplete("Cartesia speech SSE stream ended without done event")
+    }
+    let bytes: Vec<u8> = aia_b64_finish(acc)?
+    SpeechResponse {
+        protocol: .Cartesia,
+        media_type: "audio/pcm",
+        bytes,
+    }
+}
+
+priv struct AiaGoogleSpeechState {
+    acc: AiaB64Acc,
+    mime_type: Option<str>,
+    has_finish: bool,
+}
+
+priv fn aia_step_google_speech_chunk(mut st: AiaGoogleSpeechState, root: std.json.Value) fails { Error } {
+    aia_check_google_prompt_feedback(root)?
+    let .Some(c0) = aia_google_first_candidate(root)? else { return }
+    if ais_opt_obj(c0, "content", "candidates[0].content")? is .Some(content) {
+        if aia_opt_list(content, "parts", "candidates[0].content.parts")? is .Some(.List { items }) {
+            let pn: u64 = items.len()
+            for pi: u64 in 0u64..pn {
+                let part: std.json.Value = items.get(pi)
+                if !ais_is_object(part) {
+                    fail ais_invalid_out("Google speech part must be a JSON object")
+                }
+                if ais_opt_obj(part, "inlineData", "inlineData")? is .Some(idata) {
+                    let raw_mime: str = ais_req_str(idata, "mimeType", "inlineData.mimeType")?
+                    let mime: str = std.text.ascii_lower_str(raw_mime.trim())
+                    let data: str = ais_req_str(idata, "data", "inlineData.data")?
+                    if st.mime_type.is_none() && mime.len() > 0u64 {
+                        st.mime_type = .Some(mime)
+                    }
+                    aia_b64_push(mut st.acc, data)?
+                }
+            }
+        }
+    }
+    if ais_opt_str_strict(c0, "finishReason", "candidates[0].finishReason")? is .Some(reason) {
+        aia_check_google_finish_reason(reason)?
+        st.has_finish = true
+    }
+}
+
+priv fn aia_finish_google_speech(st: AiaGoogleSpeechState) -> SpeechResponse fails { Error } {
+    if !st.has_finish {
+        fail aia_incomplete("Google speech response ended without finishReason")
+    }
+    let bytes: Vec<u8> = aia_b64_finish(st.acc)?
+    let media_type: str = match st.mime_type {
+        .Some(m) => m.clone(),
+        .None => "audio/l16;codec=pcm;rate=24000",
+    }
+    SpeechResponse {
+        protocol: .Google,
+        media_type,
+        bytes,
+    }
+}
+
+priv fn aia_decode_google_speech_json(trimmed: str) -> SpeechResponse fails { Error } {
+    let root: std.json.Value = ais_decode_json_obj(trimmed, "Google speech response")?
+    if json_get(root, "candidates").is_none() {
+        if ais_opt_str_strict(root, "audioContent", "Google audioContent")? is .Some(ac) {
+            let acc: AiaB64Acc = aia_b64_new()
+            aia_b64_push(mut acc, ac)?
+            let bytes: Vec<u8> = aia_b64_finish(acc)?
+            return SpeechResponse {
+                protocol: .Google,
+                media_type: "audio/mpeg",
+                bytes,
+            }
+        }
+    }
+    let st: AiaGoogleSpeechState = AiaGoogleSpeechState {
+        acc: aia_b64_new(),
+        mime_type: .None,
+        has_finish: false,
+    }
+    aia_step_google_speech_chunk(mut st, root)?
+    aia_finish_google_speech(st)?
+}
+
+priv fn aia_decode_google_speech_sse(body: str) -> SpeechResponse fails { Error } {
+    let frames: Vec<str> = aia_extract_sse_data(body)
+    let n: u64 = frames.len()
+    let st: AiaGoogleSpeechState = AiaGoogleSpeechState {
+        acc: aia_b64_new(),
+        mime_type: .None,
+        has_finish: false,
+    }
+    for i: u64 in 0u64..n {
+        let root: std.json.Value = ais_decode_json_obj(frames[i], "Google speech SSE frame")?
+        aia_step_google_speech_chunk(mut st, root)?
+    }
+    aia_finish_google_speech(st)?
+}
+
+priv fn aia_decode_xai_speech_json(trimmed: str) -> SpeechResponse fails { Error } {
+    let root: std.json.Value = ais_decode_json_obj(trimmed, "xAI speech response")?
+    let audio_b64: str = ais_req_str(root, "audio", "xAI speech audio")?
+    let acc: AiaB64Acc = aia_b64_new()
+    aia_b64_push(mut acc, audio_b64)?
+    let bytes: Vec<u8> = aia_b64_finish(acc)?
+    let media_type: str = match ais_opt_str_strict(root, "content_type", "xAI speech content_type")? {
+        .Some(ct) => {
+            let norm: str = std.text.ascii_lower_str(ct.trim())
+            if norm.len() > 0u64 { norm } else { "audio/mpeg" }
+        }
+        .None => "audio/mpeg",
+    }
+    SpeechResponse {
+        protocol: .Xai,
+        media_type,
+        bytes,
+    }
+}
+
+/// Decodes raw speech response bytes for `proto`, `content_type`, and requested `response_format`.
+///
+/// Non-2xx HTTP statuses are classified via `classify_http_error` after lossy UTF-8 decoding.
+/// Raw `audio/*` and `application/octet-stream` payloads are encoded to canonical standard
+/// RFC 4648 base64 with `byte_len: resp_bytes.len()` (rejected when empty or for `Google`).
+/// Non-binary JSON, NDJSON, and SSE payloads are strictly validated as UTF-8 (failing with
+/// `InvalidOutput` on invalid UTF-8), then strictly base64-decoded and re-joined when split across
+/// multiple padded chunks, returning canonical base64 and the decoded byte count in `byte_len`.
+/// Because OpenAI SSE and ElevenLabs JSON/NDJSON responses do not
+/// carry an audio `Content-Type` header (even when the decoded bytes contain a container header
+/// such as WAV), `response_format` selects `media_type` (empty or `"mp3"` defaults to
+/// `"audio/mpeg"`). `OpenAi` maps `response_format` directly via `speech_media_type`. `ElevenLabs`
+/// additionally strips an optional `_<rate>[_<bitrate>]` suffix (such as `"pcm_24000"`,
+/// `"mp3_44100_128"`, or `"opus_48000_64"`), maps `opus` to `"audio/ogg"`, `ulaw` to
+/// `"audio/mulaw"`, and `alaw` to `"audio/alaw"`, and delegates remaining codecs to
+/// `speech_media_type`. When `content_type` is empty, JSON (`{...}`) and SSE (`data:` / `event:`)
+/// bodies are accepted on protocols that support them.
+priv fn decode_speech_bytes_with_format(
+    proto: SpeechProtocol,
+    status: u16,
+    content_type: str,
+    resp_bytes: [u8],
+    response_format: str,
+) -> SpeechResponse fails { Error } {
+    if status < 200u16 || status >= 300u16 {
+        let err_body: str = std.text.from_utf8_lossy(resp_bytes)
+        fail classify_http_error(status, err_body, .None, .None)
+    }
+    let ct_trimmed: str = std.text.ascii_lower_str(content_type.trim())
+    let ct_base: str = ais_base_media_type(ct_trimmed)
+    let ct_is_sse: bool = aia_is_sse_ct(ct_base)
+    if !ct_is_sse && resp_bytes.len() == 0u64 {
+        fail ais_invalid_out("speech response body is empty")
+    }
+    let is_bin: bool = aia_is_binary_audio_ct(ct_base)
+    if is_bin {
+        match proto {
+            .Google => fail ais_invalid_out("Google speech expects JSON or SSE, not binary audio"),
+            .OpenAi | .ElevenLabs | .Deepgram | .Cartesia | .Xai => {
+                return aia_decode_binary_speech(proto, ct_trimmed, resp_bytes)
+            }
+        }
+    }
+    let resp_body: str = try {
+        std.bytes.to_str(resp_bytes)?
+    } catch {
+        std.Malformed { .. } => fail ais_invalid_out("speech response body is not valid UTF-8"),
+    }
+    let trimmed: str = resp_body.trim()
+    if !ct_is_sse && trimmed.len() == 0u64 {
+        fail ais_invalid_out("speech response body is empty")
+    }
+    let is_sse: bool = ct_is_sse || (ct_base.len() == 0u64 && aia_looks_like_sse(trimmed))
+    let is_json: bool = aia_is_json_ct(ct_base) || (ct_base.len() == 0u64 && trimmed.starts_with("{"))
+    match proto {
+        .OpenAi => {
+            if is_sse {
+                aia_decode_openai_speech_sse(resp_body, response_format)?
+            } else {
+                fail ais_invalid_out("unsupported OpenAI speech content-type \"${ct_trimmed}\"")
+            }
+        }
+        .ElevenLabs => {
+            if is_json {
+                aia_decode_elevenlabs_speech_json(trimmed, response_format)?
+            } else {
+                fail ais_invalid_out("unsupported ElevenLabs speech content-type \"${ct_trimmed}\"")
+            }
+        }
+        .Deepgram => {
+            fail ais_invalid_out("Deepgram speech expects binary audio, got \"${ct_trimmed}\"")
+        }
+        .Cartesia => {
+            if is_sse {
+                aia_decode_cartesia_speech_sse(resp_body)?
+            } else {
+                fail ais_invalid_out("unsupported Cartesia speech content-type \"${ct_trimmed}\"")
+            }
+        }
+        .Google => {
+            if is_sse {
+                aia_decode_google_speech_sse(resp_body)?
+            } else if is_json {
+                aia_decode_google_speech_json(trimmed)?
+            } else {
+                fail ais_invalid_out("unsupported Google speech content-type \"${ct_trimmed}\"")
+            }
+        }
+        .Xai => {
+            if is_json {
+                aia_decode_xai_speech_json(trimmed)?
+            } else {
+                fail ais_invalid_out("unsupported xAI speech content-type \"${ct_trimmed}\"")
+            }
+        }
+    }
+}
+
+/// Decodes raw speech response bytes using the default empty `response_format` (`"audio/mpeg"` for
+/// OpenAI SSE and ElevenLabs JSON/NDJSON), classifying non-2xx HTTP statuses via
+/// `classify_http_error`. Call `decode_speech_bytes_with_format` when the request asked for
+/// another format.
+priv fn decode_speech_bytes(proto: SpeechProtocol, status: u16, content_type: str, resp_bytes: [u8]) -> SpeechResponse fails { Error } {
+    decode_speech_bytes_with_format(proto, status, content_type, resp_bytes, "")?
+}
+
+/// Decodes a UTF-8 speech response body for `proto`, `content_type`, and requested
+/// `response_format` by delegating to `decode_speech_bytes_with_format`. Prefer
+/// `decode_speech_bytes_with_format` for raw binary `audio/*` responses that may contain
+/// non-UTF-8 bytes.
+priv fn decode_speech_with_format(
+    proto: SpeechProtocol,
+    status: u16,
+    content_type: str,
+    resp_body: str,
+    response_format: str,
+) -> SpeechResponse fails { Error } {
+    let raw: [u8] = resp_body
+    decode_speech_bytes_with_format(proto, status, content_type, raw, response_format)?
+}
+
+/// Decodes a UTF-8 speech response body using the default empty `response_format` (`"audio/mpeg"`
+/// for OpenAI SSE and ElevenLabs JSON/NDJSON), delegating to `decode_speech_with_format`.
+/// Prefer `decode_speech_bytes` for raw binary `audio/*` responses.
+priv fn decode_speech(proto: SpeechProtocol, status: u16, content_type: str, resp_body: str) -> SpeechResponse fails { Error } {
+    decode_speech_with_format(proto, status, content_type, resp_body, "")?
+}
+
+// ---------------------------------------------------------------------------
+// Transcription response decoding
+// ---------------------------------------------------------------------------
+
+priv fn aia_parse_openai_segment(obj: std.json.Value) -> TranscriptSegment fails { Error } {
+    if !ais_is_object(obj) {
+        fail ais_invalid_out("OpenAI segment must be a JSON object")
+    }
+    let raw_text: str = ais_req_str(obj, "text", "OpenAI segment.text")?
+    let start_sec: f64 = aia_req_f64(obj, "start", "OpenAI segment.start")?
+    let end_sec: f64 = aia_req_f64(obj, "end", "OpenAI segment.end")?
+    let speaker: Option<str> = ais_opt_str_strict(obj, "speaker", "OpenAI segment.speaker")?
+    TranscriptSegment {
+        text: raw_text.trim(),
+        start_sec,
+        end_sec,
+        speaker,
+    }
+}
+
+priv fn aia_push_openai_segments(list_v: std.json.Value, mut out: Vec<TranscriptSegment>) fails { Error } {
+    match list_v {
+        .List { items } => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                out.push(aia_parse_openai_segment(items.get(i))?)
+            }
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail ais_invalid_out("OpenAI segments must be a JSON array")
+        }
+    }
+}
+
+priv fn aia_push_openai_words(list_v: std.json.Value, mut out: Vec<TranscriptSegment>) fails { Error } {
+    match list_v {
+        .List { items } => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                let item: std.json.Value = items.get(i)
+                if !ais_is_object(item) {
+                    fail ais_invalid_out("OpenAI word must be a JSON object")
+                }
+                let word: str = ais_req_str(item, "word", "OpenAI word.word")?
+                let start_sec: f64 = aia_req_f64(item, "start", "OpenAI word.start")?
+                let end_sec: f64 = aia_req_f64(item, "end", "OpenAI word.end")?
+                out.push(TranscriptSegment {
+                    text: word,
+                    start_sec,
+                    end_sec,
+                    speaker: .None,
+                })
+            }
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail ais_invalid_out("OpenAI words must be a JSON array")
+        }
+    }
+}
+
+priv fn aia_openai_language(root: std.json.Value) -> Option<str> fails { Error } {
+    if aia_opt_lower_str(root, "language", "OpenAI language")? is .Some(lang) {
+        return .Some(lang)
+    }
+    let .Some(langs) = aia_opt_list(root, "languages", "OpenAI languages")? else { return .None }
+    let .Some(first) = ais_opt_at(langs, 0u64) else { return .None }
+    if !ais_is_object(first) {
+        fail ais_invalid_out("OpenAI languages[0] must be a JSON object")
+    }
+    aia_opt_lower_str(first, "code", "OpenAI languages[0].code")?
+}
+
+priv fn aia_fill_openai_transcript(
+    root: std.json.Value,
+    mut segments: Vec<TranscriptSegment>,
+) -> (str, Option<str>, Option<f64>) fails { Error } {
+    let text: str = ais_req_str(root, "text", "OpenAI transcript text")?
+    let language: Option<str> = aia_openai_language(root)?
+    let duration_sec: Option<f64> = ais_opt_f64_strict(root, "duration", "OpenAI duration")?
+    if aia_opt_list(root, "segments", "OpenAI segments")? is .Some(segs_v) {
+        segments.clear()
+        aia_push_openai_segments(segs_v, mut segments)?
+    } else if segments.len() == 0u64 {
+        if aia_opt_list(root, "words", "OpenAI words")? is .Some(words_v) {
+            aia_push_openai_words(words_v, mut segments)?
+        }
+    }
+    (text, language, duration_sec)
+}
+
+priv fn aia_decode_openai_transcription_sse(body: str) -> TranscriptionResponse fails { Error } {
+    let frames: Vec<str> = aia_extract_sse_data(body)
+    let n: u64 = frames.len()
+    let streamed_segs: Vec<TranscriptSegment> = []
+    let done_root: Option<std.json.Value> = .None
+    for i: u64 in 0u64..n {
+        let root: std.json.Value = ais_decode_json_obj(frames[i], "OpenAI transcription SSE frame")?
+        let ev_type: str = ais_req_str(root, "type", "OpenAI transcription event type")?
+        match ev_type {
+            "transcript.text.delta" => {
+                aia_require_str_field(root, "delta", "transcript.text.delta.delta")?
+            }
+            "transcript.text.segment" => {
+                streamed_segs.push(aia_parse_openai_segment(root)?)
+            }
+            "transcript.text.done" => {
+                done_root = .Some(root)
+            }
+            "error" => {
+                fail classify_http_error(0u16, frames[i], .None, .None)
+            }
+            _ => ()
+        }
+    }
+    let .Some(final_obj) = done_root else {
+        fail aia_incomplete("OpenAI transcription SSE stream ended without transcript.text.done")
+    }
+    let (text, language, duration_sec): (str, Option<str>, Option<f64>) = aia_fill_openai_transcript(final_obj, mut streamed_segs)?
+    TranscriptionResponse {
+        protocol: .OpenAi,
+        text,
+        language,
+        duration_sec,
+        segments: streamed_segs,
+        job_id: .None,
+        status: "completed",
+    }
+}
+
+priv fn aia_push_assemblyai_segments(list_v: std.json.Value, mut out: Vec<TranscriptSegment>) fails { Error } {
+    match list_v {
+        .List { items } => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                let item: std.json.Value = items.get(i)
+                if !ais_is_object(item) {
+                    fail ais_invalid_out("AssemblyAI segment must be a JSON object")
+                }
+                let text: str = ais_req_str(item, "text", "AssemblyAI segment.text")?
+                let start_ms: f64 = aia_req_f64(item, "start", "AssemblyAI segment.start")?
+                let end_ms: f64 = aia_req_f64(item, "end", "AssemblyAI segment.end")?
+                let speaker: Option<str> = ais_opt_str_strict(item, "speaker", "AssemblyAI segment.speaker")?
+                out.push(TranscriptSegment {
+                    text,
+                    start_sec: start_ms / 1000.0,
+                    end_sec: end_ms / 1000.0,
+                    speaker,
+                })
+            }
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail ais_invalid_out("AssemblyAI segments must be a JSON array")
+        }
+    }
+}
+
+priv fn aia_decode_assemblyai_transcription(trimmed: str) -> TranscriptionResponse fails { Error } {
+    let root: std.json.Value = ais_decode_json_obj(trimmed, "AssemblyAI transcription response")?
+    let job_id: str = ais_req_str(root, "id", "AssemblyAI id")?
+    let raw_status: str = ais_req_str(root, "status", "AssemblyAI status")?
+    let status: str = std.text.ascii_lower_str(raw_status.trim())
+    if status == "error" {
+        match ais_opt_str_strict(root, "error", "AssemblyAI error")? {
+            .Some(msg) => fail Error { kind: .ProviderInternal, message: "AssemblyAI transcription failed: ${msg}", retryable: true },
+            .None => fail Error { kind: .ProviderInternal, message: "AssemblyAI transcription failed", retryable: true },
+        }
+    }
+    let text: str = ais_opt_str_strict(root, "text", "AssemblyAI text")? ?? ""
+    let language: Option<str> = aia_opt_lower_str(root, "language_code", "AssemblyAI language_code")?
+    let duration_sec: Option<f64> = ais_opt_f64_strict(root, "audio_duration", "AssemblyAI audio_duration")?
+    let segments: Vec<TranscriptSegment> = []
+    if aia_opt_list(root, "utterances", "AssemblyAI utterances")? is .Some(utts) {
+        aia_push_assemblyai_segments(utts, mut segments)?
+    } else if aia_opt_list(root, "words", "AssemblyAI words")? is .Some(words) {
+        aia_push_assemblyai_segments(words, mut segments)?
+    }
+    TranscriptionResponse {
+        protocol: .AssemblyAi,
+        text,
+        language,
+        duration_sec,
+        segments,
+        job_id: .Some(job_id),
+        status,
+    }
+}
+
+priv fn aia_flush_turn_segment(
+    mut text_buf: std.bytes.Bytes,
+    start_sec: f64,
+    end_sec: f64,
+    speaker: Option<str>,
+    mut out: Vec<TranscriptSegment>,
+) {
+    let raw: str = text_buf.to_str() ?? ""
+    text_buf.clear()
+    let trimmed: str = raw.trim()
+    if trimmed.len() > 0u64 {
+        out.push(TranscriptSegment {
+            text: trimmed,
+            start_sec,
+            end_sec,
+            speaker: aia_dup_opt_str(speaker),
+        })
+    }
+}
+
+priv fn aia_deepgram_word_text(word_obj: std.json.Value) -> str fails { Error } {
+    if ais_opt_str_strict(word_obj, "punctuated_word", "Deepgram word.punctuated_word")? is .Some(pw) {
+        return pw
+    }
+    ais_req_str(word_obj, "word", "Deepgram word.word")?
+}
+
+priv fn aia_push_deepgram_grouped_words(words_v: std.json.Value, mut out: Vec<TranscriptSegment>) fails { Error } {
+    match words_v {
+        .List { items } => {
+            let n: u64 = items.len()
+            let text_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+            let in_turn: bool = false
+            let cur_speaker: Option<str> = .None
+            let start_sec: f64 = 0.0
+            let end_sec: f64 = 0.0
+            for i: u64 in 0u64..n {
+                let w: std.json.Value = items.get(i)
+                if !ais_is_object(w) {
+                    fail ais_invalid_out("Deepgram word must be a JSON object")
+                }
+                let wt: str = aia_deepgram_word_text(w)?
+                let ws: f64 = aia_req_f64(w, "start", "Deepgram word.start")?
+                let we: f64 = aia_req_f64(w, "end", "Deepgram word.end")?
+                let sp: Option<str> = aia_opt_speaker_label(w, "speaker", "Deepgram word.speaker")?
+                if !in_turn {
+                    in_turn = true
+                    cur_speaker = sp
+                    start_sec = ws
+                    end_sec = we
+                    text_buf.push_str(wt)
+                } else if aia_opt_str_eq(cur_speaker, sp) {
+                    if text_buf.len() > 0u64 && wt.len() > 0u64 {
+                        text_buf.push_byte(' ')
+                    }
+                    text_buf.push_str(wt)
+                    end_sec = we
+                } else {
+                    aia_flush_turn_segment(mut text_buf, start_sec, end_sec, cur_speaker, mut out)
+                    cur_speaker = sp
+                    start_sec = ws
+                    end_sec = we
+                    text_buf.push_str(wt)
+                }
+            }
+            if in_turn {
+                aia_flush_turn_segment(mut text_buf, start_sec, end_sec, cur_speaker, mut out)
+            }
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail ais_invalid_out("Deepgram words must be a JSON array")
+        }
+    }
+}
+
+priv fn aia_push_deepgram_words(words_v: std.json.Value, mut out: Vec<TranscriptSegment>) fails { Error } {
+    match words_v {
+        .List { items } => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                let w: std.json.Value = items.get(i)
+                if !ais_is_object(w) {
+                    fail ais_invalid_out("Deepgram word must be a JSON object")
+                }
+                let wt: str = aia_deepgram_word_text(w)?
+                let ws: f64 = aia_req_f64(w, "start", "Deepgram word.start")?
+                let we: f64 = aia_req_f64(w, "end", "Deepgram word.end")?
+                let sp: Option<str> = aia_opt_speaker_label(w, "speaker", "Deepgram word.speaker")?
+                out.push(TranscriptSegment {
+                    text: wt,
+                    start_sec: ws,
+                    end_sec: we,
+                    speaker: sp,
+                })
+            }
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail ais_invalid_out("Deepgram words must be a JSON array")
+        }
+    }
+}
+
+priv fn aia_list_len(v: std.json.Value) -> u64 {
+    match v {
+        .List { items } => items.len(),
+        .Null | .Bool | .Number | .Str | .Object => 0u64,
+    }
+}
+
+priv fn aia_push_deepgram_utterances(utts_v: std.json.Value, mut out: Vec<TranscriptSegment>) fails { Error } {
+    match utts_v {
+        .List { items } => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                let u: std.json.Value = items.get(i)
+                if !ais_is_object(u) {
+                    fail ais_invalid_out("Deepgram utterance must be a JSON object")
+                }
+                let transcript: str = ais_req_str(u, "transcript", "Deepgram utterance.transcript")?
+                let start_sec: f64 = aia_req_f64(u, "start", "Deepgram utterance.start")?
+                let end_sec: f64 = aia_req_f64(u, "end", "Deepgram utterance.end")?
+                let speaker: Option<str> = aia_opt_speaker_label(u, "speaker", "Deepgram utterance.speaker")?
+                if aia_opt_list(u, "words", "Deepgram utterance.words")? is .Some(wv) {
+                    if aia_list_len(wv) > 0u64 {
+                        aia_push_deepgram_grouped_words(wv, mut out)?
+                        continue
+                    }
+                }
+                out.push(TranscriptSegment {
+                    text: transcript,
+                    start_sec,
+                    end_sec,
+                    speaker,
+                })
+            }
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail ais_invalid_out("Deepgram utterances must be a JSON array")
+        }
+    }
+}
+
+priv fn aia_decode_deepgram_transcription(trimmed: str) -> TranscriptionResponse fails { Error } {
+    let root: std.json.Value = ais_decode_json_obj(trimmed, "Deepgram transcription response")?
+    let results: std.json.Value = ais_req_obj(root, "results", "Deepgram results")?
+    let channels: std.json.Value = aia_req_list(results, "channels", "Deepgram results.channels")?
+    let .Some(ch0) = ais_opt_at(channels, 0u64) else {
+        fail ais_invalid_out("Deepgram returned no transcript")
+    }
+    if !ais_is_object(ch0) {
+        fail ais_invalid_out("Deepgram channel must be a JSON object")
+    }
+    let .Some(alts) = aia_opt_list(ch0, "alternatives", "Deepgram alternatives")? else {
+        fail ais_invalid_out("Deepgram returned no transcript")
+    }
+    let .Some(alt0) = ais_opt_at(alts, 0u64) else {
+        fail ais_invalid_out("Deepgram returned no transcript")
+    }
+    if !ais_is_object(alt0) {
+        fail ais_invalid_out("Deepgram alternative must be a JSON object")
+    }
+    let text: str = ais_req_str(alt0, "transcript", "Deepgram transcript")?
+    let language: Option<str> = aia_opt_lower_str(ch0, "detected_language", "Deepgram detected_language")?
+    let duration_sec: Option<f64> = match ais_opt_obj(root, "metadata", "Deepgram metadata")? {
+        .Some(meta) => ais_opt_f64_strict(meta, "duration", "Deepgram metadata.duration")?,
+        .None => .None,
+    }
+    let segments: Vec<TranscriptSegment> = []
+    if aia_opt_list(results, "utterances", "Deepgram results.utterances")? is .Some(utts) {
+        aia_push_deepgram_utterances(utts, mut segments)?
+    } else if aia_opt_list(alt0, "words", "Deepgram alternative.words")? is .Some(words) {
+        aia_push_deepgram_words(words, mut segments)?
+    }
+    TranscriptionResponse {
+        protocol: .Deepgram,
+        text,
+        language,
+        duration_sec,
+        segments,
+        job_id: .None,
+        status: "completed",
+    }
+}
+
+priv fn aia_elevenlabs_has_speaker(words_v: std.json.Value) -> bool fails { Error } {
+    match words_v {
+        .List { items } => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                let tok: std.json.Value = items.get(i)
+                if !ais_is_object(tok) {
+                    fail ais_invalid_out("ElevenLabs token must be a JSON object")
+                }
+                let kind: str = ais_req_str(tok, "type", "ElevenLabs token.type")?
+                if kind == "word" || kind == "spacing" {
+                    let sp_opt: Option<str> = ais_opt_str_strict(tok, "speaker_id", "ElevenLabs token.speaker_id")?
+                    if sp_opt.is_some() {
+                        return true
+                    }
+                }
+            }
+            false
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail ais_invalid_out("ElevenLabs words must be a JSON array")
+        }
+    }
+}
+
+priv fn aia_push_elevenlabs_turns(words_v: std.json.Value, mut out: Vec<TranscriptSegment>) fails { Error } {
+    match words_v {
+        .List { items } => {
+            let n: u64 = items.len()
+            let text_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+            let in_group: bool = false
+            let has_timed: bool = false
+            let cur_speaker: Option<str> = .None
+            let start_sec: f64 = 0.0
+            let end_sec: f64 = 0.0
+            for i: u64 in 0u64..n {
+                let tok: std.json.Value = items.get(i)
+                let kind: str = ais_req_str(tok, "type", "ElevenLabs token.type")?
+                if kind != "word" && kind != "spacing" {
+                    continue
+                }
+                let tok_text: str = ais_req_str(tok, "text", "ElevenLabs token.text")?
+                let sp: Option<str> = ais_opt_str_strict(tok, "speaker_id", "ElevenLabs token.speaker_id")?
+                let st_opt: Option<f64> = ais_opt_f64_strict(tok, "start", "ElevenLabs token.start")?
+                let en_opt: Option<f64> = ais_opt_f64_strict(tok, "end", "ElevenLabs token.end")?
+                if !in_group {
+                    in_group = true
+                    cur_speaker = sp
+                    has_timed = false
+                    start_sec = 0.0
+                    end_sec = 0.0
+                } else if !aia_opt_str_eq(cur_speaker, sp) {
+                    if has_timed {
+                        aia_flush_turn_segment(mut text_buf, start_sec, end_sec, cur_speaker, mut out)
+                    } else {
+                        text_buf.clear()
+                    }
+                    cur_speaker = sp
+                    has_timed = false
+                    start_sec = 0.0
+                    end_sec = 0.0
+                }
+                text_buf.push_str(tok_text)
+                if kind == "word" {
+                    if st_opt is .Some(ws) {
+                        if en_opt is .Some(we) {
+                            if !has_timed {
+                                start_sec = ws
+                                has_timed = true
+                            }
+                            end_sec = we
+                        }
+                    }
+                }
+            }
+            if in_group && has_timed {
+                aia_flush_turn_segment(mut text_buf, start_sec, end_sec, cur_speaker, mut out)
+            }
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail ais_invalid_out("ElevenLabs words must be a JSON array")
+        }
+    }
+}
+
+priv fn aia_push_elevenlabs_words(words_v: std.json.Value, mut out: Vec<TranscriptSegment>) fails { Error } {
+    match words_v {
+        .List { items } => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                let tok: std.json.Value = items.get(i)
+                let kind: str = ais_req_str(tok, "type", "ElevenLabs token.type")?
+                if kind != "word" { continue }
+                let tok_text: str = ais_req_str(tok, "text", "ElevenLabs token.text")?
+                let st_opt: Option<f64> = ais_opt_f64_strict(tok, "start", "ElevenLabs token.start")?
+                let en_opt: Option<f64> = ais_opt_f64_strict(tok, "end", "ElevenLabs token.end")?
+                if st_opt is .Some(ws) {
+                    if en_opt is .Some(we) {
+                        out.push(TranscriptSegment {
+                            text: tok_text,
+                            start_sec: ws,
+                            end_sec: we,
+                            speaker: .None,
+                        })
+                    }
+                }
+            }
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail ais_invalid_out("ElevenLabs words must be a JSON array")
+        }
+    }
+}
+
+priv fn aia_decode_elevenlabs_transcription(trimmed: str) -> TranscriptionResponse fails { Error } {
+    let root: std.json.Value = ais_decode_json_obj(trimmed, "ElevenLabs transcription response")?
+    let text: str = ais_req_str(root, "text", "ElevenLabs transcript text")?
+    let language: Option<str> = aia_opt_lower_str(root, "language_code", "ElevenLabs language_code")?
+    let duration_sec: Option<f64> = ais_opt_f64_strict(root, "audio_duration_secs", "ElevenLabs audio_duration_secs")?
+    let segments: Vec<TranscriptSegment> = []
+    if aia_opt_list(root, "words", "ElevenLabs words")? is .Some(words_v) {
+        if aia_elevenlabs_has_speaker(words_v)? {
+            aia_push_elevenlabs_turns(words_v, mut segments)?
+        } else {
+            aia_push_elevenlabs_words(words_v, mut segments)?
+        }
+    }
+    TranscriptionResponse {
+        protocol: .ElevenLabs,
+        text,
+        language,
+        duration_sec,
+        segments,
+        job_id: .None,
+        status: "completed",
+    }
+}
+
+priv fn aia_parse_proto_seconds(s: str, label: str) -> f64 fails { Error } {
+    let n: u64 = s.len()
+    if n < 2u64 || s.byte(n - 1u64) != 's' {
+        fail ais_invalid_out("${label} must be a duration ending in 's'")
+    }
+    let body_len: u64 = n - 1u64
+    let seen_dot: bool = false
+    let digits_before: u64 = 0u64
+    let digits_after: u64 = 0u64
+    for i: u64 in 0u64..body_len {
+        let b: u8 = s.byte(i)
+        if std.text.is_ascii_digit(b) {
+            if seen_dot { digits_after += 1u64 } else { digits_before += 1u64 }
+        } else if b == '.' && !seen_dot {
+            seen_dot = true
+        } else {
+            fail ais_invalid_out("${label} must be a decimal duration")
+        }
+    }
+    if digits_before == 0u64 || (seen_dot && digits_after == 0u64) {
+        fail ais_invalid_out("${label} must be a decimal duration")
+    }
+    let num_str: str = s[0u64..body_len].clone()
+    ais_parse_f64_finite(num_str, label)?
+}
+
+priv fn aia_google_turn_bounds(words_v: std.json.Value) -> Option<(f64, f64)> fails { Error } {
+    match words_v {
+        .List { items } => {
+            let n: u64 = items.len()
+            if n == 0u64 { return .None }
+            let first_start: f64 = 0.0
+            let last_end: f64 = 0.0
+            for i: u64 in 0u64..n {
+                let w: std.json.Value = items.get(i)
+                if !ais_is_object(w) {
+                    fail ais_invalid_out("Google transcription word must be a JSON object")
+                }
+                aia_require_str_field(w, "word", "Google word.word")?
+                let so: str = ais_req_str(w, "startOffset", "Google word.startOffset")?
+                let eo: str = ais_req_str(w, "endOffset", "Google word.endOffset")?
+                let s_sec: f64 = aia_parse_proto_seconds(so, "Google word.startOffset")?
+                let e_sec: f64 = aia_parse_proto_seconds(eo, "Google word.endOffset")?
+                if i == 0u64 { first_start = s_sec }
+                last_end = e_sec
+            }
+            .Some((first_start, last_end))
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail ais_invalid_out("Google audioTranscription.words must be a JSON array")
+        }
+    }
+}
+
+priv fn aia_step_google_trans_chunk(
+    root: std.json.Value,
+    mut text_buf: std.bytes.Bytes,
+    mut segments: Vec<TranscriptSegment>,
+    mut has_finish: bool,
+) fails { Error } {
+    aia_check_google_prompt_feedback(root)?
+    let .Some(c0) = aia_google_first_candidate(root)? else { return }
+    if ais_opt_obj(c0, "content", "candidates[0].content")? is .Some(content) {
+        if aia_opt_list(content, "parts", "candidates[0].content.parts")? is .Some(.List { items }) {
+            let pn: u64 = items.len()
+            for pi: u64 in 0u64..pn {
+                let part: std.json.Value = items.get(pi)
+                if !ais_is_object(part) {
+                    fail ais_invalid_out("Google transcription part must be a JSON object")
+                }
+                if ais_opt_obj(part, "audioTranscription", "audioTranscription")? is .Some(at) {
+                    let turn_text: str = ais_req_str(at, "text", "audioTranscription.text")?
+                    let speaker: Option<str> = ais_opt_str_strict(at, "speakerLabel", "audioTranscription.speakerLabel")?
+                    if turn_text.len() > 0u64 {
+                        if text_buf.len() > 0u64 {
+                            text_buf.push_byte(' ')
+                        }
+                        text_buf.push_str(turn_text)
+                    }
+                    if aia_opt_list(at, "words", "audioTranscription.words")? is .Some(wv) {
+                        if aia_google_turn_bounds(wv)? is .Some((first_start, last_end)) {
+                            segments.push(TranscriptSegment {
+                                text: turn_text,
+                                start_sec: first_start,
+                                end_sec: last_end,
+                                speaker,
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if ais_opt_str_strict(c0, "finishReason", "candidates[0].finishReason")? is .Some(reason) {
+        aia_check_google_finish_reason(reason)?
+        has_finish = true
+    }
+}
+
+priv fn aia_decode_google_transcription(body: str, trimmed: str) -> TranscriptionResponse fails { Error } {
+    let text_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let segments: Vec<TranscriptSegment> = []
+    let has_finish: bool = false
+    if aia_looks_like_sse(trimmed) {
+        let frames: Vec<str> = aia_extract_sse_data(body)
+        let n: u64 = frames.len()
+        for i: u64 in 0u64..n {
+            let root: std.json.Value = ais_decode_json_obj(frames[i], "Google transcription SSE frame")?
+            aia_step_google_trans_chunk(root, mut text_buf, mut segments, mut has_finish)?
+        }
+    } else {
+        let root: std.json.Value = ais_decode_json_obj(trimmed, "Google transcription response")?
+        aia_step_google_trans_chunk(root, mut text_buf, mut segments, mut has_finish)?
+    }
+    if !has_finish {
+        fail aia_incomplete("Google transcription ended without finishReason")
+    }
+    let text: str = text_buf.to_str() ?? ""
+    TranscriptionResponse {
+        protocol: .Google,
+        text,
+        language: .None,
+        duration_sec: .None,
+        segments,
+        job_id: .None,
+        status: "completed",
+    }
+}
+
+/// Decodes a transcription response body (JSON, or SSE for `OpenAi` and `Google`) for `proto`
+/// and HTTP `status`. Non-2xx statuses are classified via `classify_http_error`.
+///
+/// Fails with `Error` on empty/malformed bodies, missing required fields, invalid timestamps,
+/// incomplete SSE/Gemini streams (`.IncompleteStream`), Gemini safety blocks (`.ContentFilter`),
+/// and AssemblyAI `status: "error"` jobs (`.ProviderInternal`).
+priv fn decode_transcription(proto: TranscriptionProtocol, status: u16, resp_body: str) -> TranscriptionResponse fails { Error } {
+    if status < 200u16 || status >= 300u16 {
+        fail classify_http_error(status, resp_body, .None, .None)
+    }
+    let trimmed: str = resp_body.trim()
+    if trimmed.len() == 0u64 {
+        fail ais_invalid_out("transcription response body is empty")
+    }
+    match proto {
+        .OpenAi => {
+            if aia_looks_like_sse(trimmed) {
+                aia_decode_openai_transcription_sse(resp_body)?
+            } else {
+                let root: std.json.Value = ais_decode_json_obj(trimmed, "OpenAI transcription response")?
+                let segs: Vec<TranscriptSegment> = []
+                let (text, language, duration_sec): (str, Option<str>, Option<f64>) = aia_fill_openai_transcript(root, mut segs)?
+                TranscriptionResponse {
+                    protocol: .OpenAi,
+                    text,
+                    language,
+                    duration_sec,
+                    segments: segs,
+                    job_id: .None,
+                    status: "completed",
+                }
+            }
+        }
+        .AssemblyAi => aia_decode_assemblyai_transcription(trimmed)?,
+        .Deepgram => aia_decode_deepgram_transcription(trimmed)?,
+        .ElevenLabs => aia_decode_elevenlabs_transcription(trimmed)?,
+        .Google => aia_decode_google_transcription(resp_body, trimmed)?,
+    }
+}

@@ -1,9 +1,8 @@
 // Desktop's built-in Pairing plugin (`packages/gui-plugins/src/pairing`), the window half
 // (`renderer.tsx`, `page.tsx`): Settings > Pairing (Pair a device, Remote access, Keep screen
-// active) and the Pair device command. Pair a device turns remote access on, waits for this
-// machine's server to advertise its tunnel, then shows a code from it (`POST /api/pair`) as a QR
-// code and a link, replaced as it expires. Remote access and the display setting go through the
-// app half (`app.js`) and its `pairing` contract; codes come from the local server itself.
+// active, and Devices when the `devices` flag is enabled) and the Pair device command.
+// Remote access and the display setting go through the app half (`app.js`) and its `pairing`
+// contract; pairing codes and device management talk to the local server itself.
 
 const plugin = require("@opencode/plugin");
 
@@ -35,6 +34,7 @@ module.exports = plugin.defineWindow((ctx) => {
             controller = getControllerModule().create({
                 I18n,
                 Dialog,
+                Layout,
                 Server,
                 Servers,
                 System,
@@ -72,7 +72,7 @@ module.exports = plugin.defineWindow((ctx) => {
         title: I18n.T("title"),
         description: I18n.T("description"),
         entries: [
-            { id: "pairing", title: I18n.T("title"), keywords: "pair device qr phone remote" },
+            { id: "pairing", title: I18n.T("title"), keywords: "pair device qr phone remote code" },
             {
                 id: "settings-remote-access",
                 title: I18n.T("remote.title"),
@@ -84,6 +84,12 @@ module.exports = plugin.defineWindow((ctx) => {
                 title: I18n.T("screenActive.title"),
                 description: I18n.T("screenActive.description"),
                 keywords: "display sleep awake local",
+            },
+            {
+                id: "settings-devices",
+                title: I18n.T("devices.title"),
+                description: I18n.T("devices.description"),
+                keywords: "devices workers clients paired remove",
             },
         ],
         render: (v) => v.Memo("page", version(), () => getController().renderPage(v)),

@@ -1,18 +1,23 @@
 import { hostname } from "node:os"
-import { Effect } from "effect"
-import { HttpServerRequest, HttpServerResponse } from "effect/http"
-import { HttpApiBuilder } from "effect/http-api"
+import { Devices } from "@opencode/core/device"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { ForbiddenError, UnauthorizedError } from "@opencode/protocol/errors"
+import { Effect } from "effect"
+import { HttpEffect, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
 import { ServerAuth } from "../auth"
-import { ServerInfo } from "../server-info"
 import { ServerPairing } from "../pairing"
 import { RemoteAccess } from "../remote-access"
+import { ServerInfo } from "../server-info"
+import { DeviceP2p, devicesEnabled, issuePairing } from "./device"
 
 export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handlers) =>
   Effect.gen(function* () {
     const pairing = yield* ServerPairing.Service
+    const devices = yield* Devices.Service
+    const deviceP2p = yield* DeviceP2p.Service
+    const devicesFlag = yield* devicesEnabled
     const auth = yield* ServerAuth.Config
     const denied = yield* RemoteAccess.make
     const allowed = Effect.gen(function* () {
@@ -24,17 +29,51 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
       .handle("server.info", () =>
         Effect.gen(function* () {
           const info = yield* ServerInfo.Service
+          const isDevicesOn = yield* devicesFlag
+          if (!isDevicesOn) {
+            return {
+              version: info.app.version ?? "unknown",
+              pid: process.pid ?? 0,
+              hostname: hostname() || undefined,
+              urls: info.urls(),
+              paths: info.paths,
+              capabilities: { persistentPty: PersistentPty.available },
+            }
+          }
+          const relays = [...deviceP2p.relays()]
           return {
             version: info.app.version ?? "unknown",
             pid: process.pid ?? 0,
             hostname: hostname() || undefined,
             urls: info.urls(),
             paths: info.paths,
-            capabilities: { persistentPty: PersistentPty.available },
+            capabilities: {
+              persistentPty: PersistentPty.available,
+            },
+            experimental: {
+              devices: {
+                management: true,
+                p2pPairing: deviceP2p.isAvailable() && relays.length > 0 && (yield* denied) === undefined,
+                relays,
+              },
+            },
           }
         }),
       )
-      .handle("server.pair", () => allowed.pipe(Effect.andThen(pairing.issue())))
+      .handle("server.pair", () =>
+        Effect.gen(function* () {
+          yield* allowed
+          if (!(yield* devicesFlag)) {
+            return yield* pairing.issue()
+          }
+          const issued = yield* issuePairing(pairing, deviceP2p)
+          return {
+            code: issued.code,
+            expires_in: issued.expires_in,
+            experimental: { id: issued.id, p2pPublished: issued.p2pPublished },
+          }
+        }),
+      )
       .handle(
         "server.connect",
         Effect.fnUntraced(function* (ctx) {
@@ -45,9 +84,29 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
           // Accept: application/json and stores the token explicitly.
           const browser = request.headers.accept?.includes("text/html") === true
           if (browser) {
-            return HttpServerResponse.redirect(`/#pair=${encodeURIComponent(ctx.params.code)}`).pipe(
+            const normalized = pairing.normalizeCodeForRedirect(ctx.params.code)
+            return HttpServerResponse.redirect(`/#pair=${encodeURIComponent(normalized)}`).pipe(
               HttpServerResponse.setHeader("cache-control", "no-store"),
             )
+          }
+          yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+            Effect.succeed(HttpServerResponse.setHeader(response, "cache-control", "private, no-store")),
+          )
+          if (yield* devicesFlag) {
+            const consumed = yield* pairing.consumeHttp(ctx.params.code)
+            if (!consumed.ok) {
+              return yield* new UnauthorizedError({ message: "Pairing link expired or already used" })
+            }
+            const created = yield* devices.createTokenClient({
+              name: ctx.query.name,
+              userAgent: request.headers["user-agent"],
+            })
+            yield* pairing.setPairedDevice(consumed.id, {
+              id: created.device.id,
+              ...(created.device.name !== null ? { name: created.device.name } : {}),
+              capability: "client",
+            })
+            return { token: created.token }
           }
           const token = (yield* pairing.consume(ctx.params.code)) ? ServerAuth.issueSession(auth) : undefined
           if (token === undefined) {

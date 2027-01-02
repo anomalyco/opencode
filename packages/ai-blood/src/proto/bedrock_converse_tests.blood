@@ -1,0 +1,2730 @@
+/// Regression tests for `proto_bedrock_converse` duplicate tool-start rejection (`prefix aibcrt_`).
+namespace ai
+
+@derive(Copy, Eq, Show)
+priv enum AibcrtOutcome {
+    Ok { count: u64 },
+    Failed { kind: ErrorKind, retryable: bool },
+}
+
+priv fn aibcrt_feed(mut st: BedrockConverseState, event_type: str, payload: str) -> AibcrtOutcome {
+    let frame = AwsEventFrame {
+        message_type: "event",
+        event_type: event_type.clone(),
+        exception_type: "",
+        content_type: "application/json",
+        payload: payload.clone(),
+    }
+    let res: AibcrtOutcome = try {
+        let evs: Vec<StreamEvent> = bedrock_converse_feed_frame(mut st, frame)?
+        .Ok { count: evs.len() }
+    } catch {
+        err => .Failed { kind: err.kind, retryable: err.retryable },
+    }
+    res
+}
+
+priv fn aibcrt_finish_strict_check(mut st: BedrockConverseState) -> AibcrtOutcome {
+    let res: AibcrtOutcome = try {
+        let evs: Vec<StreamEvent> = bedrock_converse_finish(mut st)?
+        .Ok { count: evs.len() }
+    } catch {
+        err => .Failed { kind: err.kind, retryable: err.retryable },
+    }
+    res
+}
+
+priv fn aibcrt_finish_partial_check(mut st: BedrockConverseState) -> AibcrtOutcome {
+    let res: AibcrtOutcome = try {
+        let evs: Vec<StreamEvent> = bedrock_converse_finish_partial(mut st)?
+        .Ok { count: evs.len() }
+    } catch {
+        err => .Failed { kind: err.kind, retryable: err.retryable },
+    }
+    res
+}
+
+test "bedrock converse rejects duplicate active indexes and reused toolUseId on contentBlockStart" {
+    // Identical duplicate start on an active index fails and stays latched.
+    let st_dup = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_dup, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c\",\"name\":\"f\"}}}") == .Ok { count: 2u64 }
+    assert aibcrt_feed(mut st_dup, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c\",\"name\":\"f\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_feed(mut st_dup, "messageStop", "{\"stopReason\":\"tool_use\"}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_strict_check(mut st_dup) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_partial_check(mut st_dup) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Duplicate active index with a distinct toolUseId is rejected.
+    let st_idx = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_idx, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c1\",\"name\":\"f\"}}}") == .Ok { count: 2u64 }
+    assert aibcrt_feed(mut st_idx, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c2\",\"name\":\"g\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // toolUse start colliding with an open non-tool block index is rejected.
+    let st_blk = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_blk, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\"}}") == .Ok { count: 3u64 }
+    assert aibcrt_feed(mut st_blk, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c1\",\"name\":\"f\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Reused toolUseId on a different index while active is rejected.
+    let st_act_id = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_act_id, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c\",\"name\":\"f\"}}}") == .Ok { count: 2u64 }
+    assert aibcrt_feed(mut st_act_id, "contentBlockStart", "{\"contentBlockIndex\":1,\"start\":{\"toolUse\":{\"toolUseId\":\"c\",\"name\":\"g\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Reused toolUseId after the prior slot completed is rejected (same or different index).
+    let st_done_same = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_done_same, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c\",\"name\":\"f\"}}}") == .Ok { count: 2u64 }
+    assert aibcrt_feed(mut st_done_same, "contentBlockStop", "{\"contentBlockIndex\":0}") == .Ok { count: 1u64 }
+    assert aibcrt_feed(mut st_done_same, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c\",\"name\":\"f\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_done_diff = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_done_diff, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c\",\"name\":\"f\"}}}") == .Ok { count: 2u64 }
+    assert aibcrt_feed(mut st_done_diff, "contentBlockStop", "{\"contentBlockIndex\":0}") == .Ok { count: 1u64 }
+    assert aibcrt_feed(mut st_done_diff, "contentBlockStart", "{\"contentBlockIndex\":1,\"start\":{\"toolUse\":{\"toolUseId\":\"c\",\"name\":\"g\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Completed slot releases on the next block start; final slot releases on safe messageStop.
+    let st_ok = bedrock_converse_state_new()
+    let ok_evs: Vec<StreamEvent> = []
+    let s1 = tool_start_payload(0u64, "c1", "f")
+    let s2 = tool_start_payload(1u64, "c2", "g")
+    assert feed_event_into(mut st_ok, "contentBlockStart", s1, mut ok_evs)? == 2u64
+    assert feed_event_into(
+        mut st_ok,
+        "contentBlockStop",
+        "{\"contentBlockIndex\":0}",
+        mut ok_evs,
+    )? == 1u64
+    assert feed_event_into(mut st_ok, "contentBlockStart", s2, mut ok_evs)? == 2u64
+    assert feed_event_into(
+        mut st_ok,
+        "contentBlockStop",
+        "{\"contentBlockIndex\":1}",
+        mut ok_evs,
+    )? == 1u64
+    assert feed_event_into(
+        mut st_ok,
+        "messageStop",
+        "{\"stopReason\":\"tool_use\"}",
+        mut ok_evs,
+    )? == 1u64
+    aibc_push_all(mut ok_evs, bedrock_converse_finish(mut st_ok)?)
+    let seen_c1 = false
+    let seen_c2 = false
+    let total = 0u64
+    for i in 0u64..ok_evs.len() {
+        if ok_evs[i] is .ToolCall { id, .. } {
+            total += 1u64
+            if id == "c1" { seen_c1 = true }
+            if id == "c2" { seen_c2 = true }
+        }
+    }
+    assert total == 2u64 && seen_c1 && seen_c2
+}
+
+test "bedrock converse rejects conflicting active block deltas and orphan tool input deltas" {
+    // Text delta on an open tool index fails before mutation and stays latched.
+    let st_t_txt = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_t_txt, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c1\",\"name\":\"f\"}}}") == .Ok { count: 2u64 }
+    assert aibcrt_feed(mut st_t_txt, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"toolUse\":{\"input\":\"{}\"}}}") == .Ok { count: 1u64 }
+    assert aibcrt_feed(mut st_t_txt, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_feed(mut st_t_txt, "contentBlockStop", "{\"contentBlockIndex\":0}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_feed(mut st_t_txt, "messageStop", "{\"stopReason\":\"tool_use\"}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_strict_check(mut st_t_txt) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_partial_check(mut st_t_txt) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Empty text delta and reasoning delta (populated or empty) on an open tool index fail and latch.
+    let st_t_etxt = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_t_etxt, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c1\",\"name\":\"f\"}}}") == .Ok { count: 2u64 }
+    assert aibcrt_feed(mut st_t_etxt, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_t_reas = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_t_reas, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c1\",\"name\":\"f\"}}}") == .Ok { count: 2u64 }
+    assert aibcrt_feed(mut st_t_reas, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"text\":\"plan\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_t_ereas = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_t_ereas, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c1\",\"name\":\"f\"}}}") == .Ok { count: 2u64 }
+    assert aibcrt_feed(mut st_t_ereas, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Tool delta (nonempty or empty) and reasoning delta on an open text index fail and latch.
+    let st_txt_tu = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_txt_tu, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\"}}") == .Ok { count: 3u64 }
+    assert aibcrt_feed(mut st_txt_tu, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"toolUse\":{\"input\":\"{}\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_strict_check(mut st_txt_tu) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_txt_etu = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_txt_etu, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\"}}") == .Ok { count: 3u64 }
+    assert aibcrt_feed(mut st_txt_etu, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"toolUse\":{\"input\":\"\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_txt_reas = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_txt_reas, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\"}}") == .Ok { count: 3u64 }
+    assert aibcrt_feed(mut st_txt_reas, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"text\":\"plan\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Text delta, tool delta, and tool start on an open reasoning index fail and latch.
+    let st_r_txt = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_r_txt, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"text\":\"plan\"}}}") == .Ok { count: 3u64 }
+    assert aibcrt_feed(mut st_r_txt, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_r_tu = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_r_tu, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"text\":\"plan\"}}}") == .Ok { count: 3u64 }
+    assert aibcrt_feed(mut st_r_tu, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"toolUse\":{\"input\":\"{}\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_r_start = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_r_start, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"text\":\"plan\"}}}") == .Ok { count: 3u64 }
+    assert aibcrt_feed(mut st_r_start, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c1\",\"name\":\"f\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Orphan toolUse deltas (never opened, empty input, or after stop) fail and stay latched.
+    let st_orph = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_orph, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"toolUse\":{\"input\":\"{}\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_strict_check(mut st_orph) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_partial_check(mut st_orph) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_orph_empty = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_orph_empty, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"toolUse\":{\"input\":\"\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_orph_closed = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_orph_closed, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c1\",\"name\":\"f\"}}}") == .Ok { count: 2u64 }
+    assert aibcrt_feed(mut st_orph_closed, "contentBlockStop", "{\"contentBlockIndex\":0}") == .Ok { count: 1u64 }
+    assert aibcrt_feed(mut st_orph_closed, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"toolUse\":{\"input\":\"{}\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_strict_check(mut st_orph_closed) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Compatible deltas, reasoning/redacted sharing, interleaved indices, and post-close index reuse succeed.
+    let st_ok = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_ok, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"\"}}") == .Ok { count: 0u64 }
+    assert aibcrt_feed(mut st_ok, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c1\",\"name\":\"f\"}}}") == .Ok { count: 2u64 }
+    assert aibcrt_feed(mut st_ok, "contentBlockDelta", "{\"contentBlockIndex\":1,\"delta\":{\"reasoningContent\":{\"text\":\"plan\"}}}") == .Ok { count: 2u64 }
+    assert aibcrt_feed(mut st_ok, "contentBlockDelta", "{\"contentBlockIndex\":1,\"delta\":{\"reasoningContent\":{\"redactedContent\":\"AQ==\"}}}") == .Ok { count: 0u64 }
+    assert aibcrt_feed(mut st_ok, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"toolUse\":{\"input\":\"\"}}}") == .Ok { count: 0u64 }
+    assert aibcrt_feed(mut st_ok, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"toolUse\":{\"input\":\"{}\"}}}") == .Ok { count: 1u64 }
+    let rel_evs: Vec<StreamEvent> = []
+    assert aibcrt_feed(mut st_ok, "contentBlockStop", "{\"contentBlockIndex\":0}")
+        == .Ok { count: 1u64 }
+    assert feed_event_into(
+        mut st_ok,
+        "contentBlockDelta",
+        "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"done\"}}",
+        mut rel_evs,
+    )? == 3u64
+    assert aibcrt_feed(
+        mut st_ok,
+        "contentBlockDelta",
+        "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"\"}}",
+    ) == .Ok { count: 0u64 }
+    assert aibcrt_feed(mut st_ok, "contentBlockStop", "{\"contentBlockIndex\":0}")
+        == .Ok { count: 1u64 }
+    assert aibcrt_feed(mut st_ok, "contentBlockStop", "{\"contentBlockIndex\":1}")
+        == .Ok { count: 1u64 }
+    assert aibcrt_feed(mut st_ok, "messageStop", "{\"stopReason\":\"tool_use\"}")
+        == .Ok { count: 0u64 }
+    aibc_push_all(mut rel_evs, bedrock_converse_finish(mut st_ok)?)
+    let seen_c1 = false
+    for i in 0u64..rel_evs.len() {
+        if rel_evs[i] is .ToolCall { id, arguments_json, .. } {
+            if id == "c1" && arguments_json == "{}" { seen_c1 = true }
+        }
+    }
+    assert seen_c1
+}
+
+test "bedrock converse rejects contentBlockDelta with multiple recognized delta kinds" {
+    // Mixed text and toolUse with no open tool fails before opening text and stays latched.
+    let st_tt = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_tt, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\",\"toolUse\":{\"input\":\"{}\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_feed(mut st_tt, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"ok\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_feed(mut st_tt, "contentBlockStop", "{\"contentBlockIndex\":0}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_feed(mut st_tt, "messageStop", "{\"stopReason\":\"end_turn\"}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_strict_check(mut st_tt) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_partial_check(mut st_tt) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Empty text paired with toolUse, or mixed fields on already-open text/tool/reasoning blocks, fail and latch.
+    let st_ett = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_ett, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"\",\"toolUse\":{\"input\":\"{}\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_strict_check(mut st_ett) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_open_txt = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_open_txt, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\"}}") == .Ok { count: 3u64 }
+    assert aibcrt_feed(mut st_open_txt, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"more\",\"toolUse\":{\"input\":\"{}\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_strict_check(mut st_open_txt) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_open_tu = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_open_tu, "contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c1\",\"name\":\"f\"}}}") == .Ok { count: 2u64 }
+    assert aibcrt_feed(mut st_open_tu, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\",\"toolUse\":{\"input\":\"{}\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_strict_check(mut st_open_tu) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_rt = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_rt, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"text\":\"plan\"},\"toolUse\":{\"input\":\"{}\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_strict_check(mut st_rt) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_ert = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_ert, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{},\"toolUse\":{\"input\":\"{}\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_partial_check(mut st_ert) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_tr = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_tr, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\",\"reasoningContent\":{\"text\":\"plan\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_strict_check(mut st_tr) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_all = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_all, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\",\"reasoningContent\":{\"text\":\"plan\"},\"toolUse\":{\"input\":\"{}\"}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_strict_check(mut st_all) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Malformed secondary recognized delta fields are validated before dispatch.
+    let st_bad_tu = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_bad_tu, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\",\"toolUse\":\"bad\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_strict_check(mut st_bad_tu) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_bad_rc = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_bad_rc, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\",\"reasoningContent\":42}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_strict_check(mut st_bad_rc) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // A single recognized field paired with explicit nulls for the other kinds remains valid.
+    let st_ok = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_ok, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\",\"reasoningContent\":null,\"toolUse\":null}}") == .Ok { count: 3u64 }
+    assert aibcrt_feed(mut st_ok, "contentBlockDelta", "{\"contentBlockIndex\":1,\"delta\":{\"reasoningContent\":{\"text\":\"plan\"},\"text\":null,\"toolUse\":null}}") == .Ok { count: 2u64 }
+    assert aibcrt_feed(mut st_ok, "contentBlockStart", "{\"contentBlockIndex\":2,\"start\":{\"toolUse\":{\"toolUseId\":\"c1\",\"name\":\"f\"}}}") == .Ok { count: 1u64 }
+    let d_inner = "{\"toolUse\":{\"input\":\"{}\"},\"text\":null,\"reasoningContent\":null}"
+    let d_tu = "{\"contentBlockIndex\":2,\"delta\":${d_inner}}"
+    assert aibcrt_feed(mut st_ok, "contentBlockDelta", d_tu) == .Ok { count: 1u64 }
+    assert aibcrt_feed(mut st_ok, "contentBlockStop", "{\"contentBlockIndex\":2}")
+        == .Ok { count: 1u64 }
+    let stop_evs: Vec<StreamEvent> = []
+    assert feed_event_into(
+        mut st_ok,
+        "messageStop",
+        "{\"stopReason\":\"tool_use\"}",
+        mut stop_evs,
+    )? == 1u64
+    aibc_push_all(mut stop_evs, bedrock_converse_finish(mut st_ok)?)
+    let seen_c1 = false
+    for i in 0u64..stop_evs.len() {
+        if stop_evs[i] is .ToolCall { id, arguments_json, .. } {
+            if id == "c1" && arguments_json == "{}" { seen_c1 = true }
+        }
+    }
+    assert seen_c1
+}
+priv fn aibcrt_wrap_frame_bytes(hb: [u8], payload: [u8]) -> std.bytes.Bytes {
+    let total_len: u64 = AIBC_PRELUDE_LEN + hb.len() + payload.len() + 4u64
+    let out = std.bytes.Bytes.with_capacity(total_len)
+    out.push_u32_be(total_len.to_u32())
+    out.push_u32_be(hb.len().to_u32())
+    let pcrc: u32 = std.hash.crc32(out.view_range(0u64, 8u64))
+    out.push_u32_be(pcrc)
+    out.push_bytes(hb)
+    out.push_bytes(payload)
+    let mcrc: u32 = std.hash.crc32(out.view_of())
+    out.push_u32_be(mcrc)
+    out
+}
+
+priv fn aibcrt_bad_frame_keeps_offset(hb: [u8], payload: [u8]) -> bool {
+    let frame: std.bytes.Bytes = aibcrt_wrap_frame_bytes(hb, payload)
+    let buf = std.bytes.Bytes.with_capacity(3u64 + frame.len())
+    buf.push_byte(0x01u8)
+    buf.push_byte(0x02u8)
+    buf.push_byte(0x03u8)
+    buf.push_bytes(frame.view_of())
+    let at: u64 = 3u64
+    let first_ok: bool = aibc_decode_check(buf.view_of(), mut at) == .Failed { kind: .InvalidOutput, next_at: 3u64 }
+    let second_ok: bool = aibc_decode_check(buf.view_of(), mut at) == .Failed { kind: .InvalidOutput, next_at: 3u64 }
+    first_ok && second_ok && at == 3u64
+}
+
+test "aws event stream rejects CRC-valid invalid UTF-8, unknown header type, and truncated typed headers" {
+    let empty_b = std.bytes.Bytes.new()
+
+    // (a) Invalid UTF-8 payload, header name, and string header value.
+    let ok_hb = std.bytes.Bytes.new()
+    aibc_test_push_str_hdr(mut ok_hb, ":message-type", "event")
+    let bad_pay = std.bytes.Bytes.new()
+    bad_pay.push_byte(0xffu8)
+    bad_pay.push_byte(0xfeu8)
+    assert aibcrt_bad_frame_keeps_offset(ok_hb.view_of(), bad_pay.view_of())
+
+    let bad_name_hb = std.bytes.Bytes.new()
+    bad_name_hb.push_byte(1u8)
+    bad_name_hb.push_byte(0xffu8)
+    bad_name_hb.push_byte(0u8)
+    assert aibcrt_bad_frame_keeps_offset(bad_name_hb.view_of(), empty_b.view_of())
+
+    let bad_val_hb = std.bytes.Bytes.new()
+    bad_val_hb.push_byte(1u8)
+    bad_val_hb.push_byte('k')
+    bad_val_hb.push_byte(7u8)
+    bad_val_hb.push_u16_be(2u16)
+    bad_val_hb.push_byte(0xc3u8)
+    bad_val_hb.push_byte(0x28u8)
+    assert aibcrt_bad_frame_keeps_offset(bad_val_hb.view_of(), empty_b.view_of())
+
+    // (b) Unknown header value type.
+    let unk10 = std.bytes.Bytes.new()
+    unk10.push_byte(1u8)
+    unk10.push_byte('x')
+    unk10.push_byte(10u8)
+    assert aibcrt_bad_frame_keeps_offset(unk10.view_of(), empty_b.view_of())
+
+    let unk255 = std.bytes.Bytes.new()
+    unk255.push_byte(1u8)
+    unk255.push_byte('x')
+    unk255.push_byte(255u8)
+    assert aibcrt_bad_frame_keeps_offset(unk255.view_of(), empty_b.view_of())
+
+    // (c) Truncated typed header values (string len/val, binary len/val, fixed int32, fixed uuid).
+    let tr_slen = std.bytes.Bytes.new()
+    tr_slen.push_byte(1u8)
+    tr_slen.push_byte('s')
+    tr_slen.push_byte(7u8)
+    tr_slen.push_byte(0x00u8)
+    assert aibcrt_bad_frame_keeps_offset(tr_slen.view_of(), empty_b.view_of())
+
+    let tr_sval = std.bytes.Bytes.new()
+    tr_sval.push_byte(1u8)
+    tr_sval.push_byte('s')
+    tr_sval.push_byte(7u8)
+    tr_sval.push_u16_be(5u16)
+    tr_sval.push_byte('a')
+    tr_sval.push_byte('b')
+    assert aibcrt_bad_frame_keeps_offset(tr_sval.view_of(), empty_b.view_of())
+
+    let tr_blen = std.bytes.Bytes.new()
+    tr_blen.push_byte(1u8)
+    tr_blen.push_byte('b')
+    tr_blen.push_byte(6u8)
+    tr_blen.push_byte(0x00u8)
+    assert aibcrt_bad_frame_keeps_offset(tr_blen.view_of(), empty_b.view_of())
+
+    let tr_bval = std.bytes.Bytes.new()
+    tr_bval.push_byte(1u8)
+    tr_bval.push_byte('b')
+    tr_bval.push_byte(6u8)
+    tr_bval.push_u16_be(4u16)
+    tr_bval.push_byte(0xdeu8)
+    assert aibcrt_bad_frame_keeps_offset(tr_bval.view_of(), empty_b.view_of())
+
+    let tr_i32 = std.bytes.Bytes.new()
+    tr_i32.push_byte(1u8)
+    tr_i32.push_byte('i')
+    tr_i32.push_byte(4u8)
+    tr_i32.push_u16_be(0x0102u16)
+    assert aibcrt_bad_frame_keeps_offset(tr_i32.view_of(), empty_b.view_of())
+
+    let tr_uuid = std.bytes.Bytes.new()
+    tr_uuid.push_byte(1u8)
+    tr_uuid.push_byte('u')
+    tr_uuid.push_byte(9u8)
+    tr_uuid.push_u64_be(1u64)
+    assert aibcrt_bad_frame_keeps_offset(tr_uuid.view_of(), empty_b.view_of())
+}
+
+test "bedrock converse feed failure latches sealed, finished, cleared state, and replays error" {
+    let st = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\"}}") == .Ok { count: 3u64 }
+    assert aibcrt_feed(mut st, "contentBlockStart", "{\"contentBlockIndex\":1,\"start\":{\"toolUse\":{\"toolUseId\":\"c1\",\"name\":\"f\"}}}") == .Ok { count: 1u64 }
+    assert aibcrt_feed(mut st, "contentBlockDelta", "{not-json") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert stream_is_sealed(st.lifecycle) && stream_is_finished(st.lifecycle) && (st.lifecycle is .Failed)
+    assert st.blocks.len() == 0u64 && st.tools.len() == 0u64
+    assert aibcrt_feed(mut st, "messageStop", "{\"stopReason\":\"end_turn\"}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_feed(mut st, "metadata", "{\"usage\":{\"inputTokens\":1}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_strict_check(mut st) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_partial_check(mut st) == .Failed { kind: .InvalidOutput, retryable: false }
+}
+
+test "bedrock converse rejects mistyped contentBlockStart fields while a tool call is pending" {
+    let bad: Vec<str> = [
+        "{\"contentBlockIndex\":\"1\",\"start\":{}}",
+        "{\"contentBlockIndex\":-1,\"start\":{}}",
+        "{\"contentBlockIndex\":1.5,\"start\":{}}",
+        "{\"contentBlockIndex\":18446744073709551616,\"start\":{}}",
+        "{\"contentBlockIndex\":null,\"start\":{}}",
+        "{\"start\":{}}",
+        "{\"contentBlockIndex\":1,\"start\":123}",
+        "{\"contentBlockIndex\":1,\"start\":[]}",
+        "{\"contentBlockIndex\":1,\"start\":{\"toolUse\":\"bad\"}}",
+        "{\"contentBlockIndex\":1,\"start\":{\"toolUse\":{\"toolUseId\":123,\"name\":\"w\"}}}",
+        "{\"contentBlockIndex\":1,\"start\":{\"toolUse\":{\"toolUseId\":\"c1\",\"name\":true}}}",
+    ]
+    for mode: u64 in 0u64..2u64 {
+        let close_tool: bool = mode == 1u64
+        for bi: u64 in 0u64..bad.len() {
+            let st = bedrock_converse_state_new()
+            let out: Vec<StreamEvent> = []
+            let start_frame = AwsEventFrame {
+                message_type: "event",
+                event_type: "contentBlockStart",
+                exception_type: "",
+                content_type: "application/json",
+                payload: "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"c0\",\"name\":\"read\"}}}",
+            }
+            aibc_push_all(mut out, bedrock_converse_feed_frame(mut st, start_frame)?)
+            if close_tool {
+                let stop_frame = AwsEventFrame {
+                    message_type: "event",
+                    event_type: "contentBlockStop",
+                    exception_type: "",
+                    content_type: "application/json",
+                    payload: "{\"contentBlockIndex\":0}",
+                }
+                aibc_push_all(mut out, bedrock_converse_feed_frame(mut st, stop_frame)?)
+            }
+            assert aibcrt_feed(mut st, "contentBlockStart", bad[bi]) == .Failed { kind: .InvalidOutput, retryable: false }
+            assert aibcrt_feed(mut st, "messageStop", "{\"stopReason\":\"tool_use\"}") == .Failed { kind: .InvalidOutput, retryable: false }
+            assert aibcrt_finish_strict_check(mut st) == .Failed { kind: .InvalidOutput, retryable: false }
+            assert st.tools.len() == 0u64 && !ait_has_tool_call(out)
+        }
+    }
+}
+
+test "bedrock converse partial finish before any step emits Finish without StepFinish" {
+    let st = bedrock_converse_state_new()
+    let evs: Vec<StreamEvent> = bedrock_converse_finish_partial(mut st)?
+    assert aibc_count_kind(evs, "step-start") == 0u64
+    assert aibc_count_kind(evs, "step-finish") == 0u64
+    assert aibc_count_kind(evs, "finish") == 1u64
+    assert bedrock_converse_finish_partial(mut st)?.len() == 0u64
+
+    // Metadata-only frame before partial finish still omits StepFinish.
+    let st_meta = bedrock_converse_state_new()
+    let pre: Vec<StreamEvent> = bedrock_converse_feed_frame(mut st_meta, AwsEventFrame {
+        message_type: "event",
+        event_type: "metadata",
+        exception_type: "",
+        content_type: "application/json",
+        payload: "{\"usage\":{\"inputTokens\":4}}",
+    })?
+    assert pre.len() == 0u64
+    let meta_evs: Vec<StreamEvent> = bedrock_converse_finish_partial(mut st_meta)?
+    assert aibc_count_kind(meta_evs, "step-start") == 0u64
+    assert aibc_count_kind(meta_evs, "step-finish") == 0u64
+    assert aibc_count_kind(meta_evs, "finish") == 1u64
+}
+
+// --- Extracted from src/proto_bedrock_converse.blood ---
+
+// --- Unit tests (synthetic IDs only) ---
+
+@derive(Copy, Eq, Show)
+priv enum AibcErrCheck {
+    Ok { count: u64 },
+    Failed { kind: ErrorKind, retryable: bool, status: u16 },
+}
+
+@derive(Copy, Eq, Show)
+priv enum AibcDecodeCheck {
+    Frame { next_at: u64 },
+    Incomplete { next_at: u64 },
+    Failed { kind: ErrorKind, next_at: u64 },
+}
+
+priv struct AibcToolSummary {
+    id: str = "",
+    name: str = "",
+    args: str = "",
+}
+
+priv struct AibcReasoningSummary {
+    field: str = "",
+    text: str = "",
+    signature: Option<str> = .None,
+}
+
+priv struct AibcFinishSummary {
+    reason: Option<FinishReason> = .None,
+    raw: str = "",
+    usage: Usage = Usage {},
+}
+
+priv fn aibc_test_push_str_hdr(mut hb: std.bytes.Bytes, name: str, val: str) {
+    hb.push_byte(name.len().to_u8())
+    hb.push_str(name)
+    hb.push_byte(7u8)
+    hb.push_u16_be(val.len().to_u16())
+    hb.push_str(val)
+}
+
+priv fn aibc_test_encode_event(event_type: str, payload: str) -> std.bytes.Bytes {
+    let hb = std.bytes.Bytes.with_capacity(96u64)
+    aibc_test_push_str_hdr(mut hb, ":message-type", "event")
+    aibc_test_push_str_hdr(mut hb, ":event-type", event_type)
+    aibc_test_push_str_hdr(mut hb, ":content-type", "application/json")
+    let pb = std.bytes.of_str(payload)
+    aibcrt_wrap_frame_bytes(hb.view_of(), pb.view_of())
+}
+
+priv fn aibc_test_append_event(mut wire: std.bytes.Bytes, event_type: str, payload: str) {
+    let frame_b: std.bytes.Bytes = aibc_test_encode_event(event_type, payload)
+    wire.push_bytes(frame_b.view_of())
+}
+
+priv fn aibc_test_encode_exception(exc_type: str, payload: str) -> std.bytes.Bytes {
+    let hb = std.bytes.Bytes.with_capacity(96u64)
+    aibc_test_push_str_hdr(mut hb, ":message-type", "exception")
+    aibc_test_push_str_hdr(mut hb, ":exception-type", exc_type)
+    aibc_test_push_str_hdr(mut hb, ":content-type", "application/json")
+    let pb = std.bytes.of_str(payload)
+    aibcrt_wrap_frame_bytes(hb.view_of(), pb.view_of())
+}
+
+priv fn aibc_test_encode_error(code: str, message: str) -> std.bytes.Bytes {
+    let hb = std.bytes.Bytes.with_capacity(96u64)
+    aibc_test_push_str_hdr(mut hb, ":message-type", "error")
+    aibc_test_push_str_hdr(mut hb, ":error-code", code)
+    aibc_test_push_str_hdr(mut hb, ":error-message", message)
+    let pb: Vec<u8> = []
+    aibcrt_wrap_frame_bytes(hb.view_of(), pb.view_of())
+}
+
+priv fn aibc_push_all(mut dst: Vec<StreamEvent>, src: Vec<StreamEvent>) {
+    for i: u64 in 0u64..src.len() {
+        dst.push(src[i].clone())
+    }
+}
+
+priv fn aibc_decode_check(buf: [u8], mut at: u64) -> AibcDecodeCheck {
+    let out: AibcDecodeCheck = try {
+        match aws_event_stream_decode_step(buf, mut at)? {
+            .Some(_) => .Frame { next_at: at },
+            .None => .Incomplete { next_at: at },
+        }
+    } catch {
+        err => .Failed { kind: err.kind, next_at: at },
+    }
+    out
+}
+
+priv fn aibc_feed_wire_1byte(mut st: BedrockConverseState, wire: [u8], mut out: Vec<StreamEvent>) -> AibcErrCheck {
+    let acc = std.bytes.Bytes.with_capacity(wire.len())
+    let at: u64 = 0u64
+    let res: AibcErrCheck = try {
+        for i: u64 in 0u64..wire.len() {
+            acc.push_byte(wire[i])
+            loop {
+                match aws_event_stream_decode_step(acc.view_of(), mut at)? {
+                    .Some(frame) => {
+                        let evs: Vec<StreamEvent> = bedrock_converse_feed_frame(mut st, frame)?
+                        aibc_push_all(mut out, evs)
+                    }
+                    .None => break,
+                }
+            }
+        }
+        .Ok { count: at }
+    } catch {
+        err => .Failed { kind: err.kind, retryable: err.retryable, status: err.status },
+    }
+    res
+}
+
+priv fn aibc_decode_event_type(buf: [u8], mut at: u64) -> str {
+    let out: str = try {
+        match aws_event_stream_decode_step(buf, mut at)? {
+            .Some(frame) => frame.event_type,
+            .None => "INCOMPLETE",
+        }
+    } catch {
+        Error { message, .. } => "ERR:${message}",
+    }
+    out
+}
+
+priv fn aibc_feed_wire_msg(mut st: BedrockConverseState, wire: [u8]) -> str {
+    let at: u64 = 0u64
+    let out: str = try {
+        match aws_event_stream_decode_step(wire, mut at)? {
+            .Some(frame) => {
+                let _ = bedrock_converse_feed_frame(mut st, frame)?
+                "OK"
+            }
+            .None => "INCOMPLETE",
+        }
+    } catch {
+        Error { message, .. } => "ERR:${message}",
+    }
+    out
+}
+
+priv fn aibc_finish_check(mut st: BedrockConverseState, mode: FinishMode, mut out: Vec<StreamEvent>) -> AibcErrCheck {
+    let res: AibcErrCheck = try {
+        let evs: Vec<StreamEvent> = match mode {
+            .RequireReason => bedrock_converse_finish(mut st)?,
+            .AllowPartial => bedrock_converse_finish_partial(mut st)?,
+        }
+        let n: u64 = evs.len()
+        aibc_push_all(mut out, evs)
+        .Ok { count: n }
+    } catch {
+        err => .Failed { kind: err.kind, retryable: err.retryable, status: err.status },
+    }
+    res
+}
+
+priv fn aibc_count_kind(evs: Vec<StreamEvent>, tag: str) -> u64 {
+    let n: u64 = 0u64
+    for i: u64 in 0u64..evs.len() {
+        let matched: bool = match evs[i] {
+            .StepStart => tag == "step-start",
+            .ReasoningStart => tag == "r-start",
+            .ReasoningDelta => tag == "r-delta",
+            .ReasoningEnd => tag == "r-end",
+            .TextStart => tag == "t-start",
+            .TextDelta => tag == "t-delta",
+            .TextEnd => tag == "t-end",
+            .ToolInputStart => tag == "ti-start",
+            .ToolInputDelta => tag == "ti-delta",
+            .ToolInputEnd => tag == "ti-end",
+            .ToolInputError => tag == "tool-input-error",
+            .ToolCall => tag == "tool-call",
+            .StepFinish => tag == "step-finish",
+            .ToolResult => tag == "tool-result",
+            .Compaction => tag == "compaction",
+            .Finish => tag == "finish",
+        }
+        if matched { n += 1u64 }
+    }
+    n
+}
+
+priv fn aibc_join_text(evs: Vec<StreamEvent>) -> str {
+    let b = std.bytes.Bytes.new()
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .TextDelta { text, .. } {
+            b.push_str(text)
+        }
+    }
+    b.to_str() ?? ""
+}
+
+priv fn aibc_reasoning_info(evs: Vec<StreamEvent>, target_id: str) -> AibcReasoningSummary {
+    let field_s: str = ""
+    let text_b = std.bytes.Bytes.new()
+    let sig: Option<str> = .None
+    for i: u64 in 0u64..evs.len() {
+        match evs[i] {
+            .ReasoningStart { id, field } => if id == target_id { field_s = field.clone() },
+            .ReasoningDelta { id, text, .. } => if id == target_id { text_b.push_str(text) },
+            .ReasoningEnd { id, signature } => if id == target_id { sig = signature.clone() },
+            .StepStart | .TextStart | .TextDelta | .TextEnd
+            | .ToolInputStart | .ToolInputDelta | .ToolInputEnd
+            | .ToolInputError | .ToolCall | .ToolResult | .Compaction | .StepFinish | .Finish => (),
+        }
+    }
+    AibcReasoningSummary { field: field_s, text: text_b.to_str() ?? "", signature: sig }
+}
+
+priv fn aibc_first_tool(evs: Vec<StreamEvent>) -> AibcToolSummary {
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .ToolCall { id, name, arguments_json, .. } {
+            return AibcToolSummary { id: id.clone(), name: name.clone(), args: arguments_json.clone() }
+        }
+    }
+    AibcToolSummary {}
+}
+
+priv fn aibc_finish_info(evs: Vec<StreamEvent>) -> AibcFinishSummary {
+    let r: Option<FinishReason> = .None
+    let raw: str = ""
+    let u: Usage = Usage {}
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .Finish { reason, raw_reason, usage } {
+            r = .Some(reason)
+            raw = raw_reason.clone()
+            u = usage
+        }
+    }
+    AibcFinishSummary { reason: r, raw, usage: u }
+}
+
+test "bedrock converse endpoint encodes model id and defaults region" {
+    assert bedrock_converse_endpoint("us-east-1", "vendor.test-model-v1:0", true)
+        == "https://bedrock-runtime.us-east-1.amazonaws.com/model/vendor.test-model-v1%3A0/converse-stream"
+    assert bedrock_converse_endpoint("eu-central-1", "test-model", false)
+        == "https://bedrock-runtime.eu-central-1.amazonaws.com/model/test-model/converse"
+    assert bedrock_converse_endpoint("   ", "test-model:0", true)
+        == "https://bedrock-runtime.us-east-1.amazonaws.com/model/test-model%3A0/converse-stream"
+    assert bedrock_converse_endpoint("us-west-2", "arn:aws:bedrock:us-west-2:000000000000:inference-profile/test-model:0", true)
+        == "https://bedrock-runtime.us-west-2.amazonaws.com/model/arn%3Aaws%3Abedrock%3Aus-west-2%3A000000000000%3Ainference-profile%2Ftest-model%3A0/converse-stream"
+    assert bedrock_converse_endpoint("us-east-1", ".", true)
+        == "https://bedrock-runtime.us-east-1.amazonaws.com/model/%2E/converse-stream"
+    assert bedrock_converse_endpoint("us-east-1", "..", false)
+        == "https://bedrock-runtime.us-east-1.amazonaws.com/model/%2E%2E/converse"
+    assert bedrock_converse_endpoint("us-east-1", "a/./b/../c", true)
+        == "https://bedrock-runtime.us-east-1.amazonaws.com/model/a%2F%2E%2Fb%2F%2E%2E%2Fc/converse-stream"
+    assert bedrock_converse_endpoint("us-east-1", "a\\..\\b", true)
+        == "https://bedrock-runtime.us-east-1.amazonaws.com/model/a%5C%2E%2E%5Cb/converse-stream"
+    assert bedrock_converse_endpoint("us-east-1", "..model", true)
+        == "https://bedrock-runtime.us-east-1.amazonaws.com/model/..model/converse-stream"
+}
+
+test "aws event stream verifies zlib-pinned crc32, typed headers, truncation, and corruption" {
+    let sample = std.bytes.Bytes.new()
+    sample.push_str("123456789")
+    assert std.hash.crc32(sample.view_of()) == 0xcbf4_3926u32
+
+    let frame_b: std.bytes.Bytes = aibc_test_encode_event("messageStart", "{\"role\":\"assistant\"}")
+    let fv: [u8] = frame_b.view_of()
+    // Pinned against Python zlib.crc32 for the exact 118-byte messageStart frame.
+    assert fv.len() == 118u64
+    assert std.bytes.load_u32_be(fv, 8u64) == 0x96d5_fadeu32
+    assert std.bytes.load_u32_be(fv, fv.len() - 4u64) == 0x1cc6_be18u32
+
+    // Every strict prefix 0..117 returns .Incomplete without advancing `at`.
+    for cut: u64 in 0u64..fv.len() {
+        let at: u64 = 0u64
+        assert aibc_decode_check(fv[0u64..cut], mut at) == .Incomplete { next_at: 0u64 }
+    }
+    let ok_at: u64 = 0u64
+    assert aibc_decode_check(fv, mut ok_at) == .Frame { next_at: 118u64 }
+    assert aibc_decode_check(fv, mut ok_at) == .Incomplete { next_at: 118u64 }
+
+    // Bad prelude CRC32 fails without advancing `at`.
+    let bad_pre = std.bytes.Bytes.new()
+    bad_pre.push_bytes(fv)
+    let bp_orig: u8 = bad_pre.byte(8u64)
+    bad_pre.set(8u64, bp_orig ^ 0x01u8)
+    let bp_at: u64 = 0u64
+    assert aibc_decode_check(bad_pre.view_of(), mut bp_at) == .Failed { kind: .InvalidOutput, next_at: 0u64 }
+
+    // Bad message CRC32 fails without advancing `at`.
+    let bad_msg = std.bytes.Bytes.new()
+    bad_msg.push_bytes(fv)
+    let last_i: u64 = bad_msg.len() - 1u64
+    let bm_orig: u8 = bad_msg.byte(last_i)
+    bad_msg.set(last_i, bm_orig ^ 0x80u8)
+    let bm_at: u64 = 0u64
+    assert aibc_decode_check(bad_msg.view_of(), mut bm_at) == .Failed { kind: .InvalidOutput, next_at: 0u64 }
+
+    // Frame total_length below 16 fails immediately after prelude; frames above 16 MiB wait for bytes.
+    let tiny = std.bytes.Bytes.new()
+    tiny.push_u32_be(12u32)
+    tiny.push_u32_be(0u32)
+    let tiny_crc: u32 = std.hash.crc32(tiny.view_of())
+    tiny.push_u32_be(tiny_crc)
+    let t_at: u64 = 0u64
+    assert aibc_decode_check(tiny.view_of(), mut t_at) == .Failed { kind: .InvalidOutput, next_at: 0u64 }
+
+    let huge = std.bytes.Bytes.new()
+    huge.push_u32_be(16_777_217u32)
+    huge.push_u32_be(0u32)
+    let huge_crc: u32 = std.hash.crc32(huge.view_of())
+    huge.push_u32_be(huge_crc)
+    let h_at: u64 = 0u64
+    assert aibc_decode_check(huge.view_of(), mut h_at) == .Incomplete { next_at: 0u64 }
+
+    // Non-string AWS EventStream header types (0..6, 8, 9) are skipped cleanly alongside type 7.
+    let typed_hb = std.bytes.Bytes.new()
+    typed_hb.push_byte(1u8)
+    typed_hb.push_byte('a')
+    typed_hb.push_byte(0u8)
+    typed_hb.push_byte(1u8)
+    typed_hb.push_byte('b')
+    typed_hb.push_byte(1u8)
+    typed_hb.push_byte(1u8)
+    typed_hb.push_byte('c')
+    typed_hb.push_byte(2u8)
+    typed_hb.push_byte(0x7fu8)
+    typed_hb.push_byte(1u8)
+    typed_hb.push_byte('d')
+    typed_hb.push_byte(3u8)
+    typed_hb.push_u16_be(0x0102u16)
+    typed_hb.push_byte(1u8)
+    typed_hb.push_byte('e')
+    typed_hb.push_byte(4u8)
+    typed_hb.push_u32_be(42u32)
+    typed_hb.push_byte(1u8)
+    typed_hb.push_byte('f')
+    typed_hb.push_byte(5u8)
+    typed_hb.push_u64_be(99u64)
+    typed_hb.push_byte(1u8)
+    typed_hb.push_byte('g')
+    typed_hb.push_byte(6u8)
+    typed_hb.push_u16_be(2u16)
+    typed_hb.push_byte(0xdeu8)
+    typed_hb.push_byte(0xadu8)
+    typed_hb.push_byte(1u8)
+    typed_hb.push_byte('h')
+    typed_hb.push_byte(8u8)
+    typed_hb.push_u64_be(123456u64)
+    typed_hb.push_byte(1u8)
+    typed_hb.push_byte('i')
+    typed_hb.push_byte(9u8)
+    typed_hb.push_u64_be(1u64)
+    typed_hb.push_u64_be(2u64)
+    aibc_test_push_str_hdr(mut typed_hb, ":message-type", "event")
+    aibc_test_push_str_hdr(mut typed_hb, ":event-type", "messageStart")
+    let typed_pb = std.bytes.of_str("{\"role\":\"assistant\"}")
+    let typed_f: std.bytes.Bytes = aibcrt_wrap_frame_bytes(typed_hb.view_of(), typed_pb.view_of())
+    let tf_at: u64 = 0u64
+    assert aibc_decode_event_type(typed_f.view_of(), mut tf_at) == "messageStart"
+    assert tf_at == typed_f.len()
+}
+
+test "bedrock converse decodes text, padding, inclusive cache usage, and 1-byte chunking" {
+    let wire = std.bytes.Bytes.new()
+    aibc_test_append_event(mut wire, "messageStart", "{\"role\":\"assistant\",\"p\":\"pad\"}")
+    aibc_test_append_event(mut wire, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"Hello\"},\"p\":\"x\"}")
+    aibc_test_append_event(mut wire, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\" world\"}}")
+    aibc_test_append_event(mut wire, "contentBlockStop", "{\"contentBlockIndex\":0}")
+    aibc_test_append_event(mut wire, "messageStop", "{\"stopReason\":\"end_turn\"}")
+    // Late content delta after messageStop is sealed out, while trailing metadata still attaches.
+    aibc_test_append_event(mut wire, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"!IGNORED\"}}")
+    aibc_test_append_event(mut wire, "metadata", "{\"usage\":{\"inputTokens\":5,\"outputTokens\":2,\"totalTokens\":12,\"cacheReadInputTokens\":3,\"cacheWriteInputTokens\":2},\"metrics\":{\"latencyMs\":42}}")
+    aibc_test_append_event(mut wire, "metadata", "{\"metrics\":{\"latencyMs\":50}}")
+
+    let st: BedrockConverseState = bedrock_converse_state_new()
+    let evs: Vec<StreamEvent> = []
+    assert aibc_feed_wire_1byte(mut st, wire.view_of(), mut evs) == .Ok { count: wire.len() }
+    assert aibc_finish_check(mut st, .RequireReason, mut evs) == .Ok { count: 2u64 }
+    // Repeated finish and trailing frames after finish are no-ops.
+    assert aibc_finish_check(mut st, .RequireReason, mut evs) == .Ok { count: 0u64 }
+    let trailing = aibc_test_encode_event("contentBlockDelta", "{\"contentBlockIndex\":1,\"delta\":{\"text\":\"late\"}}")
+    assert aibc_feed_wire_1byte(mut st, trailing.view_of(), mut evs) == .Ok { count: trailing.len() }
+
+    assert aibc_count_kind(evs, "step-start") == 1u64
+    assert aibc_count_kind(evs, "t-start") == 1u64
+    assert aibc_count_kind(evs, "t-end") == 1u64
+    assert aibc_count_kind(evs, "finish") == 1u64
+    assert aibc_join_text(evs) == "Hello world"
+
+    let fin: AibcFinishSummary = aibc_finish_info(evs)
+    assert fin.reason == .Some(.Stop)
+    assert fin.raw == "end_turn"
+    assert fin.usage.input_tokens == 10u64
+    assert fin.usage.output_tokens == 2u64
+    assert fin.usage.cache_read_tokens == 3u64
+    assert fin.usage.cache_write_tokens == 2u64
+    assert fin.usage.total_tokens == 12u64
+}
+
+test "bedrock converse decodes tool use, signed reasoning, and chunked redacted reasoning" {
+    let wire = std.bytes.Bytes.new()
+    aibc_test_append_event(mut wire, "messageStart", "{\"role\":\"assistant\"}")
+    aibc_test_append_event(mut wire, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"text\":\"Plan: \"}}}")
+    aibc_test_append_event(mut wire, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"text\":\"check\"}}}")
+    aibc_test_append_event(mut wire, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"signature\":\"sig-test-1\"}}}")
+    aibc_test_append_event(mut wire, "contentBlockStop", "{\"contentBlockIndex\":0}")
+    // Chunked base64 redactedContent: "AQ==" ([1]) + "AgM=" ([2, 3]) -> "AQID".
+    aibc_test_append_event(mut wire, "contentBlockDelta", "{\"contentBlockIndex\":1,\"delta\":{\"reasoningContent\":{\"redactedContent\":\"AQ==\"}}}")
+    aibc_test_append_event(mut wire, "contentBlockDelta", "{\"contentBlockIndex\":1,\"delta\":{\"reasoningContent\":{\"redactedContent\":\"AgM=\"}}}")
+    aibc_test_append_event(mut wire, "contentBlockStop", "{\"contentBlockIndex\":1}")
+    // Tool use streamed across two input chunks.
+    aibc_test_append_event(mut wire, "contentBlockStart", "{\"contentBlockIndex\":2,\"start\":{\"toolUse\":{\"toolUseId\":\"tool_1\",\"name\":\"get_weather\"}}}")
+    aibc_test_append_event(mut wire, "contentBlockDelta", "{\"contentBlockIndex\":2,\"delta\":{\"toolUse\":{\"input\":\"{\\\"city\\\":\"}}}")
+    aibc_test_append_event(mut wire, "contentBlockDelta", "{\"contentBlockIndex\":2,\"delta\":{\"toolUse\":{\"input\":\"\\\"NYC\\\"}\"}}}")
+    aibc_test_append_event(mut wire, "contentBlockStop", "{\"contentBlockIndex\":2}")
+    // Upstream promotes end_turn to ToolCalls when a tool call was emitted.
+    aibc_test_append_event(mut wire, "messageStop", "{\"stopReason\":\"end_turn\"}")
+    aibc_test_append_event(mut wire, "metadata", "{\"usage\":{\"inputTokens\":4,\"outputTokens\":6}}")
+
+    let st: BedrockConverseState = bedrock_converse_state_new()
+    let evs: Vec<StreamEvent> = []
+    assert aibc_feed_wire_1byte(mut st, wire.view_of(), mut evs) == .Ok { count: wire.len() }
+    assert aibc_finish_check(mut st, .RequireReason, mut evs) == .Ok { count: 2u64 }
+
+    let r0: AibcReasoningSummary = aibc_reasoning_info(evs, "r_0")
+    assert r0.field == "reasoning_content"
+    assert r0.text == "Plan: check"
+    assert r0.signature == .Some("sig-test-1")
+
+    let r1: AibcReasoningSummary = aibc_reasoning_info(evs, "r_1")
+    assert r1.field == "redacted_thinking"
+    assert r1.text == ""
+    assert r1.signature == .Some("AQID")
+
+    assert aibc_count_kind(evs, "ti-start") == 1u64
+    assert aibc_count_kind(evs, "ti-delta") == 2u64
+    assert aibc_count_kind(evs, "ti-end") == 1u64
+    assert aibc_count_kind(evs, "tool-call") == 1u64
+    let tc: AibcToolSummary = aibc_first_tool(evs)
+    assert tc.id == "tool_1"
+    assert tc.name == "get_weather"
+    assert tc.args == "{\"city\":\"NYC\"}"
+
+    let fin: AibcFinishSummary = aibc_finish_info(evs)
+    assert fin.reason == .Some(.ToolCalls)
+    assert fin.raw == "end_turn"
+    assert fin.usage.total_tokens == 10u64
+}
+
+test "bedrock converse classifies exceptions/errors, latches feed errors, and supports partial finish" {
+    // Throttling exception -> RateLimit, retryable, latched across subsequent feed & finish.
+    let st_thr: BedrockConverseState = bedrock_converse_state_new()
+    let evs_thr: Vec<StreamEvent> = []
+    let thr_f = aibc_test_encode_exception("throttlingException", "{\"message\":\"Slow down\"}")
+    assert aibc_feed_wire_1byte(mut st_thr, thr_f.view_of(), mut evs_thr)
+        == .Failed { kind: .RateLimit, retryable: true, status: 0u16 }
+    let ok_f = aibc_test_encode_event("messageStop", "{\"stopReason\":\"end_turn\"}")
+    assert aibc_feed_wire_1byte(mut st_thr, ok_f.view_of(), mut evs_thr)
+        == .Failed { kind: .RateLimit, retryable: true, status: 0u16 }
+    assert aibc_finish_check(mut st_thr, .RequireReason, mut evs_thr)
+        == .Failed { kind: .RateLimit, retryable: true, status: 0u16 }
+    assert aibc_finish_check(mut st_thr, .AllowPartial, mut evs_thr)
+        == .Failed { kind: .RateLimit, retryable: true, status: 0u16 }
+
+    // Model stream exception respects originalStatusCode 400 vs 500 and originalMessage.
+    let st_400: BedrockConverseState = bedrock_converse_state_new()
+    let evs_400: Vec<StreamEvent> = []
+    let f_400 = aibc_test_encode_exception("modelStreamErrorException", "{\"originalMessage\":\"Upstream rejected request\",\"originalStatusCode\":400}")
+    assert aibc_feed_wire_1byte(mut st_400, f_400.view_of(), mut evs_400)
+        == .Failed { kind: .InvalidRequest, retryable: false, status: 400u16 }
+
+    let st_500: BedrockConverseState = bedrock_converse_state_new()
+    let evs_500: Vec<StreamEvent> = []
+    let f_500 = aibc_test_encode_exception("modelStreamErrorException", "{\"originalMessage\":\"Upstream model failed\",\"originalStatusCode\":500}")
+    assert aibc_feed_wire_1byte(mut st_500, f_500.view_of(), mut evs_500)
+        == .Failed { kind: .ProviderInternal, retryable: true, status: 500u16 }
+
+    // Validation exception for input-too-long maps to ContextOverflow.
+    let st_ctx: BedrockConverseState = bedrock_converse_state_new()
+    let evs_ctx: Vec<StreamEvent> = []
+    let f_ctx = aibc_test_encode_exception("validationException", "{\"message\":\"Input is too long for requested model\"}")
+    assert aibc_feed_wire_1byte(mut st_ctx, f_ctx.view_of(), mut evs_ctx)
+        == .Failed { kind: .ContextOverflow, retryable: false, status: 0u16 }
+
+    // Unmodeled AWS event-stream error frame carries "code: message" with InvalidOutput.
+    let st_err: BedrockConverseState = bedrock_converse_state_new()
+    let f_err = aibc_test_encode_error("BadStream", "Stream failed")
+    assert aibc_feed_wire_msg(mut st_err, f_err.view_of()) == "ERR:BadStream: Stream failed"
+
+    // Malformed stopReason fails with InvalidOutput.
+    let st_bad_stop: BedrockConverseState = bedrock_converse_state_new()
+    let evs_bs: Vec<StreamEvent> = []
+    let f_bs = aibc_test_encode_event("messageStop", "{\"stopReason\":\"malformed_tool_use\"}")
+    assert aibc_feed_wire_1byte(mut st_bad_stop, f_bs.view_of(), mut evs_bs)
+        == .Failed { kind: .InvalidOutput, retryable: false, status: 0u16 }
+    let st_bad_out = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_bad_out, "messageStop", "{\"stopReason\":\"malformed_model_output\"}")
+        == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aibcrt_finish_strict_check(mut st_bad_out) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Usage overflow (input + cacheRead, and input + output without totalTokens) fails and latches.
+    let st_ovf_cr = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_ovf_cr, "metadata", "{\"usage\":{\"inputTokens\":18446744073709551615,\"cacheReadInputTokens\":1}}")
+        == .Failed { kind: .InvalidOutput, retryable: false }
+    assert st_ovf_cr.usage.input_tokens == 0u64 && st_ovf_cr.usage.cache_read_tokens == 0u64
+    assert aibcrt_finish_strict_check(mut st_ovf_cr) == .Failed { kind: .InvalidOutput, retryable: false }
+    let st_ovf_tot = bedrock_converse_state_new()
+    assert aibcrt_feed(mut st_ovf_tot, "metadata", "{\"usage\":{\"inputTokens\":18446744073709551615,\"outputTokens\":1}}")
+        == .Failed { kind: .InvalidOutput, retryable: false }
+    assert st_ovf_tot.usage.total_tokens == 0u64
+
+    // Invalid base64 in redactedContent fails with InvalidOutput.
+    let st_b64: BedrockConverseState = bedrock_converse_state_new()
+    let evs_b64: Vec<StreamEvent> = []
+    let f_b64 = aibc_test_encode_event("contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"redactedContent\":\"!!!bad\"}}}")
+    assert aibc_feed_wire_1byte(mut st_b64, f_b64.view_of(), mut evs_b64)
+        == .Failed { kind: .InvalidOutput, retryable: false, status: 0u16 }
+
+    // Strict finish fails without messageStop; partial finish closes text and suppresses tool calls.
+    let st_part: BedrockConverseState = bedrock_converse_state_new()
+    let evs_part: Vec<StreamEvent> = []
+    let part_wire = std.bytes.Bytes.new()
+    aibc_test_append_event(mut part_wire, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"hi\"}}")
+    aibc_test_append_event(mut part_wire, "contentBlockStart", "{\"contentBlockIndex\":1,\"start\":{\"toolUse\":{\"toolUseId\":\"t_1\",\"name\":\"fn\"}}}")
+    aibc_test_append_event(mut part_wire, "contentBlockDelta", "{\"contentBlockIndex\":1,\"delta\":{\"toolUse\":{\"input\":\"{}\"}}}")
+    assert aibc_feed_wire_1byte(mut st_part, part_wire.view_of(), mut evs_part) == .Ok { count: part_wire.len() }
+    assert aibc_finish_check(mut st_part, .RequireReason, mut evs_part)
+        == .Failed { kind: .IncompleteStream, retryable: true, status: 0u16 }
+    assert aibc_finish_check(mut st_part, .AllowPartial, mut evs_part) == .Ok { count: 3u64 }
+    assert aibc_count_kind(evs_part, "t-end") == 1u64
+    assert aibc_count_kind(evs_part, "ti-start") == 1u64
+    assert aibc_count_kind(evs_part, "ti-end") == 0u64
+    assert aibc_count_kind(evs_part, "tool-call") == 0u64
+    assert aibc_count_kind(evs_part, "finish") == 1u64
+}
+
+test "bedrock converse supports pre-stop metadata, extra stop reasons, and redacted data delta" {
+    let st: BedrockConverseState = bedrock_converse_state_new()
+    let evs: Vec<StreamEvent> = []
+    let f_meta = AwsEventFrame {
+        message_type: "event",
+        event_type: "metadata",
+        exception_type: "",
+        content_type: "application/json",
+        payload: "{\"usage\":{\"inputTokens\":7,\"outputTokens\":3,\"totalTokens\":10}}",
+    }
+    let f_red = AwsEventFrame {
+        message_type: "event",
+        event_type: "contentBlockDelta",
+        exception_type: "",
+        content_type: "application/json",
+        payload: "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"data\":\"cmVkYWN0ZWQ=\"}}}",
+    }
+    let f_stop = AwsEventFrame {
+        message_type: "event",
+        event_type: "messageStop",
+        exception_type: "",
+        content_type: "application/json",
+        payload: "{\"stopReason\":\"model_context_window_exceeded\"}",
+    }
+    let r1: AibcErrCheck = try {
+        let e1: Vec<StreamEvent> = bedrock_converse_feed_frame(mut st, f_meta)?
+        aibc_push_all(mut evs, e1)
+        let e2: Vec<StreamEvent> = bedrock_converse_feed_frame(mut st, f_red)?
+        aibc_push_all(mut evs, e2)
+        let e3: Vec<StreamEvent> = bedrock_converse_feed_frame(mut st, f_stop)?
+        aibc_push_all(mut evs, e3)
+        .Ok { count: evs.len() }
+    } catch {
+        err => .Failed { kind: err.kind, retryable: err.retryable, status: err.status },
+    }
+    // StepStart, ReasoningStart, and empty ReasoningDelta carrying the `data` metadata (matches bedrock-converse.ts).
+    assert r1 == .Ok { count: 3u64 }
+    assert aibc_finish_check(mut st, .RequireReason, mut evs) == .Ok { count: 3u64 }
+    let r0: AibcReasoningSummary = aibc_reasoning_info(evs, "r_0")
+    assert r0.field == "redacted_thinking"
+    assert r0.signature == .Some("cmVkYWN0ZWQ=")
+    let fin: AibcFinishSummary = aibc_finish_info(evs)
+    assert fin.reason == .Some(.Length)
+    assert fin.usage.input_tokens == 7u64
+    assert fin.usage.total_tokens == 10u64
+
+    let st_g: BedrockConverseState = bedrock_converse_state_new()
+    let evs_g: Vec<StreamEvent> = []
+    let fg = aibc_test_encode_event("messageStop", "{\"stopReason\":\"guardrail_intervened\"}")
+    assert aibc_feed_wire_1byte(mut st_g, fg.view_of(), mut evs_g) == .Ok { count: fg.len() }
+    assert aibc_finish_check(mut st_g, .RequireReason, mut evs_g) == .Ok { count: 2u64 }
+    assert aibc_finish_info(evs_g).reason == .Some(.ContentFilter)
+}
+
+priv fn feed_event_into(
+    mut st: BedrockConverseState,
+    event_type: str,
+    payload: str,
+    mut out: Vec<StreamEvent>,
+) -> u64 fails { Error } {
+    let frame = AwsEventFrame {
+        message_type: "event",
+        event_type: event_type.clone(),
+        exception_type: "",
+        content_type: "application/json",
+        payload: payload.clone(),
+    }
+    let evs = bedrock_converse_feed_frame(mut st, frame)?
+    let n = evs.len()
+    aibc_push_all(mut out, evs)
+    n
+}
+
+priv fn format_stream_tags(evs: Vec<StreamEvent>) -> str {
+    let b = std.bytes.Bytes.new()
+    for i in 0u64..evs.len() {
+        let tag = match evs[i] {
+            .StepStart | .StepFinish => "",
+            .ReasoningStart { id, .. } => "r-start:${id}",
+            .ReasoningDelta { id, .. } => "r-delta:${id}",
+            .ReasoningEnd { id, .. } => "r-end:${id}",
+            .TextStart { id } => "t-start:${id}",
+            .TextDelta { id, .. } => "t-delta:${id}",
+            .TextEnd { id, .. } => "t-end:${id}",
+            .ToolInputStart { id, .. } => "ti-start:${id}",
+            .ToolInputDelta { id, .. } => "ti-delta:${id}",
+            .ToolInputEnd { id, .. } => "ti-end:${id}",
+            .ToolInputError { id, .. } => "ti-err:${id}",
+            .ToolCall { id, .. } => "tc:${id}",
+            .ToolResult => "tool-result",
+            .Compaction => "compaction",
+            .Finish => "finish",
+        }
+        if tag.len() > 0u64 {
+            if b.len() > 0u64 { b.push_byte(',') }
+            b.push_str(tag)
+        }
+    }
+    b.to_str() ?? ""
+}
+
+priv fn tool_start_payload(idx: u64, id: str, name: str) -> str {
+    let tu = "{\"toolUseId\":\"${id}\",\"name\":\"${name}\"}"
+    "{\"contentBlockIndex\":${idx},\"start\":{\"toolUse\":${tu}}}"
+}
+
+priv fn tool_delta_payload(idx: u64, input_json_escaped: str) -> str {
+    "{\"contentBlockIndex\":${idx},\"delta\":{\"toolUse\":{\"input\":\"${input_json_escaped}\"}}}"
+}
+
+priv fn encode_error_kind(req: Request, opts: BedrockConverseOptions) -> Option<ErrorKind> {
+    let res: Option<ErrorKind> = try {
+        let _ = bedrock_converse_encode_request(req, opts)?
+        .None
+    } catch {
+        err => .Some(err.kind),
+    }
+    res
+}
+
+priv fn count_occurrences(hay: str, needle: str) -> u64 {
+    let count = 0u64
+    let pos = 0u64
+    let nlen = needle.len()
+    if nlen == 0u64 { return 0u64 }
+    while pos <= hay.len() {
+        let .Some(found) = ais_find_from(hay, needle, pos) else { break }
+        count += 1u64
+        pos = found + nlen
+    }
+    count
+}
+
+priv fn user_text_message(text: str) -> Message {
+    Message { role: .User, parts: [.Text { text: text.clone() }] }
+}
+
+priv fn decode_encoded_body(raw: str) -> std.json.Value fails { Error } {
+    ais_decode_json_obj(raw, "encoded bedrock body")?
+}
+
+test "bedrock converse emits ToolInputError for malformed closed tool JSON and discards unclosed tools" {
+    // Malformed closed tool JSON emits ToolInputEnd + ToolInputError immediately on stop and
+    // promotes end_turn to ToolCalls (matches upstream bedrock-converse.test.ts).
+    let st_bad = bedrock_converse_state_new()
+    let evs_bad: Vec<StreamEvent> = []
+    let _ = feed_event_into(mut st_bad, "messageStart", "{\"role\":\"assistant\"}", mut evs_bad)?
+    let _ = feed_event_into(
+        mut st_bad,
+        "contentBlockStart",
+        tool_start_payload(0u64, "t_bad", "search"),
+        mut evs_bad,
+    )?
+    let _ = feed_event_into(
+        mut st_bad,
+        "contentBlockDelta",
+        tool_delta_payload(0u64, "{\\\"q\\\":\\\"partial"),
+        mut evs_bad,
+    )?
+    let _ = feed_event_into(mut st_bad, "contentBlockStop", "{\"contentBlockIndex\":0}", mut evs_bad)?
+    assert format_stream_tags(evs_bad) == "ti-start:t_bad,ti-delta:t_bad,ti-end:t_bad,ti-err:t_bad"
+    let saw_err = false
+    for i in 0u64..evs_bad.len() {
+        if evs_bad[i] is .ToolInputError { id, name, raw_input, error } {
+            assert id == "t_bad"
+            assert name == "search"
+            assert raw_input == "{\"q\":\"partial"
+            assert error.len() > 0u64
+            saw_err = true
+        }
+    }
+    assert saw_err
+    let _ = feed_event_into(mut st_bad, "messageStop", "{\"stopReason\":\"end_turn\"}", mut evs_bad)?
+    aibc_push_all(mut evs_bad, bedrock_converse_finish(mut st_bad)?)
+    assert aibc_count_kind(evs_bad, "tool-call") == 0u64
+    let fin_bad = aibc_finish_info(evs_bad)
+    assert fin_bad.reason == .Some(.ToolCalls) && fin_bad.raw == "end_turn"
+
+    // Trailing tokens after a JSON value also emit ToolInputError without failing the stream.
+    let trail_wire = std.bytes.Bytes.new()
+    aibc_test_append_event(
+        mut trail_wire,
+        "contentBlockStart",
+        tool_start_payload(0u64, "t_tr", "search"),
+    )
+    aibc_test_append_event(
+        mut trail_wire,
+        "contentBlockDelta",
+        tool_delta_payload(0u64, "{} junk"),
+    )
+    aibc_test_append_event(mut trail_wire, "contentBlockStop", "{\"contentBlockIndex\":0}")
+    aibc_test_append_event(mut trail_wire, "messageStop", "{\"stopReason\":\"tool_use\"}")
+    let st_tr = bedrock_converse_state_new()
+    let evs_tr: Vec<StreamEvent> = []
+    assert aibc_feed_wire_1byte(mut st_tr, trail_wire.view_of(), mut evs_tr)
+        == .Ok { count: trail_wire.len() }
+    assert aibc_finish_check(mut st_tr, .RequireReason, mut evs_tr) == .Ok { count: 2u64 }
+    assert aibc_count_kind(evs_tr, "ti-end") == 1u64
+    assert aibc_count_kind(evs_tr, "tool-input-error") == 1u64
+    assert aibc_count_kind(evs_tr, "tool-call") == 0u64
+    assert aibc_finish_info(evs_tr).reason == .Some(.ToolCalls)
+
+    // Overlapping invalid t1 closing while valid t0 is held must not release t0 before max_tokens.
+    let st_ov = bedrock_converse_state_new()
+    let evs_ov: Vec<StreamEvent> = []
+    let _ = feed_event_into(mut st_ov, "contentBlockStart", tool_start_payload(0u64, "t0", "a"), mut evs_ov)?
+    let _ = feed_event_into(mut st_ov, "contentBlockStart", tool_start_payload(1u64, "t1", "b"), mut evs_ov)?
+    let _ = feed_event_into(mut st_ov, "contentBlockDelta", tool_delta_payload(0u64, "{}"), mut evs_ov)?
+    let _ = feed_event_into(mut st_ov, "contentBlockDelta", tool_delta_payload(1u64, "{bad"), mut evs_ov)?
+    let _ = feed_event_into(mut st_ov, "contentBlockStop", "{\"contentBlockIndex\":0}", mut evs_ov)?
+    let _ = feed_event_into(mut st_ov, "contentBlockStop", "{\"contentBlockIndex\":1}", mut evs_ov)?
+    assert aibc_count_kind(evs_ov, "tool-call") == 0u64
+    assert aibc_count_kind(evs_ov, "tool-input-error") == 1u64
+    let _ = feed_event_into(mut st_ov, "messageStop", "{\"stopReason\":\"max_tokens\"}", mut evs_ov)?
+    aibc_push_all(mut evs_ov, bedrock_converse_finish(mut st_ov)?)
+    assert aibc_count_kind(evs_ov, "tool-call") == 0u64
+    assert aibc_finish_info(evs_ov).reason == .Some(.Length)
+
+    let empty_wire = std.bytes.Bytes.new()
+    aibc_test_append_event(
+        mut empty_wire,
+        "contentBlockStart",
+        tool_start_payload(0u64, "t_ok", "ping"),
+    )
+    aibc_test_append_event(mut empty_wire, "contentBlockStop", "{\"contentBlockIndex\":0}")
+    aibc_test_append_event(mut empty_wire, "messageStop", "{\"stopReason\":\"tool_use\"}")
+    let st_ok = bedrock_converse_state_new()
+    let evs_ok: Vec<StreamEvent> = []
+    assert aibc_feed_wire_1byte(mut st_ok, empty_wire.view_of(), mut evs_ok)
+        == .Ok { count: empty_wire.len() }
+    assert aibc_finish_check(mut st_ok, .RequireReason, mut evs_ok) == .Ok { count: 2u64 }
+    assert aibc_first_tool(evs_ok).args == "{}"
+
+    // Closed first tool releases when second starts; unclosed second tool is discarded on end.
+    let sup_wire = std.bytes.Bytes.new()
+    aibc_test_append_event(
+        mut sup_wire,
+        "contentBlockStart",
+        tool_start_payload(0u64, "t_closed", "a"),
+    )
+    aibc_test_append_event(mut sup_wire, "contentBlockStop", "{\"contentBlockIndex\":0}")
+    aibc_test_append_event(
+        mut sup_wire,
+        "contentBlockStart",
+        tool_start_payload(1u64, "t_open", "b"),
+    )
+    aibc_test_append_event(
+        mut sup_wire,
+        "contentBlockDelta",
+        tool_delta_payload(1u64, "{\\\"q\\\":\\\"partial"),
+    )
+    aibc_test_append_event(mut sup_wire, "messageStop", "{\"stopReason\":\"max_tokens\"}")
+    let st_sup = bedrock_converse_state_new()
+    let evs_sup: Vec<StreamEvent> = []
+    assert aibc_feed_wire_1byte(mut st_sup, sup_wire.view_of(), mut evs_sup)
+        == .Ok { count: sup_wire.len() }
+    assert aibc_finish_check(mut st_sup, .RequireReason, mut evs_sup) == .Ok { count: 2u64 }
+    assert aibc_count_kind(evs_sup, "ti-start") == 2u64
+    assert aibc_count_kind(evs_sup, "ti-end") == 1u64
+    assert aibc_count_kind(evs_sup, "tool-call") == 1u64
+    assert aibc_count_kind(evs_sup, "tool-input-error") == 0u64
+    assert aibc_first_tool(evs_sup).id == "t_closed"
+}
+
+test "bedrock converse drops held tool call on unsafe stop reasons" {
+    let reasons = [
+        "content_filtered",
+        "guardrail_intervened",
+        "max_tokens",
+        "model_context_window_exceeded",
+    ]
+    let expected: Vec<FinishReason> = [
+        .ContentFilter,
+        .ContentFilter,
+        .Length,
+        .Length,
+    ]
+    for i in 0u64..reasons.len() {
+        let raw = reasons[i].clone()
+        let wire = std.bytes.Bytes.new()
+        aibc_test_append_event(mut wire, "messageStart", "{\"role\":\"assistant\"}")
+        aibc_test_append_event(
+            mut wire,
+            "contentBlockStart",
+            tool_start_payload(0u64, "tooluse_1", "shell"),
+        )
+        aibc_test_append_event(
+            mut wire,
+            "contentBlockDelta",
+            tool_delta_payload(0u64, "{\\\"cmd\\\":\\\"echo hi\\\"}"),
+        )
+        aibc_test_append_event(mut wire, "contentBlockStop", "{\"contentBlockIndex\":0}")
+        aibc_test_append_event(mut wire, "messageStop", "{\"stopReason\":\"${raw}\"}")
+        aibc_test_append_event(
+            mut wire,
+            "metadata",
+            "{\"usage\":{\"inputTokens\":1,\"outputTokens\":1,\"totalTokens\":2}}",
+        )
+        let st = bedrock_converse_state_new()
+        let evs: Vec<StreamEvent> = []
+        assert aibc_feed_wire_1byte(mut st, wire.view_of(), mut evs) == .Ok { count: wire.len() }
+        assert aibc_finish_check(mut st, .RequireReason, mut evs) == .Ok { count: 2u64 }
+        assert aibc_count_kind(evs, "ti-end") == 1u64
+        assert aibc_count_kind(evs, "tool-call") == 0u64
+        let fin = aibc_finish_info(evs)
+        assert fin.reason == .Some(expected[i])
+        assert fin.raw == raw
+    }
+
+    // Truncated JSON inside a closed call emits ToolInputEnd + ToolInputError immediately on stop,
+    // emits no ToolCall, and preserves Length when stopReason is max_tokens.
+    let st_trunc = bedrock_converse_state_new()
+    let evs_trunc: Vec<StreamEvent> = []
+    let _ = feed_event_into(
+        mut st_trunc,
+        "contentBlockStart",
+        tool_start_payload(0u64, "t_cut", "shell"),
+        mut evs_trunc,
+    )?
+    let _ = feed_event_into(
+        mut st_trunc,
+        "contentBlockDelta",
+        tool_delta_payload(0u64, "{\\\"cmd\\\":\\\"unterm"),
+        mut evs_trunc,
+    )?
+    let _ = feed_event_into(
+        mut st_trunc,
+        "contentBlockStop",
+        "{\"contentBlockIndex\":0}",
+        mut evs_trunc,
+    )?
+    assert aibc_count_kind(evs_trunc, "ti-end") == 1u64
+    assert aibc_count_kind(evs_trunc, "tool-input-error") == 1u64
+    let _ = feed_event_into(
+        mut st_trunc,
+        "messageStop",
+        "{\"stopReason\":\"max_tokens\"}",
+        mut evs_trunc,
+    )?
+    aibc_push_all(mut evs_trunc, bedrock_converse_finish(mut st_trunc)?)
+    assert aibc_count_kind(evs_trunc, "tool-call") == 0u64
+    assert aibc_finish_info(evs_trunc).reason == .Some(.Length)
+}
+
+priv fn run_parallel_tool_stream(stop_reason: str) -> Vec<StreamEvent> fails { Error } {
+    let st = bedrock_converse_state_new()
+    let evs: Vec<StreamEvent> = []
+    let _ = feed_event_into(mut st, "messageStart", "{\"role\":\"assistant\"}", mut evs)?
+    let _ = feed_event_into(
+        mut st,
+        "contentBlockStart",
+        tool_start_payload(0u64, "call_1", "weather"),
+        mut evs,
+    )?
+    let _ = feed_event_into(
+        mut st,
+        "contentBlockDelta",
+        tool_delta_payload(0u64, "{\\\"city\\\":\\\"Paris\\\"}"),
+        mut evs,
+    )?
+    let _ = feed_event_into(
+        mut st,
+        "contentBlockStop",
+        "{\"contentBlockIndex\":0}",
+        mut evs,
+    )?
+    let _ = feed_event_into(
+        mut st,
+        "contentBlockStart",
+        tool_start_payload(1u64, "call_2", "weather"),
+        mut evs,
+    )?
+    let _ = feed_event_into(
+        mut st,
+        "contentBlockDelta",
+        tool_delta_payload(1u64, "{\\\"city\\\":\\\"London\\\"}"),
+        mut evs,
+    )?
+    let _ = feed_event_into(
+        mut st,
+        "contentBlockStop",
+        "{\"contentBlockIndex\":1}",
+        mut evs,
+    )?
+    let _ = feed_event_into(
+        mut st,
+        "messageStop",
+        "{\"stopReason\":\"${stop_reason}\"}",
+        mut evs,
+    )?
+    aibc_push_all(mut evs, bedrock_converse_finish(mut st)?)
+    evs
+}
+
+test "bedrock converse deferred tool-call release ordering and unclosed discard" {
+    let ok_evs = run_parallel_tool_stream("tool_use")?
+    let p1 = "ti-start:call_1,ti-delta:call_1,ti-end:call_1,tc:call_1"
+    let p2 = "ti-start:call_2,ti-delta:call_2,ti-end:call_2"
+    assert format_stream_tags(ok_evs) == "${p1},${p2},tc:call_2,finish"
+
+    let cf_evs = run_parallel_tool_stream("content_filtered")?
+    assert format_stream_tags(cf_evs) == "${p1},${p2},finish"
+    assert aibc_first_tool(cf_evs).id == "call_1"
+
+    let mt_evs = run_parallel_tool_stream("max_tokens")?
+    assert format_stream_tags(mt_evs) == "${p1},${p2},finish"
+    assert aibc_first_tool(mt_evs).id == "call_1"
+
+    // Text delta without contentBlockStart releases held tool call before TextStart.
+    let st_txt = bedrock_converse_state_new()
+    let evs_txt: Vec<StreamEvent> = []
+    let _ = feed_event_into(
+        mut st_txt,
+        "contentBlockStart",
+        tool_start_payload(0u64, "call_1", "lookup"),
+        mut evs_txt,
+    )?
+    let _ = feed_event_into(
+        mut st_txt,
+        "contentBlockDelta",
+        tool_delta_payload(0u64, "{\\\"q\\\":\\\"a\\\"}"),
+        mut evs_txt,
+    )?
+    let _ = feed_event_into(
+        mut st_txt,
+        "contentBlockStop",
+        "{\"contentBlockIndex\":0}",
+        mut evs_txt,
+    )?
+    let _ = feed_event_into(
+        mut st_txt,
+        "contentBlockDelta",
+        "{\"contentBlockIndex\":1,\"delta\":{\"text\":\"Checking...\"}}",
+        mut evs_txt,
+    )?
+    let _ = feed_event_into(
+        mut st_txt,
+        "contentBlockStop",
+        "{\"contentBlockIndex\":1}",
+        mut evs_txt,
+    )?
+    let _ = feed_event_into(
+        mut st_txt,
+        "messageStop",
+        "{\"stopReason\":\"end_turn\"}",
+        mut evs_txt,
+    )?
+    aibc_push_all(mut evs_txt, bedrock_converse_finish(mut st_txt)?)
+    assert format_stream_tags(evs_txt) == "${p1},t-start:t_1,t-delta:t_1,t-end:t_1,finish"
+    let fin_txt = aibc_finish_info(evs_txt)
+    assert fin_txt.reason == .Some(.ToolCalls) && fin_txt.raw == "end_turn"
+
+    // Opening reasoning delta and non-tool contentBlockStart also release a held call.
+    let st_r = bedrock_converse_state_new()
+    let evs_r: Vec<StreamEvent> = []
+    let _ = feed_event_into(
+        mut st_r,
+        "contentBlockStart",
+        tool_start_payload(0u64, "c_r", "lookup"),
+        mut evs_r,
+    )?
+    let _ = feed_event_into(
+        mut st_r,
+        "contentBlockStop",
+        "{\"contentBlockIndex\":0}",
+        mut evs_r,
+    )?
+    let _ = feed_event_into(
+        mut st_r,
+        "contentBlockDelta",
+        "{\"contentBlockIndex\":1,\"delta\":{\"reasoningContent\":{\"text\":\"next\"}}}",
+        mut evs_r,
+    )?
+    let _ = feed_event_into(
+        mut st_r,
+        "messageStop",
+        "{\"stopReason\":\"max_tokens\"}",
+        mut evs_r,
+    )?
+    aibc_push_all(mut evs_r, bedrock_converse_finish(mut st_r)?)
+    assert format_stream_tags(evs_r)
+        == "ti-start:c_r,ti-end:c_r,tc:c_r,r-start:r_1,r-delta:r_1,r-end:r_1,finish"
+
+    let st_nt = bedrock_converse_state_new()
+    let evs_nt: Vec<StreamEvent> = []
+    let _ = feed_event_into(
+        mut st_nt,
+        "contentBlockStart",
+        tool_start_payload(0u64, "c_nt", "lookup"),
+        mut evs_nt,
+    )?
+    let _ = feed_event_into(
+        mut st_nt,
+        "contentBlockStop",
+        "{\"contentBlockIndex\":0}",
+        mut evs_nt,
+    )?
+    assert feed_event_into(
+        mut st_nt,
+        "contentBlockStart",
+        "{\"contentBlockIndex\":1,\"start\":{}}",
+        mut evs_nt,
+    )? == 1u64
+    assert aibc_count_kind(evs_nt, "tool-call") == 1u64
+
+    // Unclosed tool call at stream end is discarded and does not promote end_turn.
+    let st_u = bedrock_converse_state_new()
+    let evs_u: Vec<StreamEvent> = []
+    let _ = feed_event_into(
+        mut st_u,
+        "contentBlockStart",
+        tool_start_payload(0u64, "c_open", "lookup"),
+        mut evs_u,
+    )?
+    let _ = feed_event_into(
+        mut st_u,
+        "contentBlockDelta",
+        tool_delta_payload(0u64, "{}"),
+        mut evs_u,
+    )?
+    let _ = feed_event_into(
+        mut st_u,
+        "messageStop",
+        "{\"stopReason\":\"end_turn\"}",
+        mut evs_u,
+    )?
+    aibc_push_all(mut evs_u, bedrock_converse_finish(mut st_u)?)
+    assert aibc_count_kind(evs_u, "ti-start") == 1u64
+    assert aibc_count_kind(evs_u, "ti-end") == 0u64
+    assert aibc_count_kind(evs_u, "tool-call") == 0u64
+    assert aibc_count_kind(evs_u, "tool-input-error") == 0u64
+    assert aibc_finish_info(evs_u).reason == .Some(.Stop)
+}
+
+test "bedrock converse encodes basic text, system, merging, and inferenceConfig" {
+    let req = Request {
+        model: "us.anthropic.claude-test-4-5",
+        system: "Be concise.",
+        messages: [
+            user_text_message("   "),
+            user_text_message("Hello"),
+            Message { role: .System, parts: [.Text { text: "Rule <1>" }] },
+            user_text_message("World"),
+        ],
+        max_tokens: .Some(256u64),
+        temperature_raw: .Some("0.2"),
+        top_p_raw: .Some("0.9"),
+        stop_sequences: ["END", "STOP"],
+    }
+    let raw = bedrock_converse_encode(req)?
+    assert !raw.contains("cachePoint")
+    let root = decode_encoded_body(raw)?
+    assert json_str(root, "modelId") == .Some("us.anthropic.claude-test-4-5")
+    assert raw.contains("\"system\":[{\"text\":\"Be concise.\"}]")
+    let ic_stops = "\"stopSequences\":[\"END\",\"STOP\"]"
+    let want_ic = "{\"maxTokens\":256,\"temperature\":0.2,\"topP\":0.9,${ic_stops}}"
+    assert raw.contains("\"inferenceConfig\":${want_ic}")
+    // All three non-empty user/system-update turns merge into a single user message.
+    let msgs = json_get(root, "messages")
+    assert msgs is .Some(.List)
+    if msgs is .Some(.List { items }) {
+        assert items.len() == 1u64
+        assert json_str(items[0u64], "role") == .Some("user")
+    }
+    assert raw.contains("<system-update>\\nRule &lt;1&gt;\\n</system-update>")
+
+    // Empty/whitespace system and empty inferenceConfig are omitted; include_model_id=false works.
+    let bare = Request {
+        model: "vendor.test-model",
+        system: "   ",
+        messages: [user_text_message("Hi")],
+    }
+    let bare_raw = bedrock_converse_encode_request(
+        bare,
+        BedrockConverseOptions { include_model_id: false },
+    )?
+    assert bare_raw == "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"Hi\"}]}]}"
+}
+
+test "bedrock converse encodes multi-turn toolUse, toolResult, reasoning, and toolConfig" {
+    let long_name = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_extra"
+    let req = Request {
+        model: "us.anthropic.claude-test-4-5",
+        messages: [
+            user_text_message("Check weather"),
+            Message {
+                role: .Assistant,
+                parts: [
+                    .Reasoning { text: "unsigned", signature: .None },
+                    .Reasoning { text: "plan", signature: .Some("sig-1") },
+                    .Reasoning {
+                        text: "",
+                        field: "redacted_thinking",
+                        signature: .Some("AQID"),
+                    },
+                    .ToolCall {
+                        id: "c1",
+                        name: long_name,
+                        arguments_json: "{\"city\":\"Paris\",\"\":\"x\",\"n\":{\"\":1,\"ok\":2}}",
+                    },
+                    .ToolCall { id: "c2", name: "fail_tool", arguments_json: "" },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult { call_id: "c1", content: "sunny" }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult { call_id: "c2", content: "boom", is_error: true }],
+            },
+        ],
+        tools: [
+            ToolDef {
+                name: "weather",
+                description: "Get weather",
+                parameters_json: "{\"type\":\"object\"}",
+            },
+            ToolDef {
+                name: "ping",
+                description: "   ",
+                parameters_json: "",
+            },
+        ],
+        tool_choice: .Some(.Auto),
+    }
+    let raw = bedrock_converse_encode(req)?
+    assert !raw.contains("unsigned")
+    let want_rt = "{\"reasoningText\":{\"text\":\"plan\",\"signature\":\"sig-1\"}}"
+    assert raw.contains("{\"reasoningContent\":${want_rt}}")
+    assert raw.contains("{\"reasoningContent\":{\"redactedContent\":\"AQID\"}}")
+    assert !raw.contains("_extra")
+    assert !raw.contains("\"x\"")
+    assert raw.contains("\"input\":{\"city\":\"Paris\",\"n\":{\"ok\":2}}")
+    assert raw.contains("\"toolUseId\":\"c2\",\"name\":\"fail_tool\",\"input\":{}")
+    let want_r1 = "\"toolUseId\":\"c1\",\"content\":[{\"text\":\"sunny\"}],\"status\":\"success\""
+    assert raw.contains(want_r1)
+    let want_r2 = "\"toolUseId\":\"c2\",\"content\":[{\"text\":\"boom\"}],\"status\":\"error\""
+    assert raw.contains(want_r2)
+    assert raw.contains("\"toolSpec\":{\"name\":\"ping\",\"inputSchema\":{\"json\":{}}}")
+    assert raw.contains("\"toolChoice\":{\"auto\":{}}")
+
+    // Adjacent tool messages merge into one user turn (3 messages total: user, assistant, user).
+    let root = decode_encoded_body(raw)?
+    let root_msgs = json_get(root, "messages")
+    assert root_msgs is .Some(.List)
+    if root_msgs is .Some(.List { items }) {
+        assert items.len() == 3u64
+    }
+
+    // Remaining toolChoice variants: Required -> any, Named -> tool, Disabled -> omit toolChoice.
+    let make_tc = Request {
+        model: "vendor.test",
+        messages: [user_text_message("go")],
+        tools: [ToolDef { name: "ping", description: "", parameters_json: "{}" }],
+        tool_choice: .Some(.Required),
+    }
+    assert bedrock_converse_encode(make_tc)?.contains("\"toolChoice\":{\"any\":{}}")
+
+    let named_req = Request {
+        model: "vendor.test",
+        messages: [user_text_message("go")],
+        tools: [ToolDef { name: "ping", description: "", parameters_json: "{}" }],
+        tool_choice: .Some(.Named { name: "ping" }),
+    }
+    let named_raw = bedrock_converse_encode(named_req)?
+    assert named_raw.contains("\"toolChoice\":{\"tool\":{\"name\":\"ping\"}}")
+
+    let none_req = Request {
+        model: "vendor.test",
+        messages: [user_text_message("go")],
+        tools: [ToolDef { name: "ping", description: "", parameters_json: "{}" }],
+        tool_choice: .Some(.Disabled),
+    }
+    let none_raw = bedrock_converse_encode(none_req)?
+    assert none_raw.contains("\"toolConfig\":{\"tools\":[")
+    assert !none_raw.contains("toolChoice")
+
+    // Assistant media part is rejected with InvalidRequest.
+    let bad_asst = Request {
+        model: "vendor.test",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "AQ==" } },
+                ],
+            },
+        ],
+    }
+    assert encode_error_kind(bad_asst, BedrockConverseOptions {}) == .Some(.InvalidRequest)
+}
+
+test "bedrock converse encodes media blocks, s3 sources, doc labels, and tool-result hoisting" {
+    let req = Request {
+        model: "us.anthropic.claude-test-4-5",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Media { media: MediaPart { media_type: "image/jpg", data_base64: "AQ==" } },
+                    .Media {
+                        media: MediaPart {
+                            media_type: "audio/ogg; codecs=opus",
+                            data_base64: "AgM=",
+                        },
+                    },
+                    .Media {
+                        media: MediaPart {
+                            media_type: "audio/mpeg",
+                            url: "s3://example-bucket/clip.mp3",
+                        },
+                    },
+                    .Media {
+                        media: MediaPart {
+                            media_type: "video/mp4",
+                            file_uri: "s3://example-bucket/demo.mp4",
+                        },
+                    },
+                    .Media {
+                        media: MediaPart {
+                            media_type: "application/pdf",
+                            data_base64: "BA==",
+                            filename: .Some("report_q1.pdf"),
+                        },
+                    },
+                    .Media {
+                        media: MediaPart {
+                            media_type: "application/pdf",
+                            data_base64: "BQ==",
+                            filename: .Some("report_q1.pdf"),
+                        },
+                    },
+                    .Media {
+                        media: MediaPart {
+                            media_type: "text/plain",
+                            data_base64: "Bg==",
+                            filename: .Some("notes"),
+                        },
+                    },
+                ],
+            },
+        ],
+    }
+    let raw = bedrock_converse_encode(req)?
+    assert raw.contains("{\"image\":{\"format\":\"jpeg\",\"source\":{\"bytes\":\"AQ==\"}}}")
+    assert raw.contains("{\"audio\":{\"format\":\"ogg\",\"source\":{\"bytes\":\"AgM=\"}}}")
+    let aud_loc = "{\"s3Location\":{\"uri\":\"s3://example-bucket/clip.mp3\"}}"
+    let vid_loc = "{\"s3Location\":{\"uri\":\"s3://example-bucket/demo.mp4\"}}"
+    let s3_aud = "{\"audio\":{\"format\":\"mp3\",\"source\":${aud_loc}}}"
+    let s3_vid = "{\"video\":{\"format\":\"mp4\",\"source\":${vid_loc}}}"
+    assert raw.contains(s3_aud)
+    assert raw.contains(s3_vid)
+    assert raw.contains("Attached file \\\"report_q1.pdf\\\" has document label \\\"report q1\\\".")
+    let d1 = "{\"format\":\"pdf\",\"name\":\"report q1\",\"source\":{\"bytes\":\"BA==\"}}"
+    let d2 = "{\"format\":\"pdf\",\"name\":\"report q1 2\",\"source\":{\"bytes\":\"BQ==\"}}"
+    let d3 = "{\"format\":\"txt\",\"name\":\"notes\",\"source\":{\"bytes\":\"Bg==\"}}"
+    assert raw.contains("{\"document\":${d1}}")
+    assert raw.contains("{\"document\":${d2}}")
+    assert raw.contains("{\"document\":${d3}}")
+    assert !raw.contains("Attached file \\\"notes\\\"")
+
+    // Claude keeps tool-result images inline; non-Claude/Nova hoists them with a placeholder.
+    let claude_tr = Request {
+        model: "us.anthropic.claude-test-4-5",
+        messages: [
+            Message {
+                role: .Tool,
+                parts: [
+                    .ToolResult {
+                        call_id: "t1",
+                        parts: [
+                            .Media {
+                                media: MediaPart { media_type: "image/png", data_base64: "AQ==" },
+                            },
+                        ],
+                    },
+                ],
+            },
+        ],
+    }
+    let claude_raw = bedrock_converse_encode(claude_tr)?
+    assert !claude_raw.contains("See attached image.")
+    assert claude_raw.contains("\"content\":[{\"image\":{\"format\":\"png\"")
+
+    let other_tr = Request {
+        model: "vendor.other-model",
+        messages: [
+            Message {
+                role: .Tool,
+                parts: [
+                    .ToolResult {
+                        call_id: "t1",
+                        parts: [
+                            .Media {
+                                media: MediaPart { media_type: "image/png", data_base64: "AQ==" },
+                            },
+                        ],
+                    },
+                    .ToolResult {
+                        call_id: "t2",
+                        parts: [
+                            .Media {
+                                media: MediaPart { media_type: "audio/wav", data_base64: "Ag==" },
+                            },
+                        ],
+                    },
+                ],
+            },
+        ],
+    }
+    let other_raw = bedrock_converse_encode(other_tr)?
+    assert other_raw.contains("See attached image.")
+    assert other_raw.contains("Audio retrieved.")
+    let pos_t2 = ais_find_from(other_raw, "\"toolUseId\":\"t2\"", 0u64) ?? 0u64
+    let pos_img = ais_find_from(other_raw, "\"image\":", 0u64) ?? 0u64
+    assert pos_img > pos_t2
+
+    // Unsupported image MIME, unsupported MIME, remote HTTP image, and bad base64 fail.
+    let bad_svg = Request {
+        model: "vendor.test",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Media {
+                        media: MediaPart { media_type: "image/svg+xml", data_base64: "AQ==" },
+                    },
+                ],
+            },
+        ],
+    }
+    assert encode_error_kind(bad_svg, BedrockConverseOptions {}) == .Some(.InvalidRequest)
+
+    let bad_b64 = Request {
+        model: "vendor.test",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "!!!" } },
+                ],
+            },
+        ],
+    }
+    assert encode_error_kind(bad_b64, BedrockConverseOptions {}) == .Some(.InvalidRequest)
+}
+
+test "bedrock converse encodes cachePoint policy, 4-breakpoint cap, and TTL rules" {
+    // Absent policy and hints -> zero cachePoint blocks.
+    let plain = Request {
+        model: "us.anthropic.claude-test-4-5",
+        system: "Sys",
+        messages: [user_text_message("Hi")],
+        tools: [ToolDef { name: "t1", description: "", parameters_json: "{}" }],
+    }
+    assert !bedrock_converse_encode(plain)?.contains("cachePoint")
+
+    // Auto policy marks last tool, system, and tail message (3 breakpoints).
+    let auto_req = Request {
+        model: "us.anthropic.claude-test-4-5",
+        system: "Sys",
+        messages: [user_text_message("Hi")],
+        tools: [
+            ToolDef { name: "t1", description: "", parameters_json: "{}" },
+            ToolDef { name: "t2", description: "", parameters_json: "{}" },
+        ],
+        cache_policy: .Some(.Auto),
+    }
+    let auto_raw = bedrock_converse_encode(auto_req)?
+    assert count_occurrences(auto_raw, "\"cachePoint\"") == 3u64
+    let sys_cp = "\"system\":[{\"text\":\"Sys\"},{\"cachePoint\":{\"type\":\"default\"}}]"
+    assert auto_raw.contains(sys_cp)
+
+    // Manual hints exceeding 4 share the cap in tools -> system -> messages order.
+    let h = CacheHint.ephemeral(.Some(CACHE_TTL_1H))
+    let cap_req = Request {
+        model: "us.anthropic.claude-test-4-5",
+        system: "Sys",
+        system_cache: .Some(h),
+        tools: [
+            ToolDef { name: "t1", description: "", parameters_json: "{}", cache: .Some(h) },
+            ToolDef { name: "t2", description: "", parameters_json: "{}", cache: .Some(h) },
+            ToolDef { name: "t3", description: "", parameters_json: "{}", cache: .Some(h) },
+        ],
+        messages: [
+            Message { role: .User, parts: [.Text { text: "m1" }], cache: .Some(h) },
+            Message { role: .Assistant, parts: [.Text { text: "m2" }], cache: .Some(h) },
+        ],
+    }
+    let cap_raw = bedrock_converse_encode(cap_req)?
+    assert count_occurrences(cap_raw, "\"cachePoint\"") == 4u64
+    assert cap_raw.contains("{\"cachePoint\":{\"type\":\"default\",\"ttl\":\"1h\"}}")
+    // 3 tools + 1 system consume all 4, leaving messages without cachePoint.
+    assert cap_raw.contains("\"content\":[{\"text\":\"m1\"}]")
+    assert cap_raw.contains("\"content\":[{\"text\":\"m2\"}]")
+
+    // 5m-only Claude release drops 1h TTL to default (omitted), while keeping 5m.
+    let short_req = Request {
+        model: "us.anthropic.claude-sonnet-4-20250514-v1:0",
+        system: "Sys",
+        system_cache: .Some(CacheHint.ephemeral(.Some(CACHE_TTL_1H))),
+        messages: [
+            Message {
+                role: .User,
+                parts: [.Text { text: "Hi" }],
+                cache: .Some(CacheHint.ephemeral(.Some(CACHE_TTL_5M))),
+            },
+        ],
+    }
+    let short_raw = bedrock_converse_encode(short_req)?
+    assert short_raw.contains(sys_cp)
+    assert short_raw.contains("{\"cachePoint\":{\"type\":\"default\",\"ttl\":\"5m\"}}")
+
+    // Non-Claude model skips cachePoint unless cache_explicit opts in via targets.tools.
+    let opaque_off = Request {
+        model: "arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/abc",
+        system: "Sys",
+        system_cache: .Some(CacheHint.ephemeral(.None)),
+        messages: [user_text_message("Hi")],
+    }
+    assert !bedrock_converse_encode(opaque_off)?.contains("cachePoint")
+
+    let opaque_on = Request {
+        model: "arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/abc",
+        system: "Sys",
+        system_cache: .Some(CacheHint.ephemeral(.None)),
+        messages: [user_text_message("Hi")],
+        cache_explicit: .Some(ExplicitCache { targets: .Some(cache_targets_all()) }),
+    }
+    assert bedrock_converse_encode(opaque_on)?.contains("\"cachePoint\":{\"type\":\"default\"}")
+}
+
+test "bedrock converse encodes thinking, betas, effort families, and optional fields" {
+    let bind_beta = ANTHROPIC_THINKING_BINDING_BETA
+    let title_beta = ANTHROPIC_THINKING_TITLES_BETA
+
+    // Claude 5.1+ defaults to adaptive thinking + drop_block + binding beta.
+    let def_5 = Request {
+        model: "global.anthropic.claude-test-5-5",
+        messages: [user_text_message("Hi")],
+    }
+    let def_5_raw = bedrock_converse_encode(def_5)?
+    let bb = "{\"prefix_mismatch_behavior\":\"drop_block\"}"
+    assert def_5_raw.contains("\"thinking\":{\"type\":\"adaptive\",\"block_binding\":${bb}}")
+    assert def_5_raw.contains("\"anthropic_beta\":[\"${bind_beta}\"]")
+
+    // display: "titles" appends the titles beta; "summarized" does not.
+    let titles_5 = Request {
+        model: "global.anthropic.claude-test-5-5",
+        messages: [user_text_message("Hi")],
+        reasoning: .Some(RequestReasoning { adaptive: true, display: "titles" }),
+    }
+    let titles_5_raw = bedrock_converse_encode(titles_5)?
+    assert titles_5_raw.contains("\"display\":\"titles\"")
+    assert titles_5_raw.contains("\"anthropic_beta\":[\"${bind_beta}\",\"${title_beta}\"]")
+
+    let titles_4 = Request {
+        model: "us.anthropic.claude-test-4-6",
+        messages: [user_text_message("Hi")],
+        reasoning: .Some(RequestReasoning { adaptive: true, display: "titles" }),
+    }
+    let titles_4_raw = bedrock_converse_encode(titles_4)?
+    assert !titles_4_raw.contains("block_binding")
+    assert titles_4_raw.contains("\"anthropic_beta\":[\"${title_beta}\"]")
+
+    let updates_4 = Request {
+        model: "us.anthropic.claude-test-4-6",
+        messages: [user_text_message("Hi")],
+        reasoning: .Some(RequestReasoning { adaptive: true, display: "updates" }),
+    }
+    let updates_4_raw = bedrock_converse_encode(updates_4)?
+    assert updates_4_raw.contains("\"anthropic_beta\":[\"${ANTHROPIC_THINKING_UPDATES_BETA}\"]")
+
+    let sum_5 = Request {
+        model: "global.anthropic.claude-test-5-5",
+        messages: [user_text_message("Hi")],
+        reasoning: .Some(RequestReasoning { adaptive: true, display: "summarized" }),
+    }
+    let sum_5_raw = bedrock_converse_encode(sum_5)?
+    assert sum_5_raw.contains("\"anthropic_beta\":[\"${bind_beta}\"]")
+    assert !sum_5_raw.contains(title_beta)
+
+    // Explicit disabled thinking and block_binding: Some(false) suppress binding and beta.
+    let dis_5 = Request {
+        model: "global.anthropic.claude-test-5-5",
+        messages: [user_text_message("Hi")],
+        reasoning: .Some(RequestReasoning { enabled: false }),
+    }
+    let dis_5_raw = bedrock_converse_encode(dis_5)?
+    assert dis_5_raw.contains("\"thinking\":{\"type\":\"disabled\"}")
+    assert !dis_5_raw.contains("anthropic_beta")
+
+    let no_bind = Request {
+        model: "global.anthropic.claude-test-5-5",
+        messages: [user_text_message("Hi")],
+        reasoning: .Some(RequestReasoning { adaptive: true, block_binding: .Some(false) }),
+    }
+    let no_bind_raw = bedrock_converse_encode(no_bind)?
+    assert !no_bind_raw.contains("block_binding")
+    assert !no_bind_raw.contains("anthropic_beta")
+
+    // Manual budget is fitted to max_tokens / 2 (floored at 1024).
+    let bud_req = Request {
+        model: "us.anthropic.claude-test-4-5",
+        messages: [user_text_message("Hi")],
+        max_tokens: .Some(4000u64),
+        top_k: .Some(40u64),
+        reasoning: .Some(RequestReasoning { budget_tokens: .Some(3500u64) }),
+    }
+    let bud_raw = bedrock_converse_encode(bud_req)?
+    assert bud_raw.contains("\"top_k\":40")
+    assert bud_raw.contains("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":2000}")
+
+    // Family-specific effort fields.
+    let ant_eff = Request {
+        model: "us.anthropic.claude-test-4-6",
+        messages: [user_text_message("Hi")],
+        reasoning: .Some(RequestReasoning { effort: "high" }),
+    }
+    let ant_eff_raw = bedrock_converse_encode(ant_eff)?
+    assert ant_eff_raw.contains("\"thinking\":{\"type\":\"adaptive\"}")
+    assert ant_eff_raw.contains("\"output_config\":{\"effort\":\"high\"}")
+
+    let oss_eff = Request {
+        model: "openai.gpt-oss-test-1:0",
+        messages: [user_text_message("Hi")],
+        reasoning: .Some(RequestReasoning { effort: "low" }),
+    }
+    assert bedrock_converse_encode(oss_eff)?.contains("\"reasoning_effort\":\"low\"")
+
+    let oai_eff = Request {
+        model: "openai.test-1",
+        messages: [user_text_message("Hi")],
+        reasoning: .Some(RequestReasoning { effort: "medium" }),
+    }
+    assert bedrock_converse_encode(oai_eff)?.contains("\"reasoning\":{\"effort\":\"medium\"}")
+
+    let xai_eff = Request {
+        model: "xai.test-1",
+        messages: [user_text_message("Hi")],
+        reasoning: .Some(RequestReasoning { effort: "high" }),
+    }
+    assert bedrock_converse_encode(xai_eff)?.contains("\"reasoning\":{\"effort\":\"high\"}")
+
+    let ergo_eff = Request {
+        model: "us.amazon.ergo-test-v1:0",
+        messages: [user_text_message("Hi")],
+        reasoning: .Some(RequestReasoning { effort: "medium" }),
+    }
+    assert bedrock_converse_encode(ergo_eff)?.contains("\"reasoning\":{\"effort\":\"medium\"}")
+
+    let other_eff = Request {
+        model: "vendor.other-v1:0",
+        messages: [user_text_message("Hi")],
+        reasoning: .Some(RequestReasoning { effort: "low" }),
+    }
+    assert bedrock_converse_encode(other_eff)?.contains("\"reasoning_effort\":\"low\"")
+
+    // Nova 2 uses reasoningConfig and drops maxTokens when effort is high.
+    let nova_hi = Request {
+        model: "us.amazon.nova-2-test-v1:0",
+        messages: [user_text_message("Hi")],
+        max_tokens: .Some(1000u64),
+        reasoning: .Some(RequestReasoning { effort: "high" }),
+    }
+    let nova_hi_raw = bedrock_converse_encode(nova_hi)?
+    let want_rc = "\"reasoningConfig\":{\"type\":\"enabled\",\"maxReasoningEffort\":\"high\"}"
+    assert nova_hi_raw.contains(want_rc)
+    assert !nova_hi_raw.contains("maxTokens")
+
+    // Optional serviceTier, guardrailConfig, outputConfig, requestMetadata, additional_fields_json.
+    let opt_req = Request {
+        model: "vendor.test",
+        messages: [user_text_message("Hi")],
+        service_tier: "default",
+        top_k: .Some(10u64),
+    }
+    let opts = BedrockConverseOptions {
+        guardrail_config_json: "{\"guardrailIdentifier\":\"g1\",\"guardrailVersion\":\"1\"}",
+        output_config_json: "{\"textFormat\":{\"type\":\"json_schema\"}}",
+        request_metadata_json: "{\"suite\":\"test\"}",
+        additional_fields_json: "{\"top_k\":20,\"custom\":true}",
+        service_tier: "priority",
+    }
+    let opt_raw = bedrock_converse_encode_request(opt_req, opts)?
+    assert opt_raw.contains("\"additionalModelRequestFields\":{\"top_k\":20,\"custom\":true}")
+    assert opt_raw.contains("\"serviceTier\":{\"type\":\"priority\"}")
+    let want_gc = "\"guardrailConfig\":{\"guardrailIdentifier\":\"g1\",\"guardrailVersion\":\"1\"}"
+    assert opt_raw.contains(want_gc)
+    assert opt_raw.contains("\"outputConfig\":{\"textFormat\":{\"type\":\"json_schema\"}}")
+    assert opt_raw.contains("\"requestMetadata\":{\"suite\":\"test\"}")
+
+    // Non-Claude models omit thinking: { type: "disabled" } when RequestReasoning.enabled is false.
+    let non_claude = [
+        "us.amazon.nova-2-test-v1:0",
+        "openai.gpt-oss-test-1:0",
+        "openai.test-1",
+        "xai.test-1",
+    ]
+    for i in 0u64..non_claude.len() {
+        let nc_req = Request {
+            model: non_claude[i].clone(),
+            messages: [user_text_message("Hi")],
+            reasoning: .Some(RequestReasoning { enabled: false }),
+        }
+        let nc_raw = bedrock_converse_encode(nc_req)?
+        assert !nc_raw.contains("additionalModelRequestFields")
+        assert !nc_raw.contains("thinking")
+    }
+
+    // additional_fields_json deep-merges nested objects and re-syncs anthropic_beta.
+    let ov_disp = bedrock_converse_encode_request(
+        def_5,
+        BedrockConverseOptions { additional_fields_json: "{\"thinking\":{\"display\":\"omitted\"}}" },
+    )?
+    let want_ov_disp = "\"thinking\":{\"type\":\"adaptive\",\"block_binding\":${bb},\"display\":\"omitted\"}"
+    assert ov_disp.contains(want_ov_disp)
+    assert ov_disp.contains("\"anthropic_beta\":[\"${bind_beta}\"]")
+
+    let ov_bb = bedrock_converse_encode_request(
+        def_5,
+        BedrockConverseOptions {
+            additional_fields_json: "{\"thinking\":{\"block_binding\":{\"prefix_mismatch_behavior\":\"error\"}}}",
+        },
+    )?
+    let err_bb = "{\"prefix_mismatch_behavior\":\"error\"}"
+    assert ov_bb.contains("\"thinking\":{\"type\":\"adaptive\",\"block_binding\":${err_bb}}")
+    assert ov_bb.contains("\"anthropic_beta\":[\"${bind_beta}\"]")
+
+    let ov_dis = bedrock_converse_encode_request(
+        titles_5,
+        BedrockConverseOptions { additional_fields_json: "{\"thinking\":{\"type\":\"disabled\"}}" },
+    )?
+    assert ov_dis.contains("\"thinking\":{\"type\":\"disabled\"}")
+    assert !ov_dis.contains("display")
+    assert !ov_dis.contains("block_binding")
+    assert !ov_dis.contains("anthropic_beta")
+
+    let ov_bt = bedrock_converse_encode_request(
+        titles_5,
+        BedrockConverseOptions { additional_fields_json: "{\"thinking\":{\"type\":\"between_tools\"}}" },
+    )?
+    assert ov_bt.contains("\"thinking\":{\"type\":\"between_tools\"}")
+    assert !ov_bt.contains("display") && !ov_bt.contains("block_binding") && !ov_bt.contains("anthropic_beta")
+
+    let ov_sum = bedrock_converse_encode_request(
+        titles_5,
+        BedrockConverseOptions { additional_fields_json: "{\"thinking\":{\"display\":\"summarized\"}}" },
+    )?
+    assert ov_sum.contains("\"display\":\"summarized\"")
+    assert ov_sum.contains("\"anthropic_beta\":[\"${bind_beta}\"]")
+    assert !ov_sum.contains(title_beta)
+
+    let ov_beta = bedrock_converse_encode_request(
+        def_5,
+        BedrockConverseOptions {
+            additional_fields_json: "{\"anthropic_beta\":[\"custom\",\"${bind_beta}\"]}",
+        },
+    )?
+    assert ov_beta.contains("\"anthropic_beta\":[\"custom\",\"${bind_beta}\"]")
+
+    let ov_beta_add = bedrock_converse_encode_request(
+        def_5,
+        BedrockConverseOptions { additional_fields_json: "{\"anthropic_beta\":[\"custom\"]}" },
+    )?
+    assert ov_beta_add.contains("\"anthropic_beta\":[\"custom\",\"${bind_beta}\"]")
+
+    // Nova 2 high-effort override via additional_fields_json also drops maxTokens.
+    let nova_ov_req = Request {
+        model: "us.amazon.nova-2-test-v1:0",
+        messages: [user_text_message("Hi")],
+        max_tokens: .Some(1000u64),
+    }
+    let nova_ov = bedrock_converse_encode_request(
+        nova_ov_req,
+        BedrockConverseOptions {
+            additional_fields_json: "{\"reasoningConfig\":{\"maxReasoningEffort\":\"high\"}}",
+        },
+    )?
+    assert !nova_ov.contains("maxTokens")
+
+    // All four *_json opts reject non-objects, malformed JSON, and trailing tokens;
+    // request_metadata_json also rejects non-string values.
+    let bad_list = [
+        BedrockConverseOptions { request_metadata_json: "[]" },
+        BedrockConverseOptions { request_metadata_json: "{bad" },
+        BedrockConverseOptions { request_metadata_json: "{\"a\":\"b\"} {}" },
+        BedrockConverseOptions { request_metadata_json: "{\"n\":1}" },
+        BedrockConverseOptions { request_metadata_json: "{\"b\":true}" },
+        BedrockConverseOptions { request_metadata_json: "{\"x\":null}" },
+        BedrockConverseOptions { guardrail_config_json: "[]" },
+        BedrockConverseOptions { guardrail_config_json: "{bad" },
+        BedrockConverseOptions { guardrail_config_json: "{} 1" },
+        BedrockConverseOptions { output_config_json: "\"str\"" },
+        BedrockConverseOptions { output_config_json: "{bad" },
+        BedrockConverseOptions { output_config_json: "{} {}" },
+        BedrockConverseOptions { additional_fields_json: "[]" },
+        BedrockConverseOptions { additional_fields_json: "{bad" },
+        BedrockConverseOptions { additional_fields_json: "{} trailing" },
+    ]
+    for i in 0u64..bad_list.len() {
+        assert encode_error_kind(opt_req, bad_list[i]) == .Some(.InvalidRequest)
+    }
+}
+
+test "bedrock converse empty reasoning signature, system hoisting, protocol, turns, media, and budget" {
+    // Empty reasoningContent signature neither opens a reasoning block nor releases a held call.
+    let st_es = bedrock_converse_state_new()
+    let evs_es: Vec<StreamEvent> = []
+    let _ = feed_event_into(mut st_es, "contentBlockStart", tool_start_payload(0u64, "c1", "f"), mut evs_es)?
+    let _ = feed_event_into(mut st_es, "contentBlockStop", "{\"contentBlockIndex\":0}", mut evs_es)?
+    let empty_sig = "{\"contentBlockIndex\":1,\"delta\":{\"reasoningContent\":{\"signature\":\"\"}}}"
+    assert feed_event_into(mut st_es, "contentBlockDelta", empty_sig, mut evs_es)? == 0u64
+    let _ = feed_event_into(mut st_es, "messageStop", "{\"stopReason\":\"tool_use\"}", mut evs_es)?
+    aibc_push_all(mut evs_es, bedrock_converse_finish(mut st_es)?)
+    assert format_stream_tags(evs_es) == "ti-start:c1,ti-end:c1,tc:c1,finish"
+
+    // Leading Role.System messages hoist into top-level system and receive system_ephemeral;
+    // mid-conversation Role.System stays wrapped and reads the last .Text part's cache hint.
+    let h = CacheHint.ephemeral(.None)
+    let sys_req = Request {
+        model: "us.anthropic.claude-test-4-5",
+        cache: .Some(RequestCache { system_ephemeral: true }),
+        messages: [
+            Message { role: .System, parts: [.Text { text: "Lead 1" }] },
+            Message { role: .System, parts: [.Text { text: "Lead 2" }] },
+            user_text_message("Hi"),
+            Message {
+                role: .System,
+                parts: [
+                    .Text { text: "Mid 1" },
+                    .Text { text: "Mid 2" },
+                ],
+            },
+        ],
+        part_cache_hints: [
+            PartCacheHint { message_index: 3u64, part_index: 1u64, hint: h },
+        ],
+    }
+    let sys_raw = bedrock_converse_encode(sys_req)?
+    let cp = "{\"cachePoint\":{\"type\":\"default\"}}"
+    assert sys_raw.contains("\"system\":[{\"text\":\"Lead 1\"},{\"text\":\"Lead 2\"},${cp}]")
+    assert !sys_raw.contains("<system-update>\\nLead")
+    assert sys_raw.contains("{\"text\":\"<system-update>\\nMid 1\\nMid 2\\n</system-update>\"},${cp}")
+
+    // A trailing whitespace-only leading Role.System part does not swallow system_ephemeral.
+    let sys_ws_req = Request {
+        model: "us.anthropic.claude-test-4-5",
+        cache: .Some(RequestCache { system_ephemeral: true }),
+        messages: [
+            Message { role: .System, parts: [.Text { text: "Lead 1" }] },
+            Message { role: .System, parts: [.Text { text: "   " }] },
+            user_text_message("Hi"),
+        ],
+    }
+    let sys_ws_raw = bedrock_converse_encode(sys_ws_req)?
+    assert sys_ws_raw.contains("\"system\":[{\"text\":\"Lead 1\"},${cp}]")
+
+    // Adjacent assistant messages are preserved as separate turns; foreign reasoning is dropped.
+    let asst_req = Request {
+        model: "us.anthropic.claude-test-4-5",
+        messages: [
+            user_text_message("Go"),
+            Message {
+                role: .Assistant,
+                parts: [
+                    .Reasoning { text: "own", signature: .Some("s-own"), protocol: "bedrock-converse" },
+                    .Reasoning { text: "ggl", signature: .Some("s-ggl"), protocol: "google" },
+                    .Reasoning { text: "oar", signature: .Some("s-oar"), protocol: "openai-responses" },
+                    .Reasoning { text: "ant", signature: .Some("s-ant"), protocol: "anthropic" },
+                    .Text { text: "First" },
+                ],
+            },
+            Message { role: .Assistant, parts: [.Text { text: "Second" }] },
+        ],
+    }
+    let asst_raw = bedrock_converse_encode(asst_req)?
+    assert asst_raw.contains("\"signature\":\"s-own\"")
+    assert !asst_raw.contains("s-ggl")
+    assert !asst_raw.contains("s-oar")
+    assert !asst_raw.contains("s-ant")
+    let asst_root = decode_encoded_body(asst_raw)?
+    let asst_msgs = json_get(asst_root, "messages")
+    assert asst_msgs is .Some(.List)
+    if asst_msgs is .Some(.List { items }) {
+        assert items.len() == 3u64
+        assert json_str(items.get(1u64), "role") == .Some("assistant")
+        assert json_str(items.get(2u64), "role") == .Some("assistant")
+    }
+
+    // Parameterized media_type honors data: URIs in file_uri and url; inline beats s3://.
+    let media_req = Request {
+        model: "us.anthropic.claude-test-4-5",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Media {
+                        media: MediaPart {
+                            media_type: "audio/ogg; codecs=opus",
+                            file_uri: "data:audio/ogg;base64,AgM=",
+                        },
+                    },
+                    .Media {
+                        media: MediaPart {
+                            media_type: "audio/ogg; codecs=opus",
+                            url: "data:audio/ogg;base64,BAU=",
+                        },
+                    },
+                    .Media {
+                        media: MediaPart {
+                            media_type: "audio/mpeg",
+                            data_base64: "AQ==",
+                            url: "s3://example-bucket/ignored.mp3",
+                        },
+                    },
+                ],
+            },
+        ],
+    }
+    let media_raw = bedrock_converse_encode(media_req)?
+    assert media_raw.contains("{\"audio\":{\"format\":\"ogg\",\"source\":{\"bytes\":\"AgM=\"}}}")
+    assert media_raw.contains("{\"audio\":{\"format\":\"ogg\",\"source\":{\"bytes\":\"BAU=\"}}}")
+    assert media_raw.contains("{\"audio\":{\"format\":\"mp3\",\"source\":{\"bytes\":\"AQ==\"}}}")
+    assert !media_raw.contains("ignored.mp3")
+
+    let bad_s3_shadow = Request {
+        model: "us.anthropic.claude-test-4-5",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Media {
+                        media: MediaPart {
+                            media_type: "audio/mpeg",
+                            data_base64: "!!!",
+                            url: "s3://example-bucket/clip.mp3",
+                        },
+                    },
+                ],
+            },
+        ],
+    }
+    assert encode_error_kind(bad_s3_shadow, BedrockConverseOptions {}) == .Some(.InvalidRequest)
+
+    // effective_cache_budget honors stricter max_breakpoints and clamps oversized overrides to 4.
+    let strict_cap = Request {
+        model: "us.anthropic.claude-test-4-5",
+        system: "Sys",
+        system_cache: .Some(h),
+        tools: [
+            ToolDef { name: "t1", description: "", parameters_json: "{}", cache: .Some(h) },
+            ToolDef { name: "t2", description: "", parameters_json: "{}", cache: .Some(h) },
+            ToolDef { name: "t3", description: "", parameters_json: "{}", cache: .Some(h) },
+        ],
+        messages: [Message { role: .User, parts: [.Text { text: "m1" }], cache: .Some(h) }],
+        cache_explicit: .Some(ExplicitCache { max_breakpoints: .Some(2u64) }),
+    }
+    assert count_occurrences(bedrock_converse_encode(strict_cap)?, "\"cachePoint\"") == 2u64
+
+    let over_cap = Request {
+        model: "us.anthropic.claude-test-4-5",
+        system: "Sys",
+        system_cache: .Some(h),
+        tools: [
+            ToolDef { name: "t1", description: "", parameters_json: "{}", cache: .Some(h) },
+            ToolDef { name: "t2", description: "", parameters_json: "{}", cache: .Some(h) },
+            ToolDef { name: "t3", description: "", parameters_json: "{}", cache: .Some(h) },
+        ],
+        messages: [Message { role: .User, parts: [.Text { text: "m1" }], cache: .Some(h) }],
+        cache_explicit: .Some(ExplicitCache { max_breakpoints: .Some(8u64) }),
+    }
+    assert count_occurrences(bedrock_converse_encode(over_cap)?, "\"cachePoint\"")
+        == CACHE_MAX_BREAKPOINTS
+}
+
+test "bedrock converse normalizes Mistral replay tool IDs and reserves valid IDs" {
+    // Exact upstream MistralToolID.hash vectors (including multi-byte UTF-8 and surrogate pair).
+    let vec_req = Request {
+        model: "mistral.mistral-large-2407-v1:0",
+        messages: [
+            user_text_message("Read"),
+            Message {
+                role: .Assistant,
+                parts: [
+                    .ToolCall { id: "a", name: "lookup", arguments_json: "{}" },
+                    .ToolCall { id: "a:1", name: "lookup", arguments_json: "{}" },
+                    .ToolCall { id: "call_edit", name: "lookup", arguments_json: "{}" },
+                    .ToolCall { id: "call_é", name: "lookup", arguments_json: "{}" },
+                    .ToolCall { id: "call_中", name: "lookup", arguments_json: "{}" },
+                    .ToolCall { id: "call_😀", name: "lookup", arguments_json: "{}" },
+                ],
+            },
+        ],
+    }
+    let vec_raw = bedrock_converse_encode(vec_req)?
+    assert vec_raw.contains("\"toolUseId\":\"7g1sf7zxe\"")
+    assert vec_raw.contains("\"toolUseId\":\"h51dohqbf\"")
+    assert vec_raw.contains("\"toolUseId\":\"6m1qen9to\"")
+    assert vec_raw.contains("\"toolUseId\":\"hd0zs8p9v\"")
+    assert vec_raw.contains("\"toolUseId\":\"od0j9ie0v\"")
+    assert vec_raw.contains("\"toolUseId\":\"il0niby5r\"")
+
+    let models = [
+        "mistral.mistral-large-2407-v1:0",
+        "us.mistral.pixtral-large-2502-v1:0",
+        "arn:aws:bedrock:us-east-1::foundation-model/mistral.pixtral-large-2502-v1:0",
+    ]
+    for mi in 0u64..models.len() {
+        let req = Request {
+            model: models[mi].clone(),
+            messages: [
+                user_text_message("Read"),
+                Message {
+                    role: .Assistant,
+                    parts: [
+                        .ToolCall { id: "a", name: "lookup", arguments_json: "{}" },
+                        .ToolCall { id: "call_edit", name: "lookup", arguments_json: "{}" },
+                        .ToolCall { id: "Ab12Cd34E", name: "lookup", arguments_json: "{}" },
+                        // Already-valid ID colliding with hash("a") must be reserved ahead of time.
+                        .ToolCall { id: "7g1sf7zxe", name: "lookup", arguments_json: "{}" },
+                    ],
+                },
+                Message {
+                    role: .Tool,
+                    parts: [
+                        .ToolResult { call_id: "7g1sf7zxe", content: "v3" },
+                        .ToolResult { call_id: "Ab12Cd34E", content: "v2" },
+                        .ToolResult { call_id: "call_edit", content: "v1" },
+                        .ToolResult { call_id: "a", content: "v0" },
+                    ],
+                },
+            ],
+        }
+        let raw = bedrock_converse_encode(req)?
+        assert !raw.contains("\"call_edit\"")
+        assert raw.contains("\"toolUse\":{\"toolUseId\":\"h51dohqbf\"")
+        assert raw.contains("\"toolUse\":{\"toolUseId\":\"6m1qen9to\"")
+        assert raw.contains("\"toolUse\":{\"toolUseId\":\"Ab12Cd34E\"")
+        assert raw.contains("\"toolUse\":{\"toolUseId\":\"7g1sf7zxe\"")
+        assert raw.contains("\"toolUseId\":\"h51dohqbf\",\"content\":[{\"text\":\"v0\"}]")
+        assert raw.contains("\"toolUseId\":\"6m1qen9to\",\"content\":[{\"text\":\"v1\"}]")
+        assert raw.contains("\"toolUseId\":\"Ab12Cd34E\",\"content\":[{\"text\":\"v2\"}]")
+        assert raw.contains("\"toolUseId\":\"7g1sf7zxe\",\"content\":[{\"text\":\"v3\"}]")
+    }
+
+    // Non-Mistral models keep tool IDs verbatim.
+    let claude_req = Request {
+        model: "us.anthropic.claude-test-4-5",
+        messages: [
+            user_text_message("Read"),
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "call_edit", name: "lookup", arguments_json: "{}" }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult { call_id: "call_edit", content: "ok" }],
+            },
+        ],
+    }
+    let claude_raw = bedrock_converse_encode(claude_req)?
+    assert count_occurrences(claude_raw, "\"toolUseId\":\"call_edit\"") == 2u64
+}
+
+test "bedrock converse shares 64-byte tool wire-name policy and rejects collisions" {
+    let p64 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert p64.len() == 64u64
+    let long_a = "${p64}_one"
+    let long_b = "${p64}_two"
+
+    // One overlong ASCII name matches across toolSpec, toolChoice, and replayed toolUse.
+    let same_req = Request {
+        model: "us.anthropic.claude-test-4-5",
+        messages: [
+            user_text_message("Run"),
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "c1", name: long_a.clone(), arguments_json: "{}" }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult { call_id: "c1", content: "ok" }],
+            },
+        ],
+        tools: [ToolDef { name: long_a.clone(), description: "", parameters_json: "{}" }],
+        tool_choice: .Some(.Named { name: long_a.clone() }),
+    }
+    let same_raw = bedrock_converse_encode(same_req)?
+    assert !same_raw.contains("_one")
+    assert same_raw.contains("\"toolSpec\":{\"name\":\"${p64}\",\"inputSchema\":{\"json\":{}}}")
+    assert same_raw.contains("\"toolChoice\":{\"tool\":{\"name\":\"${p64}\"}}")
+    assert same_raw.contains("\"toolUse\":{\"toolUseId\":\"c1\",\"name\":\"${p64}\",\"input\":{}}")
+
+    // Multi-byte UTF-8 character straddling byte 64 truncates cleanly at byte 63 in all three.
+    let p63 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    assert p63.len() == 63u64
+    let utf8_name = "${p63}\u{00e9}_tail"
+    let utf8_req = Request {
+        model: "us.anthropic.claude-test-4-5",
+        messages: [
+            user_text_message("Run"),
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "c2", name: utf8_name.clone(), arguments_json: "{}" }],
+            },
+        ],
+        tools: [ToolDef { name: utf8_name.clone(), description: "", parameters_json: "{}" }],
+        tool_choice: .Some(.Named { name: utf8_name }),
+    }
+    let utf8_raw = bedrock_converse_encode(utf8_req)?
+    assert !utf8_raw.contains("_tail")
+    assert utf8_raw.contains("\"toolSpec\":{\"name\":\"${p63}\",\"inputSchema\":{\"json\":{}}}")
+    assert utf8_raw.contains("\"toolChoice\":{\"tool\":{\"name\":\"${p63}\"}}")
+    assert utf8_raw.contains("\"toolUse\":{\"toolUseId\":\"c2\",\"name\":\"${p63}\",\"input\":{}}")
+
+    // Distinct names colliding on the 64-byte wire prefix fail with InvalidRequest.
+    let dup_decl = Request {
+        model: "us.anthropic.claude-test-4-5",
+        messages: [user_text_message("Run")],
+        tools: [
+            ToolDef { name: long_a.clone(), description: "", parameters_json: "{}" },
+            ToolDef { name: long_b.clone(), description: "", parameters_json: "{}" },
+        ],
+    }
+    assert encode_error_kind(dup_decl, BedrockConverseOptions {}) == .Some(.InvalidRequest)
+
+    let decl_vs_call = Request {
+        model: "us.anthropic.claude-test-4-5",
+        messages: [
+            user_text_message("Run"),
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "c3", name: long_b.clone(), arguments_json: "{}" }],
+            },
+        ],
+        tools: [ToolDef { name: long_a.clone(), description: "", parameters_json: "{}" }],
+    }
+    assert encode_error_kind(decl_vs_call, BedrockConverseOptions {}) == .Some(.InvalidRequest)
+
+    let decl_vs_choice = Request {
+        model: "us.anthropic.claude-test-4-5",
+        messages: [user_text_message("Run")],
+        tools: [ToolDef { name: long_a, description: "", parameters_json: "{}" }],
+        tool_choice: .Some(.Named { name: long_b }),
+    }
+    assert encode_error_kind(decl_vs_choice, BedrockConverseOptions {}) == .Some(.InvalidRequest)
+
+    let empty_decl = Request {
+        model: "us.anthropic.claude-test-4-5",
+        messages: [user_text_message("Run")],
+        tools: [ToolDef { name: "", description: "", parameters_json: "{}" }],
+    }
+    assert encode_error_kind(empty_decl, BedrockConverseOptions {}) == .Some(.InvalidRequest)
+}
+
+test "bedrock converse assigns distinct ids when reopening text and reasoning at index 0" {
+    let st = bedrock_converse_state_new()
+    let evs: Vec<StreamEvent> = []
+    let _ = feed_event_into(mut st, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"a\"}}", mut evs)?
+    let _ = feed_event_into(mut st, "contentBlockStop", "{\"contentBlockIndex\":0}", mut evs)?
+    let _ = feed_event_into(mut st, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"b\"}}", mut evs)?
+    let _ = feed_event_into(mut st, "contentBlockStop", "{\"contentBlockIndex\":0}", mut evs)?
+    let _ = feed_event_into(mut st, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"text\":\"r1\"}}}", mut evs)?
+    let _ = feed_event_into(mut st, "contentBlockStop", "{\"contentBlockIndex\":0}", mut evs)?
+    let _ = feed_event_into(mut st, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"text\":\"r2\"}}}", mut evs)?
+    let _ = feed_event_into(mut st, "contentBlockStop", "{\"contentBlockIndex\":0}", mut evs)?
+
+    let t_starts: Vec<str> = []
+    let t_deltas: Vec<str> = []
+    let t_ends: Vec<str> = []
+    let r_starts: Vec<str> = []
+    let r_deltas: Vec<str> = []
+    let r_ends: Vec<str> = []
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .TextStart { id } {
+            t_starts.push(id.clone())
+        } else if evs[i] is .TextDelta { id, .. } {
+            t_deltas.push(id.clone())
+        } else if evs[i] is .TextEnd { id, .. } {
+            t_ends.push(id.clone())
+        } else if evs[i] is .ReasoningStart { id, .. } {
+            r_starts.push(id.clone())
+        } else if evs[i] is .ReasoningDelta { id, .. } {
+            r_deltas.push(id.clone())
+        } else if evs[i] is .ReasoningEnd { id, .. } {
+            r_ends.push(id.clone())
+        }
+    }
+
+    assert t_starts.len() == 2u64 && t_deltas.len() == 2u64 && t_ends.len() == 2u64
+    assert t_starts[0u64] == "t_0" && t_starts[1u64] == "t_0_1"
+    assert t_starts[0u64] != t_starts[1u64]
+    assert t_deltas[0u64] == t_starts[0u64] && t_ends[0u64] == t_starts[0u64]
+    assert t_deltas[1u64] == t_starts[1u64] && t_ends[1u64] == t_starts[1u64]
+
+    assert r_starts.len() == 2u64 && r_deltas.len() == 2u64 && r_ends.len() == 2u64
+    assert r_starts[0u64] == "r_0" && r_starts[1u64] == "r_0_1"
+    assert r_starts[0u64] != r_starts[1u64]
+    assert r_deltas[0u64] == r_starts[0u64] && r_ends[0u64] == r_starts[0u64]
+    assert r_deltas[1u64] == r_starts[1u64] && r_ends[1u64] == r_starts[1u64]
+
+    let st_red = bedrock_converse_state_new()
+    let red_evs: Vec<StreamEvent> = []
+    let _ = feed_event_into(mut st_red, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"redactedContent\":\"AQ==\"}}}", mut red_evs)?
+    let _ = feed_event_into(mut st_red, "contentBlockStop", "{\"contentBlockIndex\":0}", mut red_evs)?
+    assert st_red.blocks.len() == 1u64
+    assert st_red.blocks[0u64].redacted_bytes.is_none()
+
+    let _ = feed_event_into(mut st_red, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"redactedContent\":\"AgM=\"}}}", mut red_evs)?
+    let _ = feed_event_into(mut st_red, "contentBlockStop", "{\"contentBlockIndex\":0}", mut red_evs)?
+    assert st_red.blocks.len() == 2u64
+    assert st_red.blocks[1u64].redacted_bytes.is_none()
+
+    let red_starts: Vec<str> = []
+    let red_ends: Vec<str> = []
+    let red_sigs: Vec<Option<str>> = []
+    for i: u64 in 0u64..red_evs.len() {
+        if red_evs[i] is .ReasoningStart { id, .. } {
+            red_starts.push(id.clone())
+        } else if red_evs[i] is .ReasoningEnd { id, signature } {
+            red_ends.push(id.clone())
+            red_sigs.push(signature.clone())
+        }
+    }
+    assert red_starts.len() == 2u64 && red_ends.len() == 2u64
+    assert red_starts[0u64] == "r_0" && red_starts[1u64] == "r_0_1"
+    assert red_ends[0u64] == "r_0" && red_ends[1u64] == "r_0_1"
+    assert red_sigs[0u64] == .Some("AQ==") && red_sigs[1u64] == .Some("AgM=")
+}
+
+priv struct AibcrtExcCase {
+    priv exc_type: str,
+    priv payload: str,
+    priv want: AibcErrCheck,
+    priv want_msg: str,
+}
+
+test "bedrock converse classifies and replays empty throttling and JSON array exception frames" {
+    let cases: Vec<AibcrtExcCase> = [
+        AibcrtExcCase {
+            exc_type: "throttlingException",
+            payload: "",
+            want: .Failed { kind: .RateLimit, retryable: true, status: 0u16 },
+            want_msg: "ERR:throttlingException",
+        },
+        AibcrtExcCase {
+            exc_type: "throttlingException",
+            payload: "   ",
+            want: .Failed { kind: .RateLimit, retryable: true, status: 0u16 },
+            want_msg: "ERR:throttlingException",
+        },
+        AibcrtExcCase {
+            exc_type: "throttlingException",
+            payload: "[\"slow down\"]",
+            want: .Failed { kind: .InvalidOutput, retryable: false, status: 0u16 },
+            want_msg: "ERR:Bedrock Converse exception payload must be a JSON object",
+        },
+    ]
+    let modes: Vec<FinishMode> = [.RequireReason, .AllowPartial]
+    for ci in 0u64..cases.len() {
+        let wire = aibc_test_encode_exception(cases[ci].exc_type, cases[ci].payload)
+        let st_msg = bedrock_converse_state_new()
+        assert aibc_feed_wire_msg(mut st_msg, wire.view_of()) == cases[ci].want_msg
+        for mi in 0u64..modes.len() {
+            let st = bedrock_converse_state_new()
+            let evs: Vec<StreamEvent> = []
+            assert aibc_feed_wire_1byte(mut st, wire.view_of(), mut evs) == cases[ci].want
+            assert aibc_finish_check(mut st, modes[mi], mut evs) == cases[ci].want
+            assert aibc_finish_check(mut st, modes[1u64 - mi], mut evs) == cases[ci].want
+            assert evs.len() == 0u64
+        }
+    }
+}
+
+test "bedrock converse rejects non-text parts in leading and mid-conversation system messages" {
+    let bad_parts: Vec<Part> = [
+        .Media { media: MediaPart { media_type: "image/png", data_base64: "AQ==" } },
+        .Reasoning { text: "nope" },
+        .ToolCall { id: "c1", name: "fn", arguments_json: "{}" },
+        .ToolResult { call_id: "c1", content: "ok" },
+    ]
+    for i in 0u64..bad_parts.len() {
+        let lead_req = Request {
+            model: "vendor.test",
+            messages: [
+                Message { role: .System, parts: [.Text { text: "Lead" }, bad_parts[i].clone()] },
+                user_text_message("Hi"),
+            ],
+        }
+        assert encode_error_kind(lead_req, BedrockConverseOptions {}) == .Some(.InvalidRequest)
+        let req = Request {
+            model: "vendor.test",
+            messages: [
+                user_text_message("Hi"),
+                Message { role: .System, parts: [.Text { text: "Mid" }, bad_parts[i].clone()] },
+            ],
+        }
+        assert encode_error_kind(req, BedrockConverseOptions {}) == .Some(.InvalidRequest)
+    }
+}

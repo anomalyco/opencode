@@ -1,0 +1,358 @@
+---
+title: "Automations"
+description: "Run prompts, Code Mode scripts, and shell commands on timers, cron schedules, or MCP server events."
+---
+
+Automations run a prompt, a Code Mode script, or a fixed shell command on a
+schedule or when a connected MCP server sends an event.
+
+Ask OpenCode in a session to create, list, update, pause, resume, or delete
+automations:
+
+```text
+Every weekday at 9am, summarize open pull requests.
+```
+
+Agents manage automations through the `automation` tool namespace (`create`,
+`list`, `update`, `pause`, `resume`, `delete`), scoped to the current project.
+
+## Triggers
+
+An automation fires on one of four trigger types:
+
+| Trigger | Purpose |
+| --- | --- |
+| `at` | Runs once at a specific time. |
+| `every` | Repeats on a fixed duration. |
+| `cron` | Runs on a cron schedule. |
+| `event` | Runs when a connected MCP server sends an event. |
+
+### One-off timers
+
+`at` runs once. It accepts a relative delay (`"in 10 minutes"`, resolved to a
+UTC timestamp when created), an ISO 8601 timestamp with an offset
+(`"2026-10-27T14:00:00Z"`), or a wall-clock time (`"2026-10-27T09:00"`)
+evaluated in `tz`. The target time must be in the future.
+
+```json
+{
+  "type": "at",
+  "at": "2026-10-27T09:00",
+  "tz": "America/New_York"
+}
+```
+
+### Intervals
+
+`every` repeats on a positive duration string such as `"90 seconds"`,
+`"5 minutes"`, or `"2 hours"`. The minimum interval is 15 seconds for `code`
+actions and 1 minute for `prompt` and `shell` actions.
+
+```json
+{
+  "type": "every",
+  "every": "15 minutes"
+}
+```
+
+Interval slots stay aligned to the first scheduled run. After downtime, missed
+slots collapse into one catch-up run (recorded as `late` for `prompt` and
+`code`) unless the automation has expired, then the schedule advances to the
+next aligned slot.
+
+### Cron schedules
+
+`cron` accepts a standard cron expression evaluated in `tz`. A cron expression
+can run at most once per minute. During daylight-saving fallbacks, OpenCode
+skips repeated wall-clock occurrences so the same slot never runs twice. Like
+intervals, an overdue cron schedule runs one catch-up run after downtime
+(unless expired) before advancing to the next matching slot.
+
+```json
+{
+  "type": "cron",
+  "cron": "0 9 * * 1-5",
+  "tz": "America/Los_Angeles"
+}
+```
+
+### MCP events
+
+`event` subscribes to push or poll events exposed by a connected
+[MCP server](/mcp-servers). Pass the server name, event name, and optional
+event arguments:
+
+```json
+{
+  "type": "event",
+  "server": "ci",
+  "event": "build.failed",
+  "args": { "branch": "main" }
+}
+```
+
+Event automation rules:
+
+- Create and update event automations through the `automation` tools in a local
+  session.
+- OpenCode checks that the server is connected and offers that event with those
+  arguments.
+- The creating session needs the `opencode_watch_mcp_event` permission for that
+  server.
+- Event automations cannot be run manually.
+
+## Schedule options
+
+Timer triggers accept an optional `tz` IANA time zone. When omitted, OpenCode
+uses `timezone` from [Config](/config), then the server's local time zone.
+
+Any automation accepts an optional `expires` time (relative delay, ISO 8601
+timestamp with offset, or wall-clock time in `tz`). An automation cannot expire
+before its first run. `code` and `shell` actions also accept an optional
+`timeout` duration; when omitted, runs have no time limit.
+
+```json
+{
+  "name": "Watch deploy",
+  "trigger": { "type": "every", "every": "5 minutes", "tz": "UTC" },
+  "expires": "in 4 hours",
+  "timeout": "2 minutes",
+  "action": { "type": "shell", "command": "bun run check:deploy" }
+}
+```
+
+When updating an automation, pass `expires: false` or `timeout: false` to
+remove the setting. Switching a timed `code` or `shell` automation to `prompt`
+requires passing `timeout: false`.
+
+## Actions
+
+### Prompt
+
+A `prompt` action sends a message using `steer` delivery, which is delivered at
+the next step boundary, to an existing session in the same project
+(`to.session`, defaulting to the creating session) or starts a new child
+session on each run (`to.subagent`).
+
+```json
+{
+  "type": "prompt",
+  "prompt": "Summarize open pull requests and flag any failing checks.",
+  "to": {
+    "subagent": "explore",
+    "model": "anthropic/claude-sonnet-5-5#low"
+  }
+}
+```
+
+Prompt delivery rules:
+
+- **Subagent targets:** The agent must be visible, allow subagent use (not
+  `primary`-only), satisfy `subagent_depth`, and be allowed by the creating
+  session's `subagent` [permission](/permissions). If `model`
+  (`providerID/modelID` or `providerID/modelID#variant`) is omitted, the child
+  uses the subagent's configured model, then the creating session's model.
+  Automation child sessions finish without reporting back to or waking their
+  parent.
+- **Coalescing:** A repeating timer prompt to a specific session is skipped
+  while its previous prompt is still pending in that session's inbox. OpenCode
+  records `skipped`, says why in `lastOutput` (pending inbox or reverted
+  session), and wakes the session again unless the session is reverted. Event
+  prompts and subagent prompts do not coalesce.
+- **Event payloads:** On `event` triggers, OpenCode appends the event JSON
+  (`{ id, timestamp, data }`) to the prompt as untrusted external data. If the
+  combined prompt exceeds 32 KiB, that event is skipped so the watch continues.
+
+### Code
+
+A `code` action runs JavaScript in the full Code Mode runtime with no model
+call. Use it for polling or filtering so routine checks spend no tokens unless a
+condition triggers a prompt.
+
+```json
+{
+  "type": "code",
+  "code": "const ok = await fetch(args.url).then((res) => res.ok, () => false); if (ok) return { state: { failures: 0 } }; const failures = (state?.failures ?? 0) + 1; if (failures < 3) return { state: { failures } }; return { state: { failures }, done: true, send: { prompt: `Health check failed 3 times for ${args.url}.` } }",
+  "args": { "url": "https://example.com/health" }
+}
+```
+
+Formatted script body:
+
+```js
+const ok = await fetch(args.url).then((res) => res.ok, () => false)
+if (ok) return { state: { failures: 0 } }
+const failures = (state?.failures ?? 0) + 1
+if (failures < 3) return { state: { failures } }
+return {
+  state: { failures },
+  done: true,
+  send: { prompt: `Health check failed 3 times for ${args.url}.` },
+}
+```
+
+Each run receives an `input` object whose fields are also available as
+top-level globals:
+
+| Field | Value |
+| --- | --- |
+| `state` | Persisted JSON value from the previous run. Defaults to `null` unless initial `state` is set on creation. |
+| `now` | Run start time in epoch milliseconds. |
+| `runs` | Count of earlier recorded runs. |
+| `args` | JSON value from `action.args`, or `null` when omitted. |
+| `event` | `{ id, timestamp, data }` on `event` triggers only. |
+
+A `code` script must return nothing or a result object with any combination of
+`state`, `done`, and `send` (unknown properties are rejected):
+
+- `state`: JSON value saved for the next run.
+- `done`: Set `true` to mark the automation `done` and stop future runs.
+- `send`: Sends at most one prompt per run as
+  `{ prompt, to?: { subagent, model? } }`. Omitting `to` steers the creating
+  session; passing `to` starts a permitted child session that does not report
+  back. Code actions cannot target an arbitrary session ID. If `send` fails,
+  neither `state` nor `done` is committed.
+
+<Callout type="note">
+  Code Mode returns the value of the final top-level expression when `return`
+  is omitted. End scripts with an explicit `return` so a trailing expression
+  does not fail result validation.
+</Callout>
+
+Runtime capabilities, permissions, and limits:
+
+- **Available APIs:** Full Code Mode extensions are enabled (`fetch`, `file()`,
+  `Bun`, and statically called `tools.<path>(...)`). `agent()`, `agent.start()`,
+  and `opencode://` fetch are unavailable.
+- **Create-time authorization:** When created (and whenever `code` or `trigger`
+  changes), OpenCode statically scans the script's AST for `tools.<path>(...)`
+  calls and references to `fetch`, `file()`, and `Bun`, then asks once in the
+  creating session to approve those capabilities (`webfetch` for `fetch`;
+  `read`, `edit`, and `external_directory` for `file()` and `Bun` file APIs).
+- **Scoped rules and denies:** Approval at creation covers only rules that
+  match every resource (`*`). During runs, anything that hits a scoped `ask`
+  rule (such as reading `.env`) is denied, and `deny` rules added to config
+  later still apply.
+- **Forbidden tools:** Scripts cannot call `automation.create`,
+  `automation.update`, `automation.pause`, `automation.resume`,
+  `automation.delete`, or `opencode.session.move`.
+- **Unavailable tools:** If a referenced tool is missing from the catalog when a
+  run starts, the run is recorded as `skipped` and waits for the next trigger.
+- **Output and timeouts:** Return values and `lastOutput` are capped at 32 KiB.
+  When a run also sends a prompt, `lastOutput` puts the delivery summary first
+  and truncates trailing logs to stay within the cap; a return value over
+  32 KiB fails the run. An automation `timeout` covers script execution only
+  (not plugin activation or MCP connection).
+- **Shell calls inside code:** `tools.shell(...)` calls default to a 10-minute
+  timeout, reject `persistent: true`, and stop the command and throw on timeout
+  (they never move to the background).
+
+### Shell
+
+A `shell` action runs a fixed shell command in the automation's directory with
+no model call and without waking a session.
+
+```json
+{
+  "type": "shell",
+  "command": "git fetch --prune origin"
+}
+```
+
+Shell action behavior:
+
+- **Authorization:** Approved once at creation in the creating session for that
+  exact command, with no saved "always" pattern. Runs do not re-check
+  permissions later; pause or delete the automation to stop future runs.
+- **Scheduling and timeouts:** The schedule advances on launch so the next slot
+  can start before a long command finishes. When `timeout` is set, it covers
+  launch and execution and stops the command if exceeded.
+- **Results:** Exit code `0` records `fired`; a non-zero exit code or timeout
+  records `failed`. Exit code and output are stored in `lastOutput` (capped at
+  32 KiB).
+
+## Lifecycle
+
+Each automation has a lifecycle `status`:
+
+| Status | Meaning |
+| --- | --- |
+| `active` | Scheduled to run on its next due slot or incoming event. |
+| `paused` | Keeps its settings and does not run until resumed. |
+| `done` | Finished after an `at` run, an `expires` deadline, or `done: true` from a `code` action. |
+
+In-flight `code` and `shell` runs report `running: true` separately from
+`status`. Pausing lets an in-flight timer run (or launched `shell` command)
+finish, while pausing an `event` automation closes the watch and cancels an
+in-progress `code` run before handoff with nothing recorded. On resume, the
+watch requests replay from its last saved cursor, so the script can run again
+for the same event.
+
+Each run records `lastOutcome`:
+
+| Outcome | Meaning |
+| --- | --- |
+| `fired` | Ran on time (or a `shell` action exited with code `0`). |
+| `late` | A `prompt` or `code` timer started 1 minute or more past its due time. |
+| `skipped` | Skipped without failing (for example, a coalesced prompt, an event prompt over 32 KiB, an unavailable tool, or a run interrupted by a trigger edit). |
+| `disabled` | `automations` was `false` in the directory's config. The scheduler rechecks after 1 hour. |
+| `failed` | The action errored, timed out, exited non-zero, or hit an ownership error. Transient scheduled-run errors retry after 5 minutes. |
+| `expired` | Reached `expires`. A timer slot still within 1 minute of its due time runs once before ending; older overdue slots expire without running. |
+
+### Pausing and resuming
+
+Pausing stops future runs while keeping the automation's configuration and
+state. When resumed:
+
+- A missed `at` timer runs once and is recorded as `late`.
+- A repeating timer (`every` or `cron`) advances to its next upcoming slot.
+- An `event` watch requests replay from its saved cursor.
+- A watch deferred while `automations` was `false`, or a finished watch
+  restarted by editing `expires`, reopens from the current time without replay.
+
+### Ownership and environments
+
+Automations require a local session. Sessions confined to a workspace
+environment do not expose the `automation` tools and
+cannot create or update automations.
+
+Deleting the creating session does not delete its automations, but `code`,
+`shell`, `event`, and `{ subagent }` automations rely on that session for
+authorization or child parentage. OpenCode pauses an automation and records the
+reason in `lastOutput` when:
+
+- Its working directory no longer exists.
+- Its creating session is deleted (for `code`, `shell`, `event`, and
+  `{ subagent }` automations) or runs in a workspace environment (for `code`,
+  `shell`, and `event` automations).
+- Its creating session moves to another project (for `code` and `{ subagent }`
+  automations; timer `shell` commands keep running in their original
+  directory).
+- Its creating session moves to any other directory or switches away from the
+  authorizing agent (for `event` automations).
+- The target session is deleted or moves to another project (for `prompt`
+  automations targeting `to.session`).
+
+Only the creating session, with its current agent, can update a `code`,
+`shell`, `event`, or `{ subagent }` automation through the tools.
+
+## Configuration
+
+Automations are enabled by default. Set `automations` to `false` in any
+[OpenCode configuration file](/config) to disable automations and their tools
+in that directory. Set `timezone` to choose the default IANA time
+zone when a trigger omits `tz`:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "automations": true,
+  "timezone": "America/Los_Angeles",
+}
+```
+
+The server also exposes experimental automation endpoints under
+`/api/experimental/automation` (including a manual run endpoint for active
+timers). These endpoints may change without compatibility guarantees, and event
+automations still require creation and updates through the `automation` tools in
+a local session. See the [API reference](/build/api).

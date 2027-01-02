@@ -1,0 +1,16 @@
+/// Pure sans-IO protocol library for the OpenCode worker:
+/// `opencode-link/1` 4-byte-BE length-prefixed stream framing, bulk stream JSON codecs,
+/// wire v5 JSON message codecs, and 128-bit pairing token helpers.
+Package {
+    name: "worker_proto"
+    caps: []
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "crypto", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/crypto" }, caps: [] }
+        Dep { name: "p2p_pair", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "7d4eae43b721fa57bbaffe4d13a2f2972e734e9d", path: "pkg/p2p_pair" }, caps: [] }
+    ]
+    batches: [
+        Batch { name: "worker_proto", include: ["pkg/worker_proto/*.blood"], exclude: ["pkg/worker_proto/*_tests.blood"] }
+        Batch { name: "worker_proto-tests", marks: [.Test, .Leaf], include: ["pkg/worker_proto/*_tests.blood"] }
+    ]
+}

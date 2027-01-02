@@ -256,7 +256,6 @@ pub(in crate::plugin_host::runtime) enum HostAction<'a> {
     SetLifeDisabled(usize),
     CancelRestart(&'a str),
     RemovePlugin(usize),
-    #[cfg(not(target_arch = "wasm32"))] NotifyBrowserPluginChanged(&'a str),
     ClearPrecompiledAt(usize),
     RequestPackageReloadAt(usize),
     #[cfg(target_arch = "wasm32")] RequestEngineLoad,

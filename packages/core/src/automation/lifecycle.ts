@@ -58,12 +58,19 @@ export type History = {
   readonly failures: number
   readonly lastRunAt?: number
   readonly lastOutcome?: Automation.Outcome
+  readonly lastOutcomeAt?: number
   readonly lastOutput?: string
+  readonly lastDeliverySessionID?: SessionSchema.ID
   readonly lastMessageID?: SessionMessage.ID
 }
 
-/** What a run writes to `History`. A key given as undefined clears it. */
-export type Note = { readonly [K in "lastOutcome" | "lastOutput" | "lastMessageID"]?: History[K] | undefined }
+/**
+ * What a run writes to `History`. Recording `lastOutcome` stamps `lastOutcomeAt` and replaces `lastOutput` and
+ * `lastDeliverySessionID`; `lastMessageID` stays independent unless given (undefined clears it).
+ */
+export type Note = {
+  readonly [K in "lastOutcome" | "lastOutput" | "lastDeliverySessionID" | "lastMessageID"]?: History[K] | undefined
+}
 
 /** An automation as stored, decoded once when read. */
 export type Record = {
@@ -213,7 +220,9 @@ export const decode = (row: Row): Result.Result<Record, string> => {
       failures: row.failures,
       ...(row.last_run_at !== null && { lastRunAt: row.last_run_at }),
       ...(columns.success.last_outcome !== null && { lastOutcome: columns.success.last_outcome }),
+      ...(row.last_outcome_at !== null && { lastOutcomeAt: row.last_outcome_at }),
       ...(row.last_output !== null && { lastOutput: row.last_output }),
+      ...(row.last_delivery_session_id !== null && { lastDeliverySessionID: row.last_delivery_session_id }),
       ...(row.last_message_id !== null && { lastMessageID: row.last_message_id }),
     },
     created: row.time_created,
@@ -271,7 +280,9 @@ export const encode = (record: Record) => {
     failures: record.history.failures,
     last_run_at: record.history.lastRunAt ?? null,
     last_outcome: record.history.lastOutcome ?? null,
+    last_outcome_at: record.history.lastOutcomeAt ?? null,
     last_output: record.history.lastOutput ?? null,
+    last_delivery_session_id: record.history.lastDeliverySessionID ?? null,
     last_message_id: record.history.lastMessageID ?? null,
     time_created: record.created,
     time_updated: record.updated,
@@ -369,7 +380,7 @@ export const settle = (current: Record, run: Run, outcome: Outcome): Record | un
   const status = current.schedule.lifecycle._tag
   if (current.history.runCount !== run.runCount || status === "Done") return undefined
   if (status === "Paused" && outcome.ran === undefined) return undefined
-  const history = noted(current.history, outcome.note, outcome.failures)
+  const history = noted(current.history, outcome.note, outcome.ended, outcome.failures)
   return {
     ...current,
     state: outcome.state !== undefined && isDeepStrictEqual(current.state, run.state) ? outcome.state : current.state,
@@ -412,11 +423,26 @@ const timerIn = (status: "Active" | "Paused", nextDue: number) =>
 const watchIn = (status: "Active" | "Paused", cursor: string | null) =>
   status === "Paused" ? WatchPaused.make({ cursor }) : WatchActive.make({ cursor })
 
-const noted = (history: History, note: Note | undefined, failures?: "reset" | "count"): History => ({
-  ...history,
-  ...note,
-  ...(failures !== undefined && { failures: failures === "reset" ? 0 : history.failures + 1 }),
-})
+const noted = (history: History, note: Note | undefined, at: number, failures?: "reset" | "count"): History => {
+  const count = failures === undefined ? {} : { failures: failures === "reset" ? 0 : history.failures + 1 }
+  if (note?.lastOutcome === undefined) return { ...history, ...note, ...count }
+  // Expiry and config-disabled deferrals are not run attempts, so keep the last run's output and delivery session.
+  if (note.lastOutcome === "expired" || note.lastOutcome === "disabled") {
+    return { ...history, ...note, lastOutcomeAt: at, ...count }
+  }
+  const lastMessageID = "lastMessageID" in note ? note.lastMessageID : history.lastMessageID
+  return {
+    runCount: history.runCount,
+    failures: history.failures,
+    ...(history.lastRunAt !== undefined && { lastRunAt: history.lastRunAt }),
+    lastOutcome: note.lastOutcome,
+    lastOutcomeAt: at,
+    ...(note.lastOutput !== undefined && { lastOutput: note.lastOutput }),
+    ...(note.lastDeliverySessionID !== undefined && { lastDeliverySessionID: note.lastDeliverySessionID }),
+    ...(lastMessageID !== undefined && { lastMessageID }),
+    ...count,
+  }
+}
 
 /**
  * Pauses an active automation. A run that can't go on pauses it with the reason, even if it was already paused,
@@ -433,7 +459,7 @@ export const pause = (
   if (current.history.runCount !== failed.runCount || status === "Done") return undefined
   return {
     ...current,
-    history: noted(current.history, { lastOutcome: "failed", lastOutput: failed.reason }),
+    history: noted(current.history, { lastOutcome: "failed", lastOutput: failed.reason }, now),
     updated: now,
     schedule: held(current.schedule, "Paused"),
   }
@@ -480,7 +506,7 @@ export const expire = (current: Record, now: number): Record | undefined => {
   const schedule = current.schedule
   const expiresAt = current.expiresAt
   if (schedule.lifecycle._tag !== "Active" || expiresAt === undefined) return undefined
-  const ended = { ...current, history: noted(current.history, { lastOutcome: "expired" }), updated: now }
+  const ended = { ...current, history: noted(current.history, { lastOutcome: "expired" }, now), updated: now }
   if (schedule._tag === "Watch") {
     if (now < expiresAt) return undefined
     return {
@@ -507,7 +533,7 @@ export const defer = (
   if (current.history.runCount !== runCount || schedule.lifecycle._tag !== "Active") return undefined
   return {
     ...current,
-    history: noted(current.history, note),
+    history: noted(current.history, note, now),
     updated: now,
     schedule:
       schedule._tag === "Watch"
@@ -522,7 +548,7 @@ export const defer = (
 /** Records what came of a run without touching its schedule, unless another run was recorded since it started. */
 export const note = (current: Record, runCount: number, note: Note, now: number): Record | undefined =>
   current.history.runCount === runCount
-    ? { ...current, history: noted(current.history, note), updated: now }
+    ? { ...current, history: noted(current.history, note, now), updated: now }
     : undefined
 
 /**

@@ -414,6 +414,7 @@ describe("WebSocket calls", () => {
       JSON.stringify({ type: "response.completed", response: { id: "r1", status: "completed", output: [] } }),
     ]
     const client = AI.make({
+      retry: false,
       fetch: () => Promise.reject(new Error("unexpected HTTP")),
       webSocket: {
         connect: () => ({

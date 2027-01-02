@@ -35,6 +35,10 @@ process.env.no_proxy = noProxy
 // The pane's OSC 7577 program resume token must not reach any child: the service, shells or session environments.
 delete process.env.OSC7577_TOKEN
 
+// Theme switchers send SIGUSR2 to every `opencode` process to refresh the TUI theme. Its default action would kill
+// the processes that have no theme, such as `serve` and `run`, so always keep a listener.
+process.on("SIGUSR2", () => {})
+
 ensurePluginRuntime()
 
 if (process.env.OPENCODE_SSH_ASKPASS_PORT) {
@@ -102,11 +106,10 @@ const Handlers = Runtime.handlers(Commands, {
   stats: () => import("./commands/handlers/stats"),
   mini: () => import("./commands/handlers/mini"),
   run: () => import("./commands/handlers/run"),
-  machine: {
-    add: () => import("./commands/handlers/machine/add"),
-    list: () => import("./commands/handlers/machine/list"),
-    remove: () => import("./commands/handlers/machine/remove"),
-    update: () => import("./commands/handlers/machine/update"),
+  link: {
+    $: () => import("./commands/handlers/pair"),
+    list: () => import("./commands/handlers/device/list"),
+    remove: () => import("./commands/handlers/device/remove"),
   },
   pair: () => import("./commands/handlers/pair"),
   reload: () => import("./commands/handlers/reload"),

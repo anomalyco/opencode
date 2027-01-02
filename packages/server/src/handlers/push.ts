@@ -1,13 +1,19 @@
-import { Effect, Option } from "effect"
-import { HttpApiSchema } from "effect/http-api"
+import { Devices } from "@opencode/core/device"
 import { PushList } from "@opencode/core/push/list"
-import { InvalidRequestError, PushDeviceNotFoundError } from "@opencode/protocol/errors"
 import { Session } from "@opencode/core/session"
+import { InvalidRequestError, PushDeviceNotFoundError } from "@opencode/protocol/errors"
 import type { Push } from "@opencode/schema/push"
+import { Effect, Option } from "effect"
+import type { HttpServerRequest } from "effect/http"
+import { HttpApiSchema } from "effect/http-api"
+import { ServerAuth } from "../auth"
+import { resolvePrincipal } from "../middleware/authorization"
 
 export const makePush = Effect.gen(function* () {
   const list = yield* PushList.Service
   const sessions = yield* Session.Service
+  const auth = yield* ServerAuth.Config
+  const devices = Option.getOrUndefined(yield* Effect.serviceOption(Devices.Service))
 
   const invalid = (error: PushList.InvalidError) => new InvalidRequestError({ message: error.reason })
   const notFound = (error: PushList.NotFoundError) =>
@@ -23,8 +29,19 @@ export const makePush = Effect.gen(function* () {
     get: Effect.fn("PushHandler.get")(function* () {
       return { data: yield* list.info() }
     }),
-    register: Effect.fn("PushHandler.register")(function* (id: Push.DeviceID, payload: Push.Register) {
-      return { data: yield* list.register(id, payload).pipe(Effect.mapError(invalid)) }
+    register: Effect.fn("PushHandler.register")(function* (
+      id: Push.DeviceID,
+      payload: Push.Register,
+      request?: HttpServerRequest.HttpServerRequest,
+    ) {
+      const principal =
+        request && ServerAuth.required(auth) ? yield* resolvePrincipal(request, auth, devices) : undefined
+      const principalId = principal ? ServerAuth.principalId(principal) : undefined
+      return {
+        data: yield* list
+          .register(id, payload, principalId !== undefined ? { principalId } : undefined)
+          .pipe(Effect.mapError(invalid)),
+      }
     }),
     remove: Effect.fn("PushHandler.remove")(function* (id: Push.DeviceID) {
       yield* list.remove(id)

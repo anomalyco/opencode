@@ -548,6 +548,8 @@ fn is_unicode_format(ch: char) -> bool {
 fn from_event(ty: &str, d: &Value) -> Option<Notice> {
     let id = d["eventID"].as_str()?.replacen("evt_", "msg_", 1);
     let kind = match ty {
+        // The session already ran as this agent, so the server records no message.
+        "session.agent.selected" if d["previous"].is_string() && d["previous"] == d["agent"] => return None,
         "session.agent.selected" => kind("agent-switched", d)?,
         "session.model.selected" => kind("model-switched", d)?,
         "session.moved" => kind("location-switched", d)?,

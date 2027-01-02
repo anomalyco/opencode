@@ -137,8 +137,9 @@ describe("held subagent restart recovery", () => {
               } as unknown as SessionContext.Selection
             }),
           load: () => Effect.die(new Error("unused")),
+          preview: () => Effect.die(new Error("unused")),
+          refresh: () => Effect.die(new Error("unused")),
           replay: () => Effect.die(new Error("unused")),
-          attachmentPaths: () => Effect.succeed(undefined),
           resolveModel: () => Effect.die(new Error("unused")),
           selectTitle: () => Effect.succeed(undefined),
           // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion

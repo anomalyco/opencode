@@ -24,8 +24,8 @@ import PROMPT_ASTRA_6_3 from "../../src/plugin/system-prompt/gpt-astra-6.3.txt"
 import PROMPT_ANTHROPIC from "../../src/plugin/system-prompt/anthropic.txt"
 
 const it = testEffect(PluginTestLayer)
-const fallback = SessionSystemPrompt.make([])
-const appended = `${fallback}\n\n${SessionSystemPrompt.render(PROMPT_ANTHROPIC, [])}`
+const fallback = SessionSystemPrompt.BASE_PROMPT
+const appended = `${fallback}\n\n${PROMPT_ANTHROPIC}`
 const makeHost = Effect.gen(function* () {
   const agents = yield* Agent.Service
   const plugins = yield* Plugin.Service
@@ -132,12 +132,12 @@ describe("OptimizePlugin", () => {
         ["gpt-7", PROMPT_GPT],
         ["gemini-2.5-pro", fallback],
         ["claude-sonnet-4", appended],
-        ["kimi-k2", `${fallback}\n\n${SessionSystemPrompt.render(PROMPT_KIMI, [])}`],
-        ["k3.1-pro", `${fallback}\n\n${SessionSystemPrompt.render(PROMPT_KIMI, [])}`],
+        ["kimi-k2", `${fallback}\n\n${PROMPT_KIMI}`],
+        ["k3.1-pro", `${fallback}\n\n${PROMPT_KIMI}`],
         ["qwen/qwen3.8-27b-kimiko", fallback],
         ["orca/orcacyber-k3.1-pro", fallback],
         ["trinity", fallback],
-        ["meta/muse-spark-1.1", `${fallback}\n\n${SessionSystemPrompt.render(PROMPT_META, [])}`],
+        ["meta/muse-spark-1.1", `${fallback}\n\n${PROMPT_META}`],
         ["llama-3.3", fallback],
       ] as const
 
@@ -148,13 +148,7 @@ describe("OptimizePlugin", () => {
           return hooks
             .trigger("session", "context", event)
             .pipe(
-              Effect.tap(() =>
-                Effect.sync(() =>
-                  expect(event.system.map((part) => part.text)).toEqual([
-                    SessionSystemPrompt.render(expected, Object.keys(event.tools)),
-                  ]),
-                ),
-              ),
+              Effect.tap(() => Effect.sync(() => expect(event.system.map((part) => part.text)).toEqual([expected]))),
             )
         },
         { discard: true },
@@ -177,11 +171,7 @@ describe("OptimizePlugin", () => {
 
       yield* hooks.trigger("session", "context", event)
 
-      expect(event.system.map((part) => part.text)).toEqual([
-        SessionSystemPrompt.render(PROMPT_GPT, Object.keys(event.tools)),
-        "Project instructions",
-      ])
-      expect(event.system[0]?.text).not.toContain("${OPENCODE_TOOL_GUIDANCE}")
+      expect(event.system.map((part) => part.text)).toEqual([PROMPT_GPT, "Project instructions"])
       expect(Object.keys(event.tools).sort()).toEqual(["edit", "glob", "grep", "patch", "read", "shell", "write"])
     }),
   )
@@ -200,9 +190,9 @@ describe("OptimizePlugin", () => {
 
       yield* hooks.trigger("session", "context", event)
 
-      const baseline = SessionSystemPrompt.render(fallback, Object.keys(event.tools))
+      const baseline = fallback
       expect(event.system.map((part) => part.text)).toEqual([
-        `${baseline}\n\n${SessionSystemPrompt.render(PROMPT_ANTHROPIC, Object.keys(event.tools))}`,
+        `${baseline}\n\n${PROMPT_ANTHROPIC}`,
         "Project instructions",
       ])
       expect(event.system[0]?.text.startsWith(baseline)).toBe(true)
@@ -229,7 +219,7 @@ describe("OptimizePlugin", () => {
             Effect.tap(() =>
               Effect.sync(() => {
                 const text = event.system[0]?.text ?? ""
-                expect(text).toBe(`${fallback}\n\n${SessionSystemPrompt.render(PROMPT_META, Object.keys(event.tools))}`)
+                expect(text).toBe(`${fallback}\n\n${PROMPT_META}`)
                 expect(text).not.toContain(PROMPT_META_EMBER.trimEnd())
               }),
             ),
@@ -267,13 +257,12 @@ describe("OptimizePlugin", () => {
         emberIDs,
         (id) => {
           const event = context(id)
-          const tools = Object.keys(event.tools)
-          const expected = `${openingLine}\n\n${PROMPT_META_EMBER.trimEnd()}\n\n${rest}\n\n${SessionSystemPrompt.render(PROMPT_META, tools)}`
+          const expected = `${openingLine}\n\n${PROMPT_META_EMBER.trimEnd()}\n\n${rest}\n\n${PROMPT_META}`
           return hooks.trigger("session", "context", event).pipe(
             Effect.tap(() =>
               Effect.sync(() => {
                 expect(event.system[0]?.text).toBe(expected)
-                expect(OptimizePlugin.apply(fallback, { id }, tools)).toBe(expected)
+                expect(OptimizePlugin.apply(fallback, { id })).toBe(expected)
               }),
             ),
           )
@@ -285,25 +274,21 @@ describe("OptimizePlugin", () => {
       const singleLine = "You are an AI agent."
       const singleEvent = context("muse-ember-1.1", singleLine)
       yield* hooks.trigger("session", "context", singleEvent)
-      const singleTools = Object.keys(singleEvent.tools)
-      const expectedSingle = `${singleLine}\n\n${PROMPT_META_EMBER}\n\n${SessionSystemPrompt.render(PROMPT_META, singleTools)}`
+      const expectedSingle = `${singleLine}\n\n${PROMPT_META_EMBER}\n\n${PROMPT_META}`
       expect(singleEvent.system[0]?.text).toBe(expectedSingle)
-      expect(OptimizePlugin.apply(singleLine, { id: "muse-ember-1.1" }, singleTools)).toBe(expectedSingle)
+      expect(OptimizePlugin.apply(singleLine, { id: "muse-ember-1.1" })).toBe(expectedSingle)
 
       // Non-Ember Muse models get only meta.txt; non-Muse models (including non-Muse ember IDs) are untouched.
       yield* Effect.forEach(
         otherIDs,
         (id) => {
           const event = context(id)
-          const tools = Object.keys(event.tools)
-          const expected = id.includes("muse")
-            ? `${fallback}\n\n${SessionSystemPrompt.render(PROMPT_META, tools)}`
-            : fallback
+          const expected = id.includes("muse") ? `${fallback}\n\n${PROMPT_META}` : fallback
           return hooks.trigger("session", "context", event).pipe(
             Effect.tap(() =>
               Effect.sync(() => {
                 expect(event.system[0]?.text).toBe(expected)
-                expect(OptimizePlugin.apply(fallback, { id }, tools)).toBe(expected)
+                expect(OptimizePlugin.apply(fallback, { id })).toBe(expected)
               }),
             ),
           )
@@ -343,7 +328,7 @@ describe("OptimizePlugin", () => {
         cases,
         ([id, , , kimi]) => {
           const event = context(id)
-          const baseline = SessionSystemPrompt.render(fallback, Object.keys(event.tools))
+          const baseline = fallback
           return hooks.trigger("session", "context", event).pipe(
             Effect.tap(() =>
               Effect.sync(() => {
@@ -393,7 +378,7 @@ describe("OptimizePlugin", () => {
       yield* hooks.trigger("session", "context", gpt)
 
       expect(gemini.system[0]?.text).toBe(fallback)
-      expect(gpt.system[0]?.text).toBe(SessionSystemPrompt.render(PROMPT_GPT, Object.keys(gpt.tools)))
+      expect(gpt.system[0]?.text).toBe(PROMPT_GPT)
     }),
   )
 
@@ -428,7 +413,7 @@ describe("OptimizePlugin", () => {
           Effect.gen(function* () {
             const event = context(id)
             yield* hooks.trigger("session", "context", event)
-            expect(event.system[0]?.text).toBe(SessionSystemPrompt.render(prompt, Object.keys(event.tools)))
+            expect(event.system[0]?.text).toBe(prompt)
             expect(Object.keys(event.tools).sort()).toEqual(["edit", "glob", "grep", "patch", "read", "shell", "write"])
           }),
         { discard: true },
@@ -464,7 +449,7 @@ describe("OptimizePlugin", () => {
       yield* hooks.trigger("session", "context", named)
       expect(listCalls).toBe(1)
       expect(named.system.map((part) => part.text)).toEqual([
-        `${fallback}\n\n${SessionSystemPrompt.render(PROMPT_META, Object.keys(named.tools))}`,
+        `${fallback}\n\n${PROMPT_META}`,
         IdentityPlugin.identity({ name: "Muse Spark", ref: named.model }),
       ])
 
@@ -472,7 +457,7 @@ describe("OptimizePlugin", () => {
       yield* hooks.trigger("session", "compaction", unknown)
       expect(listCalls).toBe(2)
       expect(unknown.system.map((part) => part.text)).toEqual([
-        SessionSystemPrompt.render(PROMPT_GPT, Object.keys(unknown.tools)),
+        PROMPT_GPT,
         IdentityPlugin.identity({ name: "unknown-gpt-5", ref: unknown.model }),
       ])
     }),

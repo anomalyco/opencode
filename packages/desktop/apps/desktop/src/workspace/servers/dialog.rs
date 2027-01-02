@@ -82,7 +82,11 @@ impl Session {
     fn step(&mut self, event: SessionEvent) -> Option<Vec<Effect>> {
         match (self, event) {
             (session, SessionEvent::Open(state)) => {
-                *session = Self::Open(Box::new(Open { state, redeemed: None, synced_stamp: sync_stamp() }));
+                *session = Self::Open(Box::new(Open {
+                    state,
+                    redeemed: None,
+                    synced_stamp: sync_stamp(),
+                }));
                 None
             }
             (Self::Open(open), SessionEvent::Step(ev)) => Some(open.state.step(ev)),
@@ -190,7 +194,16 @@ pub(crate) fn open_impl(s: &mut App, edit: Option<&str>, tx: &mut Tx) {
         Some(orig) => Target::Edit(orig),
         None => Target::Add,
     };
-    let state = State::new(target);
+    let mut state = State::new(target);
+    // Default worker ON only when the user manually opens Add server in pairing mode on a machine
+    // with `opencode-link` installed (never on external deep links or password-only auth).
+    #[cfg(not(target_arch = "wasm32"))]
+    if state.target == Target::Add
+        && state.method == Method::Link
+        && super::worker_handoff::is_worker_available()
+    {
+        state.draft.allow_worker = true;
+    }
     open_with_state(s, state);
 }
 
@@ -209,6 +222,17 @@ pub(crate) fn open_page_server_impl(s: &mut App, tx: &mut Tx) {
     if let Some(own) = super::runtime::own_server() {
         state.draft.url = own.base;
     }
+    open_with_state(s, state);
+}
+
+/// Opens Add server pre-filled with a pairing link or pairing code from an external deep link
+/// (`opencode://link#<token>`). External links must never grant tool execution.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_pair(s: &mut App, code: &str, tx: &mut Tx) {
+    tx.instant();
+    let mut state = State::new(Target::Add);
+    state.draft.link = code.to_owned();
+    state.draft.allow_worker = false;
     open_with_state(s, state);
 }
 
@@ -236,12 +260,16 @@ fn original(server: &super::Server) -> Original {
         username: server.username.clone(),
         password: server.password.as_deref().map(SecretString::new),
         unauthorized: super::health::is_unauthorized(&key) || super::runtime::signed_out(&key),
+        worker_enabled: server.worker_enabled,
+        relays: server.relays.clone(),
+        p2p_device_id: server.p2p_device_id.clone(),
+        worker_server_pub: server.worker_server_pub.clone(),
     }
 }
 
 fn focus_primary(d: &mut Dialog, method: Method) {
     d.link.focused = method == Method::Link;
-    d.url.focused = method == Method::Password;
+    d.url.focused = method != Method::Link;
     d.name.focused = false;
     d.password.set_focused(false);
 }
@@ -339,12 +367,15 @@ fn step_dialog(s: &mut App, tx: &mut Tx, step: impl FnOnce(&mut Dialog) -> Optio
 
 fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
     match effect {
-        Effect::ConnectHttp { attempt, http } => {
+        Effect::ConnectHttp { attempt, mut http } => {
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run_foreground_async(async move {
-                let health = super::check_secret(&http.url, http.username.as_deref(), http.password.as_ref(), Duration::from_secs(30)).await;
+                let health = super::check_http(&http, Duration::from_secs(30)).await;
                 let event = match health {
-                    super::Health::Healthy => Event::SubmitSucceeded { attempt, http },
+                    super::Health::Healthy { hostname } => {
+                        http.server_name = http.server_name.or(hostname);
+                        Event::SubmitSucceeded { attempt, http }
+                    }
                     super::Health::Unauthorized => {
                         drop(http);
                         Event::SubmitFailed { attempt, error: Error::Unauthorized }
@@ -359,14 +390,14 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
                 }) as Apply);
             });
         }
-        Effect::ConnectLink { attempt, link, preferred } => {
+        Effect::ConnectLink { attempt, link, route } => {
             let retry_code = pairing::pairing_link(&link).map(|l| l.code);
             let last = retry_code
                 .as_deref()
                 .and_then(|c| s.kernel.slots.untracked(&DIALOG).session.redeemed_for(c));
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run_foreground_async(async move {
-                let (event, redeemed) = pair(attempt, &link, preferred, last).await;
+                let (event, redeemed) = pairing::pair(attempt, &link, route, last).await;
                 deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
                     let (submitting, owns) = {
                         let session = &s.kernel.slots.untracked(&DIALOG).session;
@@ -410,7 +441,10 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
         Effect::TimerStop => {}
         // Settings' per-server pages follow the server saved (`onServerChange` selects it).
         Effect::Save(Save::Add(mut server)) => {
-            if let Some(own) = page_server_target(&server.http.url) { apply_page_server_auth(s, &own, &server, tx); return; }
+            if let Some((own, has_saved)) = page_server_target(&server.http.url) {
+                if !has_saved || super::runtime::signed_out(&opencode_kit::servers::ServerKey::sidecar()) { apply_page_server_auth(s, &own, &server, tx); }
+                if !has_saved { return; }
+            }
             // Re-pairing an address already in the registry keeps its display name (#64139).
             if let Some(state) = s.kernel.slots.untracked(&DIALOG).session.state()
                 && state.target == Target::Add
@@ -433,11 +467,14 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
             {
                 machine::wipe_string(pw);
             }
-            if let Some(own) = page_server_target(&server.http.url) {
-                s.remove_server_tabs_everywhere(&old_key, tx);
-                s.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).server.key = opencode_kit::servers::ServerKey::sidecar();
-                apply_page_server_auth(s, &own, &server, tx);
-                return;
+            if let Some((own, has_saved)) = page_server_target(&server.http.url) {
+                if !has_saved {
+                    s.remove_server_tabs_everywhere(&old_key, tx);
+                    s.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).server.key = opencode_kit::servers::ServerKey::sidecar();
+                    apply_page_server_auth(s, &own, &server, tx);
+                    return;
+                }
+                if super::runtime::signed_out(&opencode_kit::servers::ServerKey::sidecar()) { apply_page_server_auth(s, &own, &server, tx); }
             }
             follow(s, &server.http.url);
             super::add(s, server);
@@ -460,15 +497,10 @@ fn follow(s: &mut App, url: &str) {
     }
 }
 
-fn page_server_target(url: &str) -> Option<opencode_kit::client::Server> {
-    if cfg!(target_arch = "wasm32")
-        && let Some(own) = super::runtime::own_server()
-        && super::runtime::same_endpoint_base(url, &own.base)
-        && !super::list().iter().any(|x| super::runtime::same_endpoint_base(&x.url, &own.base))
-    {
-        return Some(own);
-    }
-    None
+fn page_server_target(url: &str) -> Option<(opencode_kit::client::Server, bool)> {
+    let own = super::runtime::own_server().filter(|o| cfg!(target_arch = "wasm32") && super::runtime::same_endpoint_base(url, &o.base))?;
+    let has_saved = super::list().iter().any(|x| super::runtime::same_endpoint_base(&x.url, &own.base));
+    Some((own, has_saved))
 }
 
 /// Applies verified credentials in-place to the hosting page server (`ServerKey::sidecar()`)
@@ -500,51 +532,7 @@ pub(super) fn apply_page_server_auth(
     super::health::nudge(s, &opencode_kit::servers::ServerKey::sidecar(), tx);
 }
 
-enum PairPlan { Reuse(String, pairing::Pairing), Redeem(pairing::Link) }
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-fn prepare_pair(value: &str, last: Option<(String, pairing::Pairing)>) -> Result<PairPlan, Error> {
-    let Some(link) = pairing::pairing_link(value) else {
-        return Err(if pairing::legacy_pairing_link(value) { Error::Redeem(t!("server.connect.link.legacy").to_owned()) } else { Error::LinkInvalid });
-    };
-    let Some((_, p)) = last.filter(|(code, _)| *code == link.code) else { return Ok(PairPlan::Redeem(link)) };
-    // The same code again: an address the user edited since wins.
-    let url = if link.urls.contains(&p.url) { p.url } else { link.urls.first().cloned().unwrap_or(p.url) };
-    Ok(PairPlan::Reuse(link.code, pairing::Pairing { url, password: p.password }))
-}
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-fn finish_redeem(redeemed: pairing::Redeemed, link: pairing::Link) -> Result<(String, pairing::Pairing), Error> {
-    match redeemed {
-        pairing::Redeemed::Paired(p) => Ok((link.code, p)),
-        pairing::Redeemed::Expired => Err(Error::Redeem(t!("server.connect.link.expired").to_owned())),
-        pairing::Redeemed::Unreachable => Err(Error::Redeem(opencode_i18n::t!("server.connect.link.unreachable", url = link.urls.join(", ")))),
-    }
-}
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-fn finish_pair(attempt: u64, code: String, paired: pairing::Pairing, health: super::Health) -> (Event, Option<(String, pairing::Pairing)>) {
-    let error = match health {
-        super::Health::Healthy => return (Event::SubmitSucceeded { attempt, http: machine::Http { url: paired.url, username: None, password: Some(paired.password) } }, None),
-        super::Health::Unauthorized => Error::Unauthorized,
-        super::Health::Unreachable => Error::ConnectionFailed,
-    };
-    (Event::SubmitFailed { attempt, error }, Some((code, paired)))
-}
-/// `controller.ts`'s `pair`: redeems the link (or reuses the token of the code it redeemed last),
-/// then checks the server, the edited address first.
-pub(super) async fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(String, pairing::Pairing)>) -> (Event, Option<(String, pairing::Pairing)>) {
-    let plan = match prepare_pair(value, last) { Ok(p) => p, Err(error) => return (Event::SubmitFailed { attempt, error }, None) };
-    let (code, paired) = match plan {
-        PairPlan::Reuse(code, paired) => (code, paired),
-        PairPlan::Redeem(link) => {
-            let redeemed = pairing::redeem(&link).await;
-            match finish_redeem(redeemed, link) { Ok(p) => p, Err(error) => return (Event::SubmitFailed { attempt, error }, None) }
-        }
-    };
-    if let Some(url) = preferred.filter(|u| *u != paired.url) && super::check_secret(&url, None, Some(&paired.password), Duration::from_secs(30)).await == super::Health::Healthy {
-        return finish_pair(attempt, code, pairing::Pairing { url, password: paired.password }, super::Health::Healthy);
-    }
-    let health = super::check_secret(&paired.url, None, Some(&paired.password), Duration::from_secs(30)).await;
-    finish_pair(attempt, code, paired, health)
-}
+
 
 pub(crate) fn close(s: &mut App, tx: &mut Tx) {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -598,9 +586,8 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let k = &kit(p);
     let token = |name: &str, fallback| session_view::palette::token(p.dark, name).unwrap_or(fallback);
     let label = |words: &str| text(words.to_owned()).font(rune::TextStyle::new(13.0, 530.0).lh(16.0)).color(p.text);
-    let hint = |words: &str| text(words.to_owned()).font(rune::TextStyle::new(13.0, 440.0).lh(20.0)).color(p.muted).wrap();
     let error_text = v.error.as_ref().map(error_words);
-    let error = error_text.as_deref().map(|words| {
+    let mut error = error_text.as_deref().map(|words| {
         text(words.to_owned())
             .font(rune::TextStyle::new(11.0, 440.0).lh(16.0))
             .color(token("state-fg-danger", p.danger))
@@ -649,17 +636,26 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         );
     }
     let invalid = v.error.is_some();
-    if state.method == Method::Password {
-        let mut g = vec![label(t!("dialog.server.add.url")), field("dialog-server-url", &d.url, t!("dialog.server.add.url"), t!("dialog.server.add.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).url, Field::Url)];
-        g.extend(error);
-        body = body.child(group(g));
-    } else {
-        let mut g = vec![label(t!("server.connect.link")), field("dialog-server-link", &d.link, t!("server.connect.link"), t!("server.connect.link.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
-        g.extend(error);
+    let pairing_in_url = state.method == Method::Password && pairing::pairing_link(&state.draft.url).is_some();
+    let p2p_in_url = state.method == Method::Password && opencode_kit::client::parse_p2p_url(&state.draft.url).is_some();
+    let url_error = state.method == Method::Password || matches!(v.error, Some(Error::AddressInvalid));
+    if state.method != Method::Link {
+        let mut g = vec![label(t!("rune.dialog.server.url")), field("dialog-server-url", &d.url, t!("rune.dialog.server.url"), t!("rune.dialog.server.urlPlaceholder"), invalid && url_error, |s| &mut s.kernel.slots.get_mut(&DIALOG).url, Field::Url)];
+        if url_error { g.extend(error.take()); }
         body = body.child(group(g));
     }
-    body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.name"), t!("dialog.server.add.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
-    if state.method == Method::Password {
+    if state.method != Method::Password {
+        let link_label = if state.method == Method::Direct { t!("rune.dialog.server.optionalCode") } else { t!("rune.dialog.server.linkLabel") };
+        let link_placeholder = t!("rune.dialog.server.linkPlaceholder");
+        let hint_text = t!("rune.dialog.server.codeHint").to_owned();
+        let spans = ["Settings › Link → Link device", "opencode link", "/link"].into_iter().filter_map(|m| hint_text.find(m).map(|at| rune::Span::new(at, at + m.len()).color(p.text).weight(530.0))).collect();
+        let code_hint = rune::rich(hint_text, spans).font(rune::TextStyle::new(12.0, 440.0).lh(18.0)).color(p.muted).wrap();
+        let mut g = vec![label(link_label), field("dialog-server-link", &d.link, link_label, link_placeholder, invalid && !url_error, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
+        g.extend(error);
+        g.push(code_hint);
+        body = body.child(group(g));
+    }
+    if state.method == Method::Password && !pairing_in_url && !p2p_in_url {
         let password_field = secret_field(
             k,
             p.field_selection,
@@ -675,18 +671,51 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         body = body.child(group(vec![
             label(t!("dialog.server.add.password")),
             password_field,
-            hint(t!("server.connect.password.hint")),
         ]));
     }
-    // `ConnectMethodSwitch`: quiet, as a pairing link is the way in and the password the fallback.
-    let (prompt, other, next) = match state.method {
-        Method::Link => (t!("server.connect.password.prompt"), t!("server.connect.password.use"), Method::Password),
-        Method::Password => (t!("server.connect.link.prompt"), t!("server.connect.link.use"), Method::Link),
+    let adding = state.target == Target::Add;
+    if !adding {
+        body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.name"), t!("rune.dialog.server.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
+    }
+    let switch = if adding && state.method == Method::Link {
+        use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
+        const KEY: &str = "dialog-server-advanced";
+        let advanced = t!("rune.dialog.server.advanced");
+        crate::widgets::button(advanced, ButtonVariant::Neutral)
+            .label_with(move |font, ink| row().gap(6.0).center_y()
+                .child(text(advanced).font(font).color(ink))
+                .child(icon(&rune_theme_opencode::icons::CHEVRON_DOWN, 14.0).color(ink)))
+            .expanded(s.popup().open_at(KEY))
+            .disabled(v.disabled)
+            .build(k)
+            .menu_button(KEY, |s: &mut App, tx| {
+                let menu = Menu::new(t!("rune.dialog.server.advanced")).gap(4.0).min_width(190.0)
+                    .item(Item::new("direct", format!("{}…", t!("rune.dialog.server.direct"))))
+                    .items(crate::plugin_host::server_menu_items(s, "server.add").into_iter().map(|(key, title)| Item::new(key, title)));
+                popup::open_drawn(s, menu, KEY, tx, |s, picked, tx| match picked {
+                    Some("direct") => dispatch(s, Event::MethodChanged(Method::Direct), tx),
+                    Some(key) => {
+                        close(s, tx);
+                        crate::plugin_host::run_menu_item(s, key, "", tx);
+                    }
+                    None => {}
+                });
+            }).key(KEY)
+    } else {
+        let (other, next) = match state.method {
+            Method::Link | Method::Direct => (t!("server.connect.password.use"), Method::Password),
+            Method::Password => (t!("rune.dialog.server.useCode"), if adding { Method::Direct } else { Method::Link }),
+        };
+        crate::widgets::button(other, ButtonVariant::Neutral).disabled(v.disabled)
+            .on_press(move |s: &mut App, tx: &mut Tx| dispatch(s, Event::MethodChanged(next), tx))
+            .build(k).key("dialog-server-method")
     };
-    let switch = crate::widgets::button(other, ButtonVariant::GhostMuted).disabled(v.disabled).on_press(move |s: &mut App, tx: &mut Tx| dispatch(s, Event::MethodChanged(next), tx)).build(k).key("dialog-server-method");
-    // `ConnectMethodSwitch class="-mt-4"` (`servers/connect/dialog.tsx:205-209`): 8 under the fields, not 24.
-    body = body.child(row().key("server-connect-method").w_full().min_h(28.0).mt(-16.0).gap(4.0).center_y().wrap().child(text(prompt).font(rune::TextStyle::new(13.0, 440.0).lh(20.0)).color(p.faint)).child(switch));
+    let back = (adding && state.method != Method::Link).then(|| {
+        opencode_ui::dialog::dialog_back_button(p, "dialog-server-back")
+            .on_press(|s: &mut App, tx: &mut Tx| dispatch(s, Event::MethodChanged(Method::Link), tx))
+    });
     let title = match state.target {
+        Target::Add if state.method != Method::Link => t!("rune.dialog.server.direct"),
         Target::Add => t!("dialog.server.add.title"),
         Target::Edit(_) => t!("dialog.server.edit.title"),
     };
@@ -701,11 +730,11 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let submit = crate::widgets::button(submit_label, ButtonVariant::Contrast).disabled(v.disabled).on_press(|s: &mut App, tx: &mut Tx| submit_form(s, tx)).build(k).key("dialog-server-submit");
     // The clip goes on a child: on the card it would clip the card's own shadow too.
     let card = col().w_full().clip_rounded(12.0)
-        .child(row().key("dialog-server-header").w_full().padding(16.0).center_y().child(text(title).role("heading").level(2).font(rune::TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04)).color(p.text)))
+        .child(row().key("dialog-server-header").w_full().px(16.0).h(48.0).gap(8.0).center_y().children(back).child(text(title).role("heading").level(2).font(rune::TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04)).color(p.text)))
         // `divider-v2`: a 1 point rule drawn at half its height (`scaleY(0.5)`).
         .child(rune::hairline(p.q.border_strong).w_full())
         .child(col().key("dialog-server-body").w_full().min_w(0.0).px(16.0).pt(16.0).pb(8.0).child(body))
-        .child(row().key("dialog-server-footer").w_full().padding(16.0).gap(8.0).child(rune::spacer()).child(cancel).child(submit));
+        .child(row().key("dialog-server-footer").w_full().padding(16.0).gap(8.0).child(switch).child(rune::spacer()).child(cancel).child(submit));
     // `<Dialog fit class="settings-server-dialog">` (`servers/connect/dialog.tsx`): the normal size.
     // A normal-size dialog sits on `bg-layer-01` (`overlays/dialog/dialog.css:27`).
     let card = col().radius(12.0).fill(p.layer1).elevate(p.overlay).child(card);
@@ -738,44 +767,16 @@ pub(super) fn secret_field(
     let height = m.large_height.max(style.line_px() + 12.0);
     let focused = secret.is_focused() && !disabled;
     let mut raw = secret_input(secret, style)
-        .key("input")
-        .color(c.text_base)
-        .placeholder(placeholder.to_owned(), c.text_faint)
-        .caret(c.text_base, k.selection())
-        .selection_style(selection)
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0);
-    if !disabled {
-        raw = raw.on_secret_edit(on_edit);
-    }
+        .key("input").color(c.text_base).placeholder(placeholder.to_owned(), c.text_faint)
+        .caret(c.text_base, k.selection()).selection_style(selection).grow(1.0).shrink().min_w(0.0);
+    if !disabled { raw = raw.on_secret_edit(on_edit); }
     let field = rune_kit::headless::TextField::wrap(raw)
-        .single_line()
-        .label(label.to_owned())
-        .placeholder_text(placeholder.to_owned())
-        .disabled(disabled)
-        .invalid(false)
-        .read_only(false)
-        .secure(true)
-        .on_change(on_change)
-        .on_submit(on_submit)
-        .build();
-    let value = row()
-        .key("value")
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(6.0)
-        .center_y()
-        .clip_rounded(0.0)
-        .child(el().w((m.padding_x - 6.0).max(0.0)))
-        .child(field);
-    let box_el = rune_kit::headless::TextField::textbox_container(row())
-        .h(height)
-        .w_full()
-        .pr(m.padding_x)
-        .gap(8.0)
-        .child(value);
+        .single_line().label(label.to_owned()).placeholder_text(placeholder.to_owned())
+        .disabled(disabled).invalid(false).read_only(false).secure(true)
+        .on_change(on_change).on_submit(on_submit).build();
+    let value = row().key("value").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y().clip_rounded(0.0)
+        .child(el().w((m.padding_x - 6.0).max(0.0))).child(field);
+    let box_el = rune_kit::headless::TextField::textbox_container(row()).h(height).w_full().pr(m.padding_x).gap(8.0).child(value);
     let surface = k.hover_surface(
         box_el.radius(m.radius).token_motion(k.motion.control),
         c.bg_base,

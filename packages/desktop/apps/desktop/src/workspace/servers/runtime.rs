@@ -133,7 +133,12 @@ fn same_endpoint(a: &Server, b: &Server) -> bool {
     if super::registry::same_server_endpoint(a, b) { return true; }
     a.base == b.base && a.auth_header() == b.auth_header()
 }
-fn strip_scheme(url: &str) -> String { url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned() }
+fn strip_scheme(url: &str) -> String {
+    if let Some(hex) = url.strip_prefix("p2p://") {
+        return format!("p2p · {}", hex.get(..8).unwrap_or(hex));
+    }
+    url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned()
+}
 
 /// Above this length, exact `ServerKey` scans switch to a SipHash `HashMap`/`HashSet`.
 const INDEX_THRESHOLD: usize = 8;
@@ -166,6 +171,15 @@ pub fn current() -> ServerKey { CURRENT.with_borrow(Clone::clone) }
 fn set_current(key: &ServerKey) {
     CURRENT.with_borrow_mut(|c| { if c != key { *c = key.clone(); } });
     opencode_kit::project::set_project_scope(key.as_str());
+}
+
+/// Seeds the local sidecar endpoint for a `--scene` without marking the runtime live.
+pub(super) fn seed_sidecar_for_story(url: &str) {
+    RUNTIME.with_borrow_mut(|r| {
+        r.sidecar = Some(Server::new(url).with_scope(ServerKey::SIDECAR));
+        r.sidecar_gen = r.sidecar_gen.wrapping_add(1);
+        r.registry_stamp = None;
+    });
 }
 
 /// The app's own server, as the first window's launch found it.
@@ -481,6 +495,10 @@ pub fn reported(probe: &opencode_servers::health::Probe) {
 /// password, its files another machine's unless it's on the app's own loopback port.
 fn server_for(conn: &ServerConn, own: Option<&Server>) -> Server {
     let key = conn.key();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(p2p) = super::p2p_identity::client_server(conn) {
+        return p2p.with_scope(key.as_str()).with_remote_files();
+    }
     let Some(http) = conn.http().filter(|_| !conn.builtin()) else {
         return own.cloned().unwrap_or_else(|| Server::new(opencode_kit::client::DEFAULT_SERVER)).with_scope(key.as_str());
     };
@@ -526,14 +544,6 @@ pub(crate) fn unique_session_server_key(host: &dyn ServerRuntimeHost, sid: &str)
     if checkout.slot.parked.iter().any(|(k, _, h)| h.data.has_session_untracked(sid) && alive(k) && !seen(k)) { return None; }
     if Tracked::untracked(&checkout.state).snaps.iter().any(|(k, m)| m.get(sid).is_some_and(|sn| sn.known) && alive(k) && !seen(k)) { return None; }
     found
-}
-
-/// True when any server half other than `except` still targets `base`.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn other_server_uses_base(host: &dyn ServerRuntimeHost, except: &ServerKey, base: &str) -> bool {
-    let slot = &host.checkout().slot;
-    (slot.active != *except && slot.meta.base == base)
-        || slot.parked.iter().any(|(k, meta, _)| k != except && meta.base == base)
 }
 
 /// Exact copyable stamp of every input read by [`desired`].

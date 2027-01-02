@@ -1,0 +1,363 @@
+/// Unified multi-protocol request encoding and streaming codec dispatch (`namespace ai`).
+namespace ai
+
+@derive(Copy, Eq)
+priv enum AidCodecKind {
+    OpenAiChat,
+    MistralChat,
+    OpenAiResponses,
+    Anthropic,
+    Google,
+    GoogleInteractions,
+    BedrockConverse,
+    Cohere,
+}
+
+priv fn aid_codec_kind(protocol: Protocol) -> AidCodecKind {
+    match protocol {
+        .OpenAiChat => .OpenAiChat,
+        .OpenAiResponses => .OpenAiResponses,
+        .Anthropic => .Anthropic,
+        .Google => .Google,
+    }
+}
+
+priv fn aid_codec_is_event_stream(kind: AidCodecKind) -> bool {
+    kind == .BedrockConverse
+}
+
+/// Whether `st` has seen its protocol's terminal frame, matching `protocol.stream.terminal` in
+/// `@opencode/ai`. `OpenAiChat` and `MistralChat` wait for `[DONE]` (not `finish_reason`) so
+/// trailing usage chunks are preserved; `Anthropic`, `Google`, and `BedrockConverse` have no
+/// `stream.terminal` predicate upstream and read to EOF (preserving trailing `metadata`/usage).
+priv fn aid_codec_is_terminal(st: CodecState) -> bool {
+    match st.kind {
+        .OpenAiChat => st.oac.done_sealed,
+        .MistralChat => st.mst.done,
+        .OpenAiResponses => st.oar.terminal_kind != .Pending || st.oar.sealed,
+        .Cohere => stream_is_sealed(st.coh.lifecycle),
+        .GoogleInteractions => stream_is_sealed(st.gi.lifecycle),
+        .Anthropic | .Google | .BedrockConverse => false,
+    }
+}
+
+priv fn aid_codec_error_protocol(kind: AidCodecKind) -> Protocol {
+    match kind {
+        .OpenAiChat | .MistralChat | .Cohere | .BedrockConverse => .OpenAiChat,
+        .OpenAiResponses => .OpenAiResponses,
+        .Anthropic => .Anthropic,
+        .Google | .GoogleInteractions => .Google,
+    }
+}
+
+priv struct CodecState {
+    priv kind: AidCodecKind,
+    priv oac: ChatStreamState = chat_stream_state_new(),
+    priv mst: MistralChatState = mistral_chat_state_new(),
+    priv ant: AnthropicStreamState = anthropic_stream_state_new(),
+    priv oar: ResponsesStreamState = responses_stream_state_new(),
+    priv ggl: GoogleStreamState = google_stream_state_new(),
+    priv gi: GoogleInteractionsState = google_interactions_state_new(),
+    priv bdc: BedrockConverseState = bedrock_converse_state_new(),
+    priv coh: CohereState = cohere_state_new(),
+    priv failed_error: Option<Error> = .None,
+}
+
+priv fn aid_codec_for_kind(kind: AidCodecKind, provider_id: str) -> CodecState {
+    CodecState {
+        kind,
+        oar: if kind == .OpenAiResponses {
+            oar_state_for_provider(provider_id)
+        } else {
+            responses_stream_state_new()
+        },
+    }
+}
+
+priv fn codec_state_new(protocol: Protocol) -> CodecState {
+    CodecState { kind: aid_codec_kind(protocol) }
+}
+
+/// Allocates a streaming decoder for `config`, selecting the native Mistral Chat codec when
+/// `config.protocol == .OpenAiChat && config.id == "mistral"` while keeping `Protocol` at the four
+/// core SSE variants.
+priv fn codec_state_for_config(config: ProviderConfig) -> CodecState {
+    let kind: AidCodecKind = if config.protocol == .OpenAiChat && config.id == "mistral" {
+        .MistralChat
+    } else {
+        aid_codec_kind(config.protocol)
+    }
+    aid_codec_for_kind(kind, config.id)
+}
+
+priv fn aid_finish_inner(mut st: CodecState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
+    match st.kind {
+        .OpenAiChat => openai_chat_finish(mut st.oac, mut out, mode)?
+        .MistralChat => mistral_chat_finish(mut st.mst, mut out, mode)?
+        .OpenAiResponses => openai_responses_finish(mut st.oar, mut out, mode)?
+        .Anthropic => anthropic_finish(mut st.ant, mut out, mode)?
+        .Google => google_finish(mut st.ggl, mut out, mode)?
+        .GoogleInteractions => {
+            let evs = match mode {
+                .RequireReason => google_interactions_finish(mut st.gi)?,
+                .AllowPartial => google_interactions_finish_partial(mut st.gi)?,
+            }
+            out.append_move(move evs)
+        }
+        .BedrockConverse => {
+            let evs = match mode {
+                .RequireReason => bedrock_converse_finish(mut st.bdc)?,
+                .AllowPartial => bedrock_converse_finish_partial(mut st.bdc)?,
+            }
+            out.append_move(move evs)
+        }
+        .Cohere => {
+            let evs = match mode {
+                .RequireReason => cohere_finish(mut st.coh)?,
+                .AllowPartial => cohere_finish_partial(mut st.coh)?,
+            }
+            out.append_move(move evs)
+        }
+    }
+}
+
+priv fn aid_reasoning_protocol_id(config: ProviderConfig) -> str {
+    match config.protocol {
+        .Anthropic => if config.id == "alibaba" { "alibaba-messages" } else { "anthropic-messages" },
+        .Google => "gemini",
+        .OpenAiResponses => if config.id == "alibaba" { "alibaba-responses" } else { "openai-responses" },
+        .OpenAiChat => match config.id {
+            "openrouter" => "openrouter-chat",
+            "zai" | "zai-coding-plan" => "zai-chat",
+            "moonshot" | "moonshotai" => "moonshot-chat",
+            "minimax" => "minimax-chat",
+            "alibaba" => "alibaba-chat",
+            "vercel" => "vercel-ai-gateway-chat",
+            _ => "openai-chat",
+        },
+    }
+}
+
+priv fn aid_encode_raw(req: Request, config: ProviderConfig) -> str fails { Error } {
+    match config.protocol {
+        .OpenAiChat => if config.id == "mistral" {
+            mistral_chat_encode_request(req)?
+        } else {
+            openai_chat_encode_request(req, config)
+        }
+        .OpenAiResponses => openai_responses_encode_request(req, config)
+        .Anthropic => anthropic_encode_request(req, config)
+        .Google => google_encode_request(req, config)
+    }
+}
+
+/// Encodes `req` for `config`, lowering portable `req.reasoning_effort` when set (preserving
+/// explicit `req.reasoning` overrides) and propagating `InvalidRequest` from strict protocol
+/// encoders such as `mistral_chat_encode_request`.
+priv fn try_encode_request(req: Request, config: ProviderConfig) -> str fails { Error } {
+    if req.reasoning_effort.len() > 0u64 {
+        let pid: str = aid_reasoning_protocol_id(config)
+        if lower_reasoning(req.reasoning_effort, req.reasoning_capabilities, pid, req.model) is .Some(lowered) {
+            let eff = req.clone()
+            // Explicit native `req.reasoning` overrides always take precedence over lowered defaults.
+            let native_only: bool = eff.reasoning.is_none() && lowered.reasoning.is_none()
+            let native_json: str = lowered.native_json.clone()
+            if eff.reasoning.is_none() && lowered.reasoning.is_some() {
+                eff.reasoning = lowered.reasoning
+            }
+            if lowered.include.len() > 0u64 {
+                let base_inc: Vec<str> = match eff.include {
+                    .Some(xs) => xs.clone(),
+                    .None => [],
+                }
+                eff.include = .Some(merge_reasoning_include(base_inc, lowered.include))
+            }
+            if native_only {
+                if pid == "gemini" && native_json == "{\"thinkingConfig\":{\"thinkingBudget\":-1}}" {
+                    return ggl_encode_request_inner(eff, config, true)
+                }
+                let body = aid_encode_raw(eff, config)?
+                return aid_apply_native_reasoning(body, pid, native_json, req.max_tokens)
+            }
+            return aid_encode_raw(eff, config)?
+        }
+    }
+    aid_encode_raw(req, config)?
+}
+
+priv fn aid_append_object_fields(body: str, fields: str) -> str {
+    if fields.len() == 0u64 || body.len() < 2u64 || !body.ends_with("}") {
+        return body.clone()
+    }
+    if body == "{}" { return "{${fields}}" }
+    "${body[0u64..body.len() - 1u64]},${fields}}"
+}
+
+/// Applies `lower_reasoning` outcomes that have no `RequestReasoning` representation (such as
+/// Alibaba `enableThinking` / `thinkingBudget` and MiniMax `thinking.type`) to the encoded body.
+priv fn aid_apply_native_reasoning(body: str, pid: str, native_json: str, max_tokens: Option<u64>) -> str {
+    if pid == "alibaba-chat" || pid == "alibaba-responses" {
+        let .Some(nv) = ais_decode_json_opt(native_json) else { return body.clone() }
+        let extra = std.bytes.Bytes.new()
+        if json_bool(nv, "enableThinking") is .Some(en) {
+            extra.push_str(if en { "\"enable_thinking\":true" } else { "\"enable_thinking\":false" })
+        }
+        if pid == "alibaba-chat" {
+            if nv.get_view("thinkingBudget") is .Some(bv) {
+                if bv.as_u64() is .Some(b) {
+                    let fitted = fit_thinking_budget(b, max_tokens, 1u64)
+                    if extra.len() > 0u64 { extra.push_byte(',') }
+                    extra.push_str("\"thinking_budget\":${fitted}")
+                }
+            }
+        }
+        return aid_append_object_fields(body, extra.to_str() ?? "")
+    }
+    if pid == "minimax-chat" && native_json.starts_with("{\"thinking\":") && native_json.ends_with("}") {
+        return aid_append_object_fields(body, native_json[1u64..native_json.len() - 1u64].clone())
+    }
+    body.clone()
+}
+
+priv fn aid_codec_feed_event(
+    mut st: CodecState,
+    event_type: str,
+    data: str,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    if st.failed_error is .Some(prev) {
+        fail ais_copy_error(prev)
+    }
+    let is_err_event: bool = std.text.eq_ignore_ascii_case(std.text.trim_view(event_type), "error")
+    let err_opt: Option<Error> = try {
+        match st.kind {
+            .OpenAiChat => {
+                if is_err_event { fail classify_sse_error_event(.OpenAiChat, data) }
+                openai_chat_feed_data(mut st.oac, data, mut out)?
+            }
+            .MistralChat => {
+                if is_err_event { fail classify_sse_error_event(.OpenAiChat, data) }
+                mistral_chat_feed_data(mut st.mst, data, mut out)?
+            }
+            .OpenAiResponses => {
+                if is_err_event { fail classify_sse_error_event(.OpenAiResponses, data) }
+                openai_responses_feed_data(mut st.oar, data, mut out)?
+            }
+            .Anthropic => {
+                if is_err_event { fail classify_sse_error_event(.Anthropic, data) }
+                anthropic_feed_data(mut st.ant, data, mut out)?
+            }
+            .Google => {
+                if is_err_event { fail classify_sse_error_event(.Google, data) }
+                google_feed_data(mut st.ggl, data, mut out)?
+            }
+            .GoogleInteractions => {
+                let evs = google_interactions_feed_data(mut st.gi, event_type, data)?
+                out.append_move(move evs)
+            }
+            .Cohere => {
+                let evs = cohere_feed_data(mut st.coh, event_type, data)?
+                out.append_move(move evs)
+            }
+            .BedrockConverse => {
+                fail ais_invalid_req("Bedrock Converse uses binary AWS event-stream frames, not SSE")
+            }
+        }
+        .None
+    } catch { e => .Some(e) }
+    if err_opt is .Some(err) {
+        st.failed_error = .Some(ais_copy_error(err))
+        fail err
+    }
+}
+
+priv fn aid_codec_feed_frame(
+    mut st: CodecState,
+    frame: AwsEventFrame,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    if st.failed_error is .Some(prev) {
+        fail ais_copy_error(prev)
+    }
+    let err_opt: Option<Error> = try {
+        if st.kind != .BedrockConverse {
+            fail ais_invalid_req("AWS event-stream frames require the Bedrock Converse codec")
+        }
+        let evs = bedrock_converse_feed_frame(mut st.bdc, frame)?
+        out.append_move(move evs)
+        .None
+    } catch { e => .Some(e) }
+    if err_opt is .Some(err) {
+        st.failed_error = .Some(ais_copy_error(err))
+        fail err
+    }
+}
+
+priv fn codec_state_feed(mut st: CodecState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
+    aid_codec_feed_event(mut st, "", data, mut out)?
+}
+
+priv fn codec_state_finish(mut st: CodecState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
+    if st.failed_error is .Some(prev) {
+        if mode is .RequireReason {
+            fail ais_copy_error(prev)
+        }
+        let cleanup: Vec<StreamEvent> = []
+        aid_finish_inner(mut st, mut cleanup, .AllowPartial) ?? ()
+        for ev in move cleanup {
+            if !(ev is .ToolCall) && !(ev is .ToolInputError) {
+                out.push(move ev)
+            }
+        }
+        return
+    }
+    aid_finish_inner(mut st, mut out, mode)?
+}
+
+priv fn codec_state_finish_reason(st: CodecState) -> Option<FinishReason> {
+    match st.kind {
+        .OpenAiChat => st.oac.finish_reason
+        .MistralChat => mistral_chat_finish_reason(st.mst)
+        .OpenAiResponses => st.oar.finish_reason
+        .Anthropic => st.ant.finish_reason
+        .Google => st.ggl.finish_reason
+        .GoogleInteractions => st.gi.finish_reason
+        .BedrockConverse => st.bdc.finish_reason
+        .Cohere => st.coh.finish_reason
+    }
+}
+
+priv fn codec_state_raw_finish(st: CodecState) -> str {
+    match st.kind {
+        .OpenAiChat => st.oac.raw_finish.clone()
+        .MistralChat => mistral_chat_raw_finish(st.mst)
+        .OpenAiResponses => st.oar.raw_finish.clone()
+        .Anthropic => st.ant.raw_finish.clone()
+        .Google => st.ggl.raw_finish.clone()
+        .GoogleInteractions => st.gi.raw_finish.clone()
+        .BedrockConverse => st.bdc.raw_finish.clone()
+        .Cohere => st.coh.raw_finish.clone()
+    }
+}
+
+/// Returns the provider-supplied finish detail (such as Gemini candidate `finishMessage`), if any.
+priv fn codec_state_finish_detail(st: CodecState) -> Option<str> {
+    match st.kind {
+        .Google => google_stream_finish_detail(st.ggl)
+        .OpenAiChat | .MistralChat | .OpenAiResponses | .Anthropic
+        | .GoogleInteractions | .BedrockConverse | .Cohere => .None
+    }
+}
+
+priv fn codec_state_usage(st: CodecState) -> Usage {
+    match st.kind {
+        .OpenAiChat => st.oac.usage
+        .MistralChat => mistral_chat_usage(st.mst)
+        .OpenAiResponses => st.oar.usage
+        .Anthropic => st.ant.usage
+        .Google => st.ggl.usage
+        .GoogleInteractions => st.gi.usage_state.usage
+        .BedrockConverse => st.bdc.usage
+        .Cohere => st.coh.usage
+    }
+}

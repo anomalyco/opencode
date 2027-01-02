@@ -207,6 +207,7 @@ pub use crate::schema::options::ServiceTier;
 /// Truncation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Truncation {
     /// Auto variant.
     Auto,
@@ -216,6 +217,7 @@ pub enum Truncation {
 
 /// Allowed tools.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AllowedTools {
     /// Tool names.
     #[serde(rename = "toolNames")]
@@ -225,8 +227,25 @@ pub struct AllowedTools {
     pub mode: Option<String>,
 }
 
+impl AllowedTools {
+    /// Create a new `AllowedTools` from the allowed tool names.
+    pub fn new(tool_names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            tool_names: tool_names.into_iter().map(Into::into).collect(),
+            mode: None,
+        }
+    }
+
+    /// Set the allowed-tools mode.
+    pub fn mode(mut self, mode: impl Into<String>) -> Self {
+        self.mode = Some(mode.into());
+        self
+    }
+}
+
 /// Typed provider options for stream.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct StreamOptions {
     #[serde(
         rename = "includeObfuscation",
@@ -237,8 +256,22 @@ pub struct StreamOptions {
     pub include_obfuscation: Option<bool>,
 }
 
+impl StreamOptions {
+    /// Create a new `StreamOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set include obfuscation.
+    pub fn include_obfuscation(mut self, include_obfuscation: bool) -> Self {
+        self.include_obfuscation = Some(include_obfuscation);
+        self
+    }
+}
+
 /// In-band automatic compaction entry (`contextManagement` native option).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ContextManagementEntry {
     /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
@@ -906,7 +939,7 @@ fn openai_supports_effort_updates(request: &TextRequest) -> bool {
     {
         return false;
     }
-    if let Some(override_flag) = request.model.capabilities().reasoning_updates() {
+    if let Some(override_flag) = request.model.capabilities().effective_reasoning_updates() {
         return override_flag;
     }
     // GPT-6 and later default to `configuration_update` support.
@@ -931,7 +964,7 @@ fn openai_declares_in_place(request: &TextRequest) -> bool {
         && request
             .model
             .capabilities()
-            .tool_updates()
+            .effective_tool_updates()
             .contains(&ToolUpdateKind::Add)
 }
 
@@ -1273,7 +1306,8 @@ pub(crate) fn encode_openai_responses_body(request: &TextRequest) -> Result<Map<
     Ok(body)
 }
 
-#[cfg(all(test, feature = "openai"))]
+#[cfg(test)]
+#[cfg(feature = "openai")]
 mod ws_driver_unit_tests {
     use serde_json::{Map, Value, json};
 
