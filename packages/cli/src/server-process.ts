@@ -6,7 +6,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { OPENCODE_ARTIFACT, OPENCODE_CHANNEL, OPENCODE_VERSION } from "./version"
 import { AppProcess } from "@opencode/util/process"
-import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 import { mkdir, open, readFile, rm } from "node:fs/promises"
 import path from "node:path"
 import { Effect, Option, Redacted, Schema } from "effect"
@@ -108,7 +108,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
         let p2p = options.mode !== "stdio"
         let p2pLease: { readonly release: () => Promise<void> } | undefined
         if (p2p && dbPath !== ":memory:") {
-          const lease = yield* Effect.tryPromise(() => tryAcquireP2pLock(global.state, dbPath)).pipe(
+          const lease = yield* Effect.tryPromise(() => tryAcquireP2pLock(dbPath)).pipe(
             Effect.catch((cause) =>
               Effect.logWarning("failed to acquire P2P owner lock; skipping P2P bind", { cause }).pipe(
                 Effect.as(undefined),
@@ -287,13 +287,12 @@ function isPidAlive(pid: number): boolean {
 }
 
 async function tryAcquireP2pLock(
-  stateDir: string,
   dbPath: string,
 ): Promise<{ readonly release: () => Promise<void> } | undefined> {
-  const dir = path.join(stateDir, "locks")
-  await mkdir(dir, { recursive: true, mode: 0o700 })
-  const key = createHash("sha256").update(dbPath).digest("hex").slice(0, 24)
-  const lockPath = path.join(dir, `p2p-${key}.lock`)
+  // Keep the lock next to the database so separate state dirs sharing one DB still coordinate,
+  // and stopping the managed service leaves `global.state` empty.
+  await mkdir(path.dirname(dbPath), { recursive: true })
+  const lockPath = `${dbPath}.p2p.lock`
   const token = randomUUID()
   const payload = JSON.stringify({ pid: process.pid, token })
 
