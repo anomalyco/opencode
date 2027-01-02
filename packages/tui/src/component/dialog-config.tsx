@@ -312,6 +312,18 @@ export const settings: Setting[] = [
     keywords: ["footer hints", "keybind hints", "tab agents", "ctrl+p commands", "prompt"],
   },
   {
+    title: "Autocomplete rows",
+    category: "Input",
+    path: ["prompt", "autocomplete_rows"],
+    description: "How many matches the prompt autocomplete popup shows",
+    default: 10,
+    step: 1,
+    min: 1,
+    max: 50,
+    format: (value) => `${value} rows`,
+    keywords: ["autocomplete", "completion", "mention", "popup", "skills", "commands"],
+  },
+  {
     title: "Leader timeout",
     category: "Input",
     path: ["leader", "timeout"],

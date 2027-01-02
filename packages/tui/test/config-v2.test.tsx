@@ -142,6 +142,22 @@ test("names tool grouping explicitly in settings", () => {
   })
 })
 
+test("validates the prompt autocomplete rows setting", () => {
+  expect(decodeInfo({ prompt: { autocomplete_rows: 25 } })).toEqual({ prompt: { autocomplete_rows: 25 } })
+  expect(() => decodeInfo({ prompt: { autocomplete_rows: 0 } })).toThrow()
+  expect(() => decodeInfo({ prompt: { autocomplete_rows: 1.5 } })).toThrow()
+  expect(() => decodeInfo({ prompt: { autocomplete_rows: "20" } })).toThrow()
+
+  expect(settings.find((setting) => setting.path.join(".") === "prompt.autocomplete_rows")).toMatchObject({
+    title: "Autocomplete rows",
+    category: "Input",
+    default: 10,
+    min: 1,
+    max: 50,
+    step: 1,
+  })
+})
+
 test("validates terminal copy behavior", () => {
   for (const copy of ["manual", "select", "primary", "both"] as const) {
     expect(decodeInfo({ terminal: { copy } })).toEqual({ terminal: { copy } })
