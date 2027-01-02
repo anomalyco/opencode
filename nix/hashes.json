@@ -13,8 +13,8 @@
     }
   },
   "nodeModules": {
-    "aarch64-darwin": "sha256-tZoFlIuZuaV+5xwLPhaiVIsYUikxCpiKlX2IgaC+A/I=",
-    "aarch64-linux": "sha256-xb+TAcEJPjsAcLWRH4XXgxLBEc3ghCACWDOJNvjQ2pk=",
-    "x86_64-linux": "sha256-/uQ+ThB1T2RgL79/amS4J2lF/PPVbWhA2yyX/cE34N8="
+    "aarch64-darwin": "sha256-vEtIOG5B9h1s5YBACiY8gcDTm/ELOWydZsmW0NAjNGQ=",
+    "aarch64-linux": "sha256-31odanTF+/6XgauylAvo/ghTdPCmpUAAmRj0Z0s/RZs=",
+    "x86_64-linux": "sha256-PH9QUkLKMeTuh03CmnMW8zSZPGgW6/DyFq4EYkqWORY="
   }
 }
