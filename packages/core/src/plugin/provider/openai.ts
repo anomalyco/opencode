@@ -47,6 +47,7 @@ type TokenResponse = {
 
 const Claims = Schema.fromJsonString(
   Schema.Struct({
+    sub: Schema.optional(Schema.String),
     chatgpt_account_id: Schema.optional(Schema.String),
     organizations: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String }))),
     "https://api.openai.com/auth": Schema.optional(
@@ -406,13 +407,14 @@ function request<A>(url: string, init: RequestInit) {
 
 function credential(methodID: Integration.MethodID, tokens: TokenResponse) {
   const accountID = extractAccountID(tokens)
+  const subject = claims(tokens.id_token)?.sub
   return Credential.OAuth.make({
     type: "oauth",
     methodID,
     refresh: tokens.refresh_token,
     access: tokens.access_token,
     expires: Date.now() + (tokens.expires_in ?? 3600) * 1000,
-    metadata: accountID ? { accountID } : undefined,
+    metadata: accountID ? { accountID, ...(subject ? { subject } : {}) } : undefined,
   })
 }
 
@@ -432,17 +434,19 @@ function authorizeURL(redirect: string, pkce: OauthLoopback.Pkce, state: string)
 }
 
 function extractAccountID(tokens: TokenResponse) {
-  return claim(tokens.id_token) ?? claim(tokens.access_token)
+  return accountClaim(tokens.id_token) ?? accountClaim(tokens.access_token)
 }
 
-function claim(token: string) {
-  const part = token.split(".")[1]
-  if (!part) return
-  const claims = Option.getOrUndefined(decodeClaims(Buffer.from(part, "base64url").toString()))
-  if (!claims) return
+function accountClaim(token: string) {
+  const values = claims(token)
   return (
-    claims.chatgpt_account_id ??
-    claims["https://api.openai.com/auth"]?.chatgpt_account_id ??
-    claims.organizations?.[0]?.id
+    values?.chatgpt_account_id ??
+    values?.["https://api.openai.com/auth"]?.chatgpt_account_id ??
+    values?.organizations?.[0]?.id
   )
+}
+
+function claims(token: string) {
+  const part = token.split(".")[1]
+  return part ? Option.getOrUndefined(decodeClaims(Buffer.from(part, "base64url").toString())) : undefined
 }

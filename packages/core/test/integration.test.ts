@@ -466,6 +466,72 @@ describe("Integration", () => {
     }),
   )
 
+  it.effect("renews the saved credential when the same account signs in again", () =>
+    Effect.gen(function* () {
+      const integrations = yield* Integration.Service
+      const credentials = yield* Credential.Service
+      const integrationID = Integration.ID.make("opencode")
+      const methodID = Integration.MethodID.make("device")
+      const signIns = [
+        { access: "first", accountID: "alice", orgID: "acme" },
+        { access: "second", accountID: "alice", orgID: "acme" },
+        { access: "other-org", accountID: "alice", orgID: "home" },
+        { access: "other-user", accountID: "bob", orgID: "acme" },
+        { access: "unknown" },
+        { access: "unknown-again" },
+      ]
+      const pending = signIns.values()
+      yield* integrations.transform((editor) =>
+        editor.method.update({
+          integrationID,
+          method: { id: methodID, type: "oauth", label: "OpenCode account" },
+          label: () => "Organization",
+          authorize: () =>
+            Effect.succeed({
+              mode: "code" as const,
+              url: "https://example.com/authorize",
+              instructions: "Sign in",
+              callback: () =>
+                Effect.sync(() => {
+                  const { access, ...metadata } = pending.next().value!
+                  return Credential.OAuth.make({
+                    type: "oauth",
+                    methodID,
+                    access,
+                    refresh: `${access}-refresh`,
+                    expires: 1,
+                    metadata,
+                  })
+                }),
+            }),
+        }),
+      )
+      const signIn = Effect.gen(function* () {
+        const attempt = yield* integrations.oauth.connect({ integrationID, methodID })
+        yield* integrations.oauth.complete({ integrationID, attemptID: attempt.attemptID, code: "code" })
+        return (yield* credentials.list(integrationID)).map((credential) => [
+          credential.label,
+          credential.value.type === "oauth" ? credential.value.access : undefined,
+        ])
+      })
+
+      expect(yield* signIn).toEqual([["Organization", "first"]])
+      yield* credentials.update((yield* credentials.list(integrationID))[0].id, { label: "Renamed" })
+      expect(yield* signIn).toEqual([["Renamed", "second"]])
+      yield* signIn
+      yield* signIn
+      yield* signIn
+      // Another organization or user is another account, and so is a credential that does not say whose it is.
+      expect(yield* signIn).toEqual([
+        ["Renamed", "second"],
+        ["Organization", "other-org"],
+        ["Organization", "other-user"],
+        ["Organization", "unknown"],
+        ["Organization", "unknown-again"],
+      ])
+    }),
+  )
+
   failingIt.effect("fails the attempt when credential persistence fails", () =>
     Effect.gen(function* () {
       const integrations = yield* Integration.Service
