@@ -82,6 +82,8 @@ impl SessionRare {
 pub struct SessionCold {
     /// When the session was archived (`time.archived`).
     pub archived: OptTimestamp,
+    /// Whether the staged revert has a snapshot and reverted files (fits in trailing padding).
+    pub revert_files: bool,
     /// Staged revert boundary, fork source, and non-standard outcome fallback (`8 B` when `None`).
     pub rare: Option<Box<SessionRare>>,
 }
@@ -102,7 +104,7 @@ impl SessionCold {
         if archived.is_none() && rare.is_none() {
             None
         } else {
-            Some(Box::new(Self { archived, rare }))
+            Some(Box::new(Self { archived, revert_files: false, rare }))
         }
     }
 }
@@ -208,6 +210,13 @@ impl SessionInfo {
         self.revert().is_some()
     }
 
+    /// Whether the staged revert holds a snapshot and at least one reverted file, so replacing it
+    /// with `files: false` would restore those files on the server.
+    #[inline]
+    pub fn revert_has_files(&self) -> bool {
+        self.cold.as_deref().is_some_and(|c| c.revert_files)
+    }
+
     #[inline]
     pub fn archived(&self) -> OptTimestamp {
         self.cold
@@ -278,6 +287,11 @@ impl SessionInfo {
     }
 
     pub fn set_revert(&mut self, value: Option<String>) {
+        if value.is_none()
+            && let Some(cold) = self.cold.as_deref_mut()
+        {
+            cold.revert_files = false;
+        }
         self.update_rare(value.map(Box::<str>::from), |r| &mut r.revert);
     }
 
@@ -300,6 +314,15 @@ impl SessionInfo {
             if cold.is_empty() {
                 self.cold = None;
             }
+        }
+    }
+
+    /// Records whether the staged revert has a snapshot and reverted files. Ignored when no revert
+    /// is staged so the flag never outlives its boundary.
+    pub fn set_revert_files(&mut self, has_files: bool) {
+        if let Some(cold) = self.cold.as_deref_mut() {
+            let staged = cold.rare.as_deref().is_some_and(|r| r.revert.is_some());
+            cold.revert_files = staged && has_files;
         }
     }
 
