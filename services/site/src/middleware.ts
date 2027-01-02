@@ -19,6 +19,8 @@ import { htmlCache } from "~/lib/html-cache"
 import { headLinks } from "~/lib/head-links"
 import securityTxt from "~/lib/legal/security.txt?raw"
 import humansTxt from "~/lib/humans.txt?raw"
+import linkScript from "../../../link?raw"
+import linkPs1Script from "../../../link.ps1?raw"
 import { robotsTxt } from "~/lib/robots-txt"
 import { mediaUrl } from "~/lib/media"
 import { legacyRedirect } from "~/lib/legacy"
@@ -49,8 +51,9 @@ export default [
       const url = new URL(event.request.url)
       // The V2 install script (`curl -fsSL https://opencode.ai/v2/install | bash`), always the latest.
       if (url.pathname === "/v2/install") return installScript()
-      // The pure-Blood worker installer (`curl -fsSL https://opencode.ai/worker | sh`), always the latest.
-      if (url.pathname === "/worker") return workerScript()
+      // The OpenCode Link installers (`/link/install` and `/link/install.ps1`), pinned to this deploy.
+      if (url.pathname === "/link/install") return linkInstallScript(event.request.method, linkScript)
+      if (url.pathname === "/link/install.ps1") return linkInstallScript(event.request.method, linkPs1Script)
       // The brand zip lived at the site root; it is in the files bucket now (src/lib/media.ts).
       if (url.pathname === "/opencode-brand-assets.zip")
         return new Response(null, { status: 301, headers: { Location: mediaUrl(url.pathname) } })
@@ -165,11 +168,19 @@ async function installScript() {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
-async function workerScript() {
-  const response = await fetch("https://raw.githubusercontent.com/anomalyco/opencode/dev/worker")
-  const headers = new Headers(response.headers)
-  headers.set("Cache-Control", "no-store")
-  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+function linkInstallScript(method: string, body: string) {
+  if (method !== "GET" && method !== "HEAD") {
+    return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } })
+  }
+  return new Response(method === "HEAD" ? null : body, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'",
+      "Cache-Control": "no-store",
+    },
+  })
 }
 
 /** Where an old URL (without its locale) lives now, or undefined when it has not moved. */

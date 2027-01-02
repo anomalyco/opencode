@@ -314,13 +314,12 @@ import type {
   ExperimentalDeviceListOutput,
   ExperimentalDeviceRemoveInput,
   ExperimentalDeviceRemoveOutput,
-  ExperimentalDeviceAddInput,
-  ExperimentalDeviceAddOutput,
-  ExperimentalDeviceSelfWorkerRegisterInput,
-  ExperimentalDeviceSelfWorkerRegisterOutput,
-  ExperimentalDeviceSelfWorkerRemoveOutput,
-  ExperimentalDeviceUpdateInput,
-  ExperimentalDeviceUpdateOutput,
+  ExperimentalDeviceSelfKeyInput,
+  ExperimentalDeviceSelfKeyOutput,
+  ExperimentalPairCreateInput,
+  ExperimentalPairCreateOutput,
+  ExperimentalPairJoinInput,
+  ExperimentalPairJoinOutput,
   ExperimentalPairCancelInput,
   ExperimentalPairCancelOutput,
   ExperimentalPairStatusInput,
@@ -2086,41 +2085,39 @@ const EndpointExperimentalDeviceRemove =
       raw["device.remove"]({ params: { id: input["id"] } }).pipe(Effect.mapError(mapClientError)),
     )
 
-const EndpointExperimentalDeviceAdd = (raw: RawClient["server.experimental"]) => (input: ExperimentalDeviceAddInput) =>
-  preserveEffect<ExperimentalDeviceAddOutput>()(
-    raw["device.add"]({ payload: { name: input["name"] } }).pipe(
+const EndpointExperimentalDeviceSelfKey =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalDeviceSelfKeyInput) =>
+    preserveEffect<ExperimentalDeviceSelfKeyOutput>()(
+      raw["device.self.key"]({ payload: { key: input["key"], name: input["name"], platform: input["platform"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalPairCreate =
+  (raw: RawClient["server.experimental"]) => (input?: ExperimentalPairCreateInput) =>
+    preserveEffect<ExperimentalPairCreateOutput>()(
+      raw["pair.create"]({ payload: { name: input?.["name"], workerOnly: input?.["workerOnly"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalPairJoin = (raw: RawClient["server.experimental"]) => (input: ExperimentalPairJoinInput) =>
+  preserveEffect<ExperimentalPairJoinOutput>()(
+    raw["pair.join"]({
+      payload: {
+        code: input["code"],
+        key: input["key"],
+        sig: input["sig"],
+        name: input["name"],
+        platform: input["platform"],
+      },
+    }).pipe(
       Effect.mapError(mapClientError),
       Effect.map((value) => value.data),
     ),
   )
-
-const EndpointExperimentalDeviceSelfWorkerRegister =
-  (raw: RawClient["server.experimental"]) => (input: ExperimentalDeviceSelfWorkerRegisterInput) =>
-    preserveEffect<ExperimentalDeviceSelfWorkerRegisterOutput>()(
-      raw["device.self.worker.register"]({
-        payload: { key: input["key"], name: input["name"], platform: input["platform"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
-    )
-
-const EndpointExperimentalDeviceSelfWorkerRemove = (raw: RawClient["server.experimental"]) => () =>
-  preserveEffect<ExperimentalDeviceSelfWorkerRemoveOutput>()(
-    raw["device.self.worker.remove"]({}).pipe(Effect.mapError(mapClientError)),
-  )
-
-const EndpointExperimentalDeviceUpdate =
-  (raw: RawClient["server.experimental"]) => (input: ExperimentalDeviceUpdateInput) =>
-    preserveEffect<ExperimentalDeviceUpdateOutput>()(
-      raw["device.update"]({
-        params: { id: input["id"] },
-        payload: { version: input["version"], mode: input["mode"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
-    )
 
 const EndpointExperimentalPairCancel =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPairCancelInput) =>
@@ -2352,21 +2349,19 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   device: {
     list: EndpointExperimentalDeviceList(raw),
     remove: EndpointExperimentalDeviceRemove(raw),
-    add: EndpointExperimentalDeviceAdd(raw),
-    self: {
-      worker: {
-        register: EndpointExperimentalDeviceSelfWorkerRegister(raw),
-        remove: EndpointExperimentalDeviceSelfWorkerRemove(raw),
-      },
-    },
-    update: EndpointExperimentalDeviceUpdate(raw),
+    self: { key: EndpointExperimentalDeviceSelfKey(raw) },
     file: {
       ticket: EndpointExperimentalDeviceFileTicket(raw),
       read: EndpointExperimentalDeviceFileRead(raw),
       list: EndpointExperimentalDeviceFileList(raw),
     },
   },
-  pair: { cancel: EndpointExperimentalPairCancel(raw), status: EndpointExperimentalPairStatus(raw) },
+  pair: {
+    create: EndpointExperimentalPairCreate(raw),
+    join: EndpointExperimentalPairJoin(raw),
+    cancel: EndpointExperimentalPairCancel(raw),
+    status: EndpointExperimentalPairStatus(raw),
+  },
   job: { list: EndpointExperimentalJobList(raw), cancel: EndpointExperimentalJobCancel(raw) },
   push: {
     get: EndpointExperimentalPushGet(raw),

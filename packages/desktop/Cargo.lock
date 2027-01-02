@@ -28,7 +28,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8"
 dependencies = [
  "aws-lc-sys",
- "untrusted 0.7.1",
  "zeroize",
 ]
 
@@ -1087,6 +1086,7 @@ dependencies = [
  "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",
+ "opencode-p2p",
  "opencode-pickers",
  "opencode-platform",
  "opencode-plugin-runtime",
@@ -1828,13 +1828,10 @@ dependencies = [
 name = "opencode-p2p"
 version = "0.0.1"
 dependencies = [
- "aws-lc-rs",
  "getrandom 0.4.3",
  "libc",
  "net-trust",
  "polling",
- "serde",
- "serde_json",
  "socket2",
  "tungstenite",
  "windows-sys 0.61.2",
@@ -2499,7 +2496,7 @@ dependencies = [
  "cfg-if",
  "getrandom 0.2.17",
  "libc",
- "untrusted 0.9.0",
+ "untrusted",
  "windows-sys 0.52.0",
 ]
 
@@ -3609,7 +3606,7 @@ dependencies = [
  "aws-lc-rs",
  "ring",
  "rustls-pki-types",
- "untrusted 0.9.0",
+ "untrusted",
 ]
 
 [[package]]
@@ -3757,6 +3754,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "unicode-normalization",
  "unicode-segmentation",
  "wasm-bindgen",
 ]
@@ -4054,12 +4052,6 @@ name = "unicode-width"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4ac048d71ede7ee76d585517add45da530660ef4390e49b098733c6e897f254"
-
-[[package]]
-name = "untrusted"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
 
 [[package]]
 name = "untrusted"

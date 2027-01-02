@@ -763,12 +763,11 @@ fn call<'a>(st: &'a Step<'a>) -> Option<crate::tools::Call<'a>> {
     Some(crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload))
 }
 
-/// Plain read sharing a line (`facts.ts:220-225`, `opencode#67341`): not failed, not image, no loaded instructions, not repeated.
+/// Plain read sharing a line (`facts.ts:220-225`, `opencode#67341`): not failed, no loaded instructions, not repeated.
 fn grouped_read(st: &Step) -> bool {
     let Some(t) = st.tool_ref().filter(|t| t.name == "read") else { return false };
     let sum = t.summary();
-    let image = crate::images::shows(t.files) || sum.input.path().is_some_and(crate::media::parse::has_image_suffix);
-    *t.status != ToolStatus::Error && !image && sum.loaded().is_empty() && sum.repeat_count().is_none()
+    *t.status != ToolStatus::Error && sum.loaded().is_empty() && sum.repeat_count().is_none()
 }
 
 /// An edit, write or patch that didn't fail: it joins the file card of the steps beside it.

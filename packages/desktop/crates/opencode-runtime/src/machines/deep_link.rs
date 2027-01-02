@@ -91,6 +91,40 @@ pub fn jump(url: &str, own: &str) -> Option<Jump> {
     }
 }
 
+/// Parses a `<own>://link#<token>`, `opencode://link#<token>`, `opencode-rune://link#<token>`,
+/// or `https://opencode.ai/link#<token>` deep link (also accepting legacy `pair#`), returning
+/// the canonical 22-character token with exact case preserved.
+pub fn pair_code(url: &str, own: &str) -> Option<String> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    if scheme.eq_ignore_ascii_case("https") {
+        let (before, frag) = rest.split_once('#')?;
+        let before = before.split_once('?').map_or(before, |(b, _)| b);
+        let (host, path) = before.split_once('/')?;
+        if !host.eq_ignore_ascii_case("opencode.ai") {
+            return None;
+        }
+        let seg = path.trim_end_matches('/');
+        if !seg.eq_ignore_ascii_case("link") && !seg.eq_ignore_ascii_case("pair") {
+            return None;
+        }
+        let code = frag.trim_ascii();
+        return opencode_kit::pairing::is_pair_token(code).then(|| code.to_owned());
+    }
+    if !scheme.eq_ignore_ascii_case(own)
+        && !scheme.eq_ignore_ascii_case("opencode")
+        && !scheme.eq_ignore_ascii_case("opencode-rune")
+    {
+        return None;
+    }
+    let (before, frag) = rest.split_once('#')?;
+    let host = before.split_once('?').map_or(before, |(h, _)| h).trim_end_matches('/');
+    if !host.eq_ignore_ascii_case("link") && !host.eq_ignore_ascii_case("pair") {
+        return None;
+    }
+    let code = frag.trim_ascii();
+    opencode_kit::pairing::is_pair_token(code).then(|| code.to_owned())
+}
+
 /// A return link from OpenCode Console, carrying the originating window identifier from
 /// `?window=<id>` when present and valid.
 #[derive(Clone, Debug, PartialEq, Eq)]

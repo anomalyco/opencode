@@ -140,27 +140,18 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         );
       `)
       yield* tx.run(`
-        CREATE TABLE \`device_client\` (
+        CREATE TABLE \`device\` (
           \`id\` text PRIMARY KEY,
           \`name\` text,
-          \`role\` text NOT NULL,
+          \`capability\` text NOT NULL,
+          \`worker_name\` text,
           \`platform\` text,
           \`key\` text,
           \`token_hash\` text,
-          \`worker_id\` text,
-          \`worker_key\` text,
+          \`legacy\` integer DEFAULT false NOT NULL,
+          \`time_revoked\` integer,
           \`time_created\` integer NOT NULL,
-          \`time_last_seen\` integer NOT NULL
-        );
-      `)
-      yield* tx.run(`
-        CREATE TABLE \`device_legacy_token\` (
-          \`id\` text PRIMARY KEY,
-          \`token_hash\` text NOT NULL,
-          \`user_agent\` text,
-          \`first_seen\` integer NOT NULL,
-          \`last_seen\` integer NOT NULL,
-          \`revoked_at\` integer
+          \`time_last_seen\` integer
         );
       `)
       yield* tx.run(`
@@ -216,13 +207,6 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`value\` text NOT NULL,
           \`time_created\` integer NOT NULL,
           \`time_updated\` integer NOT NULL
-        );
-      `)
-      yield* tx.run(`
-        CREATE TABLE \`machine\` (
-          \`id\` text PRIMARY KEY,
-          \`key\` text,
-          \`time_created\` integer NOT NULL
         );
       `)
       yield* tx.run(`
@@ -493,18 +477,15 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         `CREATE INDEX \`blob_v2_session_idx\` ON \`blob_v2\` (\`session_id\`,\`time_created\`) WHERE "blob_v2"."session_id" is not null;`,
       )
       yield* tx.run(`CREATE INDEX \`codemode_repl_blob_ref_hash_idx\` ON \`codemode_repl_blob_ref\` (\`hash\`);`)
-      yield* tx.run(`CREATE UNIQUE INDEX \`device_client_key_idx\` ON \`device_client\` (\`key\`);`)
-      yield* tx.run(`CREATE UNIQUE INDEX \`device_client_token_hash_idx\` ON \`device_client\` (\`token_hash\`);`)
-      yield* tx.run(`CREATE UNIQUE INDEX \`device_client_worker_id_idx\` ON \`device_client\` (\`worker_id\`);`)
-      yield* tx.run(`CREATE UNIQUE INDEX \`device_client_worker_key_idx\` ON \`device_client\` (\`worker_key\`);`)
-      yield* tx.run(`CREATE UNIQUE INDEX \`device_legacy_token_hash_idx\` ON \`device_legacy_token\` (\`token_hash\`);`)
+      yield* tx.run(`CREATE UNIQUE INDEX \`device_worker_name_idx\` ON \`device\` (\`worker_name\`);`)
+      yield* tx.run(`CREATE UNIQUE INDEX \`device_key_idx\` ON \`device\` (\`key\`);`)
+      yield* tx.run(`CREATE UNIQUE INDEX \`device_token_hash_idx\` ON \`device\` (\`token_hash\`);`)
       yield* tx.run(`CREATE UNIQUE INDEX \`env_secret_scope_key_name_idx\` ON \`env_secret\` (\`scope_key\`,\`name\`);`)
       yield* tx.run(`CREATE UNIQUE INDEX \`event_aggregate_seq_idx\` ON \`event\` (\`aggregate_id\`,\`seq\`);`)
       yield* tx.run(`CREATE INDEX \`event_aggregate_type_seq_idx\` ON \`event\` (\`aggregate_id\`,\`type\`,\`seq\`);`)
       yield* tx.run(`CREATE INDEX \`job_session_idx\` ON \`job\` (\`session_id\`);`)
       yield* tx.run(`CREATE INDEX \`job_child_session_idx\` ON \`job\` (\`child_session_id\`);`)
       yield* tx.run(`CREATE INDEX \`job_id_idx\` ON \`job\` (\`id\`);`)
-      yield* tx.run(`CREATE UNIQUE INDEX \`machine_key_idx\` ON \`machine\` (\`key\`);`)
       yield* tx.run(
         `CREATE UNIQUE INDEX \`permission_project_action_resource_idx\` ON \`permission\` (\`project_id\`,\`action\`,\`resource\`);`,
       )

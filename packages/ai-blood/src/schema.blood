@@ -95,7 +95,7 @@ pub struct Message {
     pub cache: Option<CacheHint> = .None,
 }
 
-pub struct ToolDef {
+priv struct ToolDef {
     pub name: str,
     pub description: str,
     pub parameters_json: str,
@@ -104,7 +104,7 @@ pub struct ToolDef {
 
 /// Manual inline cache hint targeting `Request.messages[message_index].parts[part_index]`.
 @derive(Copy, Eq, Show)
-pub struct PartCacheHint {
+priv struct PartCacheHint {
     pub message_index: u64,
     pub part_index: u64,
     pub hint: CacheHint,
@@ -144,7 +144,7 @@ pub struct RequestReasoning {
 
 /// Optional per-request ephemeral prompt-cache markers reusing `CacheTtl`.
 @derive(Copy, Eq, Show)
-pub struct RequestCache {
+priv struct RequestCache {
     pub system_ephemeral: bool = false,
     pub top_level_ephemeral: bool = false,
     pub ttl: Option<CacheTtl> = .None,
@@ -161,7 +161,7 @@ pub struct AnthropicRequestOptions {
 /// `blood-ai` is a faithful wire encoder and does not silently prune or evict caller-supplied
 /// media; callers (such as `oc_session` history budgeting in `blood-opencode`) enforce aggregate
 /// image, clip, and byte caps before encoding.
-pub struct Request {
+priv struct Request {
     pub model: str,
     pub system: str = "",
     pub messages: Vec<Message>,
@@ -261,6 +261,75 @@ pub struct Error {
     pub retry_after_ms: Option<u64> = .None,
 }
 
+impl std.Show for Error {
+    fn show(x: Self, mut s: str) {
+        s.push("${x.kind}")
+        if x.status > 0u16 {
+            s.push(" (HTTP ")
+            s.push_u64(x.status.to_u64())
+            s.push(")")
+        }
+        if x.message.len() > 0u64 {
+            s.push(": ")
+            s.push(x.message)
+        }
+    }
+}
+
+/// Whether `err` is eligible for automatic retry.
+pub fn Error.is_retryable(err: Error) -> bool {
+    err.retryable
+}
+
+/// Whether `err` represents a model context-window overflow.
+pub fn Error.is_context_overflow(err: Error) -> bool {
+    err.kind == .ContextOverflow
+}
+
+
+/// Tool declaration supplied to `TextOptions` and `LoopOptions`.
+pub struct Tool {
+    pub name: str,
+    pub description: str,
+    pub parameters_json: str,
+    pub cache: Option<CacheHint> = .None,
+}
+
+/// Builds a `Role.User` message containing one text part.
+pub fn Message.user(text: str) -> Message {
+    Message { role: .User, parts: [.Text { text: text.clone() }] }
+}
+
+/// Builds a `Role.Assistant` message containing one text part.
+pub fn Message.assistant(text: str) -> Message {
+    Message { role: .Assistant, parts: [.Text { text: text.clone() }] }
+}
+
+/// Builds a `Role.System` message containing one text part.
+pub fn Message.system(text: str) -> Message {
+    Message { role: .System, parts: [.Text { text: text.clone() }] }
+}
+
+/// Builds a `Role.Tool` result message matching `call_id`.
+pub fn Message.tool(call_id: str, tool_name: str, content: str, is_error: bool = false) -> Message {
+    Message {
+        role: .Tool,
+        parts: [
+            .ToolResult {
+                call_id: call_id.clone(),
+                tool_name: tool_name.clone(),
+                content: content.clone(),
+                is_error,
+            },
+        ],
+    }
+}
+
+/// Sums two `Usage` records using saturating token arithmetic.
+pub fn Usage.add(a: Usage, b: Usage) -> Usage {
+    add_usage(.Some(a), .Some(b)) ?? Usage {}
+}
+
 /// Returns a cloned copy of `err` for latching and replaying stream failures across codecs.
 priv fn ais_copy_error(err: Error) -> Error {
     Error {
@@ -298,7 +367,7 @@ priv struct BufferedToolCall {
 }
 
 /// Whether a finish reason confirms completed tool calls for finalization or dispatch.
-pub fn can_finalize_tools(r: FinishReason) -> bool {
+priv fn can_finalize_tools(r: FinishReason) -> bool {
     match r {
         .Stop | .ToolCalls => true,
         .Length | .ContentFilter | .Error | .Unknown => false,

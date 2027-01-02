@@ -94,11 +94,11 @@ priv fn air_load_envelope(text: str) -> AirEnvelope fails { std.json.Bad, Malfor
             fail Malformed { at: 0u64 }
         }
     }
-    let name: str = match ai.internal.json_get(root, "metadata") {
-        .Some(md) => ai.internal.json_str(md, "name") ?? "",
+    let name: str = match json_get(root, "metadata") {
+        .Some(md) => json_str(md, "name") ?? "",
         .None => "",
     }
-    match ai.internal.json_get(root, "interactions") {
+    match json_get(root, "interactions") {
         .Some(.List { items }) => AirEnvelope { name, interactions: items },
         .None
         | .Some(.Null)
@@ -133,10 +133,10 @@ priv fn air_chunk_size(total: u64, mode: ChunkMode) -> u64 {
 
 @derive(Copy, Eq)
 priv enum AirSseTarget {
-    Core { proto: ai.Protocol },
-    /// Native Mistral Chat decoder (`CodecState.for_config` with `id: "mistral"`).
+    Core { proto: ai.TextProtocol },
+    /// Native Mistral Chat decoder.
     MistralChat,
-    /// Alibaba Responses decoder (`CodecState.for_config` with `id: "alibaba"`).
+    /// Alibaba Responses decoder (provider-specific `ai.codec.Decoder.for_model`).
     AlibabaResponses,
     Extra { proto: AiroExtraSseProto },
     /// Synthetic SSE emitted by `ws_to_sse` for WebSocket Responses frames; bypasses HTTP
@@ -144,35 +144,26 @@ priv enum AirSseTarget {
     WsResponses,
 }
 
-/// Dispatches core, extra, and WebSocket-wrapped SSE decoders through one state holder (mirroring
-/// `ai.CodecState` so `feed` and `finish` mutate the active decoder in place without a per-event
-/// enum swap).
+/// Dispatches core, extra, and WebSocket-wrapped SSE decoders through `ai.codec.Decoder`.
 priv struct AirSseCodec {
     priv target: AirSseTarget,
-    priv core: ai.CodecState,
-    priv cohere: ai.CohereState = ai.cohere_state_new(),
-    priv google_interactions: ai.GoogleInteractionsState = ai.google_interactions_state_new(),
+    priv decoder: ai.codec.Decoder,
 }
 
 priv fn AirSseCodec.new(target: AirSseTarget) -> AirSseCodec {
-    let core: ai.CodecState = match target {
-        .Core { proto } => ai.CodecState.new(proto),
-        .MistralChat => ai.CodecState.for_config(ai.ProviderConfig {
-            id: "mistral",
-            protocol: .OpenAiChat,
-            base_url: "https://api.mistral.ai/v1",
-            api_key: "",
-        }),
-        .AlibabaResponses => ai.CodecState.for_config(ai.ProviderConfig {
-            id: "alibaba",
-            protocol: .OpenAiResponses,
-            base_url: "https://dashscope-intl.aliyuncs.com/api/v2/apps/protocols/compatible-mode/v1",
-            api_key: "",
-        }),
-        .WsResponses => ai.CodecState.new(.OpenAiResponses),
-        .Extra => ai.CodecState.new(.OpenAiChat),
+    let decoder: ai.codec.Decoder = match target {
+        .Core { proto } => ai.codec.Decoder.new(proto),
+        .MistralChat => ai.codec.Decoder.new(.MistralChat),
+        .AlibabaResponses => ai.codec.Decoder.for_model(
+            ai.alibaba(protocol: .OpenAiResponses).model("m"),
+        ) ?? ai.codec.Decoder.new(.OpenAiResponses),
+        .WsResponses => ai.codec.Decoder.new(.OpenAiResponses),
+        .Extra { proto } => match proto {
+            .Cohere => ai.codec.Decoder.new(.Cohere),
+            .GoogleInteractions => ai.codec.Decoder.new(.GoogleInteractions),
+        },
     }
-    AirSseCodec { target, core }
+    AirSseCodec { target, decoder }
 }
 
 priv fn AirSseCodec.feed(
@@ -181,53 +172,15 @@ priv fn AirSseCodec.feed(
     data: str,
     mut out: Vec<ai.StreamEvent>,
 ) fails { ai.Error } {
-    let is_err_event: bool = std.text.eq_ignore_ascii_case(std.text.trim_view(event), "error")
-    let filter_keepalive: bool = match codec.target {
-        .Core | .MistralChat | .AlibabaResponses | .Extra => true,
-        .WsResponses => false,
-    }
-    if !is_err_event && filter_keepalive && ai.is_sse_proxy_keepalive(data) { return }
-    match codec.target {
-        .Core { proto } => {
-            if is_err_event {
-                fail ai.classify_sse_error_event(proto, data)
-            }
-            codec.core.feed(data, mut out)?
-        },
-        .MistralChat => {
-            if is_err_event {
-                fail ai.classify_sse_error_event(.OpenAiChat, data)
-            }
-            codec.core.feed(data, mut out)?
-        },
-        .AlibabaResponses => {
-            if is_err_event {
-                fail ai.classify_sse_error_event(.OpenAiResponses, data)
-            }
-            codec.core.feed(data, mut out)?
-        },
-        .WsResponses => codec.core.feed(data, mut out)?,
-        .Extra { proto } => {
-            let evs = match proto {
-                .Cohere => ai.cohere_feed_data(mut codec.cohere, event, data)?,
-                .GoogleInteractions => ai.google_interactions_feed_data(mut codec.google_interactions, event, data)?,
-            }
-            out.append_move(move evs)
-        },
-    }
+    let is_ws = codec.target is .WsResponses
+    let is_err_event = std.text.eq_ignore_ascii_case(std.text.trim_view(event), "error")
+    if !is_ws && !is_err_event && (data == "null" || data == ": keepalive") { return }
+    let ev_name = if is_ws { "" } else { event }
+    codec.decoder.feed_sse(ev_name, data, mut out)?
 }
 
 priv fn AirSseCodec.finish(mut codec: AirSseCodec, mut out: Vec<ai.StreamEvent>) fails { ai.Error } {
-    match codec.target {
-        .Core | .MistralChat | .AlibabaResponses | .WsResponses => codec.core.finish(mut out, .RequireReason)?,
-        .Extra { proto } => {
-            let fin = match proto {
-                .Cohere => ai.cohere_finish(mut codec.cohere)?,
-                .GoogleInteractions => ai.google_interactions_finish(mut codec.google_interactions)?,
-            }
-            out.append_move(move fin)
-        },
-    }
+    codec.decoder.finish(mut out, .RequireReason)?
 }
 
 /// Shared chunked `http.SseParser` replay loop for core, extra, and WebSocket-wrapped SSE decoders.
@@ -260,7 +213,7 @@ priv fn air_replay_sse_target(
     out
 }
 
-pub fn replay_protocol(proto: ai.Protocol, body: str, mode: ChunkMode) -> Vec<ai.StreamEvent> fails { http.BadReply, ai.Error } {
+pub fn replay_protocol(proto: ai.TextProtocol, body: str, mode: ChunkMode) -> Vec<ai.StreamEvent> fails { http.BadReply, ai.Error } {
     air_replay_sse_target(.Core { proto }, body, mode)?
 }
 

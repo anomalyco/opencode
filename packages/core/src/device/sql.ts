@@ -1,42 +1,31 @@
 import { integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
+import type { Environment } from "../environment/index.js"
 
-export const DeviceClientTable = sqliteTable(
-  "device_client",
+export const DeviceTable = sqliteTable(
+  "device",
   {
     id: text().primaryKey(),
     name: text(),
-    /** Open string role (`"client"` | `"desktop"` | `"worker"`). */
-    role: text().notNull(),
+    /** Single capability owned by this row: `"client"` (including legacy tokens) or `"worker"`. */
+    capability: text().$type<"client" | "worker">().notNull(),
+    /** Worker machine name (`Environment.ID`, e.g. `apollo`, `gpu`) for `gpu:/path` and `tools.machine`. Set only on `worker` rows. */
+    worker_name: text().$type<Environment.ID>(),
+    /** Platform string (e.g. `linux/x64`, `ios`) or legacy token `user_agent`. */
     platform: text(),
-    /** Base64url-encoded 32-byte Ed25519 public key for P2P devices. Null for token-only clients. */
+    /** Base64url-encoded 32-byte Ed25519 public key for a P2P client or worker (`opencode-link/1`). Null when unpaired or HTTP-only. */
     key: text(),
-    /** Lowercase hex SHA-256 hash of the client's `ocdev_*` bearer token. Null for P2P-only clients. */
+    /** Lowercase hex SHA-256 hash of an `ocdev_*` bearer token or legacy session token. Set only on `client` rows. */
     token_hash: text(),
-    /** Linked worker machine ID (`MachineTable.id`) when this client device also acts as a worker. */
-    worker_id: text(),
-    /** Base64url-encoded 32-byte Ed25519 public key for the linked worker. Null when worker mode is off. */
-    worker_key: text(),
+    /** True for older legacy password-derived session tokens (`old_*`). */
+    legacy: integer({ mode: "boolean" }).notNull().default(false),
+    /** Unix epoch milliseconds when a legacy token was revoked. */
+    time_revoked: integer(),
     time_created: integer().notNull(),
-    time_last_seen: integer().notNull(),
+    time_last_seen: integer(),
   },
   (table) => [
-    uniqueIndex("device_client_key_idx").on(table.key),
-    uniqueIndex("device_client_token_hash_idx").on(table.token_hash),
-    uniqueIndex("device_client_worker_id_idx").on(table.worker_id),
-    uniqueIndex("device_client_worker_key_idx").on(table.worker_key),
+    uniqueIndex("device_worker_name_idx").on(table.worker_name),
+    uniqueIndex("device_key_idx").on(table.key),
+    uniqueIndex("device_token_hash_idx").on(table.token_hash),
   ],
 )
-
-export const DeviceLegacyTokenTable = sqliteTable(
-  "device_legacy_token",
-  {
-    id: text().primaryKey(),
-    token_hash: text().notNull(),
-    user_agent: text(),
-    first_seen: integer().notNull(),
-    last_seen: integer().notNull(),
-    revoked_at: integer(),
-  },
-  (table) => [uniqueIndex("device_legacy_token_hash_idx").on(table.token_hash)],
-)
-

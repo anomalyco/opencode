@@ -650,11 +650,17 @@ impl Provider {
     }
 
     /// Return a modified copy of this provider with an explicit API key (keeping auth header/prefix).
-    pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
+    pub fn api_key(self, key: impl Into<Secret>) -> Self {
         let secret = key.into();
         if secret.expose().is_empty() {
             return self;
         }
+        self.set_api_key(secret)
+    }
+
+    /// Like [`Self::api_key`], but preserves an explicit empty key for providers where
+    /// `@opencode/ai` rejects `""` with `Authentication` instead of falling back to the environment.
+    pub(crate) fn set_api_key(mut self, secret: Secret) -> Self {
         self.auth_disabled = false;
         self.auth = replace_secret(self.auth, secret.clone());
         let provider_is_static = matches!(self.auth, AuthSource::Static { .. });

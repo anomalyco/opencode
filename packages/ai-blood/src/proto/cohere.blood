@@ -6,10 +6,10 @@
 namespace ai
 
 /// Default Cohere v2 native API base URL.
-pub const COHERE_DEFAULT_BASE_URL: str = "https://api.cohere.com/v2"
+priv const COHERE_DEFAULT_BASE_URL: str = "https://api.cohere.com/v2"
 
 /// Default Cohere v2 native chat endpoint URL.
-pub const COHERE_DEFAULT_ENDPOINT: str = "https://api.cohere.com/v2/chat"
+priv const COHERE_DEFAULT_ENDPOINT: str = "https://api.cohere.com/v2/chat"
 
 @derive(Copy, Eq)
 priv enum AicohContentPhase {
@@ -18,7 +18,7 @@ priv enum AicohContentPhase {
 }
 
 /// Incremental decoder state for one Cohere v2 `/v2/chat` SSE response stream.
-pub struct CohereState {
+priv struct CohereState {
     priv step_started: bool = false,
     priv blocks: Vec<StreamBlock> = [],
     priv tool_plan_open: bool = false,
@@ -31,7 +31,7 @@ pub struct CohereState {
 }
 
 /// Allocates a fresh Cohere v2 streaming decoder state.
-pub fn cohere_state_new() -> CohereState {
+priv fn cohere_state_new() -> CohereState {
     CohereState {}
 }
 
@@ -130,7 +130,7 @@ priv struct AicohRequestJson {
 
 /// Resolves the Cohere v2 native chat endpoint URL (defaults to `https://api.cohere.com/v2/chat`),
 /// preserving any trailing `?query` or `#fragment` suffix after the resolved `/chat` path.
-pub fn cohere_http_endpoint(base_url: str) -> str {
+priv fn cohere_http_endpoint(base_url: str) -> str {
     let trimmed: str = base_url.trim()
     if trimmed.len() == 0u64 { return COHERE_DEFAULT_ENDPOINT }
     let qpos_opt: Option<u64> = ais_find_from(trimmed, "?", 0u64)
@@ -162,7 +162,7 @@ pub fn cohere_http_endpoint(base_url: str) -> str {
 }
 
 /// Builds Cohere v2 HTTP headers (`Content-Type: application/json` and `Authorization: Bearer ...`).
-pub fn cohere_http_headers(api_key: str) -> Vec<Header> {
+priv fn cohere_http_headers(api_key: str) -> Vec<Header> {
     let hs: Vec<Header> = [Header { name: "Content-Type", value: "application/json" }]
     if api_key.len() > 0u64 {
         hs.push(Header { name: "Authorization", value: "Bearer ${api_key}" })
@@ -341,7 +341,7 @@ priv fn aicoh_tool_matches_choice(choice: Option<ToolChoice>, tool_name: str) ->
 /// reasoning parts in `tool_plan`, and maps `ToolChoice.Named` by filtering `tools` to the named
 /// function with `tool_choice: "REQUIRED"`. Fails with `InvalidRequest` on unsupported or invalid
 /// media, unsupported message parts, or an unmatched named tool choice.
-pub fn cohere_encode_request(req: Request) -> str fails { Error } {
+priv fn cohere_encode_request(req: Request) -> str fails { Error } {
     let msgs_b = std.bytes.Bytes.with_capacity(256u64)
     if req.system.len() > 0u64 {
         let sys = AicohSimpleMsgJson { role: "system", content: req.system.clone() }
@@ -433,10 +433,10 @@ priv fn aicoh_latch_err(mut st: CohereState, err: Error) -> Error {
 }
 
 priv fn aicoh_err_message(ev: std.json.Value) -> str {
-    if ai.internal.json_str(ev, "message") is .Some(msg) {
+    if json_str(ev, "message") is .Some(msg) {
         if msg.len() > 0u64 { return msg }
     }
-    if ai.internal.json_str(ev, "type") is .Some(kind) {
+    if json_str(ev, "type") is .Some(kind) {
         if kind.len() > 0u64 { return kind }
     }
     match ev {
@@ -659,11 +659,11 @@ priv fn aicoh_feed_inner(
     let (root, typ): (std.json.Value, str) = match move frame {
         .Skip => return,
         .Error { root, raw } => {
-            let fallback_msg: str = match ai.internal.json_get(root, "error") {
+            let fallback_msg: str = match json_get(root, "error") {
                 .None | .Some(.Null) => "provider error",
                 .Some(ev) => aicoh_err_message(ev),
             }
-            let emsg: str = match ai.internal.json_str(root, "message") {
+            let emsg: str = match json_str(root, "message") {
                 .Some(m) => if m.len() > 0u64 { m } else { fallback_msg },
                 .None => fallback_msg,
             }
@@ -749,7 +749,7 @@ priv fn aicoh_feed_inner(
 /// Feeds one complete Cohere v2 SSE frame (`event_type` header and `data` payload).
 /// Seals the stream once `message-end` succeeds (ignoring all trailing frames including `[DONE]`)
 /// and latches any feed error so subsequent `feed` and `finish` calls replay it.
-pub fn cohere_feed_data(mut st: CohereState, event_type: str, data: str) -> Vec<StreamEvent> fails { Error } {
+priv fn cohere_feed_data(mut st: CohereState, event_type: str, data: str) -> Vec<StreamEvent> fails { Error } {
     stream_check_latched(st.lifecycle)?
     if stream_is_sealed(st.lifecycle) { return [] }
     let out: Vec<StreamEvent> = []
@@ -804,13 +804,13 @@ priv fn aicoh_finish_inner(mut st: CohereState, mode: FinishMode) -> Vec<StreamE
 
 /// Finalizes a completed Cohere v2 stream, failing with `IncompleteStream` if `message-end`
 /// never arrived or replaying any latched feed error.
-pub fn cohere_finish(mut st: CohereState) -> Vec<StreamEvent> fails { Error } {
+priv fn cohere_finish(mut st: CohereState) -> Vec<StreamEvent> fails { Error } {
     aicoh_finish_inner(mut st, .RequireReason)?
 }
 
 /// Finalizes a partial/cancelled Cohere v2 stream without requiring `message-end`.
 /// Closes open text/reasoning blocks, suppresses buffered `ToolCall` emission, and replays
 /// any latched feed error.
-pub fn cohere_finish_partial(mut st: CohereState) -> Vec<StreamEvent> fails { Error } {
+priv fn cohere_finish_partial(mut st: CohereState) -> Vec<StreamEvent> fails { Error } {
     aicoh_finish_inner(mut st, .AllowPartial)?
 }

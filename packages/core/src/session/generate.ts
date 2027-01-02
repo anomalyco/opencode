@@ -4,7 +4,6 @@ import type { FileSystem } from "../filesystem.js"
 import { AI, AIError, Message } from "@opencode/ai/effect"
 import { Effect } from "effect"
 import { Bus } from "../bus.js"
-import { Database } from "../database/database.js"
 import { Instance } from "../instance/service.js"
 import { Plugin } from "../plugin/service.js"
 import type { Instructions } from "../instructions/index.js"
@@ -16,7 +15,6 @@ import { SessionPrompt } from "./prompt.js"
 import { canInline, userContent } from "./runner/to-llm-message.js"
 import { type AgentNotFoundError, AttachmentError, type SkillNotFoundError } from "./error.js"
 import { SessionCompaction } from "./compaction.js"
-import { SessionHistory } from "./history.js"
 import { SessionModelRequest } from "./model-request.js"
 import { ModelRetry } from "../model-retry.js"
 import type { SessionRunnerModel } from "./runner/model.js"
@@ -65,7 +63,6 @@ const userMessage = Effect.fnUntraced(function* (input: Input) {
  */
 export const generate = Effect.fn("SessionGenerate.generate")(function* (input: Input) {
   const instances = yield* Instance.Service
-  const database = yield* Database.Service
   const llm = yield* AI.Service
   const bus = yield* Bus.Service
 
@@ -74,35 +71,26 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
     const context = yield* SessionContext.Service
     const message = yield* userMessage(input)
     const selection = yield* context.select(input.session.id)
-    const session = selection.session
-    const model = yield* context.resolveModel(session, { kind: "generate", agent: selection.agent.id })
-    const history = yield* SessionHistory.preview(database.db, session.id, selection.instructions, model)
-    const attachmentPaths = yield* context.attachmentPaths(history.messages)
+    const { loaded, instructionUpdate } = yield* context.preview(selection, "generate")
+    const session = loaded.session
+    const model = loaded.model
     const transcript = SessionModelRequest.baseTranscript({
-      agent: selection.agent.info,
+      agent: loaded.agent.info,
       model,
-      initial: history.initial,
-      messages: history.messages,
-      attachmentPaths,
+      initial: loaded.initial,
+      messages: loaded.messages,
+      attachmentPaths: loaded.attachmentPaths,
     })
-    const added = [...(history.instructionUpdate ? [Message.system(history.instructionUpdate)] : []), message]
-    const estimate = SessionCompaction.estimatePrompt({
-      session,
-      agent: selection.agent,
-      model,
-      initial: history.initial,
-      messages: history.messages,
-      tools: selection.tools,
-      attachmentPaths,
-    })
+    const added = [...(instructionUpdate ? [Message.system(instructionUpdate)] : []), message]
+    const estimate = SessionCompaction.estimatePrompt(loaded)
     const prepared = yield* context.request.generate({
       session,
-      agent: selection.agent.id,
+      agent: loaded.agent.id,
       model,
-      tools: selection.tools,
+      tools: loaded.tools,
       system: transcript.system,
       messages: [...transcript.messages, ...added],
-      messageSeqs: history.messageSeqs,
+      messageSeqs: loaded.messageSeqs,
       inputTokens: {
         measured: estimate.measured,
         estimated:

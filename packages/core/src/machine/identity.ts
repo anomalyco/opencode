@@ -1,14 +1,17 @@
 export * as Identity from "./identity.js"
 
 import crypto from "node:crypto"
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
+import { readFile, stat } from "node:fs/promises"
 import path from "node:path"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer, Schema, Semaphore } from "effect"
+import { Database } from "../database/database.js"
 import { KV } from "../kv.js"
+import { KVTable } from "../kv/sql.js"
 
 const FILE = path.join("machine", "home-key")
+const DEFAULT_DB_FILE = "opencode.db"
 const KV_KEY = "machine.home-key"
 const SEED_BYTES = 32
 const KEY_BYTES = 32
@@ -16,6 +19,12 @@ const SIGNATURE_BYTES = 64
 // PKCS8 and SPKI DER wrap an Ed25519 key with a fixed prefix each, so the file itself stays a raw 32-byte seed.
 const PKCS8 = Buffer.from("302e020100300506032b657004220420", "hex")
 const SPKI = Buffer.from("302a300506032b6570032100", "hex")
+// Canonical blood-p2p v2 peer_id prefix: "blood-p2p.v2.peer-id" || 0x00 || sig_alg (0x01 = Ed25519).
+const PEER_ID_PREFIX = Buffer.from("blood-p2p.v2.peer-id\0\x01", "latin1")
+
+/** Computes the canonical 32-byte blood-p2p v2 `peer_id` for a raw 32-byte Ed25519 public key. */
+export const peerId = (publicKey: Uint8Array): Uint8Array =>
+  new Uint8Array(crypto.createHash("sha256").update(PEER_ID_PREFIX).update(publicKey).digest())
 
 export class InvalidKey extends Schema.TaggedError<InvalidKey>()("Identity.InvalidKey", {
   file: Schema.String,
@@ -96,31 +105,16 @@ const read = (file: string) =>
 
 const generateSeed = () => new Uint8Array(crypto.randomBytes(SEED_BYTES))
 
-const create = (file: string) =>
-  Effect.gen(function* () {
-    const seed = generateSeed()
-    yield* Effect.tryPromise({
-      try: async () => {
-        await mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
-        // `wx` never replaces a key another process wrote first: this call fails and the next one reads that key.
-        await writeFile(file, seed, { flag: "wx", mode: 0o600 })
-      },
-      catch: (cause) => invalid(file, `could not be created: ${String(cause)}`),
-    })
-    return seed
-  })
-
-const load = (file: string) =>
+const readLegacyFile = (file: string) =>
   Effect.gen(function* () {
     const seed = yield* read(file).pipe(
       Effect.catchIf(
         (cause) => code(cause) === "ENOENT",
-        () => create(file),
+        () => Effect.succeed(undefined),
       ),
-      Effect.mapError((cause) =>
-        cause instanceof InvalidKey ? cause : invalid(file, `could not be read: ${String(cause)}`),
-      ),
+      Effect.mapError((cause) => invalid(file, `could not be read: ${String(cause)}`)),
     )
+    if (seed === undefined) return undefined
     if (seed.length !== SEED_BYTES)
       return yield* invalid(file, `expected a ${SEED_BYTES}-byte key, found ${seed.length} bytes`)
     if (process.platform !== "win32") {
@@ -135,7 +129,7 @@ const load = (file: string) =>
           `its mode ${(mode & 0o777).toString(8)} lets other users read it; run "chmod 600 ${file}"`,
         )
     }
-    return { ...fromSeed(seed), seed: new Uint8Array(seed) }
+    return new Uint8Array(seed)
   })
 
 type Loaded = Key & { readonly seed: Uint8Array }
@@ -160,6 +154,15 @@ const makeService = (loadKey: Effect.Effect<Loaded, InvalidKey>) => {
   })
 }
 
+const decodeStoredSeed = (existing: KV.Value): Effect.Effect<Loaded, InvalidKey> => {
+  if (typeof existing !== "string") return Effect.fail(invalid(KV_KEY, "stored home key is not a string"))
+  const seed = Buffer.from(existing, "base64url")
+  // Buffer.from(..., "base64url") silently ignores non-base64url characters, so verify an exact round-trip.
+  if (seed.length !== SEED_BYTES || Buffer.from(seed).toString("base64url") !== existing)
+    return Effect.fail(invalid(KV_KEY, `expected a ${SEED_BYTES}-byte base64url key`))
+  return Effect.succeed({ ...fromSeed(seed), seed: new Uint8Array(seed) })
+}
+
 const loadFromKv = Effect.fnUntraced(function* (kv: KV.Interface) {
   // Only a genuinely absent key may be generated. A damaged key must fail validation.
   const existing = yield* kv.get(KV_KEY, { onInvalid: null })
@@ -168,17 +171,43 @@ const loadFromKv = Effect.fnUntraced(function* (kv: KV.Interface) {
     yield* kv.set(KV_KEY, Buffer.from(seed).toString("base64url"))
     return { ...fromSeed(seed), seed }
   }
-  if (typeof existing !== "string") return yield* invalid(KV_KEY, "stored home key is not a string")
-  const seed = Buffer.from(existing, "base64url")
-  // Buffer.from(..., "base64url") silently ignores non-base64url characters, so verify an exact round-trip.
-  if (seed.length !== SEED_BYTES || Buffer.from(seed).toString("base64url") !== existing)
-    return yield* invalid(KV_KEY, `expected a ${SEED_BYTES}-byte base64url key`)
-  return { ...fromSeed(seed), seed: new Uint8Array(seed) }
+  return yield* decodeStoredSeed(existing)
+})
+
+const loadForDatabase = Effect.fnUntraced(function* (
+  kv: KV.Interface,
+  database: Database.Interface,
+  legacyFile: string | undefined,
+) {
+  const existing = yield* kv.get(KV_KEY, { onInvalid: null })
+  if (existing !== undefined) return yield* decodeStoredSeed(existing)
+  // Migrate `<state>/machine/home-key` only into the default `opencode.db` so separate dev/channel/in-memory
+  // databases get their own identity and never evict the main server or reject its paired workers.
+  const migrated = legacyFile !== undefined ? yield* readLegacyFile(legacyFile) : undefined
+  const seed = migrated ?? generateSeed()
+  const encoded = Buffer.from(seed).toString("base64url")
+  yield* database.db
+    .insert(KVTable)
+    .values({ key: KV_KEY, value: encoded })
+    .onConflictDoNothing()
+    .run()
+    .pipe(Effect.orDie)
+  const stored = yield* kv.get(KV_KEY, { onInvalid: null })
+  if (stored === undefined) return { ...fromSeed(seed), seed }
+  return yield* decodeStoredSeed(stored)
 })
 
 const layer = Layer.effect(
   Service,
-  Effect.map(Global.Service, (global) => makeService(load(path.join(global.state, FILE)))),
+  Effect.gen(function* () {
+    const global = yield* Global.Service
+    const database = yield* Database.Service
+    const kv = yield* KV.Service
+    const isDefaultDb =
+      database.path !== undefined && path.resolve(database.path) === path.resolve(global.data, DEFAULT_DB_FILE)
+    const legacyFile = isDefaultDb ? path.join(global.state, FILE) : undefined
+    return makeService(loadForDatabase(kv, database, legacyFile))
+  }),
 )
 
 /** Persistent identity stored in `KV.Service` (base64url seed) for runtimes without local disk (e.g. workerd). */
@@ -189,4 +218,4 @@ export const kvLayer = Layer.effect(
 
 export const kvNode = makeGlobalNode({ service: Service, layer: kvLayer, deps: [KV.node] })
 
-export const node = makeGlobalNode({ service: Service, layer, deps: [Global.node] })
+export const node = makeGlobalNode({ service: Service, layer, deps: [Global.node, Database.node, KV.node] })

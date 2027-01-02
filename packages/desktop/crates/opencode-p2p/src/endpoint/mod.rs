@@ -1,9 +1,10 @@
-//! Safe `P2pEndpoint` driver thread, UDP/STUN/Signaling multiplexing, and `P2pConn` handle.
+//! Safe `P2pEndpoint` driver thread (thin host shim over `bp_ep_*`) and `P2pConn` handle.
 
 mod drain;
 mod driver;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::SocketAddrV4;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -12,9 +13,8 @@ use polling::Poller;
 
 use crate::codec::PathInfo;
 use crate::crypto::Identity;
-use crate::error::{CloseReason, DEFAULT_STUN_ADDR, P2pError};
+use crate::error::{CloseReason, DEFAULT_RELAY_URL, DEFAULT_STUN_ADDR, P2pError};
 use crate::ffi::load_lib;
-use crate::signal::PairFound;
 use crate::stream::P2pStream;
 
 use self::driver::run_driver;
@@ -33,19 +33,44 @@ pub(crate) fn now_unix_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+pub(crate) type PairReply = Sender<Result<([u8; 32], Vec<u8>), P2pError>>;
+
 pub(crate) enum DriverCmd {
+    AddRelays {
+        relays: Vec<String>,
+    },
     WaitSignalReady {
         reply: Sender<Result<(), P2pError>>,
     },
-    PairLookup {
-        lookup_pub: [u8; 32],
-        reply: Sender<Result<Option<PairFound>, P2pError>>,
+    StunResolved {
+        target: SocketAddrV4,
     },
     Dial {
-        server_pub: [u8; 32],
+        req_id: u64,
+        peer_id: [u8; 32],
         protocol: String,
+        timeout_ms: u64,
         endpoint_inner: Arc<EndpointInner>,
         reply: Sender<Result<P2pConn, P2pError>>,
+    },
+    CancelDial {
+        req_id: u64,
+    },
+    DisconnectPeer {
+        peer_id: [u8; 32],
+        protocol: String,
+    },
+    PairStart {
+        req_id: u64,
+        token: String,
+        role: String,
+        name: String,
+        platform: String,
+        timeout_ms: u64,
+        reply: PairReply,
+    },
+    CancelPair {
+        req_id: u64,
     },
     OpenStream {
         conn_id: u64,
@@ -93,8 +118,10 @@ pub(crate) enum DriverCmd {
 pub(crate) struct EndpointInner {
     pub(super) cmd_tx: Sender<DriverCmd>,
     pub(super) poller: Arc<Poller>,
-    pub(super) public_key: [u8; 32],
+    pub(super) identity: Identity,
     pub(super) stopped: Arc<AtomicBool>,
+    pub(super) unusable: Arc<AtomicBool>,
+    pub(super) next_req_id: AtomicU64,
 }
 
 impl Drop for EndpointInner {
@@ -104,7 +131,7 @@ impl Drop for EndpointInner {
     }
 }
 
-/// Shared lifetime token keeping a `bp_conn` alive while its `P2pConn` or any `P2pStream` exists.
+/// Shared lifetime token keeping a connection alive while its `P2pConn` or any `P2pStream` exists.
 pub(crate) struct ConnLifetime {
     pub(super) conn_id: u64,
     pub(super) closed: Arc<AtomicBool>,
@@ -136,48 +163,122 @@ pub struct P2pEndpoint {
 
 impl P2pEndpoint {
     /// Starts a new `blood-p2p` endpoint authenticated with `client_seed` and connected to `relays`.
+    ///
+    /// Pass `stun_addr = None` to use [`DEFAULT_STUN_ADDR`] when `relays` uses only
+    /// [`DEFAULT_RELAY_URL`] (skipped for custom relays), or `Some(String::new())` to explicitly
+    /// disable STUN.
     pub fn bind(
         client_seed: [u8; 32],
         relays: Vec<String>,
         stun_addr: Option<String>,
     ) -> Result<Self, P2pError> {
         let lib = load_lib()?;
-        let identity = Identity::from_seed(client_seed)?;
-        let public_key = *identity.public_key();
         let poller = Arc::new(Poller::new()?);
         let (cmd_tx, cmd_rx) = channel();
         let (boot_tx, boot_rx) = channel();
 
         let stopped = Arc::new(AtomicBool::new(false));
+        let unusable = Arc::new(AtomicBool::new(false));
         let thread_stopped = Arc::clone(&stopped);
+        let thread_unusable = Arc::clone(&unusable);
         let thread_poller = Arc::clone(&poller);
         let thread_cmd_tx = cmd_tx.clone();
-        let stun = stun_addr.or_else(|| {
-            (!relays.is_empty()).then(|| DEFAULT_STUN_ADDR.to_owned())
-        });
+        let stun = match stun_addr {
+            Some(s) => (!s.trim().is_empty()).then_some(s),
+            None => {
+                let mut non_empty = relays.iter().map(|r| r.trim()).filter(|r| !r.is_empty()).peekable();
+                let default_only = non_empty.peek().is_some()
+                    && non_empty.all(|r| r.trim_end_matches('/') == DEFAULT_RELAY_URL);
+                default_only.then(|| DEFAULT_STUN_ADDR.to_owned())
+            }
+        };
+
         std::thread::Builder::new()
             .name("opencode-p2p-driver".to_owned())
             .stack_size(DRIVER_STACK_BYTES)
             .spawn(move || {
-                run_driver(lib, identity, relays, stun, thread_poller, thread_cmd_tx, cmd_rx, boot_tx);
-                thread_stopped.store(true, Ordering::Release);
+                run_driver(
+                    lib,
+                    client_seed,
+                    relays,
+                    stun,
+                    thread_poller,
+                    thread_cmd_tx,
+                    cmd_rx,
+                    boot_tx,
+                    thread_stopped,
+                    thread_unusable,
+                );
             })
             .map_err(|e| P2pError::ConnectFailed(format!("failed to spawn p2p driver: {e}")))?;
 
-        boot_rx
+        let identity = boot_rx
             .recv()
             .map_err(|_| P2pError::ConnectFailed("p2p driver exited during startup".into()))??;
 
-        Ok(Self { inner: Arc::new(EndpointInner { cmd_tx, poller, public_key, stopped }) })
+        Ok(Self {
+            inner: Arc::new(EndpointInner {
+                cmd_tx,
+                poller,
+                identity,
+                stopped,
+                unusable,
+                next_req_id: AtomicU64::new(1),
+            }),
+        })
     }
 
+    /// Public identity (`public_key` and hashed v2 `peer_id`) derived by `bp_ep_identity`.
+    pub fn identity(&self) -> Identity {
+        self.inner.identity
+    }
+
+    /// Raw 32-byte Ed25519 public key of this endpoint.
     pub fn public_key(&self) -> &[u8; 32] {
-        &self.inner.public_key
+        &self.inner.identity.public_key
+    }
+
+    /// Hashed v2 32-byte `peer_id` of this endpoint.
+    pub fn peer_id(&self) -> &[u8; 32] {
+        &self.inner.identity.peer_id
     }
 
     /// True if this endpoint's driver thread has exited.
     pub fn is_stopped(&self) -> bool {
         self.inner.stopped.load(Ordering::Acquire)
+    }
+
+    /// True while the driver thread is alive and its signaling client has not entered a terminal
+    /// fatal state (such as `duplicate_login` or `auth_failed`).
+    pub fn is_usable(&self) -> bool {
+        !self.inner.stopped.load(Ordering::Acquire) && !self.inner.unusable.load(Ordering::Acquire)
+    }
+
+    /// True if two handles refer to the same underlying endpoint driver.
+    pub(crate) fn same_endpoint(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Merges newly requested relay URLs into this running endpoint's relay list.
+    pub fn add_relays(&self, relays: &[String]) {
+        if relays.is_empty() || !self.is_usable() {
+            return;
+        }
+        if self.inner.cmd_tx.send(DriverCmd::AddRelays { relays: relays.to_vec() }).is_ok() {
+            self.inner.poller.notify().ok();
+        }
+    }
+
+    /// Aborts any in-flight or live connection matching `(peer_id, protocol)`.
+    pub(crate) fn disconnect_peer(&self, peer_id: [u8; 32], protocol: &str) {
+        if self
+            .inner
+            .cmd_tx
+            .send(DriverCmd::DisconnectPeer { peer_id, protocol: protocol.to_owned() })
+            .is_ok()
+        {
+            self.inner.poller.notify().ok();
+        }
     }
 
     /// Flushes any pending close/abort frames and waits up to `timeout` for the driver to exit.
@@ -189,7 +290,7 @@ impl P2pEndpoint {
         }
     }
 
-    /// Waits until the signaling relay WebSocket is connected and Ed25519-authenticated.
+    /// Waits until the signaling relay WebSocket is connected and authenticated.
     pub fn wait_signal_ready(&self, timeout: Duration) -> Result<(), P2pError> {
         let (tx, rx) = channel();
         self.inner
@@ -206,54 +307,77 @@ impl P2pEndpoint {
         }
     }
 
-    /// Queries a pairing rendezvous record on the authenticated relay.
-    pub(crate) fn pair_lookup(
+    /// Runs `bp_ep_pair_start` (`pair_lookup` + dial + 1-RTT `TokenReq`/`TokenResp`) and returns
+    /// `(host_peer_id, enroll_resp_body)`.
+    pub(crate) fn pair_start(
         &self,
-        lookup_pub: [u8; 32],
+        token: &str,
+        role: &str,
+        name: &str,
+        platform: &str,
         timeout: Duration,
-    ) -> Result<Option<PairFound>, P2pError> {
+    ) -> Result<([u8; 32], Vec<u8>), P2pError> {
+        let req_id = self.inner.next_req_id.fetch_add(1, Ordering::Relaxed);
+        let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX).max(1);
         let (tx, rx) = channel();
         self.inner
             .cmd_tx
-            .send(DriverCmd::PairLookup { lookup_pub, reply: tx })
+            .send(DriverCmd::PairStart {
+                req_id,
+                token: token.to_owned(),
+                role: role.to_owned(),
+                name: name.to_owned(),
+                platform: platform.to_owned(),
+                timeout_ms,
+                reply: tx,
+            })
             .map_err(|_| P2pError::ConnectFailed("p2p driver stopped".into()))?;
         self.inner.poller.notify().ok();
         match rx.recv_timeout(timeout) {
             Ok(res) => res,
-            Err(RecvTimeoutError::Timeout) => Err(P2pError::Timeout("pair_lookup")),
+            Err(RecvTimeoutError::Timeout) => {
+                self.inner.cmd_tx.send(DriverCmd::CancelPair { req_id }).ok();
+                self.inner.poller.notify().ok();
+                Err(P2pError::Timeout("pair"))
+            }
             Err(RecvTimeoutError::Disconnected) => {
                 Err(P2pError::ConnectFailed("p2p driver stopped".into()))
             }
         }
     }
 
-    /// Dials `server_pub` with ALPN `protocol` and waits until the connection reaches `Connected`.
+    /// Dials hashed v2 `peer_id` with ALPN `protocol` and waits until it reaches `Connected`.
     pub fn connect(
         &self,
-        server_pub: [u8; 32],
+        peer_id: [u8; 32],
         protocol: &str,
         timeout: Duration,
     ) -> Result<P2pConn, P2pError> {
-        let deadline = Instant::now() + timeout;
-        self.wait_signal_ready(timeout)?;
-        let rem = deadline.saturating_duration_since(Instant::now());
-        if rem.is_zero() {
+        if timeout.is_zero() {
             return Err(P2pError::Timeout("p2p connect"));
         }
+        let req_id = self.inner.next_req_id.fetch_add(1, Ordering::Relaxed);
+        let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX).max(1);
         let (tx, rx) = channel();
         self.inner
             .cmd_tx
             .send(DriverCmd::Dial {
-                server_pub,
+                req_id,
+                peer_id,
                 protocol: protocol.to_owned(),
+                timeout_ms,
                 endpoint_inner: Arc::clone(&self.inner),
                 reply: tx,
             })
             .map_err(|_| P2pError::ConnectFailed("p2p driver stopped".into()))?;
         self.inner.poller.notify().ok();
-        match rx.recv_timeout(rem) {
+        match rx.recv_timeout(timeout) {
             Ok(res) => res,
-            Err(RecvTimeoutError::Timeout) => Err(P2pError::Timeout("p2p connect")),
+            Err(RecvTimeoutError::Timeout) => {
+                self.inner.cmd_tx.send(DriverCmd::CancelDial { req_id }).ok();
+                self.inner.poller.notify().ok();
+                Err(P2pError::Timeout("p2p connect"))
+            }
             Err(RecvTimeoutError::Disconnected) => {
                 Err(P2pError::ConnectFailed("p2p driver stopped".into()))
             }
@@ -265,20 +389,26 @@ impl P2pEndpoint {
 #[derive(Clone)]
 pub struct P2pConn {
     pub(super) conn_id: u64,
-    pub(super) server_pub: [u8; 32],
+    pub(super) peer_id: [u8; 32],
     pub(super) closed: Arc<AtomicBool>,
     pub(super) close_info: Arc<Mutex<Option<(CloseReason, bool)>>>,
-    pub(super) active_streams: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) active_streams: Arc<AtomicUsize>,
     pub(super) life: Arc<ConnLifetime>,
 }
 
 impl P2pConn {
-    pub fn server_pub(&self) -> &[u8; 32] {
-        &self.server_pub
+    /// Hashed v2 32-byte `peer_id` of the remote peer.
+    pub fn peer_id(&self) -> &[u8; 32] {
+        &self.peer_id
     }
 
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    /// True if two handles refer to the same underlying connection.
+    pub(crate) fn same_conn(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.life, &other.life)
     }
 
     /// Number of currently tracked active streams on this connection.

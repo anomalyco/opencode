@@ -6,8 +6,8 @@ import { env, info, register, script } from "../C.8/fixture"
 export default defineCli({
   args: [],
   command: script([
-    ["device", "add", "Bad"],
-    ["device", "add", "other"],
+    ["link", "--name", "Bad"],
+    ["link", "--name", "other"],
   ]),
   env,
   server: {
@@ -16,7 +16,7 @@ export default defineCli({
       info(["http://127.0.0.1:4096"]),
       {
         method: "POST",
-        path: "/api/experimental/device/add",
+        path: "/api/experimental/pair",
         status: 400,
         json: (entry: Logged) =>
           (entry.body as { name: string }).name === "Bad"

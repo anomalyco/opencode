@@ -26,7 +26,7 @@ import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import type { DecisionRequest } from "@opencode/schema/generate"
 import { Effect, Layer, Schedule, Stream } from "effect"
-import { makeWorker } from "./fixture/machine-worker"
+import { enrollWorker, makeWorker } from "./fixture/machine-worker"
 import { advance } from "./lib/clock"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
@@ -331,8 +331,8 @@ describe("generate_video", () => {
         yield* configure(undefined, true)
         yield* videoModel("test", "director")
         const machines = yield* Machines.Service
-        const id = yield* machines.add("win")
-        const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, undefined, {
+        const id = yield* enrollWorker("win")
+        const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, {
           os: "win32",
           home: "C:\\Users\\worker",
           shell: "pwsh",
@@ -425,7 +425,7 @@ describe("generate_video", () => {
       yield* configure(undefined, true)
       yield* videoModel("test", "director")
       const machines = yield* Machines.Service
-      const id = yield* machines.add("gpu")
+      const id = yield* enrollWorker("gpu")
       const overrides: { statSize?: number; readSize?: number } = {}
       const calls = new Map<number, string>()
       const worker = yield* makeWorker({
@@ -585,6 +585,107 @@ describe("classify", () => {
           message: expect.stringContaining('questions[0]: Expected a question object, e.g. { type: "predicate"'),
         },
       })
+    }),
+  )
+
+  it.live("reads text and media files, checks permissions, and filters models by modality", () =>
+    Effect.gen(function* () {
+      const { session } = yield* setup()
+      const location = yield* Location.Service
+      yield* ClassifyTool.Plugin.effect(yield* PluginHost.make(yield* Plugin.Service, "test"))
+      const catalog = yield* Provider.Service
+      yield* catalog.transform((editor) => {
+        editor.models.update(Provider.ID.make("test"), Model.ID.make("judge"), (model) => {
+          model.type = "decision"
+          model.capabilities = { ...model.capabilities, input: ["text", "image"] }
+        })
+      })
+      const ready = Tool.Service.use((registry) => registry.list()).pipe(
+        Effect.map((tools) => tools.some((tool) => tool.name === ClassifyTool.name)),
+      )
+      yield* ready.pipe(
+        Effect.repeat({ until: (value) => value, schedule: Schedule.spaced("5 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+
+      const dir = location.directory
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
+      const pdf = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n")
+      const bin = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01, 0x02, 0x00])
+      yield* Effect.promise(() =>
+        Promise.all([
+          fs.writeFile(path.join(dir, "README.md"), "# Hello\nRefund please."),
+          fs.writeFile(path.join(dir, "shot.png"), png),
+          fs.writeFile(path.join(dir, "doc.pdf"), pdf),
+          fs.writeFile(path.join(dir, "archive.zip"), bin),
+        ]),
+      )
+
+      const questions = [{ type: "predicate", name: "ok", instructions: "Looks fine." }]
+      let seq = 0
+      const call = (input: Record<string, unknown>) =>
+        Tool.Service.use((registry) =>
+          executeTool(registry, {
+            sessionID: session.id,
+            ...toolIdentity,
+            call: { type: "tool-call", id: `call-file-${++seq}`, name: ClassifyTool.name, input },
+          }),
+        )
+
+      // Neither input nor files
+      expect(yield* call({ questions })).toMatchObject({
+        status: "error",
+        error: { message: expect.stringContaining("Provide input, files, or both.") },
+      })
+
+      // Text + image files without input
+      const mixed = yield* call({ files: ["README.md", "shot.png"], questions })
+      expect(mixed.status).toBe("completed")
+      expect(fixture.decisions.at(-1)).toMatchObject({
+        model: { providerID: "test", id: "judge" },
+        input: [
+          { type: "text", text: "# Hello\nRefund please." },
+          { type: "file", mime: "image/png", name: "shot.png", data: png.toString("base64") },
+        ],
+      })
+
+      // Unsupported binary rejected
+      expect(yield* call({ files: ["archive.zip"], questions })).toMatchObject({
+        status: "error",
+        error: { message: expect.stringContaining("not a supported file type") },
+      })
+
+      // PDF rejected when no decision model accepts pdf
+      expect(yield* call({ files: ["doc.pdf"], questions })).toMatchObject({
+        status: "error",
+        error: { message: expect.stringContaining("None of the available decision models accept pdf input.") },
+      })
+
+      // Symlinks to oversized files and directories are rejected with clear errors
+      if (process.platform !== "win32") {
+        const big = path.join(dir, "big.png")
+        const sub = path.join(dir, "sub")
+        yield* Effect.promise(async () => {
+          await fs.writeFile(big, png)
+          await fs.truncate(big, ClassifyTool.MAX_INPUT_BYTES + 1)
+          await fs.symlink(big, path.join(dir, "big-link.png"))
+          await fs.mkdir(sub)
+          await fs.symlink(sub, path.join(dir, "sub-link"))
+        })
+        expect(yield* call({ files: ["big-link.png"], questions })).toMatchObject({
+          status: "error",
+          error: { message: expect.stringContaining("larger than 20 MiB") },
+        })
+        expect(yield* call({ files: ["sub-link"], questions })).toMatchObject({
+          status: "error",
+          error: { message: expect.stringContaining("is a directory, not a file") },
+        })
+      }
+
+      // Read permission enforced on local files
+      fixture.denyAction = "read"
+      expect(yield* call({ files: ["README.md"], questions })).toMatchObject({ status: "error" })
+      fixture.denyAction = undefined
     }),
   )
 })

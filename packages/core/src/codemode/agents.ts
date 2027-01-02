@@ -184,14 +184,7 @@ export interface Worker {
   readonly close: () => Effect.Effect<void>
 }
 
-export interface LlmInput {
-  readonly prompt: string
-  readonly model?: string
-  readonly system?: string
-  readonly output?: Output
-}
-
-/** A failed agent() or llm() call. `limit` marks a usage, quota or rate limit, which stops the run starting more. */
+/** A failed agent() call. `limit` marks a usage, quota or rate limit, which stops the run starting more. */
 export class CallError extends Schema.TaggedError<CallError>()("CodeModeAgents.CallError", {
   message: Schema.String,
   limit: Schema.Boolean,
@@ -200,7 +193,7 @@ export class CallError extends Schema.TaggedError<CallError>()("CodeModeAgents.C
 
 type Execution = CodeModeExecution.Service["Service"]
 
-/** What runs agent(), agent.start() and llm() for a session; the codemode-agents plugin provides it. */
+/** What runs agent() and agent.start() for a session; the codemode-agents plugin provides it. */
 export interface Implementation {
   /**
    * A durable call: `start` creates the child session, `wait` reconnects to it for the result (again after a
@@ -212,7 +205,6 @@ export interface Implementation {
     readonly cancel: (data: AgentData, execution: Execution) => Effect.Effect<void>
   }
   readonly start: (input: StartInput, execution: Execution) => Effect.Effect<Worker, CallError>
-  readonly llm: (input: LlmInput, execution: Execution) => Effect.Effect<unknown, CallError>
 }
 
 export interface Interface {
@@ -243,14 +235,13 @@ export const node = makeLocationNode({ service: Service, layer, deps: [] })
 export const unavailable = Service.of({ register: () => Effect.void, current: Effect.succeed(undefined) })
 
 // prettier-ignore
-const guide = `## agent(), agent.start() and llm() in Code Mode
+const guide = `## agent() and agent.start() in Code Mode
 
 Inside \`execute\`, these globals accept an optional options object. Unknown keys are errors.
 - \`await agent(prompt, { schema?, agent?, model?, label?, retries? })\` runs one child with tools and no parent history, waits for it, and returns its final text or a value checked against \`schema\` (a JSON Schema object). The child is a full subagent run; \`agent()\` waits for the child's background work to finish, then stops anything still running when the call ends.
 - \`const w = await agent.start({ agent?, model?, label? })\` starts a reusable worker that keeps its history for this script. \`await w.ask(message, { schema?, retries? })\` runs one turn and returns its reply, or a value checked against \`schema\`. \`w.id\` is its transcript ID. \`await w.jobs()\` lists its running background jobs as \`{ id, kind: "shell" | "codemode", title, command?, status: "running", startedAt }\`. \`await w.stop()\` interrupts active and queued work but leaves the handle open; \`await w.close()\` disposes of it.
-- \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one stateless model call with no tools or history. Without \`schema\` it returns text; with \`schema\` it returns the checked value, so do not parse it. Use it to classify, extract, summarize or judge text the script already has.
 
-\`agent\` is the subagent role (\`"general"\` by default, \`"explore"\` for read-only work). \`model\` is \`"providerID/modelID"\` or \`"providerID/modelID#variant"\`; omit it to inherit, and find ids and variants with \`tools.opencode.models\`. \`label\` titles the call's progress row and any child session, not the prompt. \`system\` is an instruction separate from \`prompt\`. \`retries\` allows 0–3 extra attempts on failure. Use it instead of a manual retry loop. After any usage or rate limit, no more calls start. Read a small shared file once and include it in worker prompts instead of having each worker read it.
+\`agent\` is the subagent role (\`"general"\` by default, \`"explore"\` for read-only work). \`model\` is \`"providerID/modelID"\` or \`"providerID/modelID#variant"\`; omit it to inherit, and find ids and variants with \`tools.opencode.models\`. \`label\` titles the call's progress row and any child session, not the prompt. \`retries\` allows 0–3 extra attempts on failure. Use it instead of a manual retry loop. After any usage or rate limit, no more calls start. Read a small shared file once and include it in worker prompts instead of having each worker read it.
 
 Reuse one worker when later turns need earlier context:
 \`\`\`js
@@ -275,32 +266,23 @@ return settled.map((r, i) => r.status === "fulfilled" ? { item: items[i], reply:
 \`\`\`
 If a later required step fails, return the requested failure value or propagate it rather than an earlier answer. Await every call whose result or cleanup matters. The \`codemode-agents\` skill has advanced fan-out, verification and reuse patterns.`
 
-// prettier-ignore
-const llmOnlyGuide = `## llm() in Code Mode
-
-Scripts you run with \`execute\` also have this global:
-- \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one model call with no tools or history. Without \`schema\` it returns text; with \`schema\` it returns the value checked against that JSON Schema, so do not parse it. \`system\` is an instruction separate from \`prompt\`. Without a \`#variant\`, \`llm()\` prefers the model's \`low\` variant, then \`minimal\`, then \`none\`, when available; pass \`model: "providerID/modelID#variant"\` to choose another, using \`tools.opencode.models\` for ids and variants. \`label\` titles the call in progress. \`retries\` allows 0–3 extra attempts on failure. Use it for text the script already has. After any usage or rate limit, no more calls start.`
-
 const instructionsKey = Instructions.Key.make("core/codemode-agents")
 const instructionsCodec = Schema.toCodecJson(Schema.String)
 
-/** The short guide to agent(), agent.start() and llm(), sent while the session's Code Mode has them. */
+/** The short guide to agent() and agent.start(), sent while the session's Code Mode has them. */
 export const instructions = (enabled: boolean, canSpawnAgents = true): Instructions.List =>
   Instructions.make({
     key: instructionsKey,
     codec: instructionsCodec,
-    read: Effect.succeed(!enabled ? Instructions.removed : canSpawnAgents ? guide : llmOnlyGuide),
+    read: Effect.succeed(enabled && canSpawnAgents ? guide : Instructions.removed),
     render: {
       initial: (text) => text,
-      changed: (previous, current) =>
-        current === llmOnlyGuide && previous.startsWith("## agent()")
-          ? `agent() and agent.start() are no longer available in Code Mode scripts; llm() still is.\n\n${current}`
-          : current,
-      removed: () => "agent(), agent.start() and llm() are no longer available in Code Mode scripts.",
+      changed: (_previous, current) => current,
+      removed: () => "agent() and agent.start() are no longer available in Code Mode scripts.",
     },
   })
 
-/** The script's `agent` (including `agent.start`) and `llm` globals. */
+/** The script's `agent` (including `agent.start`) global. */
 export const extension = Extension.make({
   name: "agents",
   globals: {
@@ -360,7 +342,7 @@ export const extension = Extension.make({
                           ...(parsed?.agent === undefined ? {} : { agent: parsed.agent }),
                           ...(parsed?.model === undefined ? {} : { model: parsed.model }),
                           ...(parsed?.label === undefined ? {} : { label: parsed.label }),
-                          gate: (effect, retries = 0) => gateCall(run, "agent", retries, effect),
+                          gate: (effect, retries = 0) => gateCall(run, retries, effect),
                           ...(register === undefined ? {} : { onStart: register }),
                         },
                         execution,
@@ -377,29 +359,6 @@ export const extension = Extension.make({
         ),
       },
     }),
-    llm: Host.fn(
-      (args) =>
-        Effect.gen(function* () {
-          const input = yield* Effect.fromResult(parseInputResult(LlmOptions, "llm", args[0], args[1]))
-          const output = yield* Effect.fromResult(parseOutputResult("llm", input.options?.schema))
-          const run = yield* runState
-          const implementation = yield* requireImplementation
-          const execution = yield* CodeModeExecution.Service
-          const call = Effect.suspend(() =>
-            implementation.llm(
-              {
-                prompt: input.prompt,
-                ...(input.options?.model === undefined ? {} : { model: input.options.model }),
-                ...(input.options?.system === undefined ? {} : { system: input.options.system }),
-                ...(output === undefined ? {} : { output }),
-              },
-              execution,
-            ),
-          )
-          return yield* runCall(run, "llm", input.options?.retries ?? 0, call)
-        }),
-      { type: "async", idempotent: true },
-    ),
   },
 })
 
@@ -505,15 +464,13 @@ const requireImplementation = Effect.gen(function* () {
   const service = yield* Service
   const implementation = yield* service.current
   if (implementation) return implementation
-  return yield* Effect.fail(new Error("agent() and llm() are not available in this session."))
+  return yield* Effect.fail(new Error("agent() is not available in this session."))
 })
 
-const notStarted = (kind: "agent" | "llm", stopped: string) =>
-  `${kind}() was not started: an earlier call hit a limit (${stopped}).`
+const notStarted = (stopped: string) => `agent() was not started: an earlier call hit a limit (${stopped}).`
 
 /** The error a call fails with once an earlier call hit a usage or rate limit. */
-const stoppedError = (run: RunState) =>
-  run.stopped === undefined ? undefined : new Error(notStarted("agent", run.stopped))
+const stoppedError = (run: RunState) => (run.stopped === undefined ? undefined : new Error(notStarted(run.stopped)))
 
 const recordLimit =
   (run: RunState) =>
@@ -531,9 +488,9 @@ const toError = <A>(effect: Effect.Effect<A, CallError>) =>
 
 // Runs the call unless the run already hit a limit, and retries failures that are not limits. A usage or rate limit
 // stops the run from starting more calls of either kind: they would fail the same way.
-const gateCall = <A>(run: RunState, kind: "agent" | "llm", retries: number, call: Effect.Effect<A, CallError>) =>
+const gateCall = <A>(run: RunState, retries: number, call: Effect.Effect<A, CallError>) =>
   Effect.gen(function* () {
-    if (run.stopped !== undefined) return yield* new CallError({ message: notStarted(kind, run.stopped), limit: true })
+    if (run.stopped !== undefined) return yield* new CallError({ message: notStarted(run.stopped), limit: true })
     const attempt = Effect.suspend(() =>
       run.stopped === undefined
         ? call
@@ -545,8 +502,6 @@ const gateCall = <A>(run: RunState, kind: "agent" | "llm", retries: number, call
     )
   })
 
-const runCall = (run: RunState, kind: "agent" | "llm", retries: number, call: Effect.Effect<unknown, CallError>) =>
-  gateCall(run, kind, retries, call).pipe(toError)
 
 const makeHandle = (run: RunState, worker: Worker) => ({
   id: worker.id,
@@ -587,17 +542,7 @@ const AskOptions = Schema.Struct({
 
 const AgentOptions = Schema.Struct({ ...StartOptions.fields, ...AskOptions.fields })
 
-const LlmOptions = Schema.Struct({
-  model: Schema.optional(Schema.String),
-  system: Schema.optional(Schema.String),
-  label: Schema.optional(Schema.String),
-  schema: Schema.optional(Schema.Unknown),
-  retries: Schema.optional(Retries),
-})
-
-const parseOptionsResult = <
-  S extends typeof AgentOptions | typeof LlmOptions | typeof StartOptions | typeof AskOptions,
->(
+const parseOptionsResult = <S extends typeof AgentOptions | typeof StartOptions | typeof AskOptions>(
   options: S,
   name: string,
   value: unknown,
@@ -611,7 +556,7 @@ const parseOptionsResult = <
   )
 }
 
-const parseInputResult = <S extends typeof AgentOptions | typeof LlmOptions | typeof AskOptions>(
+const parseInputResult = <S extends typeof AgentOptions | typeof AskOptions>(
   options: S,
   name: string,
   prompt: unknown,

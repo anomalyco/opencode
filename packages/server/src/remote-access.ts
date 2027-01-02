@@ -11,7 +11,7 @@ import { Global } from "@opencode/util/global"
 import { Effect, Option } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ServerAuth } from "./auth"
-import { pairedRequest } from "./middleware/authorization"
+import { p2pPrincipalFromRequest, resolveFileTicket, resolvePrincipal } from "./middleware/authorization"
 
 /**
  * Reads the `experimental.server.pair` statement denying remote access, if any. Managed policy is server-wide, so it is
@@ -35,7 +35,7 @@ function isPairedFileTicketRequest(request: HttpServerRequest.HttpServerRequest,
   const ticket = url.searchParams.get(DEVICE_FILE_TICKET_QUERY)
   const path = url.searchParams.get("path")
   if (!ticket || !path) return false
-  const decoded = ServerAuth.decodePrincipalFileTicket(ticket, path, auth)
+  const decoded = resolveFileTicket(request, ticket, path, auth)
   return decoded !== undefined && decoded.principalId !== ServerAuth.PASSWORD_PRINCIPAL_ID
 }
 
@@ -50,12 +50,11 @@ export const layer = HttpRouter.middleware(
     return (effect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest
-        if (
-          !remotePeer(request) &&
-          !(yield* pairedRequest(request, auth, devices)) &&
-          !isPairedFileTicketRequest(request, auth)
-        )
-          return yield* effect
+        if (!remotePeer(request) && p2pPrincipalFromRequest(request) === undefined) {
+          const principal = yield* resolvePrincipal(request, auth, devices)
+          const paired = principal !== undefined && ServerAuth.isPairedPrincipal(principal)
+          if (!paired && !isPairedFileTicketRequest(request, auth)) return yield* effect
+        }
         const message = yield* denied
         if (message === undefined) return yield* effect
         return HttpServerResponse.jsonUnsafe({ _tag: "ForbiddenError", message }, { status: 403 })

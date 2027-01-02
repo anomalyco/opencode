@@ -164,7 +164,7 @@ pub struct DecisionAnswer {
 
 /// Normalized decision request passed to `encode_decision_request`.
 @derive(Eq, Show)
-pub struct DecisionRequest {
+priv struct DecisionRequest {
     pub model: str,
     pub input: Vec<DecisionPart>,
     pub questions: Vec<DecisionQuestion>,
@@ -307,14 +307,14 @@ priv fn aid_parse_prob_val(v: std.json.Value, label: str) -> f64 fails { Error }
 }
 
 priv fn aid_req_f64(v: std.json.Value, key: str, label: str) -> f64 fails { Error } {
-    let .Some(fv) = ai.internal.json_get(v, key) else {
+    let .Some(fv) = json_get(v, key) else {
         fail ais_invalid_out("missing ${label}")
     }
     aid_parse_f64_val(fv, label)?
 }
 
 priv fn aid_req_prob(v: std.json.Value, key: str, label: str) -> f64 fails { Error } {
-    let .Some(fv) = ai.internal.json_get(v, key) else {
+    let .Some(fv) = json_get(v, key) else {
         fail ais_invalid_out("missing ${label}")
     }
     aid_parse_prob_val(fv, label)?
@@ -362,7 +362,7 @@ priv fn aid_question_name(q: DecisionQuestion) -> str {
 /// Rejects `NaN`, `+infinity`, and inputs containing only `-infinity` with `Error`
 /// (`kind: .InvalidOutput`). Individual `-infinity` entries map to `0.0`; an empty input
 /// returns an empty vector.
-pub fn decision_softmax(logits: Vec<f64>) -> Vec<f64> fails { Error } {
+priv fn decision_softmax(logits: Vec<f64>) -> Vec<f64> fails { Error } {
     let n: u64 = logits.len()
     let out: Vec<f64> = Vec.with_capacity(n)
     if n == 0u64 { return out }
@@ -403,7 +403,7 @@ pub fn decision_softmax(logits: Vec<f64>) -> Vec<f64> fails { Error } {
 ///
 /// Rejects negative, non-finite, or all-zero inputs with `Error` (`kind: .InvalidOutput`).
 /// An empty input returns an empty vector.
-pub fn normalize_probabilities(probs: Vec<f64>) -> Vec<f64> fails { Error } {
+priv fn normalize_probabilities(probs: Vec<f64>) -> Vec<f64> fails { Error } {
     let n: u64 = probs.len()
     let out: Vec<f64> = Vec.with_capacity(n)
     if n == 0u64 { return out }
@@ -438,20 +438,20 @@ pub fn normalize_probabilities(probs: Vec<f64>) -> Vec<f64> fails { Error } {
 // ---------------------------------------------------------------------------
 
 priv fn aid_has_google_usage_keys(root: std.json.Value) -> bool {
-    let .Some(u) = ai.internal.json_get(root, "usage") else { return false }
+    let .Some(u) = json_get(root, "usage") else { return false }
     if !ais_is_object(u) { return false }
-    ai.internal.json_get(u, "total_input_tokens").is_some()
-        || ai.internal.json_get(u, "total_output_tokens").is_some()
-        || ai.internal.json_get(u, "input_tokens_by_modality").is_some()
+    json_get(u, "total_input_tokens").is_some()
+        || json_get(u, "total_output_tokens").is_some()
+        || json_get(u, "input_tokens_by_modality").is_some()
 }
 
 priv fn aid_is_cf_response_envelope(root: std.json.Value) -> bool {
-    let .Some(res) = ai.internal.json_get(root, "result") else { return false }
+    let .Some(res) = json_get(root, "result") else { return false }
     if !ais_is_object(res) { return false }
-    if ai.internal.json_get(res, "answers").is_some() { return true }
-    if ai.internal.json_str(res, "state") == .Some("Completed") {
-        if ai.internal.json_get(res, "result") is .Some(inner) {
-            return ais_is_object(inner) && ai.internal.json_get(inner, "answers").is_some()
+    if json_get(res, "answers").is_some() { return true }
+    if json_str(res, "state") == .Some("Completed") {
+        if json_get(res, "result") is .Some(inner) {
+            return ais_is_object(inner) && json_get(inner, "answers").is_some()
         }
     }
     false
@@ -463,27 +463,27 @@ priv fn aid_detect_from_body(body: str, map_questions_default: DecisionProtocol)
     if aid_is_cf_response_envelope(root) {
         return .Some(.Cloudflare)
     }
-    if ai.internal.json_get(root, "input") is .Some(inp) {
-        if ais_is_object(inp) && ai.internal.json_get(inp, "questions").is_some() {
+    if json_get(root, "input") is .Some(inp) {
+        if ais_is_object(inp) && json_get(inp, "questions").is_some() {
             return .Some(.Cloudflare)
         }
     }
-    if ai.internal.json_get(root, "answers") is .Some(av) {
+    if json_get(root, "answers") is .Some(av) {
         if ais_is_list(av) { return .Some(.OpenAi) }
         if ais_is_object(av) {
-            if aid_has_google_usage_keys(root) || ai.internal.json_str(root, "model").is_none() {
+            if aid_has_google_usage_keys(root) || json_str(root, "model").is_none() {
                 return .Some(.Google)
             }
             return .Some(.SystemOne)
         }
     }
-    if ai.internal.json_get(root, "questions") is .Some(qv) {
+    if json_get(root, "questions") is .Some(qv) {
         if ais_is_list(qv) { return .Some(.OpenAi) }
         if ais_is_object(qv) {
-            if ai.internal.json_get(root, "state").is_some() {
+            if json_get(root, "state").is_some() {
                 return .Some(.SystemOne)
             }
-            if ai.internal.json_get(root, "input") is .Some(inp_list) {
+            if json_get(root, "input") is .Some(inp_list) {
                 if ais_is_list(inp_list) { return .Some(.Google) }
             }
             return .Some(map_questions_default)
@@ -497,7 +497,7 @@ priv fn aid_detect_from_body(body: str, map_questions_default: DecisionProtocol)
 /// OpenCode, OpenRouter `/systemone`; OpenAI and gateway `/decisions`; Google `*.googleapis.com`
 /// `/decisions`; Cloudflare `/ai/run`), disambiguates custom `/decisions` hosts from `body`, and
 /// falls back to JSON body shape when `url` has no decision path.
-pub fn detect_decision_protocol(url: str, body: str) -> Option<DecisionProtocol> {
+priv fn detect_decision_protocol(url: str, body: str) -> Option<DecisionProtocol> {
     let (host, path): (str, str) = ais_split_url_host_path(url)
     if path.ends_with("/ai/run") || path.contains("/ai/run/") {
         return .Some(.Cloudflare)
@@ -1162,7 +1162,7 @@ priv fn aid_encode_google(req: DecisionRequest) -> str fails { Error } {
 /// Rejects empty question lists, empty or duplicate question names, duplicate stringified choice keys on
 /// map-keyed protocols (`SystemOne`, `Google`, `Cloudflare`), malformed `Json` input parts, and
 /// unsupported or unmaterialized media parts with `Error`.
-pub fn encode_decision_request(proto: DecisionProtocol, req: DecisionRequest) -> str fails { Error } {
+priv fn encode_decision_request(proto: DecisionProtocol, req: DecisionRequest) -> str fails { Error } {
     aid_validate_request_questions(req.questions)?
     match proto {
         .SystemOne => aid_encode_system_one(req)?,
@@ -1186,14 +1186,14 @@ priv fn aid_parse_kind_str(t: str) -> Option<DecisionKind> {
 }
 
 priv fn aid_parse_s1_hint(name: str, q_val: std.json.Value) -> AidQuestionHint fails { Error } {
-    let kind: Option<DecisionKind> = match ai.internal.json_str(q_val, "type") {
+    let kind: Option<DecisionKind> = match json_str(q_val, "type") {
         .Some(t) => aid_parse_kind_str(t),
         .None => .None,
     }
     let choice_keys: Vec<str> = []
     let choice_bools: Vec<Option<bool>> = []
     let score_labels: Vec<str> = []
-    if ai.internal.json_get(q_val, "criteria") is .Some(crit) {
+    if json_get(q_val, "criteria") is .Some(crit) {
         match crit {
             .Object { keys, .. } => {
                 for i: u64 in 0u64..keys.len() {
@@ -1220,18 +1220,18 @@ priv fn aid_parse_s1_hint(name: str, q_val: std.json.Value) -> AidQuestionHint f
 
 priv fn aid_parse_openai_hint(q_val: std.json.Value) -> Option<AidQuestionHint> fails { Error } {
     if !ais_is_object(q_val) { return .None }
-    let .Some(qname) = ai.internal.json_str(q_val, "name") else { return .None }
-    let kind: Option<DecisionKind> = match ai.internal.json_str(q_val, "type") {
+    let .Some(qname) = json_str(q_val, "name") else { return .None }
+    let kind: Option<DecisionKind> = match json_str(q_val, "type") {
         .Some(t) => aid_parse_kind_str(t),
         .None => .None,
     }
     let choice_keys: Vec<str> = []
     let choice_bools: Vec<Option<bool>> = []
     let score_labels: Vec<str> = []
-    if ai.internal.json_get(q_val, "choices") is .Some(.List { items }) {
+    if json_get(q_val, "choices") is .Some(.List { items }) {
         for i: u64 in 0u64..items.len() {
             let item: std.json.Value = items.get(i)
-            let .Some(cv) = ai.internal.json_get(item, "value") else {
+            let .Some(cv) = json_get(item, "value") else {
                 fail ais_invalid_req("request choice must be an object with a value")
             }
             let (ck, cb): (str, Option<bool>) = try {
@@ -1243,9 +1243,9 @@ priv fn aid_parse_openai_hint(q_val: std.json.Value) -> Option<AidQuestionHint> 
             choice_bools.push(cb)
         }
     }
-    if ai.internal.json_get(q_val, "levels") is .Some(.List { items }) {
+    if json_get(q_val, "levels") is .Some(.List { items }) {
         for i: u64 in 0u64..items.len() {
-            let .Some(lbl) = ai.internal.json_str(items.get(i), "label") else {
+            let .Some(lbl) = json_str(items.get(i), "label") else {
                 fail ais_invalid_req("request score level must be an object with a string label")
             }
             score_labels.push(lbl)
@@ -1263,13 +1263,13 @@ priv fn aid_parse_request_hints(proto: DecisionProtocol, req_body: str) -> Vec<A
         fail ais_invalid_req("decision request body must be a JSON object")
     }
     let q_parent: std.json.Value = match proto {
-        .Cloudflare => match ai.internal.json_get(root, "input") {
+        .Cloudflare => match json_get(root, "input") {
             .Some(.Object { keys, values }) => .Object { keys, values },
             .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.List) => root,
         },
         .SystemOne | .OpenAi | .Google => root,
     }
-    let .Some(qv) = ai.internal.json_get(q_parent, "questions") else { return hints }
+    let .Some(qv) = json_get(q_parent, "questions") else { return hints }
     let seen: std.BTreeSet<str> = std.BTreeSet.new<str>()
     match qv {
         .Object { keys, values } => {
@@ -1524,7 +1524,7 @@ priv fn aid_score_label_for(
     hint: AidQuestionHint,
 ) -> str {
     match legend_opt {
-        .Some(leg) => match ai.internal.json_str(leg, key) {
+        .Some(leg) => match json_str(leg, key) {
             .Some(lbl) => return lbl,
             .None => (),
         },
@@ -1586,7 +1586,7 @@ priv fn aid_decode_s1_score_dist(
 }
 
 priv fn aid_req_probabilities(ans_v: std.json.Value) -> std.json.Value fails { Error } {
-    let .Some(probs_v) = ai.internal.json_get(ans_v, "probabilities") else {
+    let .Some(probs_v) = json_get(ans_v, "probabilities") else {
         fail ais_invalid_out("missing answer.probabilities")
     }
     probs_v
@@ -1720,7 +1720,7 @@ priv fn aid_decode_system_one_doc(
     }
     let response_id: Option<str> = ais_opt_str_strict(doc, "id", "id")?
     let provider: Option<str> = ais_opt_str_strict(doc, "provider", "provider")?
-    let .Some(ans_root) = ai.internal.json_get(doc, "answers") else {
+    let .Some(ans_root) = json_get(doc, "answers") else {
         fail ais_invalid_out("decision response missing answers object")
     }
     let answers: Vec<DecisionAnswer> = []
@@ -1781,7 +1781,7 @@ priv fn aid_decode_openai_choice_dist(probs_v: std.json.Value) -> Vec<DecisionOp
                 if !ais_is_object(item) {
                     fail ais_invalid_out("openai choice probability entry must be a JSON object")
                 }
-                let .Some(vv) = ai.internal.json_get(item, "value") else {
+                let .Some(vv) = json_get(item, "value") else {
                     fail ais_invalid_out("openai choice probability entry missing value")
                 }
                 let (lbl, bval): (str, Option<bool>) = aid_parse_choice_json_val(vv, "choice probability value")?
@@ -1810,7 +1810,7 @@ priv fn aid_decode_openai_score_dist(probs_v: std.json.Value) -> Vec<DecisionOpt
                 if !ais_is_object(item) {
                     fail ais_invalid_out("openai score probability entry must be a JSON object")
                 }
-                let lv: i64 = match ai.internal.json_get(item, "value") {
+                let lv: i64 = match json_get(item, "value") {
                     .Some(.Number { value }) => aid_parse_i64_strict(value.text, "score probability value")?,
                     .None | .Some(.Null) | .Some(.Bool) | .Some(.Str) | .Some(.List) | .Some(.Object) => {
                         fail ais_invalid_out("openai score probability value must be an integer")
@@ -1842,7 +1842,7 @@ priv fn aid_decode_openai_answer(ans_v: std.json.Value) -> DecisionAnswer fails 
     match typ {
         "predicate" => aid_decode_predicate_answer(move qname, ans_v, "probability", move raw_json)?,
         "choice" => {
-            let .Some(cv) = ai.internal.json_get(ans_v, "choice") else {
+            let .Some(cv) = json_get(ans_v, "choice") else {
                 fail ais_invalid_out("missing answer.choice")
             }
             let (chosen_lbl, chosen_bool): (str, Option<bool>) = aid_parse_choice_json_val(cv, "answer.choice")?
@@ -1866,7 +1866,7 @@ priv fn aid_decode_openai_answer(ans_v: std.json.Value) -> DecisionAnswer fails 
 priv fn aid_decode_openai(root: std.json.Value, hints: Vec<AidQuestionHint>) -> DecisionResponse fails { Error } {
     let model: str = ais_req_str(root, "model", "model")?
     let response_id: Option<str> = ais_opt_str_strict(root, "id", "id")?
-    let .Some(ans_root) = ai.internal.json_get(root, "answers") else {
+    let .Some(ans_root) = json_get(root, "answers") else {
         fail ais_invalid_out("openai decision response missing answers array")
     }
     let answers: Vec<DecisionAnswer> = []
@@ -1918,21 +1918,21 @@ priv fn aid_decode_openai(root: std.json.Value, hints: Vec<AidQuestionHint>) -> 
 }
 
 priv fn aid_cf_error_message(root: std.json.Value) -> Option<str> {
-    let .Some(errs) = ai.internal.json_get(root, "errors") else { return .None }
+    let .Some(errs) = json_get(root, "errors") else { return .None }
     let .Some(first) = ais_opt_at(errs, 0u64) else { return .None }
     ais_opt_nonempty_str(first, "message")
 }
 
 priv fn aid_decode_cloudflare(root: std.json.Value, hints: Vec<AidQuestionHint>) -> DecisionResponse fails { Error } {
-    if ai.internal.json_bool(root, "success") == .Some(false) {
+    if json_bool(root, "success") == .Some(false) {
         let msg: str = aid_cf_error_message(root) ?? "cloudflare decision request failed"
         fail ais_invalid_out(msg)
     }
     let res: std.json.Value = ais_req_obj(root, "result", "cloudflare decision result")?
-    if ai.internal.json_get(res, "answers").is_some() {
+    if json_get(res, "answers").is_some() {
         return aid_decode_system_one_doc(.Cloudflare, res, hints, .Required)?
     }
-    if ai.internal.json_str(res, "state") == .Some("Completed") {
+    if json_str(res, "state") == .Some("Completed") {
         let inner: std.json.Value = ais_req_obj(res, "result", "cloudflare completed decision inner result")?
         return aid_decode_system_one_doc(.Cloudflare, inner, hints, .Required)?
     }
@@ -1947,7 +1947,7 @@ priv fn aid_decode_cloudflare(root: std.json.Value, hints: Vec<AidQuestionHint>)
 /// kinds, offered choices (including boolean vs. string distinction on `OpenAi`), and score
 /// level ranges. Fails with `Error` on malformed JSON, empty answers, missing/invalid fields,
 /// non-finite or out-of-range probabilities, or request/response mismatches.
-pub fn decode_decision_response(proto: DecisionProtocol, req_body: str, resp_body: str) -> DecisionResponse fails { Error } {
+priv fn decode_decision_response(proto: DecisionProtocol, req_body: str, resp_body: str) -> DecisionResponse fails { Error } {
     let hints: Vec<AidQuestionHint> = aid_parse_request_hints(proto, req_body)?
     let root: std.json.Value = ais_decode_json_obj(resp_body, "decision response")?
     match proto {
@@ -1961,7 +1961,7 @@ pub fn decode_decision_response(proto: DecisionProtocol, req_body: str, resp_bod
 /// Detects the decision protocol from `url`, `resp_body`, and (if needed) `req_body`, then
 /// decodes the response with `decode_decision_response`. Fails with `Error` (`kind: .Unsupported`)
 /// when no protocol matches.
-pub fn decode_decision_auto(url: str, req_body: str, resp_body: str) -> DecisionResponse fails { Error } {
+priv fn decode_decision_auto(url: str, req_body: str, resp_body: str) -> DecisionResponse fails { Error } {
     if detect_decision_protocol(url, resp_body) is .Some(proto) {
         return decode_decision_response(proto, req_body, resp_body)?
     }
@@ -1986,7 +1986,7 @@ priv fn aid_validate_answer(a: DecisionAnswer) -> bool {
 
 /// Returns `true` iff `resp` has at least one answer, every numeric `value` is finite, and every
 /// `probability`, optional `confidence`, and `distribution` entry `prob` is finite and in `[0, 1]`.
-pub fn validate_decision_response(resp: DecisionResponse) -> bool {
+priv fn validate_decision_response(resp: DecisionResponse) -> bool {
     let n: u64 = resp.answers.len()
     if n == 0u64 { return false }
     for i: u64 in 0u64..n {

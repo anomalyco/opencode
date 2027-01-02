@@ -79,7 +79,7 @@ pub enum ImageJobStatus {
 }
 
 /// Parses a provider or normalized image job status string (ASCII case-insensitive, trimmed).
-pub fn ImageJobStatus.parse(s: str) -> ImageJobStatus {
+priv fn image_job_status_parse(s: str) -> ImageJobStatus {
     match std.text.ascii_lower_str(s.trim()) {
         "queued" | "pending" | "pre-processing" => .Queued,
         "in_progress" | "running" | "processing" | "post-processing"
@@ -93,7 +93,7 @@ pub fn ImageJobStatus.parse(s: str) -> ImageJobStatus {
 }
 
 /// Returns the canonical lowercase wire label for an `ImageJobStatus`.
-pub fn ImageJobStatus.wire(s: ImageJobStatus) -> str {
+priv fn image_job_status_wire(s: ImageJobStatus) -> str {
     match s {
         .Queued => "queued",
         .InProgress => "in_progress",
@@ -144,7 +144,7 @@ pub enum OpenAiImageInput {
 /// `store: true`; all other protocols (including `Alibaba`) encode synchronous requests, matching
 /// upstream `@opencode/ai`.
 @derive(Eq, Show)
-pub struct ImageRequest {
+priv struct ImageRequest {
     pub model: str,
     pub prompt: str,
     pub n: u64 = 1u64,
@@ -180,7 +180,7 @@ priv fn aii_opt_trimmed(opt: Option<str>) -> Option<str> {
 }
 
 priv fn aii_opt_u64_or_str(v: std.json.Value, key: str) -> Option<u64> {
-    match ai.internal.json_get(v, key) {
+    match json_get(v, key) {
         .Some(.Number { value }) => ais_parse_u64_opt(value.text),
         .Some(.Str { value }) => ais_parse_u64_opt(value.trim()),
         .None | .Some(.Null) | .Some(.Bool) | .Some(.List) | .Some(.Object) => .None,
@@ -188,7 +188,7 @@ priv fn aii_opt_u64_or_str(v: std.json.Value, key: str) -> Option<u64> {
 }
 
 priv fn aii_opt_i64(v: std.json.Value, key: str) -> Option<i64> {
-    match ai.internal.json_get(v, key) {
+    match json_get(v, key) {
         .Some(.Number { value }) => ais_parse_i64_opt(value.text),
         .None | .Some(.Null) | .Some(.Bool) | .Some(.Str) | .Some(.List) | .Some(.Object) => .None,
     }
@@ -457,20 +457,20 @@ priv fn aii_is_non_image_path(path: str) -> bool {
 }
 
 priv fn aii_is_cf_decision_body(root: std.json.Value) -> bool {
-    if ai.internal.json_get(root, "questions").is_some() || ai.internal.json_get(root, "answers").is_some() {
+    if json_get(root, "questions").is_some() || json_get(root, "answers").is_some() {
         return true
     }
-    match ai.internal.json_get(root, "input") {
-        .Some(inp) => if ais_is_object(inp) && ai.internal.json_get(inp, "questions").is_some() {
+    match json_get(root, "input") {
+        .Some(inp) => if ais_is_object(inp) && json_get(inp, "questions").is_some() {
             return true
         },
         .None => (),
     }
-    match ai.internal.json_get(root, "result") {
+    match json_get(root, "result") {
         .Some(res) => if ais_is_object(res) {
-            if ai.internal.json_get(res, "answers").is_some() { return true }
-            match ai.internal.json_get(res, "result") {
-                .Some(inner) => if ais_is_object(inner) && ai.internal.json_get(inner, "answers").is_some() {
+            if json_get(res, "answers").is_some() { return true }
+            match json_get(res, "result") {
+                .Some(inner) => if ais_is_object(inner) && json_get(inner, "answers").is_some() {
                     return true
                 },
                 .None => (),
@@ -482,18 +482,18 @@ priv fn aii_is_cf_decision_body(root: std.json.Value) -> bool {
 }
 
 priv fn aii_is_deleted_ack(root: std.json.Value) -> bool {
-    ai.internal.json_bool(root, "deleted") == .Some(true)
-        && ai.internal.json_get(root, "data").is_none()
-        && ai.internal.json_get(root, "output").is_none()
-        && ai.internal.json_get(root, "candidates").is_none()
-        && ai.internal.json_get(root, "result").is_none()
-        && ai.internal.json_get(root, "steps").is_none()
+    json_bool(root, "deleted") == .Some(true)
+        && json_get(root, "data").is_none()
+        && json_get(root, "output").is_none()
+        && json_get(root, "candidates").is_none()
+        && json_get(root, "result").is_none()
+        && json_get(root, "steps").is_none()
 }
 
 priv fn aii_is_non_image_interaction(root: std.json.Value) -> bool {
-    let .Some(rf) = ai.internal.json_get(root, "response_format") else { return false }
+    let .Some(rf) = json_get(root, "response_format") else { return false }
     if ais_is_object(rf) {
-        return match ai.internal.json_str(rf, "type") {
+        return match json_str(rf, "type") {
             .Some(t) => std.text.ascii_lower_str(t.trim()) != "image",
             .None => false,
         }
@@ -503,7 +503,7 @@ priv fn aii_is_non_image_interaction(root: std.json.Value) -> bool {
             let n: u64 = items.len()
             if n == 0u64 { return false }
             for i: u64 in 0u64..n {
-                match ai.internal.json_str(items.get(i), "type") {
+                match json_str(items.get(i), "type") {
                     .Some(t) => if std.text.ascii_lower_str(t.trim()) == "image" { return false },
                     .None => (),
                 }
@@ -515,19 +515,19 @@ priv fn aii_is_non_image_interaction(root: std.json.Value) -> bool {
 }
 
 priv fn aii_has_xai_data_markers(root: std.json.Value) -> bool {
-    match ai.internal.json_get(root, "usage") {
-        .Some(u) => if ais_is_object(u) && ai.internal.json_get(u, "cost_in_usd_ticks").is_some() {
+    match json_get(root, "usage") {
+        .Some(u) => if ais_is_object(u) && json_get(u, "cost_in_usd_ticks").is_some() {
             return true
         },
         .None => (),
     }
-    match ai.internal.json_get(root, "data") {
+    match json_get(root, "data") {
         .Some(dv) => match ais_opt_at(dv, 0u64) {
             .Some(first) => if ais_is_object(first) {
-                if ai.internal.json_get(first, "respect_moderation").is_some() { return true }
-                ai.internal.json_get(first, "mime_type").is_some()
-                    && ai.internal.json_get(first, "media_type").is_none()
-                    && ai.internal.json_get(root, "output_format").is_none()
+                if json_get(first, "respect_moderation").is_some() { return true }
+                json_get(first, "mime_type").is_some()
+                    && json_get(first, "media_type").is_none()
+                    && json_get(root, "output_format").is_none()
             } else {
                 false
             },
@@ -538,12 +538,12 @@ priv fn aii_has_xai_data_markers(root: std.json.Value) -> bool {
 }
 
 priv fn aii_is_responses_image_item(item: std.json.Value) -> bool {
-    ais_is_object(item) && ai.internal.json_str(item, "type") == .Some("image_generation_call")
+    ais_is_object(item) && json_str(item, "type") == .Some("image_generation_call")
 }
 
 priv fn aii_output_has_image_call(obj: std.json.Value) -> bool {
     if !ais_is_object(obj) { return false }
-    match ai.internal.json_get(obj, "output") {
+    match json_get(obj, "output") {
         .Some(.List { items }) => {
             let n: u64 = items.len()
             for i: u64 in 0u64..n {
@@ -561,18 +561,18 @@ priv fn aii_sse_event_has_responses_image(payload: str) -> bool {
     if trimmed.len() == 0u64 || trimmed == "[DONE]" { return false }
     let .Some(root) = ais_decode_json_opt(trimmed) else { return false }
     if !ais_is_object(root) { return false }
-    let ev_type: str = ai.internal.json_str(root, "type") ?? ""
+    let ev_type: str = json_str(root, "type") ?? ""
     if ev_type.starts_with("response.image_generation_call.") {
         return true
     }
     if ev_type == "response.output_item.done" || ev_type == "response.output_item.added" {
-        return match ai.internal.json_get(root, "item") {
+        return match json_get(root, "item") {
             .Some(item) => aii_is_responses_image_item(item),
             .None => false,
         }
     }
     if ev_type == "response.completed" || ev_type == "response.incomplete" || ev_type == "response.failed" {
-        return match ai.internal.json_get(root, "response") {
+        return match json_get(root, "response") {
             .Some(resp) => aii_output_has_image_call(resp),
             .None => false,
         }
@@ -600,12 +600,12 @@ priv fn aii_has_responses_image_call(ct: str, body: str, body_opt: Option<std.js
 }
 
 priv fn aii_is_alibaba_output(root: std.json.Value) -> bool {
-    let .Some(out) = ai.internal.json_get(root, "output") else { return false }
+    let .Some(out) = json_get(root, "output") else { return false }
     if !ais_is_object(out) { return false }
-    if ai.internal.json_get(out, "task_id").is_some() || ai.internal.json_get(out, "task_status").is_some() {
+    if json_get(out, "task_id").is_some() || json_get(out, "task_status").is_some() {
         return true
     }
-    ai.internal.json_get(out, "choices").is_some() || ai.internal.json_get(out, "results").is_some()
+    json_get(out, "choices").is_some() || json_get(out, "results").is_some()
 }
 
 priv fn aii_detect_on_images_path(host: str, path: str, body: str) -> ImageProtocol {
@@ -621,7 +621,7 @@ priv fn aii_detect_on_images_path(host: str, path: str, body: str) -> ImageProto
     match ais_decode_json_opt(body) {
         .Some(root) => if ais_is_object(root) {
             if aii_has_xai_data_markers(root) { return .Xai }
-            if ai.internal.json_get(root, "reasoning_strength").is_some() || ai.internal.json_get(root, "tool_enablement").is_some() {
+            if json_get(root, "reasoning_strength").is_some() || json_get(root, "tool_enablement").is_some() {
                 return .Meta
             }
             .OpenAi
@@ -638,21 +638,21 @@ priv fn aii_detect_from_body(body: str, ct: str) -> Option<ImageProtocol> {
             if !ais_is_object(root) || aii_is_empty_object(root) || aii_is_deleted_ack(root) {
                 return .None
             }
-            if ai.internal.json_str(root, "object") == .Some("interaction")
+            if json_str(root, "object") == .Some("interaction")
                 && ais_opt_nonempty_str(root, "id").is_some()
                 && ais_opt_nonempty_str(root, "status").is_some()
                 && !aii_is_non_image_interaction(root) {
                 return .Some(.GoogleInteractions)
             }
-            match ai.internal.json_get(root, "data") {
+            match json_get(root, "data") {
                 .Some(dv) => {
                     if ais_is_object(dv)
-                        && (ai.internal.json_get(dv, "image_base64").is_some() || ai.internal.json_get(dv, "image_urls").is_some()) {
+                        && (json_get(dv, "image_base64").is_some() || json_get(dv, "image_urls").is_some()) {
                         return .Some(.Minimax)
                     }
                     if ais_is_list(dv) {
                         if aii_has_xai_data_markers(root) { return .Some(.Xai) }
-                        if ai.internal.json_get(root, "content_filter").is_some() && ai.internal.json_get(root, "request_id").is_some() {
+                        if json_get(root, "content_filter").is_some() && json_get(root, "request_id").is_some() {
                             return .Some(.Zai)
                         }
                         return .Some(.OpenAi)
@@ -660,15 +660,15 @@ priv fn aii_detect_from_body(body: str, ct: str) -> Option<ImageProtocol> {
                 }
                 .None => (),
             }
-            match ai.internal.json_get(root, "base_resp") {
-                .Some(br) => if ais_is_object(br) && ai.internal.json_get(br, "status_code").is_some() {
+            match json_get(root, "base_resp") {
+                .Some(br) => if ais_is_object(br) && json_get(br, "status_code").is_some() {
                     return .Some(.Minimax)
                 },
                 .None => (),
             }
-            match ai.internal.json_get(root, "result") {
+            match json_get(root, "result") {
                 .Some(res) => if ais_is_object(res)
-                    && ai.internal.json_str(res, "image").is_some()
+                    && json_str(res, "image").is_some()
                     && !aii_is_cf_decision_body(root) {
                     return .Some(.CloudflareWorkersAi)
                 },
@@ -677,11 +677,11 @@ priv fn aii_detect_from_body(body: str, ct: str) -> Option<ImageProtocol> {
             if aii_is_alibaba_output(root) {
                 return .Some(.Alibaba)
             }
-            match ai.internal.json_get(root, "candidates") {
+            match json_get(root, "candidates") {
                 .Some(cv) => if ais_is_list(cv) { return .Some(.Google) },
                 .None => (),
             }
-            if ai.internal.json_get(root, "promptFeedback").is_some() {
+            if json_get(root, "promptFeedback").is_some() {
                 return .Some(.Google)
             }
             .None
@@ -795,7 +795,7 @@ priv fn aii_detect_with_body(
 /// `/files`, `/chat/completions`, `/decisions`, video/audio routes), `/responses` bodies
 /// without hosted `image_generation_call` items, empty cancel/delete acknowledgements, and
 /// non-image Interactions payloads.
-pub fn detect_image_protocol(url: str, body: str, content_type: str) -> Option<ImageProtocol> {
+priv fn detect_image_protocol(url: str, body: str, content_type: str) -> Option<ImageProtocol> {
     let ct = ais_base_media_type(content_type)
     let (host, path) = ais_split_url_host_path(url)
     if path.len() > 0u64 && aii_is_non_image_path(path) {
@@ -1450,7 +1450,7 @@ priv fn aii_encode_zai_req(req: ImageRequest) -> str fails { Error } {
 /// `.Unsupported` for unsupported protocol capabilities (`n > 1` on single-image protocols,
 /// unsupported edits/masks/`previous_interaction_id`, non-OpenAI `openai_image_input`, and
 /// multipart-only requests such as Cloudflare FLUX.2 and default OpenAI all-inline edits).
-pub fn encode_image_request(proto: ImageProtocol, req: ImageRequest) -> str fails { Error } {
+priv fn encode_image_request(proto: ImageProtocol, req: ImageRequest) -> str fails { Error } {
     if req.n == 0u64 {
         fail ais_invalid_req("image count n must be greater than 0")
     }
@@ -1513,7 +1513,7 @@ priv fn aii_encode_cloudflare_model_path(model: str) -> str fails { Error } {
 /// - `OpenAi` routes edits to `/images/edits` (or `/images/generations` for `.References`);
 ///   all-inline edits in default `.Edits` mode fail with `.Unsupported` because they require
 ///   `multipart/form-data`.
-pub fn build_image_request(
+priv fn build_image_request(
     proto: ImageProtocol,
     req: ImageRequest,
 ) -> MediaHttpRequest fails { Error } {
@@ -1556,7 +1556,7 @@ pub fn build_image_request(
 /// synchronous-only protocols even when `polling_url` is supplied. On supported protocols, a
 /// non-empty `polling_url` is returned trimmed in `path` without requiring `job_id`; otherwise a
 /// trimmed `job_id` that is empty, `"."`, or `".."` fails with `.InvalidRequest`.
-pub fn build_image_poll_request(
+priv fn build_image_poll_request(
     proto: ImageProtocol,
     job_id: str,
     polling_url: str,
@@ -1586,7 +1586,7 @@ pub fn build_image_poll_request(
 /// `@opencode/ai`, `Alibaba` (`POST /tasks/<id>/cancel`, resolved against `.../api/v1`). Fails
 /// with `.Unsupported` on synchronous-only protocols and `.InvalidRequest` when the trimmed
 /// `job_id` is empty, `"."`, or `".."`.
-pub fn build_image_cancel_request(
+priv fn build_image_cancel_request(
     proto: ImageProtocol,
     job_id: str,
 ) -> MediaHttpRequest fails { Error } {
@@ -1610,7 +1610,7 @@ pub fn build_image_cancel_request(
 /// upstream `src/route/media-protocol.ts` and `decode_video_response`); callers wishing to keep
 /// an unknown initial submission status running (as in upstream `decodeStart`) should handle that
 /// before entering the poll loop.
-pub fn next_image_poll_action(
+priv fn next_image_poll_action(
     status: ImageJobStatus,
     attempt: u64,
     policy: PollPolicy,
@@ -1630,15 +1630,15 @@ pub fn next_image_poll_action(
 
 priv fn aii_parse_usage_obj(u: std.json.Value) -> Option<Usage> fails { Error } {
     if !ais_is_object(u) { return .None }
-    let in_opt: Option<u64> = match ai.internal.json_u64(u, "input_tokens") {
+    let in_opt: Option<u64> = match json_u64(u, "input_tokens") {
         .Some(v) => .Some(v),
-        .None => ai.internal.json_u64(u, "prompt_tokens"),
+        .None => json_u64(u, "prompt_tokens"),
     }
-    let out_opt: Option<u64> = match ai.internal.json_u64(u, "output_tokens") {
+    let out_opt: Option<u64> = match json_u64(u, "output_tokens") {
         .Some(v) => .Some(v),
-        .None => ai.internal.json_u64(u, "completion_tokens"),
+        .None => json_u64(u, "completion_tokens"),
     }
-    let tot_opt: Option<u64> = ai.internal.json_u64(u, "total_tokens")
+    let tot_opt: Option<u64> = json_u64(u, "total_tokens")
     let (cost_usd, has_cost): (f64, bool) = match ais_opt_cost_f64(u, "cost") {
         .Some(c) => (c, true),
         .None => (0.0, false),
@@ -1677,7 +1677,7 @@ priv fn aii_parse_usage_obj(u: std.json.Value) -> Option<Usage> fails { Error } 
 }
 
 priv fn aii_parse_usage_field(root: std.json.Value) -> Option<Usage> fails { Error } {
-    let .Some(u) = ai.internal.json_get(root, "usage") else { return .None }
+    let .Some(u) = json_get(root, "usage") else { return .None }
     aii_parse_usage_obj(u)?
 }
 
@@ -1726,7 +1726,7 @@ priv fn aii_format_to_media_type(root: std.json.Value) -> str {
 }
 
 priv fn aii_parse_svg_usage_field(root: std.json.Value, label: str) -> Option<str> fails { Error } {
-    match ai.internal.json_get(root, "svg_usage") {
+    match json_get(root, "svg_usage") {
         .None | .Some(.Null) => .None,
         .Some(v) => {
             if !ais_is_object(v) {
@@ -1751,7 +1751,7 @@ priv fn aii_collect_responses_image_item(
             if seen_ids[si] == item_id { return }
         }
     }
-    match ai.internal.json_get(item, "result") {
+    match json_get(item, "result") {
         .Some(.Str { value }) => {
             if value.trim().len() > 0u64 {
                 let mt: str = aii_format_to_media_type(item)
@@ -1768,7 +1768,7 @@ priv fn aii_collect_responses_image_item(
             fail ais_invalid_out("${label} image_generation_call result must be a string")
         }
     }
-    match ai.internal.json_get(item, "error") {
+    match json_get(item, "error") {
         .Some(.Null) | .None => (),
         .Some(err_val) => {
             let err_json: str = std.json.encode<std.json.Value>(err_val)
@@ -1793,7 +1793,7 @@ priv fn aii_collect_responses_output(
     mut images: Vec<GeneratedImage>,
     mut seen_ids: Vec<str>,
 ) fails { Error } {
-    match ai.internal.json_get(resp, "output") {
+    match json_get(resp, "output") {
         .Some(.List { items }) => {
             let n: u64 = items.len()
             for i: u64 in 0u64..n {
@@ -1815,7 +1815,7 @@ priv fn aii_handle_openai_sse_event(
     let trimmed: str = payload.trim()
     if trimmed.len() == 0u64 || trimmed == "[DONE]" || is_sse_proxy_keepalive(payload) { return }
     let root: std.json.Value = ais_decode_json_obj(trimmed, "${label} response")?
-    let ev_type: str = ai.internal.json_str(root, "type") ?? ""
+    let ev_type: str = json_str(root, "type") ?? ""
     if ev_type == "error" || ev_type == "response.failed" {
         fail classify_http_error(0u16, trimmed, .None, .None)
     }
@@ -1838,14 +1838,14 @@ priv fn aii_handle_openai_sse_event(
         return
     }
     if ev_type == "response.output_item.done" {
-        match ai.internal.json_get(root, "item") {
+        match json_get(root, "item") {
             .Some(item) => aii_collect_responses_image_item(item, label, mut images, mut seen_ids)?,
             .None => (),
         }
         return
     }
     if ev_type == "response.completed" || ev_type == "response.incomplete" {
-        match ai.internal.json_get(root, "response") {
+        match json_get(root, "response") {
             .Some(resp) => if ais_is_object(resp) {
                 let rid: Option<str> = ais_opt_nonempty_str(resp, "id")
                 if rid.is_some() {
@@ -1929,7 +1929,7 @@ priv fn aii_decode_data_array(
     label: str,
 ) -> ImageResponse fails { Error } {
     let root: std.json.Value = ais_decode_json_obj(resp_body, "${label} response")?
-    let data_opt: Option<std.json.Value> = ai.internal.json_get(root, "data")
+    let data_opt: Option<std.json.Value> = json_get(root, "data")
     if data_opt.is_none() && (proto == .OpenAi || proto == .Meta) && aii_output_has_image_call(root) {
         return aii_decode_responses_json(proto, root, resp_body, label)?
     }
@@ -1989,10 +1989,10 @@ priv fn aii_decode_data_array(
 
 priv fn aii_collect_google_part(part: std.json.Value, mut images: Vec<GeneratedImage>) fails { Error } {
     if !ais_is_object(part) { return }
-    if ai.internal.json_bool(part, "thought") == .Some(true) { return }
-    let inline_opt: Option<std.json.Value> = match ai.internal.json_get(part, "inlineData") {
+    if json_bool(part, "thought") == .Some(true) { return }
+    let inline_opt: Option<std.json.Value> = match json_get(part, "inlineData") {
         .Some(v) => .Some(v),
-        .None => ai.internal.json_get(part, "inline_data"),
+        .None => json_get(part, "inline_data"),
     }
     let .Some(inline) = inline_opt else { return }
     if !ais_is_object(inline) { return }
@@ -2013,9 +2013,9 @@ priv fn aii_collect_google_candidate(
         .Some(fr) => ais_is_google_filter_reason(fr),
         .None => false,
     }
-    let .Some(content) = ai.internal.json_get(cand, "content") else { return filtered }
+    let .Some(content) = json_get(cand, "content") else { return filtered }
     if !ais_is_object(content) { return filtered }
-    match ai.internal.json_get(content, "parts") {
+    match json_get(content, "parts") {
         .Some(.List { items }) => {
             let n: u64 = items.len()
             for i: u64 in 0u64..n {
@@ -2028,16 +2028,16 @@ priv fn aii_collect_google_candidate(
 }
 
 priv fn aii_parse_google_usage(root: std.json.Value) -> Option<Usage> fails { Error } {
-    let .Some(u) = ai.internal.json_get(root, "usageMetadata") else { return .None }
+    let .Some(u) = json_get(root, "usageMetadata") else { return .None }
     if !ais_is_object(u) { return .None }
-    let inp: u64 = ai.internal.json_u64(u, "promptTokenCount") ?? 0u64
-    let cache_read: u64 = ai.internal.json_u64(u, "cachedContentTokenCount") ?? 0u64
-    let thoughts: u64 = ai.internal.json_u64(u, "thoughtsTokenCount") ?? 0u64
-    let outp: u64 = match ai.internal.json_u64(u, "candidatesTokenCount") {
+    let inp: u64 = json_u64(u, "promptTokenCount") ?? 0u64
+    let cache_read: u64 = json_u64(u, "cachedContentTokenCount") ?? 0u64
+    let thoughts: u64 = json_u64(u, "thoughtsTokenCount") ?? 0u64
+    let outp: u64 = match json_u64(u, "candidatesTokenCount") {
         .Some(c) => ais_checked_add(c, thoughts, "image usage token count")?,
         .None => thoughts,
     }
-    let tot: u64 = match ai.internal.json_u64(u, "totalTokenCount") {
+    let tot: u64 = match json_u64(u, "totalTokenCount") {
         .Some(t) => t,
         .None => ais_checked_add(inp, outp, "image usage token count")?,
     }
@@ -2052,7 +2052,7 @@ priv fn aii_parse_google_usage(root: std.json.Value) -> Option<Usage> fails { Er
 
 priv fn aii_decode_google(resp_body: str) -> ImageResponse fails { Error } {
     let root: std.json.Value = ais_decode_json_obj(resp_body, "Google Images response")?
-    let cands_opt: Option<std.json.Value> = ai.internal.json_get(root, "candidates")
+    let cands_opt: Option<std.json.Value> = json_get(root, "candidates")
     if cands_opt.is_none() && ais_has_error_field(root) {
         fail classify_http_error(0u16, resp_body, .None, .None)
     }
@@ -2076,7 +2076,7 @@ priv fn aii_decode_google(resp_body: str) -> ImageResponse fails { Error } {
         if any_filtered {
             fail ais_content_filter("Google Images withheld its images")
         }
-        match ai.internal.json_get(root, "promptFeedback") {
+        match json_get(root, "promptFeedback") {
             .Some(pf) => match ais_opt_nonempty_str(pf, "blockReason") {
                 .Some(br) => fail ais_content_filter("Google Images blocked the request (${br})"),
                 .None => (),
@@ -2105,7 +2105,7 @@ priv fn aii_decode_xai_item(
     if !ais_is_object(item) {
         fail ais_invalid_out("xAI Images data item must be a JSON object")
     }
-    if ai.internal.json_bool(item, "respect_moderation") == .Some(false) {
+    if json_bool(item, "respect_moderation") == .Some(false) {
         withheld += 1u64
         return
     }
@@ -2113,7 +2113,7 @@ priv fn aii_decode_xai_item(
 }
 
 priv fn aii_parse_xai_usage(root: std.json.Value) -> Option<Usage> fails { Error } {
-    let .Some(u) = ai.internal.json_get(root, "usage") else { return .None }
+    let .Some(u) = json_get(root, "usage") else { return .None }
     if !ais_is_object(u) { return .None }
     let parsed: Option<Usage> = aii_parse_usage_obj(u)?
     if ais_opt_xai_tick_cost(u) is .Some(cost_usd) {
@@ -2130,7 +2130,7 @@ priv fn aii_collect_interaction_content(
     mut images: Vec<GeneratedImage>,
 ) fails { Error } {
     if !ais_is_object(item) { return }
-    if ai.internal.json_str(item, "type") != .Some("image") { return }
+    if json_str(item, "type") != .Some("image") { return }
     let mt: str = match ais_opt_nonempty_str(item, "mime_type") {
         .Some(v) => v,
         .None => ais_opt_nonempty_str(item, "mimeType") ?? "",
@@ -2149,8 +2149,8 @@ priv fn aii_collect_interaction_step(
     mut images: Vec<GeneratedImage>,
 ) fails { Error } {
     if !ais_is_object(step) { return }
-    if ai.internal.json_str(step, "type") != .Some("model_output") { return }
-    match ai.internal.json_get(step, "content") {
+    if json_str(step, "type") != .Some("model_output") { return }
+    match json_get(step, "content") {
         .Some(.List { items }) => {
             let n: u64 = items.len()
             for i: u64 in 0u64..n {
@@ -2162,7 +2162,7 @@ priv fn aii_collect_interaction_step(
 }
 
 priv fn aii_interactions_errors_blocked(root: std.json.Value) -> bool {
-    match ai.internal.json_get(root, "errors") {
+    match json_get(root, "errors") {
         .Some(.List { items }) => {
             let n: u64 = items.len()
             for i: u64 in 0u64..n {
@@ -2178,19 +2178,19 @@ priv fn aii_interactions_errors_blocked(root: std.json.Value) -> bool {
 }
 
 priv fn aii_parse_interactions_usage(root: std.json.Value) -> Option<Usage> fails { Error } {
-    let .Some(u) = ai.internal.json_get(root, "usage") else { return .None }
+    let .Some(u) = json_get(root, "usage") else { return .None }
     if !ais_is_object(u) { return .None }
-    let in_opt: Option<u64> = ai.internal.json_u64(u, "total_input_tokens")
-    let out_opt: Option<u64> = ai.internal.json_u64(u, "total_output_tokens")
-    let thought_opt: Option<u64> = ai.internal.json_u64(u, "total_thought_tokens")
-    let tot_opt: Option<u64> = ai.internal.json_u64(u, "total_tokens")
+    let in_opt: Option<u64> = json_u64(u, "total_input_tokens")
+    let out_opt: Option<u64> = json_u64(u, "total_output_tokens")
+    let thought_opt: Option<u64> = json_u64(u, "total_thought_tokens")
+    let tot_opt: Option<u64> = json_u64(u, "total_tokens")
     if in_opt.is_none() && out_opt.is_none() && thought_opt.is_none() && tot_opt.is_none() {
         return .None
     }
     let inp: u64 = in_opt ?? 0u64
     let thoughts: u64 = thought_opt ?? 0u64
     let outp: u64 = ais_checked_add(out_opt ?? 0u64, thoughts, "image usage token count")?
-    let cache_read: u64 = ai.internal.json_u64(u, "total_cached_tokens") ?? 0u64
+    let cache_read: u64 = json_u64(u, "total_cached_tokens") ?? 0u64
     let tot: u64 = match tot_opt {
         .Some(v) => v,
         .None => ais_checked_add(inp, outp, "image usage token count")?,
@@ -2217,10 +2217,10 @@ priv fn aii_decode_google_interactions(resp_body: str) -> ImageResponse fails { 
         fail ais_invalid_out("Google Interactions Images response missing status")
     }
     let status: str = std.text.ascii_lower_str(raw_status.trim())
-    let parsed_status = ImageJobStatus.parse(status)
+    let parsed_status = image_job_status_parse(status)
     let usage: Option<Usage> = aii_parse_interactions_usage(root)?
     let images: Vec<GeneratedImage> = []
-    match ai.internal.json_get(root, "steps") {
+    match json_get(root, "steps") {
         .Some(.List { items }) => {
             if parsed_status == .Completed {
                 let n: u64 = items.len()
@@ -2252,8 +2252,8 @@ priv fn aii_decode_google_interactions(resp_body: str) -> ImageResponse fails { 
 
 priv fn aii_decode_cloudflare(resp_body: str) -> ImageResponse fails { Error } {
     let root: std.json.Value = ais_decode_json_obj(resp_body, "Cloudflare Workers AI response")?
-    let failed: bool = ai.internal.json_bool(root, "success") == .Some(false)
-    let res_opt: Option<std.json.Value> = ai.internal.json_get(root, "result")
+    let failed: bool = json_bool(root, "success") == .Some(false)
+    let res_opt: Option<std.json.Value> = json_get(root, "result")
     let .Some(res) = res_opt else {
         if failed {
             fail classify_http_error(0u16, resp_body, .None, .None)
@@ -2286,7 +2286,7 @@ priv fn aii_decode_cloudflare(resp_body: str) -> ImageResponse fails { Error } {
 priv fn alibaba_status_label(parsed: ImageJobStatus, raw: str) -> str {
     match parsed {
         .Queued => "pending",
-        .InProgress | .Completed | .Failed | .Cancelled => ImageJobStatus.wire(parsed),
+        .InProgress | .Completed | .Failed | .Cancelled => image_job_status_wire(parsed),
         .Unknown => std.text.ascii_lower_str(raw.trim()),
     }
 }
@@ -2312,9 +2312,9 @@ priv fn aii_collect_alibaba_choice(
     mut images: Vec<GeneratedImage>,
 ) fails { Error } {
     if !ais_is_object(choice) { return }
-    let .Some(msg) = ai.internal.json_get(choice, "message") else { return }
+    let .Some(msg) = json_get(choice, "message") else { return }
     if !ais_is_object(msg) { return }
-    match ai.internal.json_get(msg, "content") {
+    match json_get(msg, "content") {
         .Some(.List { items }) => {
             let n: u64 = items.len()
             for i: u64 in 0u64..n {
@@ -2352,9 +2352,9 @@ priv fn aii_collect_alibaba_result(
 
 priv fn aii_decode_alibaba(resp_body: str) -> ImageResponse fails { Error } {
     let root: std.json.Value = ais_decode_json_obj(resp_body, "Alibaba Images response")?
-    let out_opt: Option<std.json.Value> = ai.internal.json_get(root, "output")
+    let out_opt: Option<std.json.Value> = json_get(root, "output")
     let .Some(output) = out_opt else {
-        if ai.internal.json_str(root, "code").is_some() || ai.internal.json_str(root, "message").is_some() || ais_has_error_field(root) {
+        if json_str(root, "code").is_some() || json_str(root, "message").is_some() || ais_has_error_field(root) {
             fail classify_http_error(0u16, resp_body, .None, .None)
         }
         fail ais_invalid_out("Alibaba Images response missing output object")
@@ -2368,14 +2368,14 @@ priv fn aii_decode_alibaba(resp_body: str) -> ImageResponse fails { Error } {
     }
     let (status, parsed_status, has_task_status): (str, ImageJobStatus, bool) = match ais_opt_nonempty_str(output, "task_status") {
         .Some(ts) => {
-            let ps = ImageJobStatus.parse(ts)
+            let ps = image_job_status_parse(ts)
             (alibaba_status_label(ps, ts), ps, true)
         },
         .None => ("completed", .Completed, false),
     }
     let images: Vec<GeneratedImage> = []
     if parsed_status == .Completed {
-        match ai.internal.json_get(output, "choices") {
+        match json_get(output, "choices") {
             .Some(.List { items }) => {
                 let n: u64 = items.len()
                 for i: u64 in 0u64..n {
@@ -2384,7 +2384,7 @@ priv fn aii_decode_alibaba(resp_body: str) -> ImageResponse fails { Error } {
             }
             .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => (),
         }
-        match ai.internal.json_get(output, "results") {
+        match json_get(output, "results") {
             .Some(.List { items }) => {
                 let n: u64 = items.len()
                 for i: u64 in 0u64..n {
@@ -2435,11 +2435,11 @@ priv fn aii_collect_minimax_url(item: std.json.Value, mut images: Vec<GeneratedI
 
 priv fn aii_decode_minimax(resp_body: str) -> ImageResponse fails { Error } {
     let root: std.json.Value = ais_decode_json_obj(resp_body, "MiniMax Images response")?
-    match ai.internal.json_get(root, "base_resp") {
+    match json_get(root, "base_resp") {
         .Some(br) => if ais_is_object(br) {
             match aii_opt_i64(br, "status_code") {
                 .Some(code) => if code != 0i64 {
-                    let msg: str = ai.internal.json_str(br, "status_msg") ?? "unknown error"
+                    let msg: str = json_str(br, "status_msg") ?? "unknown error"
                     fail aim_minimax_status_error("MiniMax Images", code, msg)
                 },
                 .None => (),
@@ -2448,9 +2448,9 @@ priv fn aii_decode_minimax(resp_body: str) -> ImageResponse fails { Error } {
         .None => (),
     }
     let images: Vec<GeneratedImage> = []
-    match ai.internal.json_get(root, "data") {
+    match json_get(root, "data") {
         .Some(dv) => if ais_is_object(dv) {
-            match ai.internal.json_get(dv, "image_base64") {
+            match json_get(dv, "image_base64") {
                 .Some(.List { items }) => {
                     let n: u64 = items.len()
                     for i: u64 in 0u64..n {
@@ -2459,7 +2459,7 @@ priv fn aii_decode_minimax(resp_body: str) -> ImageResponse fails { Error } {
                 }
                 .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => (),
             }
-            match ai.internal.json_get(dv, "image_urls") {
+            match json_get(dv, "image_urls") {
                 .Some(.List { items }) => {
                     let n: u64 = items.len()
                     for i: u64 in 0u64..n {
@@ -2472,7 +2472,7 @@ priv fn aii_decode_minimax(resp_body: str) -> ImageResponse fails { Error } {
         .None => (),
     }
     if images.len() == 0u64 {
-        let failed_count: u64 = match ai.internal.json_get(root, "metadata") {
+        let failed_count: u64 = match json_get(root, "metadata") {
             .Some(md) => aii_opt_u64_or_str(md, "failed_count") ?? 0u64,
             .None => 0u64,
         }
@@ -2499,7 +2499,7 @@ priv fn aii_decode_minimax(resp_body: str) -> ImageResponse fails { Error } {
 /// hosted `image_generation_call` streams), and all nine JSON wire schemas.
 /// Async/background jobs (`GoogleInteractions`, `Alibaba` tasks) preserve `job_id` and
 /// `status` with empty `images` while pending, running, cancelled, or failed.
-pub fn decode_image_response(
+priv fn decode_image_response(
     proto: ImageProtocol,
     status: u16,
     content_type: str,

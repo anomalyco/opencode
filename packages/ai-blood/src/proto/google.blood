@@ -1,7 +1,7 @@
 /// Google Gemini `streamGenerateContent` wire codec (`namespace ai`, prefix `ggl_`).
 namespace ai
 
-pub struct GoogleStreamState {
+priv struct GoogleStreamState {
     priv step_started: bool = false,
     priv text_open: bool = false,
     priv text_sig: Option<str> = .None,
@@ -22,10 +22,10 @@ pub struct GoogleStreamState {
     priv finished: bool = false,
 }
 
-pub fn GoogleStreamState.new() -> GoogleStreamState { GoogleStreamState {} }
+priv fn google_stream_state_new() -> GoogleStreamState { GoogleStreamState {} }
 
 /// Returns the most recent non-empty candidate `finishMessage` observed on this stream, if any.
-pub fn GoogleStreamState.finish_detail(st: GoogleStreamState) -> Option<str> {
+priv fn google_stream_finish_detail(st: GoogleStreamState) -> Option<str> {
     st.finish_message.clone()
 }
 
@@ -281,7 +281,7 @@ priv fn ggl_push_update_turn(mut contents_b: std.bytes.Bytes, updates: Vec<str>)
     }
 }
 
-pub fn google_encode_request(req: Request, config: ProviderConfig) -> str {
+priv fn google_encode_request(req: Request, config: ProviderConfig) -> str {
     ggl_encode_request_inner(req, config, false)
 }
 
@@ -1073,7 +1073,7 @@ priv fn GoogleStreamState.feed_frame(mut st: GoogleStreamState, trimmed: str, mu
     ggl_finish_frame(mut st, root, finish_raw, finish_msg, cand_idx, .None, trimmed, mut out)?
 }
 
-pub fn google_feed_data(mut st: GoogleStreamState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
+priv fn google_feed_data(mut st: GoogleStreamState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
     let trimmed: view str = data.trim_view()
     if trimmed.len() == 0 { return }
     if st.failed_error is .Some(prev) {
@@ -1093,7 +1093,7 @@ pub fn google_feed_data(mut st: GoogleStreamState, data: str, mut out: Vec<Strea
     }
 }
 
-pub fn google_finish(mut st: GoogleStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
+priv fn google_finish(mut st: GoogleStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
     if st.finished { return }
     let require_reason: bool = mode is .RequireReason
     if require_reason {

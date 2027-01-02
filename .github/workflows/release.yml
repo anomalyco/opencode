@@ -532,32 +532,36 @@ jobs:
       office_engine: ${{ needs.plan-engines.outputs.office_engine == 'true' }}
       office_version: ${{ needs.plan-engines.outputs.office_version }}
 
-  # macOS and Windows desktop builds start immediately after plan/tag without waiting on build-cli and never bundle
-  # opencode-cli themselves: trusted sign jobs unconditionally inject the same-run CLI at sign time.
+  # macOS and Windows desktop builds wait on build-worker (to bundle opencode-link) without waiting on build-cli and
+  # never bundle opencode-cli themselves: trusted sign jobs unconditionally inject the same-run CLI at sign time.
   build-desktop-macos:
-    needs: [plan, plan-engines, tag]
-    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && needs.plan-engines.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
+    needs: [plan, plan-engines, tag, build-worker]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && needs.plan-engines.result == 'success' && needs.build-worker.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
     uses: ./.github/workflows/_build-desktop.yml
     with:
       os: macos
       sha: ${{ needs.tag.outputs.sha || github.sha }}
       version: ${{ needs.plan.outputs.version }}
       channel: ${{ needs.plan.outputs.channel }}
+      worker_artifact: opencode-link-binaries
+      worker_digest: ${{ needs.build-worker.outputs.digest }}
 
   build-desktop-windows:
-    needs: [plan, plan-engines, tag]
-    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && needs.plan-engines.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
+    needs: [plan, plan-engines, tag, build-worker]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && needs.plan-engines.result == 'success' && needs.build-worker.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
     uses: ./.github/workflows/_build-desktop.yml
     with:
       os: windows
       sha: ${{ needs.tag.outputs.sha || github.sha }}
       version: ${{ needs.plan.outputs.version }}
       channel: ${{ needs.plan.outputs.channel }}
+      worker_artifact: opencode-link-binaries
+      worker_digest: ${{ needs.build-worker.outputs.digest }}
 
-  # Linux desktop embeds SHA-256 trust pins for same-run Linux engines and bundles the Linux CLI directly during build.
+  # Linux desktop embeds SHA-256 trust pins for same-run Linux engines and bundles the Linux CLI and opencode-link directly during build.
   build-desktop-linux:
-    needs: [plan, plan-engines, tag, build-cli, build-engines]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.set_staging != 'true' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') && needs.build-cli.result == 'success' && (needs.build-engines.result == 'success' || needs.build-engines.result == 'skipped') }}
+    needs: [plan, plan-engines, tag, build-cli, build-engines, build-worker]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.set_staging != 'true' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') && needs.build-cli.result == 'success' && needs.build-worker.result == 'success' && (needs.build-engines.result == 'success' || needs.build-engines.result == 'skipped') }}
     uses: ./.github/workflows/_build-desktop.yml
     with:
       os: linux
@@ -566,6 +570,8 @@ jobs:
       channel: ${{ needs.plan.outputs.channel }}
       cli_x64_digest: ${{ needs.build-cli.outputs.digest_linux_x64 }}
       cli_arm64_digest: ${{ needs.build-cli.outputs.digest_linux_arm64 }}
+      worker_artifact: opencode-link-binaries
+      worker_digest: ${{ needs.build-worker.outputs.digest }}
       browser_engine: ${{ needs.plan-engines.outputs.browser_engine == 'true' }}
       browser_cef: ${{ needs.plan-engines.outputs.browser_cef == 'true' }}
       office_engine: ${{ needs.plan-engines.outputs.office_engine == 'true' }}
@@ -577,7 +583,7 @@ jobs:
       engine_digest_linux_x64: ${{ needs.build-engines.outputs.digest_linux_x64 }}
       engine_digest_linux_arm64: ${{ needs.build-engines.outputs.digest_linux_arm64 }}
 
-  # Builds the 4 pure-Blood opencode-worker binaries (dev and latest), version-synced with OpenCode.
+  # Builds the 5 pure-Blood opencode-link binaries (dev and latest), version-synced with OpenCode.
   build-worker:
     needs: [plan, plan-engines, tag]
     if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && needs.plan-engines.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
@@ -1434,21 +1440,21 @@ jobs:
       - name: Download verified worker binaries
         uses: ./.github/release/download
         with:
-          pattern: opencode-worker-binaries
-          digests: opencode-worker-binaries=${{ needs.build-worker.outputs.digest }}
+          pattern: opencode-link-binaries
+          digests: opencode-link-binaries=${{ needs.build-worker.outputs.digest }}
           require-digests: "true"
       - name: Attest build provenance
         if: needs.plan.outputs.dry_run != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/in/opencode-worker-binaries/opencode-worker-*
+          subject-path: ${{ runner.temp }}/in/opencode-link-binaries/opencode-link-*
       - *configure-release-role
       - *cloudflare-token
       - name: Publish worker binaries to R2
         env:
           CLOUDFLARE_ACCOUNT_ID: 15d29c8639fd3733b1b5486a2acfd968
           CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare-token.outputs.token }}
-        run: bash .github/release/publish-worker.sh "$RUNNER_TEMP/in/opencode-worker-binaries"
+        run: bash .github/release/publish-worker.sh "$RUNNER_TEMP/in/opencode-link-binaries"
 
   publish-homebrew:
     needs: [plan, build-cli, sign-macos, publish-cli]
@@ -1529,7 +1535,7 @@ jobs:
       - *checkout-release
       - uses: ./.github/release/download
         with:
-          pattern: "{build-archives,sign-macos,sign-windows,sign-desktop-macos-*,sign-desktop-windows,build-desktop-linux-*,opencode-worker-binaries}"
+          pattern: "{build-archives,sign-macos,sign-windows,sign-desktop-macos-*,sign-desktop-windows,build-desktop-linux-*,opencode-link-binaries}"
           digests: >-
             build-archives=${{ needs.build-cli.outputs.archives_digest }}
             sign-macos=${{ needs.sign-macos.outputs.digest }}
@@ -1539,7 +1545,7 @@ jobs:
             sign-desktop-windows=${{ needs.sign-desktop-windows.outputs.digest }}
             build-desktop-linux-x64=${{ needs.build-desktop-linux.outputs.digest_x64 }}
             build-desktop-linux-arm64=${{ needs.build-desktop-linux.outputs.digest_arm64 }}
-            opencode-worker-binaries=${{ needs.build-worker.outputs.digest }}
+            opencode-link-binaries=${{ needs.build-worker.outputs.digest }}
           require-digests: "true"
       - name: Publish
         run: bash .github/release/publish-github-release.sh "$RUNNER_TEMP"/in/*

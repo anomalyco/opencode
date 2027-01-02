@@ -1,0 +1,435 @@
+/// Phase 2 Wave 1 protocol codec replay & encoding tests (`namespace ai`).
+namespace ai
+
+test "encodes anthropic messages request with tools and scrubbed tool ids" {
+    let msgs: Vec<Message> = [
+        Message { role: .User, parts: [Part.Text { text: "What is the weather?" }] },
+        Message { role: .Assistant, parts: [
+            Part.Reasoning { text: "thinking", signature: .Some("sig") },
+            Part.Text { text: "Let me check." },
+            Part.ToolCall { id: "call.1", name: "get_weather", arguments_json: "{\"city\":\"Paris\"}" },
+        ] },
+        Message { role: .Tool, parts: [
+            Part.ToolResult { call_id: "call.1", tool_name: "get_weather", content: "sunny", is_error: false },
+        ] },
+        Message { role: .Tool, parts: [
+            Part.ToolResult { call_id: "call.two", tool_name: "get_weather", content: "rain", is_error: true },
+        ] },
+    ]
+    let tools: Vec<ToolDef> = [
+        ToolDef { name: "get_weather", description: "Weather", parameters_json: "{\"type\":\"object\"}" },
+    ]
+    let req: Request = Request {
+        model: "MiniMax-M3",
+        system: "Be concise.",
+        messages: msgs,
+        tools: tools,
+        tool_choice: .Some(.Named { name: "get_weather" }),
+        max_tokens: .Some(64),
+        temperature_raw: .Some("0.2"),
+    }
+    let encoded: str = anthropic_encode_request(req, provider_anthropic("k"))
+    let root: std.json.Value = std.json.decode<std.json.Value>(encoded)?
+    assert json_str(root, "model") == .Some("MiniMax-M3")
+    assert json_bool(root, "stream") == .Some(true)
+    assert json_u64(root, "max_tokens") == .Some(64)
+    assert encoded.contains("\"system\":[{\"type\":\"text\",\"text\":\"Be concise.\"}]")
+    assert encoded.contains("\"input_schema\":{\"type\":\"object\"}")
+    assert encoded.contains("\"tool_choice\":{\"type\":\"tool\",\"name\":\"get_weather\"}")
+    assert encoded.contains("\"tool_use_id\":\"call_1\"")
+    assert encoded.contains("\"id\":\"call_1\"")
+    assert encoded.contains("\"input\":{\"city\":\"Paris\"}")
+    assert encoded.contains("\"type\":\"thinking\"")
+    assert encoded.contains("\"signature\":\"sig\"")
+    assert encoded.contains("\"is_error\":true")
+    assert encoded.contains("\"temperature\":0.2")
+    let msgs_opt: Option<std.json.Value> = json_get(root, "messages")
+    match msgs_opt {
+        .Some(mv) => match mv {
+            .List { items } => assert items.len() == 3,
+            _ => assert false,
+        },
+        .None => assert false,
+    }
+    let no_msgs: Vec<Message> = []
+    let req_def: Request = Request { model: "m", messages: no_msgs }
+    let enc_def: str = anthropic_encode_request(req_def, provider_anthropic("k"))
+    let root_def: std.json.Value = std.json.decode<std.json.Value>(enc_def)?
+    assert json_u64(root_def, "max_tokens") == .Some(32000)
+}
+
+test "encodes openai responses request with function tools and inputs" {
+    let msgs: Vec<Message> = [
+        Message { role: .User, parts: [Part.Text { text: "What is the weather?" }] },
+        Message { role: .Assistant, parts: [
+            Part.Text { text: "Checking." },
+            Part.ToolCall { id: "call_1", name: "get_weather", arguments_json: "{\"city\":\"Paris\"}" },
+        ] },
+        Message { role: .Tool, parts: [
+            Part.ToolResult { call_id: "call_1", tool_name: "get_weather", content: "sunny" },
+        ] },
+    ]
+    let tools: Vec<ToolDef> = [
+        ToolDef { name: "get_weather", description: "Weather", parameters_json: "{\"type\":\"object\"}" },
+    ]
+    let req: Request = Request {
+        model: "gpt-5.5",
+        system: "Use tools.",
+        messages: msgs,
+        tools: tools,
+        tool_choice: .Some(.Required),
+        max_tokens: .Some(80),
+        temperature_raw: .Some("0.5"),
+    }
+    let encoded: str = openai_responses_encode_request(req, provider_openai_responses("k"))
+    let root: std.json.Value = std.json.decode<std.json.Value>(encoded)?
+    assert json_str(root, "model") == .Some("gpt-5.5")
+    assert json_bool(root, "stream") == .Some(true)
+    assert json_bool(root, "store") == .Some(false)
+    assert json_u64(root, "max_output_tokens") == .Some(80)
+    assert encoded.contains("\"include\":[\"reasoning.encrypted_content\"]")
+    assert encoded.contains("\"role\":\"developer\"")
+    assert encoded.contains("\"type\":\"input_text\"")
+    assert encoded.contains("\"type\":\"output_text\"")
+    assert encoded.contains("\"type\":\"function_call\"")
+    assert encoded.contains("\"call_id\":\"call_1\"")
+    assert encoded.contains("\"type\":\"function_call_output\"")
+    assert encoded.contains("\"type\":\"function\",\"name\":\"get_weather\"")
+    assert encoded.contains("\"parameters\":{\"type\":\"object\"}")
+    assert encoded.contains("\"strict\":false")
+    assert encoded.contains("\"tool_choice\":\"required\"")
+    assert encoded.contains("\"temperature\":0.5")
+    let input_opt: Option<std.json.Value> = json_get(root, "input")
+    match input_opt {
+        .Some(iv) => match iv {
+            .List { items } => assert items.len() == 5,
+            _ => assert false,
+        },
+        .None => assert false,
+    }
+    let tools_opt: Option<std.json.Value> = json_get(root, "tools")
+    match tools_opt {
+        .Some(tv) => match tv {
+            .List { items } => assert items.len() == 1,
+            _ => assert false,
+        },
+        .None => assert false,
+    }
+}
+
+test "omits tool_choice when tools list is empty" {
+    let no_msgs: Vec<Message> = []
+    let no_tools: Vec<ToolDef> = []
+    let req: Request = Request {
+        model: "m",
+        messages: no_msgs,
+        tools: no_tools,
+        tool_choice: .Some(.Required),
+    }
+    let ant: str = anthropic_encode_request(req, provider_anthropic("k"))
+    let oar: str = openai_responses_encode_request(req, provider_openai_responses("k"))
+    let oac: str = openai_chat_encode_request(req, provider_opencode("k"))
+    let ggl: str = google_encode_request(req, provider_google("k"))
+    assert !ant.contains("\"tool_choice\"")
+    assert !oar.contains("\"tool_choice\"")
+    assert !oac.contains("\"tool_choice\"")
+    assert !ggl.contains("\"toolConfig\"")
+}
+
+test "encodes google gemini request without model or stream and merges tool responses" {
+    let msgs: Vec<Message> = [
+        Message { role: .User, parts: [Part.Text { text: "Weather?" }] },
+        Message { role: .Assistant, parts: [
+            Part.Reasoning { text: "thinking", signature: .Some("sig") },
+            Part.Text { text: "Checking." },
+            Part.ToolCall { id: "call_1", name: "get_weather", arguments_json: "{\"city\":\"Paris\"}", thought_signature: .Some("tsig") },
+        ] },
+        Message { role: .Tool, parts: [
+            Part.ToolResult { call_id: "call_1", tool_name: "get_weather", content: "sunny" },
+        ] },
+        Message { role: .Tool, parts: [
+            Part.ToolResult { call_id: "call_2", tool_name: "get_weather", content: "rain" },
+        ] },
+    ]
+    let tools: Vec<ToolDef> = [
+        ToolDef { name: "get_weather", description: "Weather", parameters_json: "{\"type\":\"object\"}" },
+    ]
+    let req: Request = Request {
+        model: "gemini-3.5-flash",
+        system: "Be brief.",
+        messages: msgs,
+        tools: tools,
+        tool_choice: .Some(.Named { name: "get_weather" }),
+        max_tokens: .Some(128),
+        temperature_raw: .Some("0.1"),
+    }
+    let encoded: str = google_encode_request(req, provider_google("k"))
+    let root: std.json.Value = std.json.decode<std.json.Value>(encoded)?
+    assert json_get(root, "model").is_none()
+    assert json_get(root, "stream").is_none()
+    let sys_opt: Option<std.json.Value> = json_get(root, "systemInstruction")
+    assert sys_opt.is_some()
+    assert encoded.contains("\"text\":\"Be brief.\"")
+    assert encoded.contains("\"thought\":true")
+    assert encoded.contains("\"thoughtSignature\":\"sig\"")
+    assert encoded.contains("\"functionCall\":{\"id\":\"call_1\",\"name\":\"get_weather\",\"args\":{\"city\":\"Paris\"}}")
+    assert encoded.contains("\"thoughtSignature\":\"tsig\"")
+    assert encoded.contains("\"functionResponse\"")
+    assert encoded.contains("\"parametersJsonSchema\":{\"type\":\"object\"}")
+    assert encoded.contains("\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"ANY\",\"allowedFunctionNames\":[\"get_weather\"]}}")
+    assert encoded.contains("\"generationConfig\":{\"maxOutputTokens\":128,\"temperature\":0.1}")
+    let contents_opt: Option<std.json.Value> = json_get(root, "contents")
+    match contents_opt {
+        .Some(cv) => match cv {
+            .List { items } => assert items.len() == 3,
+            _ => assert false,
+        },
+        .None => assert false,
+    }
+}
+
+test "rejects streams without finish reasons on all three protocols" {
+    let ant_st = anthropic_stream_state_new()
+    let ant_out: Vec<StreamEvent> = []
+    let ant_incomplete: bool = try {
+        anthropic_feed_data(mut ant_st, "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}", mut ant_out)?
+        anthropic_feed_data(mut ant_st, "{\"type\":\"message_stop\"}", mut ant_out)?
+        anthropic_finish(mut ant_st, mut ant_out, .RequireReason)?
+        false
+    } catch { e => e.kind == .IncompleteStream }
+    assert ant_incomplete
+    let oar_st = responses_stream_state_new()
+    let oar_out: Vec<StreamEvent> = []
+    let oar_incomplete: bool = try {
+        openai_responses_feed_data(mut oar_st, "{\"type\":\"response.created\",\"response\":{}}", mut oar_out)?
+        openai_responses_finish(mut oar_st, mut oar_out, .RequireReason)?
+        false
+    } catch { e => e.kind == .IncompleteStream }
+    assert oar_incomplete
+    let ggl_st = google_stream_state_new()
+    let ggl_out: Vec<StreamEvent> = []
+    let ggl_incomplete: bool = try {
+        google_feed_data(mut ggl_st, "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}", mut ggl_out)?
+        google_finish(mut ggl_st, mut ggl_out, .RequireReason)?
+        false
+    } catch { e => e.kind == .IncompleteStream }
+    assert ggl_incomplete
+}
+
+test "replays encrypted responses reasoning without summary deltas and rejects foreign provenance" {
+    let st = responses_stream_state_new()
+    let evs: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st, "{\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}", mut evs)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_enc\",\"encrypted_content\":\"ENC_BLOB\",\"summary\":[]}}", mut evs)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_enc\",\"encrypted_content\":\"ENC_BLOB\",\"summary\":[]}}", mut evs)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}", mut evs)?
+    openai_responses_finish(mut st, mut evs, .RequireReason)?
+    let got_sig: str = ""
+    for i in 0..evs.len() {
+        if evs[i] is .ReasoningEnd { signature: .Some(s), .. } { got_sig = s.clone() }
+    }
+    assert got_sig == "ENC_BLOB"
+    let req = Request {
+        model: "gpt-5",
+        messages: [Message {
+            role: .Assistant,
+            parts: [
+                .Reasoning { text: "", signature: .Some("ENC_BLOB"), protocol: "openai-responses" },
+                .Reasoning { text: "foreign", signature: .Some("ANT_SIG"), protocol: "anthropic" },
+                .Text { text: "ok" },
+            ],
+        }],
+    }
+    let cfg = provider_openai_responses("k")
+    let enc: str = openai_responses_encode_request(req, cfg)
+    assert enc.contains("ENC_BLOB")
+    assert !enc.contains("ANT_SIG")
+    let ant_enc: str = anthropic_encode_request(req, provider_anthropic("k"))
+    assert ant_enc.contains("ANT_SIG")
+    assert !ant_enc.contains("ENC_BLOB")
+}
+
+test "extends responses arguments suffix and skips incomplete tool calls" {
+    let st = responses_stream_state_new()
+    let evs: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"read\",\"arguments\":\"\"}}", mut evs)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"delta\":\"{\\\"path\\\":\"}", mut evs)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}", mut evs)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}", mut evs)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[]}}", mut evs)?
+    openai_responses_finish(mut st, mut evs, .RequireReason)?
+    let got_args: str = ""
+    for i in 0..evs.len() {
+        if evs[i] is .ToolCall { arguments_json, .. } { got_args = arguments_json.clone() }
+    }
+    assert got_args == "{\"path\":\"a.txt\"}"
+
+    // Incomplete response must not queue unfinished tool call
+    let st2 = responses_stream_state_new()
+    let evs2: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st2, "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_2\",\"call_id\":\"c_2\",\"name\":\"read\",\"arguments\":\"\"}}", mut evs2)?
+    openai_responses_feed_data(mut st2, "{\"type\":\"response.incomplete\",\"response\":{\"id\":\"r2\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[{\"type\":\"function_call\",\"id\":\"fc_2\",\"call_id\":\"c_2\",\"name\":\"read\",\"status\":\"incomplete\",\"arguments\":\"{\"}]}}", mut evs2)?
+    openai_responses_finish(mut st2, mut evs2, .RequireReason)?
+    let calls2: u64 = 0
+    for i in 0..evs2.len() {
+        if evs2[i] is .ToolCall { calls2 += 1 }
+    }
+    assert calls2 == 0
+}
+
+test "avoids google duplicate generated call ids when model supplies tool_1" {
+    let st = google_stream_state_new()
+    let evs: Vec<StreamEvent> = []
+    google_feed_data(mut st, "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"tool_1\",\"name\":\"read\",\"args\":{\"path\":\"a\"}}},{\"functionCall\":{\"name\":\"read\",\"args\":{\"path\":\"b\"}}}]},\"finishReason\":\"STOP\"}]}", mut evs)?
+    google_finish(mut st, mut evs, .RequireReason)?
+    let cids: Vec<str> = []
+    for i in 0..evs.len() {
+        if evs[i] is .ToolCall { id, .. } { cids.push(id.clone()) }
+    }
+    assert cids.len() == 2
+    assert cids[0] == "tool_1"
+    assert cids[1] == "tool_2"
+}
+
+test "skips local tool dispatch for anthropic server_tool_use and interrupted tool_use" {
+    let st = anthropic_stream_state_new()
+    let evs: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srv_1\",\"name\":\"web_search\",\"input\":{}}}", mut evs)?
+    anthropic_feed_data(mut st, "{\"type\":\"content_block_stop\",\"index\":0}", mut evs)?
+    anthropic_feed_data(mut st, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}", mut evs)?
+    anthropic_finish(mut st, mut evs, .RequireReason)?
+    for i in 0..evs.len() {
+        if evs[i] is .ToolCall { provider_executed, .. } {
+            assert provider_executed
+        }
+    }
+
+    let st2 = anthropic_stream_state_new()
+    let evs2: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st2, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"write\",\"input\":{}}}", mut evs2)?
+    anthropic_finish(mut st2, mut evs2, .AllowPartial)?
+    for i in 0..evs2.len() {
+        assert !(evs2[i] is .ToolCall)
+    }
+}
+
+test "round trips anthropic redacted thinking blocks" {
+    let st = anthropic_stream_state_new()
+    let evs: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"REDACTED_XYZ\"}}", mut evs)?
+    anthropic_feed_data(mut st, "{\"type\":\"content_block_stop\",\"index\":0}", mut evs)?
+    anthropic_feed_data(mut st, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}", mut evs)?
+    anthropic_finish(mut st, mut evs, .RequireReason)?
+    let got_field: str = ""
+    let got_sig: Option<str> = .None
+    for i in 0..evs.len() {
+        if evs[i] is .ReasoningStart { field, .. } {
+            got_field = field.clone()
+        }
+        if evs[i] is .ReasoningEnd { signature: sig_opt, .. } {
+            got_sig = sig_opt.clone()
+        }
+    }
+    assert got_field == "redacted_thinking"
+    assert got_sig == .Some("REDACTED_XYZ")
+    let req: Request = Request {
+        model: "claude-sonnet-4",
+        messages: [Message { role: .Assistant, parts: [
+            Part.Reasoning {
+                text: "",
+                field: "redacted_thinking",
+                signature: .Some("REDACTED_XYZ"),
+                protocol: "anthropic",
+            },
+        ] }],
+    }
+    let enc: str = anthropic_encode_request(req, provider_anthropic("k"))
+    assert enc.contains("\"type\":\"redacted_thinking\"")
+    assert enc.contains("\"data\":\"REDACTED_XYZ\"")
+}
+
+test "preserves google thoughtSignature on plain text and empty trailing parts" {
+    let st = google_stream_state_new()
+    let evs: Vec<StreamEvent> = []
+    google_feed_data(mut st, "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"},{\"thoughtSignature\":\"TS_TXT\"}]},\"finishReason\":\"STOP\"}]}", mut evs)?
+    google_finish(mut st, mut evs, .RequireReason)?
+    let got_ts: Option<str> = .None
+    for i in 0..evs.len() {
+        if evs[i] is .TextEnd { thought_signature, .. } {
+            got_ts = thought_signature.clone()
+        }
+    }
+    assert got_ts == .Some("TS_TXT")
+    let req: Request = Request {
+        model: "gemini-3.5-flash",
+        messages: [Message { role: .Assistant, parts: [
+            Part.Text { text: "hi", thought_signature: .Some("TS_TXT") },
+        ] }],
+    }
+    let enc: str = google_encode_request(req, provider_google("k"))
+    assert enc.contains("\"text\":\"hi\",\"thoughtSignature\":\"TS_TXT\"")
+}
+
+test "chat and google ignore non-zero candidate finish_reason for candidate 0 tool" {
+    let st_c = codec_state_new(.OpenAiChat)
+    let ev_c: Vec<StreamEvent> = []
+    codec_state_feed(mut st_c, "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c0\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"a\\\":1}\"}}]}}]}", mut ev_c)?
+    codec_state_feed(mut st_c, "{\"choices\":[{\"index\":1,\"finish_reason\":\"stop\"}]}", mut ev_c)?
+    let c_inc: bool = try {
+        codec_state_finish(mut st_c, mut ev_c, .RequireReason)?
+        false
+    } catch {
+        Error { kind, .. } => kind == .IncompleteStream,
+    }
+    let c_tools: u64 = 0u64
+    for i in 0..ev_c.len() {
+        if ev_c[i] is .ToolCall { c_tools += 1u64 }
+    }
+    assert c_inc && c_tools == 0u64
+
+    let st_g = codec_state_new(.Google)
+    let ev_g: Vec<StreamEvent> = []
+    codec_state_feed(mut st_g, "{\"candidates\":[{\"index\":0,\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"f\",\"args\":{\"a\":1}}}]}}]}", mut ev_g)?
+    codec_state_feed(mut st_g, "{\"candidates\":[{\"index\":1,\"finishReason\":\"STOP\"}]}", mut ev_g)?
+    let g_inc: bool = try {
+        codec_state_finish(mut st_g, mut ev_g, .RequireReason)?
+        false
+    } catch {
+        Error { kind, .. } => kind == .IncompleteStream,
+    }
+    let g_tools: u64 = 0u64
+    for i in 0..ev_g.len() {
+        if ev_g[i] is .ToolCall { g_tools += 1u64 }
+    }
+    assert g_inc && g_tools == 0u64
+}
+
+test "chat preserves reasoning-inclusive output on unchanged partial trailer and revisions" {
+    let st1 = codec_state_new(.OpenAiChat)
+    let ev1: Vec<StreamEvent> = []
+    codec_state_feed(mut st1, "{\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":50,\"completion_tokens_details\":{\"reasoning_tokens\":20},\"total_tokens\":170}}", mut ev1)?
+    codec_state_feed(mut st1, "{\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100}}", mut ev1)?
+    assert codec_state_usage(st1).output_tokens == 70u64 && codec_state_usage(st1).total_tokens == 170u64
+
+    let st2 = codec_state_new(.OpenAiChat)
+    let ev2: Vec<StreamEvent> = []
+    codec_state_feed(mut st2, "{\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":50,\"completion_tokens_details\":{\"reasoning_tokens\":20},\"total_tokens\":170}}", mut ev2)?
+    codec_state_feed(mut st2, "{\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":60}}", mut ev2)?
+    assert codec_state_usage(st2).output_tokens == 80u64 && codec_state_usage(st2).total_tokens == 180u64
+}
+
+test "anthropic releases overlapping tool calls in stop order when stopped in reverse" {
+    let st = codec_state_new(.Anthropic)
+    let ev: Vec<StreamEvent> = []
+    codec_state_feed(mut st, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t0\",\"name\":\"a\",\"input\":{}}}", mut ev)?
+    codec_state_feed(mut st, "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"b\",\"input\":{}}}", mut ev)?
+    codec_state_feed(mut st, "{\"type\":\"content_block_stop\",\"index\":1}", mut ev)?
+    codec_state_feed(mut st, "{\"type\":\"content_block_stop\",\"index\":0}", mut ev)?
+    codec_state_feed(mut st, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}", mut ev)?
+    codec_state_finish(mut st, mut ev, .RequireReason)?
+    let ids: Vec<str> = []
+    for i in 0..ev.len() {
+        if ev[i] is .ToolCall { id, .. } { ids.push(id.clone()) }
+    }
+    assert ids.len() == 2u64 && ids[0] == "t1" && ids[1] == "t0"
+}

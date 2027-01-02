@@ -154,14 +154,23 @@ fn a_bare_server_host_gets_a_scheme() {
 
 /// device.test.ts "accept the global --server flag in any position".
 #[test]
-fn device_commands_take_server_anywhere() {
+fn link_commands_take_server_anywhere() {
     let url = "http://127.0.0.1:4096";
-    assert_eq!(server(&["device", "list", "--server", url]).server.as_deref(), Some(url));
-    assert_eq!(server(&["device", "--server", url, "add", "gpu"]).server.as_deref(), Some(url));
-    assert_eq!(server(&["--server", url, "device", "remove", "gpu", "--yes"]).server.as_deref(), Some(url));
-    assert_eq!(server(&["device", "list"]).server, None);
-    assert_eq!(server(&["device", "update", "--all", "--server", url]).server.as_deref(), Some(url));
-    assert_eq!(server(&["device", "update", "gpu", "--to", "0.3.0", "--force", "--wait"]).server, None);
+    assert_eq!(server(&["link"]).server, None);
+    assert_eq!(server(&["link", "--server", url, "--name", "gpu"]).server.as_deref(), Some(url));
+    assert_eq!(server(&["pair", "--server", url, "--name", "gpu"]).server.as_deref(), Some(url));
+    assert_eq!(
+        command!(&["link", "--name", "gpu"], Command::Link(crate::args::LinkCommand::Pair(args)) => args.name)
+            .as_deref(),
+        Some("gpu")
+    );
+    assert_eq!(server(&["link", "list", "--server", url]).server.as_deref(), Some(url));
+    assert_eq!(server(&["--server", url, "link", "remove", "gpu", "--yes"]).server.as_deref(), Some(url));
+    assert!(command!(
+        &["link", "remove", "gpu", "-y"],
+        Command::Link(crate::args::LinkCommand::Remove(args)) => args.id == "gpu" && args.yes
+    ));
+    assert_eq!(server(&["link", "list"]).server, None);
 }
 
 /// login-alias.test.ts: `login` parses into the same input as `auth login`.
@@ -210,7 +219,8 @@ fn short_flags_cluster() {
     let run = command!(&["run", "-cf", "a.txt", "hi"], Command::Run(args) => args);
     assert!(run.continue_);
     assert_eq!((run.file, run.message), (vec!["a.txt".to_string()], vec!["hi".to_string()]));
-    assert!(command!(&["pair", "-y"], Command::Pair(args) => args.yes));
+    assert!(command!(&["link", "-y"], Command::Link(crate::args::LinkCommand::Pair(args)) => args.yes));
+    assert!(command!(&["pair", "-y"], Command::Link(crate::args::LinkCommand::Pair(args)) => args.yes));
     let run = command!(&["run", "-cm=x"], Command::Run(args) => args);
     assert!(run.continue_ && run.model.as_deref() == Some("x"));
 }
@@ -271,14 +281,21 @@ fn only_the_first_word_names_a_subcommand() {
 #[test]
 fn aliases_and_values_match() {
     assert!(matches!(parse(&["update", "1.2.3", "-m", "brew"]).unwrap().cli.command, Some(Command::Upgrade(_))));
-    let url = command!(&["pair", "--url", "https://example.com/base//"], Command::Pair(args) => args.url);
+    let url = command!(
+        &["link", "--url", "https://example.com/base//"],
+        Command::Link(crate::args::LinkCommand::Pair(args)) => args.url
+    );
     assert_eq!(url.as_deref(), Some("https://example.com/base"));
     for (url, kept) in [("http://a.b?", "http://a.b/?"), ("http://a.b#", "http://a.b/#")] {
-        assert_eq!(command!(&["pair", "--url", url], Command::Pair(args) => args.url).as_deref(), Some(kept));
+        assert_eq!(
+            command!(&["pair", "--url", url], Command::Link(crate::args::LinkCommand::Pair(args)) => args.url)
+                .as_deref(),
+            Some(kept)
+        );
     }
     for url in ["https://bücher.example", "https://Bücher.example", "https://%42%C3%BCcher.example"] {
         assert_eq!(
-            error(&["pair", "--url", url]),
+            error(&["link", "--url", url]),
             format!(
                 "Invalid value for flag --url: \"{url}\". Expected: a host name must be ASCII; write an international name in its punycode (xn--) form"
             )

@@ -86,10 +86,6 @@
       "bun": "./src/config/host.bun.ts",
       "default": "./src/config/host.ts"
     },
-    "#x25519": {
-      "workerd": "./src/machine/x25519.workerd.ts",
-      "default": "./src/machine/x25519.ts"
-    },
     "#zstd": {
       "bun": "./src/codemode/zstd.bun.ts",
       "default": "./src/codemode/zstd.ts"
@@ -161,7 +157,7 @@
     "undici": "8.12.3",
     "which": "6.0.1",
     "zod": "catalog:",
-    "@anomaly/p2p": "0.3.0"
+    "@anomaly/p2p": "0.8.1"
   },
   "peerDependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.301"

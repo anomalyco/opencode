@@ -13,10 +13,10 @@ export default defineCli({
   args: [],
   command: (side) =>
     script([
-      ["device", "list", "--server", server],
-      ["device", "--server", server, "add", "gpu"],
-      ["--server", server, "device", "remove", "gpu", "--yes"],
-      ["device", "list", "--standalone"],
+      ["link", "list", "--server", server],
+      ["link", "--server", server, "--name", "gpu"],
+      ["--server", server, "link", "remove", "gpu", "--yes"],
+      ["link", "list", "--standalone"],
     ])(side).map((arg) => arg.replaceAll(`'${server}'`, `"$(cat ../server-url)"`)),
   env,
   server: {
@@ -25,12 +25,12 @@ export default defineCli({
       info(["http://127.0.0.1:4096", "https://example.com"]),
       {
         method: "POST",
-        path: "/api/experimental/device/add",
-        json: { data: { id: "pair_1", code: "violin-garden-tiger-lamp", expires_in: 300 } },
+        path: "/api/experimental/pair",
+        json: { data: { id: "pair_1", code: "ABEiM0RVZneImaq7zN3u_w", expires: 1_700_000_300_000 } },
       },
       {
         path: "/api/experimental/device",
-        json: { data: [{ id: "gpu", role: "worker", kind: "worker", current: false, status: { type: "offline" } }] },
+        json: { data: [{ id: "gpu", capability: "worker", current: false, status: { type: "offline" } }] },
       },
       { method: "DELETE", path: "/api/experimental/device/:id", status: 204 },
     ],

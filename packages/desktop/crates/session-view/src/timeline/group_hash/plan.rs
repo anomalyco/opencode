@@ -412,7 +412,7 @@ impl Dependencies {
                     let Some(t) = st.tool_ref() else { continue };
                     let sum = t.summary();
                     deps.mcp_apps |= sum.has_mcp_app();
-                    deps.images |= !t.files.is_empty();
+                    deps.images |= crate::images::shows_tool(t.name, t.payload, t.files);
                     let is_execute = t.name == "execute";
                     if is_execute {
                         push_unique(&mut executes, &mut executes_seen, t.id);

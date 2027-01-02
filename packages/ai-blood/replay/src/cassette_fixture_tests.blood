@@ -24,13 +24,9 @@ test "replays answers stream identically at 1 and 65536 byte chunks and matches 
 
         let parts: Vec<ai.Part> = [.Text { text: "Reply with exactly one word: hello" }]
         let msgs: Vec<ai.Message> = [ai.Message { role: .User, parts }]
-        let req: ai.Request = ai.Request {
-            model: "deepseek-v4.1-flash",
-            messages: msgs,
-            max_tokens: .Some(1024),
-        }
-        let cfg = ai.provider_opencode("")
-        let encoded: str = ai.openai_chat_encode_request(req, cfg)
+        let model = ai.opencode(auth: .Keyless, protocol: .Some(.OpenAiChat)).model("deepseek-v4.1-flash")
+        let creq = ai.codec.encode_request(model, msgs, max_tokens: .Some(1024u64))?
+        let encoded: str = airo_client_body_str(creq.body)
         let want_v: std.json.Value = std.json.decode<std.json.Value>(c.interactions[0].req_body.clone())?
         let got_v: std.json.Value = std.json.decode<std.json.Value>(encoded)?
         assert got_v == want_v
@@ -67,7 +63,7 @@ test "replays together ai tool call stream with valid JSON arguments" {
         assert s.tool_ids[0].len() > 0
         assert s.tool_names[0] == "get_weather"
         let args_v: std.json.Value = std.json.decode<std.json.Value>(s.tool_args[0].clone())?
-        assert ai.internal.json_str(args_v, "city") == .Some("Paris")
+        assert json_str(args_v, "city") == .Some("Paris")
         assert s.finish == .Some(.ToolCalls)
     }
 }

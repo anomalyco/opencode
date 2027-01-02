@@ -264,28 +264,28 @@ test "media part helpers, defaults, cache classification, and ProviderConfig.bui
 
     let g_cfg = provider_google("gk-test")
     assert !g_cfg.legacy_media
-    let g_post: HttpPost = g_cfg.build_post(req)?
-    assert g_post.url == g_cfg.endpoint_url(req.model)
+    let g_post: HttpPost = provider_config_build_post(g_cfg, req)?
+    assert g_post.url == provider_config_endpoint_url(g_cfg, req.model)
     assert aist_header_val(g_post.headers, "x-goog-api-key") == .Some("gk-test")
     assert g_post.timeout_ms == 900_000
     assert g_post.body == try_encode_request(req, g_cfg)?
 
     let a_cfg = provider_anthropic("ak-test")
-    let a_post: HttpPost = ProviderConfig.build_post(a_cfg, req)?
-    assert a_post.url == a_cfg.endpoint_url(req.model)
+    let a_post: HttpPost = provider_config_build_post(a_cfg, req)?
+    assert a_post.url == provider_config_endpoint_url(a_cfg, req.model)
     assert aist_header_val(a_post.headers, "x-api-key") == .Some("ak-test")
     assert aist_header_val(a_post.headers, "Authorization").is_none()
     assert a_post.body == try_encode_request(req, a_cfg)?
 
     let c_cfg = provider_opencode("ok-test")
-    let c_post: HttpPost = c_cfg.build_post(req)?
-    assert c_post.url == c_cfg.endpoint_url(req.model)
+    let c_post: HttpPost = provider_config_build_post(c_cfg, req)?
+    assert c_post.url == provider_config_endpoint_url(c_cfg, req.model)
     assert aist_header_val(c_post.headers, "Authorization") == .Some("Bearer ok-test")
     assert c_post.body == try_encode_request(req, c_cfg)?
 
     let r_cfg = provider_openai_responses("rk-test")
-    let r_post: HttpPost = r_cfg.build_post(req)?
-    assert r_post.url == r_cfg.endpoint_url(req.model)
+    let r_post: HttpPost = provider_config_build_post(r_cfg, req)?
+    assert r_post.url == provider_config_endpoint_url(r_cfg, req.model)
     assert r_post.body == try_encode_request(req, r_cfg)?
 }
 
@@ -492,11 +492,11 @@ test "ais_copy_error and finite nonnegative cost helpers preserve exact semantic
     assert ais_opt_cost_f64(obj, "o").is_none()
     assert ais_opt_cost_f64(obj, "big").is_none()
     assert ais_opt_cost_f64(obj, "missing").is_none()
-    assert ai.internal.json_f64(obj, "ok") == .Some(0.5)
-    assert ai.internal.json_f64(obj, "neg") == .Some(-1.0)
-    assert ai.internal.json_f64(obj, "big").is_none()
+    assert json_f64(obj, "ok") == .Some(0.5)
+    assert json_f64(obj, "neg") == .Some(-1.0)
+    assert json_f64(obj, "big").is_none()
     let neg_big: std.json.Value = std.json.decode<std.json.Value>("{\"nb\":-1e999}")?
-    assert ai.internal.json_f64(neg_big, "nb").is_none()
+    assert json_f64(neg_big, "nb").is_none()
 
     let non_obj: std.json.Value = std.json.decode<std.json.Value>("[1,2]")?
     assert ais_opt_cost_f64(non_obj, "ok").is_none()
@@ -558,7 +558,7 @@ test "ais_split_url_host_path, ais_push_kv, and strict JSON readers handle edge 
     assert ais_opt_obj(doc, "n", "opt o")?.is_none()
     let got_obj: Option<std.json.Value> = ais_opt_obj(doc, "obj", "opt o")?
     let obj_ok: bool = match got_obj {
-        .Some(inner) => ai.internal.json_str(inner, "k") == .Some("v"),
+        .Some(inner) => json_str(inner, "k") == .Some("v"),
         .None => false,
     }
     assert obj_ok
@@ -644,7 +644,7 @@ test "ais_doc_may_have_float flags floats, out-of-range numbers, and depth >= 24
 }
 
 test "core SSE feeds preserve exact floats, -0, and duplicate keys across fast and lossless paths" {
-    let gst = GoogleStreamState.new()
+    let gst = google_stream_state_new()
     let gout: Vec<StreamEvent> = []
     google_feed_data(
         mut gst,
@@ -664,7 +664,7 @@ test "core SSE feeds preserve exact floats, -0, and duplicate keys across fast a
     }
     assert ggl_fast_ok && ggl_loss_ok && ggl_skip_ok
 
-    let ast = AnthropicStreamState.new()
+    let ast = anthropic_stream_state_new()
     let aout: Vec<StreamEvent> = []
     anthropic_feed_data(mut ast, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"a_fast\",\"name\":\"fast\",\"input\":{ \"k\" : 1 , \"k\" : -0 }}}", mut aout)?
     anthropic_feed_data(mut ast, "{\"type\":\"content_block_stop\",\"index\":0}", mut aout)?
@@ -687,7 +687,7 @@ test "core SSE feeds preserve exact floats, -0, and duplicate keys across fast a
     }
     assert ant_fast_ok && ant_loss_ok && ant_nz_ok
 
-    let ost = ChatStreamState.new()
+    let ost = chat_stream_state_new()
     let oout: Vec<StreamEvent> = []
     openai_chat_feed_data(
         mut ost,
@@ -1364,7 +1364,7 @@ test "claude version predicates and anthropic_beta_header match upstream rules" 
     let extra = "${ANTHROPIC_THINKING_BINDING_BETA},${ANTHROPIC_THINKING_TITLES_BETA}"
     let want_both = "${base_beta},${extra}"
     assert anthropic_beta_header(cfg, both) == want_both
-    let post = cfg.build_post(both)?
+    let post = provider_config_build_post(cfg, both)?
     assert aist_header_val(post.headers, "anthropic-beta") == .Some(want_both.clone())
 
     let dup_cfg = provider_anthropic("ak-test")
@@ -1388,7 +1388,7 @@ test "claude version predicates and anthropic_beta_header match upstream rules" 
     // Custom beta headers preserve mandatory interleaved-thinking and always trim/deduplicate.
     let custom_cfg = provider_anthropic("ak-test")
     custom_cfg.anthropic_beta = " existing-beta , existing-beta , "
-    assert aist_header_val(custom_cfg.build_headers(), "anthropic-beta") == .Some("existing-beta")
+    assert aist_header_val(provider_config_build_headers(custom_cfg), "anthropic-beta") == .Some("existing-beta")
     assert anthropic_beta_header(custom_cfg, plain) == "existing-beta,${base_beta}"
     let want_custom_bind = "existing-beta,${base_beta},${ANTHROPIC_THINKING_BINDING_BETA}"
     assert anthropic_beta_header(custom_cfg, default_bind) == want_custom_bind
@@ -1398,23 +1398,23 @@ test "claude version predicates and anthropic_beta_header match upstream rules" 
     empty_cfg.anthropic_beta = ""
     assert anthropic_beta_header(empty_cfg, plain) == ""
     assert anthropic_beta_header(empty_cfg, both) == ""
-    assert aist_header_val(empty_cfg.build_headers(), "anthropic-beta").is_none()
-    assert aist_header_val(empty_cfg.build_post(both)?.headers, "anthropic-beta").is_none()
+    assert aist_header_val(provider_config_build_headers(empty_cfg), "anthropic-beta").is_none()
+    assert aist_header_val(provider_config_build_post(empty_cfg, both)?.headers, "anthropic-beta").is_none()
     let blank_cfg = provider_anthropic("ak-test")
     blank_cfg.anthropic_beta = " \t "
     assert anthropic_beta_header(blank_cfg, both) == ""
-    assert aist_header_val(blank_cfg.build_headers(), "anthropic-beta").is_none()
-    assert aist_header_val(blank_cfg.build_post(both)?.headers, "anthropic-beta").is_none()
+    assert aist_header_val(provider_config_build_headers(blank_cfg), "anthropic-beta").is_none()
+    assert aist_header_val(provider_config_build_post(blank_cfg, both)?.headers, "anthropic-beta").is_none()
     blank_cfg.anthropic_beta = " , , "
     assert anthropic_beta_header(blank_cfg, both) == ""
-    assert aist_header_val(blank_cfg.build_headers(), "anthropic-beta").is_none()
-    assert aist_header_val(blank_cfg.build_post(both)?.headers, "anthropic-beta").is_none()
+    assert aist_header_val(provider_config_build_headers(blank_cfg), "anthropic-beta").is_none()
+    assert aist_header_val(provider_config_build_post(blank_cfg, both)?.headers, "anthropic-beta").is_none()
     let .Some(minimax_preset) = provider_preset_for("minimax", .Anthropic) else {
         assert false
         return
     }
-    let minimax_cfg = minimax_preset.to_config("sk-test", "claude-alpha-5-1")
-    assert aist_header_val(minimax_cfg.build_post(both)?.headers, "anthropic-beta").is_none()
+    let minimax_cfg = provider_preset_to_config(minimax_preset, "sk-test", "claude-alpha-5-1")
+    assert aist_header_val(provider_config_build_post(minimax_cfg, both)?.headers, "anthropic-beta").is_none()
 
     // Non-empty speed adds fast-mode-2026-02-01 before thinking betas in upstream order.
     let fast_both = Request {
@@ -1425,7 +1425,7 @@ test "claude version predicates and anthropic_beta_header match upstream rules" 
     }
     let want_fast = "existing-beta,${base_beta},${ANTHROPIC_FAST_MODE_BETA},${extra}"
     assert anthropic_beta_header(custom_cfg, fast_both) == want_fast
-    assert aist_header_val(empty_cfg.build_post(fast_both)?.headers, "anthropic-beta").is_none()
+    assert aist_header_val(provider_config_build_post(empty_cfg, fast_both)?.headers, "anthropic-beta").is_none()
 
     // Shared resolve_anthropic_thinking fits explicit budgets against max_tokens or 32,000.
     let fit_req = Request {

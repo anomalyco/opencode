@@ -7,6 +7,8 @@ import { Global } from "@opencode/util/global"
 import { OPENCODE_ARTIFACT, OPENCODE_CHANNEL, OPENCODE_VERSION } from "./version"
 import { AppProcess } from "@opencode/util/process"
 import { randomBytes, randomUUID } from "node:crypto"
+import { mkdir, open, readFile, rm, stat, utimes } from "node:fs/promises"
+import path from "node:path"
 import { Effect, Option, Redacted, Schema } from "effect"
 import { PersistentPty } from "@opencode/schema/persistent-pty"
 import { HttpServer } from "effect/http"
@@ -99,22 +101,48 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
       const instanceID = randomUUID()
       const transform = yield* WebUi.handler()
       const remote = { urls: [] as ReadonlyArray<string> }
-      const launch = start(
-        {
-          app: {
-            name: process.env.OPENCODE_CLIENT ?? OPENCODE_ARTIFACT,
-            version: OPENCODE_VERSION,
-            channel: OPENCODE_CHANNEL,
-          },
-          hostname,
-          port,
-          cors: options.cors ?? config.cors,
-          password,
-          pty: { handoff },
-          simulation: truthy(process.env.OPENCODE_SIMULATE),
-          database: {
-            path: databasePath(global.data),
-          },
+      const dbPath = databasePath(global.data)
+      const launch = Effect.gen(function* () {
+        // Ephemeral `--stdio` servers (ACP and `--standalone`) and a second local server sharing the same DB
+        // must not bind P2P and evict the primary server's relay login.
+        let p2p = options.mode !== "stdio"
+        let p2pLease: { readonly release: () => Promise<void> } | undefined
+        if (p2p && dbPath !== ":memory:") {
+          const lease = yield* Effect.tryPromise(() => tryAcquireP2pLock(dbPath)).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("failed to acquire P2P owner lock; skipping P2P bind", { cause }).pipe(
+                Effect.as(undefined),
+              ),
+            ),
+          )
+          if (lease === undefined) {
+            p2p = false
+            yield* Effect.logInfo("another local server already owns P2P for this database; skipping P2P bind")
+          } else {
+            p2pLease = lease
+          }
+        }
+        const heldLease = p2pLease
+        const releaseLease = heldLease
+          ? Effect.promise(() => heldLease.release()).pipe(Effect.ignore)
+          : Effect.void
+        const started = yield* start(
+          {
+            app: {
+              name: process.env.OPENCODE_CLIENT ?? OPENCODE_ARTIFACT,
+              version: OPENCODE_VERSION,
+              channel: OPENCODE_CHANNEL,
+            },
+            hostname,
+            port,
+            cors: options.cors ?? config.cors,
+            password,
+            p2p,
+            pty: { handoff },
+            simulation: truthy(process.env.OPENCODE_SIMULATE),
+            database: {
+              path: dbPath,
+            },
           models: {
             url: process.env.OPENCODE_MODELS_URL,
             file: process.env.OPENCODE_MODELS_PATH,
@@ -176,9 +204,12 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
                   })
                 }),
             },
-        transform,
-        () => remote.urls,
-      )
+          transform,
+          () => remote.urls,
+        ).pipe(Effect.onError(() => releaseLease))
+        if (p2pLease) yield* Effect.addFinalizer(() => releaseLease)
+        return started
+      })
       const server = yield* launch.pipe(
         Effect.catch((error) => {
           if (findIncumbent === undefined || !addressInUse(error)) return Effect.fail(error)
@@ -244,6 +275,74 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
     }).pipe(Effect.annotateLogs({ role: "server" })),
   )
 })
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return typeof error === "object" && error !== null && "code" in error && error.code === "EPERM"
+  }
+}
+
+const P2P_LOCK_STALE_MS = 30_000
+const P2P_LOCK_HEARTBEAT_MS = 10_000
+const decodeP2pLock = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ pid: Schema.Int, token: Schema.String })),
+)
+
+async function tryAcquireP2pLock(
+  dbPath: string,
+): Promise<{ readonly release: () => Promise<void> } | undefined> {
+  // Keep the lock next to the database so separate state dirs sharing one DB still coordinate,
+  // and stopping the managed service leaves `global.state` empty.
+  await mkdir(path.dirname(dbPath), { recursive: true })
+  const lockPath = `${dbPath}.p2p.lock`
+  const token = randomUUID()
+  const payload = JSON.stringify({ pid: process.pid, token })
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const handle = await open(lockPath, "wx", 0o600)
+      try {
+        await handle.writeFile(payload, "utf8")
+      } finally {
+        await handle.close()
+      }
+      const heartbeat = setInterval(() => {
+        const now = new Date()
+        void utimes(lockPath, now, now).catch(() => undefined)
+      }, P2P_LOCK_HEARTBEAT_MS)
+      heartbeat.unref()
+      return {
+        release: async () => {
+          clearInterval(heartbeat)
+          const current = await readFile(lockPath, "utf8").catch(() => undefined)
+          if (current === payload) await rm(lockPath, { force: true }).catch(() => undefined)
+        },
+      }
+    } catch (error) {
+      if (typeof error !== "object" || error === null || !("code" in error) || error.code !== "EEXIST") {
+        throw error
+      }
+      const [existing, info] = await Promise.all([
+        readFile(lockPath, "utf8").catch(() => undefined),
+        stat(lockPath).catch(() => undefined),
+      ])
+      if (existing === undefined) continue
+      const parsed = decodeP2pLock(existing)
+      // Ignore our own PID (e.g. a container restarting as PID 1) and reclaim locks whose heartbeat went stale
+      // after a crash or reboot recycled the PID to an unrelated process.
+      const fresh = info !== undefined && Date.now() - info.mtimeMs <= P2P_LOCK_STALE_MS
+      if (Option.isSome(parsed) && parsed.value.pid !== process.pid && isPidAlive(parsed.value.pid) && fresh) {
+        return undefined
+      }
+      await rm(lockPath, { force: true }).catch(() => undefined)
+    }
+  }
+  return undefined
+}
 
 function serviceURL(hostname: string, port: number) {
   return `http://${hostname.includes(":") ? `[${hostname}]` : hostname}:${port}`

@@ -50,10 +50,10 @@ export default Runtime.handler(
         Effect.map((reason) => `server exited unexpectedly (${reason})`),
       ),
     )
-    // Exit directly: closing the scope would wait on the server's graceful shutdown, and its lease pipe ends it anyway.
-    yield* Effect.sync(() => {
-      if (failure) process.stderr.write(`opencode acp: ${failure}\n`)
-      process.exit(failure ? 1 : 0)
-    })
+    // Return instead of calling process.exit, whose exit hook kills the server: closing the scope lets it shut down and
+    // save an OAuth token it is refreshing.
+    if (!failure) return
+    process.stderr.write(`opencode acp: ${failure}\n`)
+    process.exitCode = 1
   }),
 )

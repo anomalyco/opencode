@@ -1,4 +1,4 @@
-//! Settings › Devices: per-server paired workers, clients, and older devices (`GET /api/experimental/device`).
+//! Settings › Link: per-server linked workers, clients, and older devices (`GET /api/experimental/device`).
 
 pub mod dialog;
 pub mod machine;
@@ -22,20 +22,36 @@ pub use view::view;
 const PAIR_POLL_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0F00_0000_0000);
 
 pub fn load(host: &mut dyn SettingsHost) {
-    let was_open = !matches!(host.settings_pages().devices.pair, machine::PairPhase::Idle);
-    let server = host.settings_pages().server.key.clone();
-    let effects = machine::step(&mut host.settings_pages_mut().devices, Event::LoadRequested { server });
-    let now_open = !matches!(host.settings_pages().devices.pair, machine::PairPhase::Idle);
-    if was_open && !now_open {
+    sync(host, true);
+}
+
+// Only rebuild the inventory when its sources change, not on every frame of a scroll.
+fn sync(host: &mut dyn SettingsHost, refresh: bool) -> bool {
+    let stamp = host.servers_inventory_stamp();
+    if !refresh && host.settings_pages().devices.inventory_stamp == Some(stamp) {
+        return false;
+    }
+    let reachable = super::servers::inventory::list(host)
+        .into_iter()
+        // A listed server can precede its window checkout. Leave it absent so attachment starts the load.
+        .filter(|server| super::servers::link_ready(host, server) && host.is_server_attached(&server.key))
+        .map(|server| server.key)
+        .collect();
+    let state = &mut host.settings_pages_mut().devices;
+    state.inventory_stamp = Some(stamp);
+    let was_open = state.pair_server.is_some();
+    let effects = machine::step(state, Event::Inventory { reachable, refresh });
+    if was_open && state.pair_server.is_none() {
         host.on_overlay_closed(crate::DEVICE_PAIR_OVERLAY_ID);
     }
     run_effects_no_tx(host, effects);
+    true
 }
 
 pub fn leave(host: &mut dyn SettingsHost) {
-    let was_open = !matches!(host.settings_pages().devices.pair, machine::PairPhase::Idle);
-    let server = host.settings_pages().server.key.clone();
-    let effects = machine::step(&mut host.settings_pages_mut().devices, Event::LeftPage { server });
+    let state = &mut host.settings_pages_mut().devices;
+    let was_open = state.pair_server.is_some();
+    let effects = machine::step(state, Event::LeftPage);
     if was_open {
         host.on_overlay_closed(crate::DEVICE_PAIR_OVERLAY_ID);
     }
@@ -43,21 +59,34 @@ pub fn leave(host: &mut dyn SettingsHost) {
 }
 
 pub fn on_event(host: &mut dyn SettingsHost) {
-    if !host.settings_open() || host.settings_pages().page != super::Page::Devices {
-        return;
+    if host.settings_open() && host.settings_pages().page == super::Page::Link {
+        load(host);
     }
-    let server = host.settings_pages().server.key.clone();
-    let effects = machine::step(&mut host.settings_pages_mut().devices, Event::RefreshRequested { server });
-    run_effects_no_tx(host, effects);
+}
+
+pub fn on_reconnected(host: &mut dyn SettingsHost, server: &ServerKey) {
+    if host.settings_open() && host.settings_pages().page == super::Page::Link
+        && host.is_server_attached(server)
+        && super::servers::inventory::list(host).iter().any(|s| &s.key == server && super::servers::link_ready(host, s))
+    {
+        let effects = machine::step(&mut host.settings_pages_mut().devices, Event::LoadRequested { server: server.clone() });
+        run_effects_no_tx(host, effects);
+    }
 }
 
 pub fn poll(host: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
-    if !host.settings_open() || !host.settings_pages().devices.needs_poll() {
+    if !host.settings_open() || host.settings_pages().page != super::Page::Link {
         return false;
     }
-    let server = host.settings_pages().server.key.clone();
-    let effects = machine::step(&mut host.settings_pages_mut().devices, Event::PollTick { server, now });
-    let changed = !effects.is_empty();
+    let changed = sync(host, false);
+    if changed {
+        tx.instant();
+    }
+    if !host.settings_pages().devices.needs_poll() {
+        return changed;
+    }
+    let effects = machine::step(&mut host.settings_pages_mut().devices, Event::PollTick { now });
+    let changed = changed || !effects.is_empty();
     run_effects(host, effects, tx);
     changed
 }
@@ -103,11 +132,16 @@ pub fn on_pair_poll_reply(
     tx: &mut Tx,
 ) {
     let now = host.clock();
+    let was_open = !matches!(host.settings_pages().devices.pair, machine::PairPhase::Idle);
     let before = host.settings_pages().devices.stamp();
     let effects = machine::step(
         &mut host.settings_pages_mut().devices,
         Event::PairPolled { server, id, outcome, now },
     );
+    let now_open = !matches!(host.settings_pages().devices.pair, machine::PairPhase::Idle);
+    if was_open && !now_open {
+        host.on_overlay_closed(crate::DEVICE_PAIR_OVERLAY_ID);
+    }
     if host.settings_pages().devices.stamp() != before {
         tx.instant();
     }

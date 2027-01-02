@@ -69,6 +69,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Empty `api_key("")` on Amazon Bedrock and Google Vertex AI:** preserved explicit empty API keys in `AmazonBedrockBuilder::api_key`, `AmazonBedrock::api_key`, Bedrock bearer-token resolution (including per-request `api_key` overrides), `GoogleVertexBuilder::api_key`, and `GoogleVertex::api_key` so they fail with `AiErrorReason::Authentication` (and trigger the same `ProviderConfiguration` checks and Vertex project/Interactions URL routing as `@opencode/ai`) instead of silently falling back to `AWS_BEARER_TOKEN_BEDROCK`, SigV4, `GOOGLE_VERTEX_API_KEY`, or ADC.
 - **API path overrides on image and video:** honored `ApiOverrides::path` on inline/streamed image requests and queued media submit requests (matching language, decision, embedding, extraction, speech, and transcription, and `@opencode/ai`).
 - **Compaction request headers:** `ApiOverrides::request_headers` and protocol `fixed_headers` now also run on `compact` and `compact_checkpoint` requests (matching `generate` and `stream`).
 - **Bedrock Converse:** lower portable `reasoning` toggles on non-Anthropic models to `reasoningConfig: { type: "disabled" | "enabled" }` for `amazon.nova` and `effort: "none" | "high"` for other models (omitting Claude-only `thinking` budgets) instead of Anthropic `thinking`.

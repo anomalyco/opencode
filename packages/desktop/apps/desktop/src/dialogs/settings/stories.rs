@@ -47,20 +47,30 @@ rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
     crate::stories::Story { path: "Settings/Layout switch", scene: |_| {}, knobs: &[], keys: LAYOUT_KEYS, variants: &[] },
 ]);
 
-fn seed_devices(s: &mut App, pair_tab: Option<crate::settings::pages::devices::machine::PairTab>, show_remove: bool) {
+enum LinkScene {
+    Page,
+    Pair,
+    Remove,
+}
+
+fn seed_link_page(s: &mut App, scene: LinkScene) {
     use crate::settings::pages::devices::{
         machine::{LoadPhase, PairCodeData, PairPhase, RemovePhase},
         qr::{build_qr_icon, qr_payload},
-        wire::{DeviceConnection, DeviceInfo, DeviceKind, DeviceStatus},
+        wire::{CapabilityBadge, DeviceConnection, DeviceInfo, DeviceStatus},
     };
-    on(s, Page::Devices);
+    on(s, Page::Link);
+    let active = crate::servers::runtime::active(s).clone();
+    s.kernel.slots.get_mut(&crate::session::meta::flags::FLAGS).set_fixture(&active, None, "devices", true);
+    let now_ms = *s.now_ms;
     let sp = s.kernel.slots.get_mut(&super::SETTINGS_PAGES);
     let server = sp.server.key.clone();
     let hailmary = DeviceInfo {
-        id: "hailmary".into(),
+        id: "dev_hm4x9a2b".into(),
         name: Some("hailmary".into()),
-        role: "worker".into(),
-        kind: DeviceKind::Worker,
+        worker_name: Some("hailmary".into()),
+        capability: CapabilityBadge::Worker,
+        legacy: false,
         platform: Some("darwin/arm64".into()),
         paired_at: None,
         last_seen: None,
@@ -68,17 +78,16 @@ fn seed_devices(s: &mut App, pair_tab: Option<crate::settings::pages::devices::m
         running_processes: Some(2),
         status: DeviceStatus::Online {
             version: Some("0.0.0-dev-1650".into()),
-            os: Some("darwin".into()),
-            arch: Some("arm64".into()),
-            connection: Some(DeviceConnection::BloodP2p { path: Some("direct".into()), rtt: Some(12) }),
+            connection: Some(DeviceConnection::P2p { path: Some("direct".into()), rtt: Some(12) }),
         },
     };
     let devices = vec![
         DeviceInfo {
-            id: "apollo".into(),
+            id: "dev_ap1w8c3d".into(),
             name: Some("apollo".into()),
-            role: "worker".into(),
-            kind: DeviceKind::Worker,
+            worker_name: Some("apollo".into()),
+            capability: CapabilityBadge::Worker,
+            legacy: false,
             platform: Some("linux/x64".into()),
             paired_at: None,
             last_seen: None,
@@ -86,20 +95,19 @@ fn seed_devices(s: &mut App, pair_tab: Option<crate::settings::pages::devices::m
             running_processes: None,
             status: DeviceStatus::Online {
                 version: Some("0.0.0-dev-1650".into()),
-                os: Some("linux".into()),
-                arch: Some("x64".into()),
-                connection: Some(DeviceConnection::BloodP2p { path: Some("direct".into()), rtt: Some(6) }),
+                connection: Some(DeviceConnection::P2p { path: Some("direct".into()), rtt: Some(6) }),
             },
         },
         hailmary.clone(),
         DeviceInfo {
-            id: "serenity".into(),
+            id: "dev_sr7c5e1f".into(),
             name: Some("serenity".into()),
-            role: "worker".into(),
-            kind: DeviceKind::Worker,
+            worker_name: None,
+            capability: CapabilityBadge::Client,
+            legacy: false,
             platform: Some("darwin/arm64".into()),
             paired_at: None,
-            last_seen: None,
+            last_seen: Some(now_ms.saturating_sub(3 * 60 * 60 * 1000)),
             current: false,
             running_processes: None,
             status: DeviceStatus::Offline,
@@ -107,8 +115,9 @@ fn seed_devices(s: &mut App, pair_tab: Option<crate::settings::pages::devices::m
         DeviceInfo {
             id: "dev_9k2mPq1x".into(),
             name: Some("iPhone 16".into()),
-            role: "client".into(),
-            kind: DeviceKind::Client,
+            worker_name: None,
+            capability: CapabilityBadge::Client,
+            legacy: false,
             platform: Some("iOS 19".into()),
             paired_at: None,
             last_seen: None,
@@ -116,16 +125,15 @@ fn seed_devices(s: &mut App, pair_tab: Option<crate::settings::pages::devices::m
             running_processes: None,
             status: DeviceStatus::Online {
                 version: None,
-                os: None,
-                arch: None,
                 connection: Some(DeviceConnection::Http),
             },
         },
         DeviceInfo {
             id: "old_dzVNGC74aRXVhjTy".into(),
             name: None,
-            role: "client".into(),
-            kind: DeviceKind::Legacy,
+            worker_name: None,
+            capability: CapabilityBadge::Client,
+            legacy: true,
             platform: Some("ureq/3.5.0".into()),
             paired_at: None,
             last_seen: None,
@@ -133,43 +141,114 @@ fn seed_devices(s: &mut App, pair_tab: Option<crate::settings::pages::devices::m
             running_processes: None,
             status: DeviceStatus::Online {
                 version: None,
-                os: None,
-                arch: None,
                 connection: Some(DeviceConnection::Http),
             },
         },
     ];
-    sp.devices.load = LoadPhase::Ready { server, devices };
-    sp.devices.pair = match pair_tab {
-        Some(tab) => {
-            let code = "violin-garden-tiger-lamp".to_owned();
-            let urls = vec!["https://romulus.example.com".to_owned()];
-            let payload = qr_payload(&code, &urls, Some("romulus"));
-            PairPhase::PairCode(Box::new(PairCodeData {
-                id: Some("pair_demo123".into()),
-                code,
-                urls,
-                hostname: Some("romulus".into()),
-                version: Some("0.0.0-dev-1650".into()),
-                expires_in: 300,
-                qr: build_qr_icon(&payload),
-                tab,
-                copied: None,
-                poll: crate::settings::pages::devices::machine::PollState::Unarmed,
-            }))
-        }
-        None => PairPhase::Idle,
+    sp.devices.loads.insert(server.clone(), LoadPhase::Ready { devices });
+    sp.devices.pair_server = matches!(scene, LinkScene::Pair).then(|| server.clone());
+    sp.devices.pair = if matches!(scene, LinkScene::Pair) {
+        let code = "k9Xm2pQ7vR4nL8wT3yB6cA".to_owned();
+        let payload = qr_payload(&code, &["https://romulus.example.com".to_owned()], Some("romulus"), &[]);
+        PairPhase::PairCode(Box::new(PairCodeData {
+            id: Some("pair_demo123".into()),
+            code,
+            version: Some("0.0.0-dev-1650".into()),
+            join_target: None,
+            qr: build_qr_icon(&payload),
+            copied: None,
+            poll: crate::settings::pages::devices::machine::PollState::Unarmed,
+        }))
+    } else {
+        PairPhase::Idle
     };
-    sp.devices.remove = if show_remove {
-        RemovePhase::Confirming { device: Box::new(hailmary) }
+    sp.devices.remove = if matches!(scene, LinkScene::Remove) {
+        RemovePhase::Confirming { server, device: Box::new(hailmary) }
     } else {
         RemovePhase::Idle
     };
-    if pair_tab.is_some() {
+    if matches!(scene, LinkScene::Pair) {
         opencode_kernel::AppOverlays::on_overlay_opened(s, crate::settings::DEVICE_PAIR_OVERLAY_ID, None);
     }
 }
 
+fn seed_link_servers(multi: bool) {
+    use opencode_kit::servers::{HttpBase, ServerKey};
+    use opencode_servers::ServerConn;
+    use opencode_servers::health::{Endpoint, ProbeResult, Slot};
+    let make_server = |url: &str, name: &str| crate::servers::Server {
+        url: url.to_owned(),
+        username: None,
+        password: None,
+        name: Some(name.to_owned()),
+        label: None,
+        auth_token: None,
+        worker_enabled: None,
+        relays: None,
+        p2p_device_id: None,
+        worker_server_pub: None,
+    };
+    let slot = |url: &str, result: ProbeResult| Slot::Settled {
+        endpoint: Endpoint { http: HttpBase::new(url), auth: String::new(), managed: false },
+        result,
+        attempt: rune::machine::Attempt(1),
+    };
+    let own_url = "http://127.0.0.1:4096";
+    let romulus_url = "https://romulus.example.com";
+    let staging_url = "https://staging.example.com";
+    let key_of = |url: &str| ServerConn::http_server(url).map_or_else(|| ServerKey::new(url), |c| c.key());
+    let mut probes = vec![
+            (ServerKey::sidecar(), slot(own_url, ProbeResult::Healthy { version: Some("0.0.0-dev-1650".into()), hostname: None })),
+            (key_of(romulus_url), slot(romulus_url, ProbeResult::Healthy { version: Some("0.0.0-dev-1650".into()), hostname: Some("romulus".into()) })),
+            (key_of(staging_url), slot(staging_url, ProbeResult::Unauthorized)),
+    ];
+    let servers = if multi { vec![make_server(romulus_url, "romulus"), make_server(staging_url, "staging")] } else { Vec::new() };
+    probes.truncate(servers.len() + 1);
+    crate::servers::seed_for_story(own_url, servers, probes);
+}
+
+fn seed_devices(s: &mut App, scene: LinkScene) {
+    seed_link_servers(false);
+    seed_link_page(s, scene);
+}
+
+fn seed_devices_multi(s: &mut App) {
+    seed_link_servers(true);
+    seed_link_page(s, LinkScene::Page);
+    use crate::settings::pages::devices::machine::LoadPhase;
+    let sp = s.kernel.slots.get_mut(&super::SETTINGS_PAGES);
+    if let Some(remote) = opencode_servers::ServerConn::http_server("https://romulus.example.com")
+        && let Some(LoadPhase::Ready { devices }) = sp.devices.loads.get(&sp.server.key)
+    {
+        let devices = devices.iter().take(2).cloned().collect();
+        sp.devices.loads.insert(remote.key(), LoadPhase::Ready { devices });
+    }
+}
+
+fn seed_link_phase(s: &mut App, phase: &str) {
+    use crate::settings::pages::devices::machine::{LoadPhase, PairPhase};
+    if phase == "signed-out" {
+        seed_devices_multi(s);
+        if let Some(key) = opencode_servers::ServerConn::http_server("https://staging.example.com").map(|c| c.key()) {
+            s.kernel.slots.get_mut(&super::SETTINGS_PAGES).server.key = key;
+        }
+        return;
+    }
+    seed_devices(s, LinkScene::Page);
+    let sp = s.kernel.slots.get_mut(&super::SETTINGS_PAGES);
+    let server = sp.server.key.clone();
+    let pair = match phase {
+        "empty" => { sp.devices.loads.insert(server, LoadPhase::Ready { devices: Vec::new() }); return; }
+        "disabled" => { sp.devices.loads.insert(server, LoadPhase::Disabled); return; }
+        "loading" => { sp.devices.loads.insert(server, LoadPhase::Loading); return; }
+        "failed" => { sp.devices.loads.insert(server, LoadPhase::Error { message: "Connection refused".into() }); return; }
+        "ended" => PairPhase::Ended { reason: "Code expired.".into() },
+        _ => PairPhase::Error { message: "The server took too long to respond.".into() },
+    };
+    sp.devices.pair_server = Some(server);
+    sp.devices.pair = pair;
+    opencode_kernel::AppOverlays::on_overlay_opened(s, crate::settings::DEVICE_PAIR_OVERLAY_ID, None);
+}
 fn providers_with_accounts(s: &mut App) {
     use crate::connect::catalog::ProviderInfo;
     use opencode_kit::integration::{Connection, Integration};
@@ -290,12 +369,21 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-notifications", |s| on(s, Page::Notifications)),
     ("settings-shortcuts", |s| on(s, Page::Shortcuts)),
     ("settings-pairing", |s| on(s, Page::Plugin("pairing.pairing".into()))),
-    ("settings-server", |s| on(s, Page::Servers)),
-    ("settings-devices", |s| seed_devices(s, None, false)),
-    ("settings-devices-pair-mobile", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Mobile), false)),
-    ("settings-devices-pair-desktop", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Desktop), false)),
-    ("settings-devices-pair-worker", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Worker), false)),
-    ("settings-devices-remove", |s| seed_devices(s, None, true)),
+    ("settings-link", |s| seed_devices(s, LinkScene::Page)),
+    ("settings-link-multi", seed_devices_multi),
+    ("settings-link-mobile", |s| seed_devices(s, LinkScene::Pair)),
+    ("settings-link-unlink", |s| seed_devices(s, LinkScene::Remove)),
+    ("settings-link-empty", |s| seed_link_phase(s, "empty")),
+    ("settings-link-disabled", |s| seed_link_phase(s, "disabled")),
+    ("settings-link-failed", |s| seed_link_phase(s, "failed")),
+    ("settings-link-signed-out", |s| seed_link_phase(s, "signed-out")),
+    ("settings-link-ended", |s| seed_link_phase(s, "ended")),
+    ("settings-link-error", |s| seed_link_phase(s, "error")),
+    ("settings-server-add-pair", |s| {
+        seed_devices(s, LinkScene::Page);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::servers::dialog::open_pair(s, "m4Zt8qW2xN6jK3vP9rF5dQ", &mut rune::Tx::default());
+    }),
     ("settings-experimental", |s| on(s, Page::Experimental)),
     ("settings-about", |s| on(s, Page::About)),
     // Settings search for "notif": its results in the rail, Preferences beside them.

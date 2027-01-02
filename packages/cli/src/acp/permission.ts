@@ -2,14 +2,20 @@ import type { PermissionOption, SessionUpdate } from "@agentclientprotocol/sdk"
 import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client/effect"
 import { FileDiff } from "@opencode/schema/file-diff"
 import type { Permission } from "@opencode/schema/permission"
+import { AbsolutePath } from "@opencode/schema/schema"
 import type { Session } from "@opencode/schema/session"
+import { FSUtil } from "@opencode/util/fs-util"
 import { LineDiff } from "@opencode/util/line-diff"
 import { Patch } from "@opencode/util/patch"
 import { applyPatch, parsePatch, reversePatch, type StructuredPatch } from "diff"
 import { Effect, Option, Schema } from "effect"
+import { constants } from "node:fs"
+import { open, realpath } from "node:fs/promises"
+import { parse, resolve } from "node:path"
 import { ACPChild } from "./child"
 import { ACPClient } from "./client"
 import type { ACPConnection } from "./connection"
+import { ACPDirectories } from "./directories"
 import {
   absolutePath,
   canonicalName,
@@ -48,10 +54,20 @@ const decodeFiles = Schema.decodeUnknownOption(Schema.Array(FileDiff.Info))
 export const ask = Effect.fnUntraced(function* (input: Input) {
   const toolName = input.tool?.name ?? input.event.data.action
   const toolInput = input.tool?.input ?? input.event.data.metadata ?? {}
-  const previews = yield* permissionPreviews(toolName, toolInput, input.event.data.metadata, input.cwd).pipe(
-    Effect.orElseSucceed((): Preview[] => []),
-  )
-  const title = permissionTitle(toolName, toolInput, previews)
+  // Previews read the target files from disk. An external_directory ask is the user deciding whether those files may be
+  // touched at all, so reading them for its preview would expose their contents before that approval.
+  const previews =
+    input.event.data.action === "external_directory"
+      ? []
+      : yield* permissionPreviews(
+          toolName,
+          toolInput,
+          input.event.data.metadata,
+          input.cwd,
+          // Only asks that read a file look up the session's directories.
+          yield* Effect.cached(previewRoots(input)),
+        ).pipe(Effect.orElseSucceed((): Preview[] => []))
+  const title = permissionTitle(toolName, toolInput, input.event.data.metadata, previews, input.cwd)
   // A plugin's permission hook can explain why it asks; show that reason above any previews.
   const content = [
     ...(input.event.data.message
@@ -137,45 +153,115 @@ const permissionPreviews = Effect.fnUntraced(function* (
   input: ToolInput,
   metadata: ToolInput | undefined,
   cwd: string,
+  roots: Effect.Effect<readonly string[]>,
 ) {
-  if (canonicalName(toolName) === "patch") return yield* patchPreviews(input, cwd)
+  if (canonicalName(toolName) === "patch") return yield* patchPreviews(input, cwd, roots)
   const files = Option.getOrElse(decodeFiles(metadata?.files), () => [])
   const previews = yield* Effect.forEach(
     files,
     (file) =>
       Effect.gen(function* () {
         const path = absolutePath(file.file, cwd)
-        const oldText = file.status === "added" ? null : yield* Effect.tryPromise(() => Bun.file(path).text())
+        const oldText = file.status === "added" ? null : yield* previewText(path, yield* roots)
         const newText = yield* Effect.try(() => applyPatch(oldText ?? "", file.patch))
         return newText === false ? [] : [diff(path, oldText, newText)]
-      }),
-    { concurrency: "unbounded" },
+      }).pipe(Effect.orElseSucceed((): Preview[] => [])),
+    { concurrency: PreviewConcurrency },
   )
   return previews.flat()
 })
 
-function patchPreviews(input: ToolInput, cwd: string) {
+function patchPreviews(input: ToolInput, cwd: string, roots: Effect.Effect<readonly string[]>) {
   return Effect.forEach(
     patchHunks(input),
     (hunk) =>
       Effect.gen(function* () {
         const path = absolutePath(hunk.path, cwd)
-        if (hunk.type === "add") return diff(path, null, hunk.contents)
-        const oldText = yield* Effect.tryPromise(() => Bun.file(path).text())
-        if (hunk.type === "delete") return diff(path, oldText, "")
+        if (hunk.type === "add") return [diff(path, null, hunk.contents)]
+        const oldText = yield* previewText(path, yield* roots)
+        if (hunk.type === "delete") return [diff(path, oldText, "")]
         const derived = yield* Effect.try(() => Patch.derive(hunk.path, hunk.chunks, oldText))
-        return diff(hunk.movePath ? absolutePath(hunk.movePath, cwd) : path, oldText, derived.content)
-      }),
+        return [diff(hunk.movePath ? absolutePath(hunk.movePath, cwd) : path, oldText, derived.content)]
+      }).pipe(Effect.orElseSucceed((): Preview[] => [])),
+    { concurrency: PreviewConcurrency },
+  ).pipe(Effect.map((items) => items.flat()))
+}
+
+const PreviewConcurrency = 8
+const PreviewMaxBytes = 1024 * 1024
+
+// The directories core treats as inside the session, so their files never need an external_directory approval: the
+// session's cwd, the client's additional directories, and the project root unless it is a filesystem root. A lookup that
+// fails leaves its directories out, which only drops previews.
+const previewRoots = Effect.fnUntraced(function* (input: Input) {
+  const [project, additional] = yield* Effect.all(
+    [
+      input.client.location.get({ location: { directory: AbsolutePath.make(input.cwd) } }).pipe(
+        Effect.flatMap((location) => resolveRoot(location.project.directory)),
+        Effect.map((root) => (root === parse(root).root ? [] : [root])),
+        Effect.orElseSucceed((): string[] => []),
+      ),
+      ACPClient.decodeSessionID(input.clientSessionID).pipe(
+        Effect.flatMap((sessionID) => input.client.session.get({ sessionID })),
+        Effect.map(ACPDirectories.list),
+        Effect.orElseSucceed((): string[] => []),
+      ),
+    ],
     { concurrency: "unbounded" },
   )
+  const directories = yield* Effect.forEach([input.cwd, ...additional], resolveRoot, { concurrency: "unbounded" })
+  return [...new Set([...directories, ...project])]
+})
+
+function resolveRoot(directory: string) {
+  const resolved = resolve(directory)
+  return Effect.tryPromise(() => realpath(resolved)).pipe(Effect.orElseSucceed(() => resolved))
+}
+
+// Previews are built before the user answers, so they only read regular files of bounded size whose real path, after
+// symlinks, stays inside one of the session's directories. Anything else fails, and its preview is left out.
+function previewText(file: string, roots: readonly string[]) {
+  return Effect.tryPromise(async () => {
+    const target = await realpath(file)
+    if (!roots.some((root) => FSUtil.contains(root, target)))
+      throw new Error("preview target is outside the session directories")
+    // Open once without following a leaf symlink, then stat and read a bounded amount from that descriptor.
+    const flags = constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NONBLOCK | constants.O_NOFOLLOW)
+    const handle = await open(target, flags)
+    try {
+      const info = await handle.stat()
+      if (!info.isFile()) throw new Error("preview target is not a regular file")
+      if (info.size > PreviewMaxBytes) throw new Error("preview target is too large")
+      const content = Buffer.alloc(info.size)
+      let offset = 0
+      while (offset < content.length) {
+        const read = await handle.read(content, offset, content.length - offset, offset)
+        if (read.bytesRead === 0) break
+        offset += read.bytesRead
+      }
+      return new TextDecoder().decode(content.subarray(0, offset))
+    } finally {
+      await handle.close()
+    }
+  })
 }
 
 function diff(path: string, oldText: string | null, newText: string) {
   return { type: "diff" as const, path, oldText, newText }
 }
 
-function permissionTitle(toolName: string, input: ToolInput, previews: ReadonlyArray<Preview>) {
-  if (previews.length > 1) return `${previews.length} files`
+function permissionTitle(
+  toolName: string,
+  input: ToolInput,
+  metadata: ToolInput | undefined,
+  previews: ReadonlyArray<Preview>,
+  cwd: string,
+) {
+  // A skipped preview still counts: a patch touching two files is a two-file ask even when one has no preview.
+  const hunks = canonicalName(toolName) === "patch" ? patchHunks(input) : []
+  const listed = Option.getOrElse(decodeFiles(metadata?.files), () => [])
+  const files = Math.max(previews.length, hunks.length, listed.length)
+  if (files > 1) return `${files} files`
   switch (canonicalName(toolName)) {
     case "external_directory":
       return stringValue(input.description) ?? stringValue(input.command) ?? stringValue(input.parentDir)
@@ -189,8 +275,11 @@ function permissionTitle(toolName: string, input: ToolInput, previews: ReadonlyA
     case "read":
     case "edit":
     case "write":
-    case "patch":
-      return filePath(input) ?? previews[0]?.path
+    case "patch": {
+      const hunk = hunks[0]
+      const fallback = hunk ? absolutePath(hunk.type === "update" ? (hunk.movePath ?? hunk.path) : hunk.path, cwd) : undefined
+      return filePath(input) ?? previews[0]?.path ?? fallback
+    }
     default:
       return undefined
   }

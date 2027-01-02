@@ -16,8 +16,10 @@ test "state identity and home persistence" {
                 machine: "gpu",
                 device_id: .Some("dev_123"),
             }
-            save_home(dir, saved)?
-            let .Some(loaded) = load_home(dir)? else { assert false; return () }
+            let _ = upsert_server(dir, saved)?
+            let servers = load_servers(dir)?
+            assert servers.len() == 1u64
+            let loaded = servers[0]
             assert loaded.home_pub == home_pub
             assert loaded.machine == "gpu"
             assert loaded.relays.len() == 1u64
@@ -170,6 +172,8 @@ priv fn run_preserve_mode_case(dir: str) needs { std.sys.Fs } fails { std.sys.Io
 }
 
 test "fs write and bulk writer preserve existing file mode" {
+    // Windows only maps the read-only attribute in `win_fchmod`, not POSIX 0o755/0o775/0o600 bits.
+    if std.os.target() is .Windows { return () }
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("ocw-mode-")?
         let dir = td.path().clone()
@@ -186,19 +190,36 @@ test "fs write and bulk writer preserve existing file mode" {
     }
 }
 
+priv fn test_root_cwd() -> str {
+    if std.os.target() is .Windows { "C:\\" } else { "/" }
+}
+
+priv fn test_print_argv(text: str) -> Vec<str> {
+    if std.os.target() is .Windows {
+        ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write('${text}')"]
+    } else {
+        ["/bin/sh", "-c", "printf '${text}'"]
+    }
+}
+
 test "process manager spawn, stdin, output, attach, exit" {
     provide { std.sys.Host } {
         let pm = ProcessManager.new()
-        let st = pm.start("p1", ["/bin/sh", "-c", "cat"], "/", [], true, .None)
+        let cat_argv: Vec<str> = if std.os.target() is .Windows {
+            ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write([Console]::In.ReadToEnd())"]
+        } else {
+            ["/bin/sh", "-c", "cat"]
+        }
+        let st = pm.start("p1", cat_argv, test_root_cwd(), [], true, .None)
         assert st is .Started { .. }
         let w1 = pm.write_stdin("p1", 1u64, .Some(std.bytes.of_str("ping\n")))
-        assert w1 is .Stdin { ok: true, .. }
+        assert w1.len() == 1u64 && w1[0] is .Stdin { ok: true, .. }
         let w2 = pm.write_stdin("p1", 2u64, .None)
-        assert w2 is .Stdin { ok: true, .. }
+        assert w2.len() == 1u64 && w2[0] is .Stdin { ok: true, .. }
 
         let collected = Vec.new<u8>()
         let got_exit = false
-        for _step: u64 in 0u64..100u64 {
+        for _step: u64 in 0u64..500u64 {
             let evs = pm.poll(10000000u64)
             for i: u64 in 0u64..evs.len() {
                 if evs[i] is .Output { data, .. } {
@@ -223,20 +244,36 @@ test "process manager spawn, stdin, output, attach, exit" {
 
 test "process manager inherits worker env and applies overrides" {
     provide { std.sys.Host } {
-        let .Some(expected_home) = std.sys.Env.var("HOME") else {
+        let is_win = std.os.target() is .Windows
+        let home_key = if is_win { "USERPROFILE" } else { "HOME" }
+        let user_key = if is_win { "USERNAME" } else { "USER" }
+        let .Some(expected_home) = std.sys.Env.var(home_key) else {
             assert false
             return ()
         }
         assert !expected_home.is_empty()
-        let expected_user = std.sys.Env.var("USER") ?? ""
-        let override_home = "/tmp/ocw-override-home"
+        let expected_user = std.sys.Env.var(user_key) ?? ""
+        let override_home = if is_win { "C:\\ocw-override-home" } else { "/tmp/ocw-override-home" }
         assert expected_home != override_home
+        let env_argv: Vec<str> = if is_win {
+            [
+                "powershell.exe",
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::Out.Write(('HOME=[{0}] USER=[{1}] EXTRA=[{2}]' -f $$env:USERPROFILE, $$env:USERNAME, $$env:OCW_TEST_EXTRA) + [char]10)",
+            ]
+        } else {
+            ["/bin/sh", "-c", "printf 'HOME=[%s] USER=[%s] EXTRA=[%s]\\n' \"$$HOME\" \"$$USER\" \"$$OCW_TEST_EXTRA\""]
+        }
+        let cwd = test_root_cwd()
 
         let pm = ProcessManager.new()
         let st1 = pm.start(
             "p-inherit",
-            ["/bin/sh", "-c", "printf 'HOME=[%s] USER=[%s] EXTRA=[%s]\\n' \"$$HOME\" \"$$USER\" \"$$OCW_TEST_EXTRA\""],
-            "/",
+            env_argv,
+            cwd,
             [worker_proto.EnvEntry { key: "OCW_TEST_EXTRA", value: "added" }],
             false,
             .None,
@@ -245,7 +282,7 @@ test "process manager inherits worker env and applies overrides" {
 
         let out1 = Vec.new<u8>()
         let exit1 = false
-        for _step: u64 in 0u64..100u64 {
+        for _step: u64 in 0u64..500u64 {
             let evs = pm.poll(10000000u64)
             for i: u64 in 0u64..evs.len() {
                 if evs[i] is .Output { id, data, .. } {
@@ -263,10 +300,10 @@ test "process manager inherits worker env and applies overrides" {
 
         let st2 = pm.start(
             "p-override",
-            ["/bin/sh", "-c", "printf 'HOME=[%s] USER=[%s] EXTRA=[%s]\\n' \"$$HOME\" \"$$USER\" \"$$OCW_TEST_EXTRA\""],
-            "/",
+            env_argv,
+            cwd,
             [
-                worker_proto.EnvEntry { key: "HOME", value: override_home.clone() },
+                worker_proto.EnvEntry { key: home_key, value: override_home.clone() },
                 worker_proto.EnvEntry { key: "OCW_TEST_EXTRA", value: "replaced" },
             ],
             false,
@@ -276,7 +313,7 @@ test "process manager inherits worker env and applies overrides" {
 
         let out2 = Vec.new<u8>()
         let exit2 = false
-        for _step: u64 in 0u64..100u64 {
+        for _step: u64 in 0u64..500u64 {
             let evs = pm.poll(10000000u64)
             for i: u64 in 0u64..evs.len() {
                 if evs[i] is .Output { id, data, .. } {
@@ -587,14 +624,29 @@ test "bulk writer atomic commit, abort cleanup, and append mode" {
 test "process manager SIGTERM graceful exit and SIGKILL immediate abort" {
     provide { std.sys.Host } {
         let pm = ProcessManager.new()
+        let is_win = std.os.target() is .Windows
+        let cwd = test_root_cwd()
 
-        // 1. SIGTERM is delivered non-destructively so the child can trap it and exit with code 42.
-        let script = "trap 'echo caught-term; exit 42' TERM; echo ready; while :; do sleep 0.05; done"
-        let st1 = pm.start("p-term", ["/bin/sh", "-c", script], "/", [], false, .None)
+        // 1. On POSIX, SIGTERM is delivered non-destructively so the child can trap it and exit 42.
+        //    On Windows, `std.sys.Process.kill` calls `TerminateProcess` with a sentinel decoded
+        //    back to `Exit.Signal { number: 15 }` ("SIGTERM").
+        let term_argv: Vec<str> = if is_win {
+            [
+                "powershell.exe",
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::Out.WriteLine('ready'); [Console]::Out.Flush(); Start-Sleep -Seconds 30",
+            ]
+        } else {
+            ["/bin/sh", "-c", "trap 'echo caught-term; exit 42' TERM; echo ready; while :; do sleep 0.05; done"]
+        }
+        let st1 = pm.start("p-term", term_argv, cwd, [], false, .None)
         assert st1 is .Started { .. }
 
         let ready = false
-        for _step: u64 in 0u64..200u64 {
+        for _step: u64 in 0u64..500u64 {
             let evs = pm.poll(10000000u64)
             for i: u64 in 0u64..evs.len() {
                 if evs[i] is .Output { data, .. } {
@@ -613,8 +665,9 @@ test "process manager SIGTERM graceful exit and SIGKILL immediate abort" {
 
         let saw_caught = false
         let term_code: Option<i32> = .None
+        let term_sig: Option<str> = .None
         let term_exited = false
-        for _step: u64 in 0u64..200u64 {
+        for _step: u64 in 0u64..500u64 {
             let evs = pm.poll(10000000u64)
             for i: u64 in 0u64..evs.len() {
                 if evs[i] is .Output { data, .. } {
@@ -623,21 +676,31 @@ test "process manager SIGTERM graceful exit and SIGKILL immediate abort" {
                         if s.contains("caught-term") { saw_caught = true }
                     }
                 }
-                if evs[i] is .Exit { id, code, .. } {
+                if evs[i] is .Exit { id, code, signal, .. } {
                     if id == "p-term" {
                         term_code = code
+                        term_sig = signal.clone()
                         term_exited = true
                     }
                 }
             }
             if term_exited { break }
         }
-        assert saw_caught
         assert term_exited
-        assert term_code == .Some(42i32)
+        if is_win {
+            assert term_sig == .Some("SIGTERM")
+        } else {
+            assert saw_caught
+            assert term_code == .Some(42i32)
+        }
 
         // 2. SIGKILL aborts immediately and returns Exit with SIGKILL.
-        let st2 = pm.start("p-kill", ["/bin/sh", "-c", "sleep 30"], "/", [], false, .None)
+        let sleep_argv: Vec<str> = if is_win {
+            ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30"]
+        } else {
+            ["/bin/sh", "-c", "sleep 30"]
+        }
+        let st2 = pm.start("p-kill", sleep_argv, cwd, [], false, .None)
         assert st2 is .Started { .. }
         let k2 = pm.kill("p-kill", worker_proto.Signal.Kill)
         assert k2 is .Some(worker_proto.FromWorker.Exit { signal: .Some("SIGKILL"), .. })
@@ -647,20 +710,38 @@ test "process manager SIGTERM graceful exit and SIGKILL immediate abort" {
 }
 
 priv fn run_output_file_and_disk_pm_case(dir: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
-    let out_file = std.path.join(std.path.join(dir, "logs"), "cmd.out")
+    let flavor = std.path.host_flavor()
+    let out_file = std.path.join_in(flavor, std.path.join_in(flavor, dir, "logs"), "cmd.out")
     let ring_dir = DiskOutput.prepare_output_dir(dir)?
+    let sentinel = std.path.join_in(flavor, dir, "sentinel")
+    std.sys.Fs.make_dir_all(sentinel)?
+    let sentinel_file = std.path.join_in(flavor, sentinel, "keep.txt")
+    std.sys.Fs.write(sentinel_file, std.bytes.of_str("keep"))?
+    let cwd = test_root_cwd()
 
     let pm = ProcessManager.with_output_dir_limit(ring_dir, 4096u64)
 
     // 1. outputFile mode: writes directly to file, counts lines, attach emits Exit only.
-    let st1 = pm.start("p-file", ["/bin/sh", "-c", "printf 'line1\\nline2\\nline3\\n'"], "/", [], false, .Some(out_file.clone()))
+    let lines_argv: Vec<str> = if std.os.target() is .Windows {
+        [
+            "powershell.exe",
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Console]::Out.Write((('line1','line2','line3','') -join [char]10))",
+        ]
+    } else {
+        ["/bin/sh", "-c", "printf 'line1\\nline2\\nline3\\n'"]
+    }
+    let st1 = pm.start("p-file", lines_argv, cwd, [], false, .Some(out_file.clone()))
     assert st1 is .Started { .. }
 
     let exited1 = false
     let exit_lines: Option<u64> = .None
     let exit_bytes: u64 = 0u64
     let exit_err: Option<str> = .None
-    for _step: u64 in 0u64..150u64 {
+    for _step: u64 in 0u64..500u64 {
         let evs = pm.poll(10000000u64)
         for i: u64 in 0u64..evs.len() {
             // outputFile suppresses streaming Output events.
@@ -681,12 +762,12 @@ priv fn run_output_file_and_disk_pm_case(dir: str) needs { std.sys.Process, std.
     let file_attach = pm.attach("p-file", 0u64)
 
     // Refuses to overwrite an existing outputFile.
-    let dup = pm.start("p-file-dup", ["/bin/sh", "-c", "echo hi"], "/", [], false, .Some(out_file.clone()))
+    let dup = pm.start("p-file-dup", test_print_argv("hi"), cwd, [], false, .Some(out_file.clone()))
 
     // 2. Disk-backed ring mode: replays cleanly from disk at partial offset and cleans up on release.
-    let st2 = pm.start("p-disk", ["/bin/sh", "-c", "printf 'alpha-beta-gamma'"], "/", [], false, .None)
+    let st2 = pm.start("p-disk", test_print_argv("alpha-beta-gamma"), cwd, [], false, .None)
     let exited2 = false
-    for _step: u64 in 0u64..150u64 {
+    for _step: u64 in 0u64..500u64 {
         let evs = pm.poll(10000000u64)
         for i: u64 in 0u64..evs.len() {
             if evs[i] is .Exit { id, .. } {
@@ -695,12 +776,40 @@ priv fn run_output_file_and_disk_pm_case(dir: str) needs { std.sys.Process, std.
         }
         if exited2 { break }
     }
-    let disk_dir_before = try { std.sys.Fs.exists(std.path.join(ring_dir, "p-disk"))? } catch { std.sys.IoError { .. } => false }
+    let disk_dir_before = try {
+        let entries = std.sys.Fs.list(ring_dir)?
+        entries.len() == 1u64 && entries[0].name != "p-disk"
+    } catch {
+        std.sys.IoError { .. } => false
+    }
     let disk_attach = pm.attach("p-disk", 6u64)
     pm.release("p-disk")
-    let disk_dir_after = try { std.sys.Fs.exists(std.path.join(ring_dir, "p-disk"))? } catch { std.sys.IoError { .. } => true }
+    let disk_dir_after = try {
+        std.sys.Fs.list(ring_dir)?.len() > 0u64
+    } catch {
+        std.sys.IoError { .. } => true
+    }
+
+    // 3. Traversal and absolute RPC process IDs must stay inside ring_dir and never delete external dirs.
+    let st_abs = pm.start(sentinel, test_print_argv("abs"), cwd, [], false, .None)
+    let st_rel = pm.start("../sentinel", test_print_argv("rel"), cwd, [], false, .None)
+    let exited_abs = false
+    let exited_rel = false
+    for _step: u64 in 0u64..500u64 {
+        let evs = pm.poll(10000000u64)
+        for i: u64 in 0u64..evs.len() {
+            if evs[i] is .Exit { id, .. } {
+                if id == sentinel { exited_abs = true }
+                if id == "../sentinel" { exited_rel = true }
+            }
+        }
+        if exited_abs && exited_rel { break }
+    }
+    pm.release(sentinel)
+    pm.release("../sentinel")
 
     ProcessManager.shutdown_all(move pm)
+    let entries_final = std.sys.Fs.list(ring_dir)?
 
     assert exited1
     assert exit_bytes == 18u64
@@ -715,6 +824,12 @@ priv fn run_output_file_and_disk_pm_case(dir: str) needs { std.sys.Process, std.
     assert exited2
     assert disk_dir_before
     assert !disk_dir_after
+    assert st_abs is .Started { .. }
+    assert st_rel is .Started { .. }
+    assert exited_abs
+    assert exited_rel
+    assert entries_final.len() == 0u64
+    assert std.sys.Fs.read_text(sentinel_file)? == "keep"
 
     let replayed = Vec.new<u8>()
     let saw_exit2 = false
@@ -747,7 +862,7 @@ test "process manager outputFile creation, line counting, attach, and disk-backe
         assert ok
     }
 }
-test "servers.json multi-server upsert, dedup, remove, legacy home.json fallback, and stamp" {
+test "servers.json multi-server upsert, dedup, remove, pub-only format, and stamp" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("ocw-servers-")?
         let dir = td.path().clone()
@@ -755,21 +870,26 @@ test "servers.json multi-server upsert, dedup, remove, legacy home.json fallback
             let pub_a: [u8; 32] = [0x11u8; 32]
             let pub_b: [u8; 32] = [0x22u8; 32]
             assert parse_hex_32(std.enc.hex_32(pub_a))? == pub_a
+            assert load_servers(dir)?.is_empty()
+            let (st0, _, _) = servers_file_stamp(dir)
+            assert !st0
 
-            // Legacy home.json fallback when servers.json does not yet exist
-            let legacy = SavedHome {
+            let srv_a = SavedHome {
                 home_pub: pub_a,
                 relays: ["wss://relay-a.example/ws"],
                 machine: "alpha",
                 device_id: .Some("dev_a"),
             }
-            save_home(dir, legacy)?
+            let _ = upsert_server(dir, srv_a)?
             let loaded0 = load_servers(dir)?
             assert loaded0.len() == 1u64
             assert loaded0[0].home_pub == pub_a
             assert loaded0[0].machine == "alpha"
+            let raw_json = std.sys.Fs.read_text(std.path.join(dir, SERVERS_FILE))?
+            assert raw_json.contains("\"pub\":\"${std.enc.hex_32(pub_a)}\"")
+            assert !raw_json.contains("\"home\":")
 
-            // Upserting server B migrates legacy A into servers.json and adds B
+            // Upserting server B appends B
             let srv_b = SavedHome {
                 home_pub: pub_b,
                 relays: ["wss://relay-b.example/ws"],
@@ -798,13 +918,29 @@ test "servers.json multi-server upsert, dedup, remove, legacy home.json fallback
             assert st_exists
             assert st_len > 0u64
 
-            // Remove by pubkey removes only A (and cleans stale home.json)
+            // Direct server persists url with empty relays and can be removed by url
+            let pub_c: [u8; 32] = [0x33u8; 32]
+            let srv_c = SavedHome {
+                home_pub: pub_c,
+                relays: Vec.new<str>(),
+                machine: "gamma",
+                device_id: .Some("dev_c"),
+                url: .Some("http://127.0.0.1:4096"),
+            }
+            let _ = upsert_server(dir, srv_c)?
+            let loaded_c = load_servers(dir)?
+            assert loaded_c.len() == 3u64
+            assert loaded_c[2].url == .Some("http://127.0.0.1:4096")
+            assert loaded_c[2].relays.is_empty()
+            assert remove_server_by_url(dir, "http://127.0.0.1:4096")? == 1u64
+            assert load_servers(dir)?.len() == 2u64
+
+            // Remove by pubkey removes only A
             assert remove_server_by_pub(dir, pub_a)?
             assert !remove_server_by_pub(dir, pub_a)?
             let after_rm_a = load_servers(dir)?
             assert after_rm_a.len() == 1u64
             assert after_rm_a[0].home_pub == pub_b
-            assert load_home(dir)? is .None
 
             // Remove by name removes B
             assert remove_server_by_name(dir, "beta")? == 1u64
@@ -817,8 +953,302 @@ test "servers.json multi-server upsert, dedup, remove, legacy home.json fallback
             StateError.InvalidIdentity => false,
             StateError.InvalidHome { .. } => false,
             StateError.Locked => false,
+            std.sys.IoError { .. } => false,
+            std.Malformed { .. } => false,
         }
         td.close()?
         assert ok
+    }
+}
+
+test "fs write creates missing parents, read/list follow symlinks, remove deletes broken symlink, read re-checks cap" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-fs-contract-")?
+        let dir = td.path().clone()
+        let flavor = std.path.host_flavor()
+        defer {
+            let _ = try { td.close()?; true } catch { std.sys.IoError { .. } => false }
+        }
+
+        // 1. Small write creates missing parent directories.
+        let nested = std.path.join_in(flavor, std.path.join_in(flavor, std.path.join_in(flavor, dir, "a"), "b"), "c.txt")
+        let _ = execute_fs_call(worker_proto.FileCall.Write { path: nested.clone(), bytes: std.bytes.of_str("nested-ok") }, 65536u64)?
+        let rd_nested = execute_fs_call(worker_proto.FileCall.Read { path: nested.clone(), range: .None }, 65536u64)?
+        if rd_nested is .Read { bytes, .. } {
+            assert std.text.from_utf8(bytes)? == "nested-ok"
+        } else {
+            assert false
+        }
+
+        // 2. On Linux, /proc/version reports st.len == 0; Read must still enforce cap after Fs.read.
+        if std.os.target() is .Linux {
+            let proc_res: Result<worker_proto.FsResult, worker_proto.FsError> = try {
+                .Ok(execute_fs_call(worker_proto.FileCall.Read { path: "/proc/version", range: .None }, 520u64)?)
+            } catch {
+                e => .Err(e)
+            }
+            assert proc_res is .Err(worker_proto.FsError { kind: .Failed, .. })
+        }
+
+        // 3. Symlink follow for Read/List and broken-symlink Remove (POSIX; Windows symlinks may require elevation).
+        if !(std.os.target() is .Windows) {
+            let file_link = std.path.join(dir, "file-link")
+            std.sys.Fs.symlink(nested, file_link)?
+            let st_link = execute_fs_call(worker_proto.FileCall.Stat { path: file_link.clone() }, 65536u64)?
+            assert st_link is .Stat { info: worker_proto.FileInfo { kind: .Symlink, .. } }
+            let rd_link = execute_fs_call(worker_proto.FileCall.Read { path: file_link.clone(), range: .None }, 65536u64)?
+            if rd_link is .Read { info, bytes } {
+                assert info.kind is .File
+                assert std.text.from_utf8(bytes)? == "nested-ok"
+            } else {
+                assert false
+            }
+
+            let target_dir = std.path.join(std.path.join(dir, "a"), "b")
+            let dir_link = std.path.join(dir, "dir-link")
+            std.sys.Fs.symlink(target_dir, dir_link)?
+            let ls_link = execute_fs_call(worker_proto.FileCall.List { path: dir_link.clone() }, 65536u64)?
+            if ls_link is .List { entries } {
+                assert entries.len() == 1u64
+                assert entries[0].name == "c.txt"
+            } else {
+                assert false
+            }
+
+            let broken = std.path.join(dir, "broken-link")
+            std.sys.Fs.symlink(std.path.join(dir, "does-not-exist"), broken)?
+            let rm1 = execute_fs_call(worker_proto.FileCall.Remove { path: broken.clone() }, 65536u64)?
+            assert rm1 is .Null
+            let rm2: Result<worker_proto.FsResult, worker_proto.FsError> = try {
+                .Ok(execute_fs_call(worker_proto.FileCall.Remove { path: broken.clone() }, 65536u64)?)
+            } catch {
+                e => .Err(e)
+            }
+            assert rm2 is .Err(worker_proto.FsError { kind: .NotFound, .. })
+        }
+    }
+}
+
+test "servers.json escapes all ASCII control characters below 0x20" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-json-esc-")?
+        let dir = td.path().clone()
+        defer {
+            let _ = try { td.close()?; true } catch { std.sys.IoError { .. } => false }
+        }
+        let raw_name = std.bytes.Bytes.with_capacity(40u64)
+        for c: u64 in 0u64..32u64 {
+            raw_name.push_byte(c.to_u8())
+        }
+        raw_name.push_str("\"\\ok")
+        let name = raw_name.to_str()?
+        let srv = SavedHome {
+            home_pub: [0x42u8; 32],
+            relays: ["wss://relay.example/ws"],
+            machine: name.clone(),
+            device_id: .Some("dev\u{0001}id"),
+            url: .None,
+        }
+        save_servers(dir, [srv])?
+        let disk_bytes = std.sys.Fs.read(std.path.join(dir, SERVERS_FILE))?
+        assert disk_bytes.len() > 1u64
+        for i: u64 in 0u64..(disk_bytes.len() - 1u64) {
+            assert disk_bytes[i] >= 32u8
+        }
+        let loaded = load_servers(dir)?
+        assert loaded.len() == 1u64
+        assert loaded[0].machine == name
+        assert loaded[0].device_id == .Some("dev\u{0001}id")
+    }
+}
+
+test "process manager incremental attach replay preserves live ordering and detach_all resets state" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-replay-")?
+        let ring_dir = std.path.join(td.path(), "ring")
+        let pm = ProcessManager.with_output_dir(ring_dir.clone())
+        defer {
+            let _ = try { td.close()?; true } catch { std.sys.IoError { .. } => false }
+        }
+        defer ProcessManager.shutdown_all(move pm)
+
+        let disk = DiskOutput.with_default_limit(std.path.join(ring_dir, "proc-0"))
+        let block = Vec.with_capacity<u8>(65536u64)
+        for _ in 0u64..65536u64 { block.push(65u8) }
+        // 3 MiB = 48 * 64 KiB
+        for _ in 0u64..48u64 {
+            let _ = disk.append(worker_proto.OutputStream.Stdout, block.view_of())
+        }
+        let init_len = disk.end_offset()
+        assert init_len == 3u64 * 1024u64 * 1024u64
+        pm.procs.push(ManagedProcess {
+            id: "big",
+            pid: 1234u32,
+            child: Option.None,
+            stdin_open: false,
+            stdin_queue: Vec.new<PendingStdin>(),
+            stdin_queued_bytes: 0u64,
+            signaled: false,
+            exited: false,
+            exit_code: .None,
+            exit_signal: .None,
+            total_bytes: init_len,
+            buffered_bytes: 0u64,
+            chunks: Vec.new<OutputChunk>(),
+            disk_output: Option.Some(move disk),
+            attached: false,
+            replay_cursor: .None,
+            output_file_path: .None,
+            output_file_fd: Option.None,
+            output_lines: 0u64,
+            output_error: .None,
+        })
+
+        // Zero-budget attach starts replay without loading output into memory.
+        let imm = pm.attach_with_budget("big", 0u64, 0u64)
+        assert imm.is_empty()
+        assert pm.has_pending_replay()
+
+        // First pump yields at most 1 MiB.
+        let first = pm.pump_replay(1024u64 * 1024u64)
+        let seen: u64 = 0u64
+        for ev in first {
+            if ev is .Output { offset, data, .. } {
+                assert offset == seen
+                seen += data.len()
+            } else {
+                assert false
+            }
+        }
+        assert seen == 1024u64 * 1024u64
+        assert pm.has_pending_replay()
+
+        // Live output arriving mid-replay must be buffered (not emitted ahead of replay).
+        let live_evs = Vec.new<worker_proto.FromWorker>()
+        let removed = std.Vec.try_remove(mut pm.procs, 0u64)
+        match move removed {
+            .Some(proc) => {
+                record_output(mut proc, worker_proto.OutputStream.Stdout, std.bytes.of_str("LIVE").view_of(), mut live_evs)
+                proc.exited = true
+                proc.exit_code = .Some(0i32)
+                pm.procs.push(move proc)
+            }
+            .None => assert false,
+        }
+        assert live_evs.is_empty()
+
+        // Drain remaining replay; verify contiguous offsets, LIVE at the end, and Exit strictly last.
+        let got_exit = false
+        let tail = Vec.new<u8>()
+        while pm.has_pending_replay() {
+            let batch = pm.pump_replay(512u64 * 1024u64)
+            assert !batch.is_empty()
+            for ev in batch {
+                assert !got_exit
+                if ev is .Output { offset, data, .. } {
+                    assert offset == seen
+                    seen += data.len()
+                    if seen >= init_len {
+                        let start = if offset >= init_len { 0u64 } else { init_len - offset }
+                        std.Vec.push_bytes(mut tail, data.view_of()[start..data.len()])
+                    }
+                } else if ev is .Exit { bytes, code, .. } {
+                    assert bytes == init_len + 4u64
+                    assert code == .Some(0i32)
+                    got_exit = true
+                } else {
+                    assert false
+                }
+            }
+        }
+        assert got_exit
+        assert seen == init_len + 4u64
+        assert std.text.from_utf8(tail)? == "LIVE"
+
+        // detach_all clears attached and cancels an active replay cursor.
+        let _ = pm.attach_with_budget("big", 0u64, 0u64)
+        assert pm.has_pending_replay()
+        pm.detach_all()
+        assert !pm.has_pending_replay()
+        assert !pm.procs[0].attached
+    }
+}
+
+test "process manager non-blocking stdin does not stall on full pipe" {
+    if std.os.target() is .Windows { return () }
+    provide { std.sys.Host } {
+        let pm = ProcessManager.new()
+        defer ProcessManager.shutdown_all(move pm)
+
+        let st = pm.start("s1", ["/bin/sh", "-c", "sleep 30"], "/", [], true, .None)
+        assert st is .Started { .. }
+        let big = Vec.with_capacity<u8>(262144u64)
+        for _ in 0u64..262144u64 { big.push(120u8) }
+        let wr = pm.write_stdin("s1", 1u64, .Some(big))
+        assert wr.is_empty()
+        assert pm.procs[0].stdin_queued_bytes > 0u64
+        let _ = pm.poll(1000000u64)
+        let k = pm.kill("s1", worker_proto.Signal.Kill)
+        assert k is .Some(.Exit { .. })
+    }
+}
+
+test "process manager SIGTERM cleans up lingering child in process group" {
+    if std.os.target() is .Windows { return () }
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-pg-")?
+        let fifo = std.path.join(td.path(), "alive.fifo")
+        let pm = ProcessManager.new()
+        defer {
+            let _ = try { td.close()?; true } catch { std.sys.IoError { .. } => false }
+        }
+        defer ProcessManager.shutdown_all(move pm)
+
+        // Observe grandchild exit via FIFO EOF instead of `kill -0`, because the kernel closes a
+        // killed process's descriptors even in containers whose PID 1 does not reap zombies.
+        let mk = std.sys.command("mkfifo")
+        mk.args.push(fifo.clone())
+        let _ = std.sys.Process.run(mk)?
+
+        let st_reader = pm.start("reader", ["cat", fifo.clone()], "/", [], false, .None)
+        assert st_reader is .Started { .. }
+        let st_pg = pm.start("pg", ["/bin/sh", "-c", "(printf 'ready\\n'; sleep 60) > \"$$1\" & wait", "_", fifo.clone()], "/", [], false, .None)
+        assert st_pg is .Started { .. }
+
+        let ready = false
+        let out_buf = Vec.new<u8>()
+        for _step: u64 in 0u64..200u64 {
+            let evs = pm.poll(10000000u64)
+            for ev in evs {
+                if ev is .Output { id, data, .. } && id == "reader" {
+                    std.Vec.push_bytes(mut out_buf, data.view_of())
+                }
+            }
+            if !out_buf.is_empty() {
+                let s_opt: Option<str> = try { .Some(std.text.from_utf8(out_buf)?) } catch { std.Malformed { .. } => .None }
+                if s_opt is .Some(s) && s.contains("ready") {
+                    ready = true
+                    break
+                }
+            }
+        }
+        assert ready
+
+        let k = pm.kill("pg", worker_proto.Signal.Term)
+        assert k is .None
+        let pg_exited = false
+        let reader_exited = false
+        for _step: u64 in 0u64..200u64 {
+            let evs = pm.poll(10000000u64)
+            for ev in evs {
+                if ev is .Exit { id, .. } {
+                    if id == "pg" { pg_exited = true }
+                    if id == "reader" { reader_exited = true }
+                }
+            }
+            if pg_exited && reader_exited { break }
+        }
+        assert pg_exited
+        assert reader_exited
     }
 }
