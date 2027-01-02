@@ -84,7 +84,7 @@ export default Runtime.handler(
           urls,
           code: pairing.code,
           expiresIn: pairing.expires_in,
-          devices: Boolean(pairing.id),
+          devices: Boolean(pairing.experimental?.id),
         }),
       )
       return

@@ -29,7 +29,7 @@ import { createRoutes } from "@opencode/server/routes"
 import { DeviceStreamTracker } from "@opencode/server/stream-tracker"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import type { LayerNode } from "@opencode/util/effect/layer-node"
-import { Cause, Context, Effect, Exit, Layer, Option, Queue, Scope, Stream, Tracer } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Option, Queue, Scope, Tracer } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -1079,7 +1079,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
             DevicesFlag.Service,
             DevicesFlag.Service.of({
               enabled: Effect.sync(() => flagEnabled),
-              relays: Effect.succeed(false as const),
+              relays: Effect.succeed([] as const),
             }),
           ),
           deps: [],
@@ -1264,7 +1264,8 @@ describe("Devices Phase 1 real Effect server integration", () => {
         Effect.gen(function* () {
           const res = yield* srv.req("/api/pair", { method: "POST", headers: { authorization: PASSWORD_AUTH } })
           expect(res.status).toBe(200)
-          return (yield* Effect.promise(() => res.json())) as { id: string; code: string }
+          const body = (yield* Effect.promise(() => res.json())) as { code: string; experimental?: { id?: string } }
+          return { id: body.experimental!.id!, code: body.code }
         })
 
       // H6a: TokenResp send failure rolls back the newly enrolled device and cancels the invitation.
@@ -1330,7 +1331,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
       const desktop = yield* attachDesktopP2p(srv)
       const workerIdentity = Identity.fromSeed(new Uint8Array(randomBytes(32)))
       const reg = yield* desktop.send("POST", "/api/experimental/device/self/worker", {
-        key: Devices.encodePublicKey(workerIdentity.publicKey),
+        key: Buffer.from(workerIdentity.publicKey).toString("hex"),
         name: "h8-worker",
       })
       expect(reg.status).toBe(200)

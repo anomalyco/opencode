@@ -1010,7 +1010,7 @@ export const makeDevice = Effect.gen(function* () {
       yield* requireAllowed
 
       const principal = yield* resolvePrincipal(request, auth, devices)
-      if (principal?.kind === "worker" || (principal === undefined && ServerAuth.required(auth))) {
+      if (principal === undefined && ServerAuth.required(auth)) {
         return yield* new ForbiddenError({
           message: "Client key registration requires an authenticated client or server credential.",
         })
