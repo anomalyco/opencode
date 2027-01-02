@@ -156,7 +156,7 @@ describe("link --server and --standalone without --name", () => {
           })
         }
         if (req.method === "POST" && url.pathname === "/api/pair") {
-          return Response.json({ id: "pair_1", code: "ABEiM0RVZneImaq7zN3u_w", expires_in: 300 })
+          return Response.json({ experimental: { id: "pair_1" }, code: "ABEiM0RVZneImaq7zN3u_w", expires_in: 300 })
         }
         return new Response("not found", { status: 404 })
       },

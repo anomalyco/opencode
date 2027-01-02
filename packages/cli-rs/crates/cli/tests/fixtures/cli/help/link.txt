@@ -23,4 +23,3 @@
 [1mSUBCOMMANDS[0m
   [36mlist[0m      List linked devices
   [36mremove[0m    Remove a linked device
-  [36mupdate[0m    Update a linked device running opencode-link

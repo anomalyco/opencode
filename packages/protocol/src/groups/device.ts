@@ -144,6 +144,17 @@ export const DeviceEndpoints = [
       "Remove a paired device (worker, client, or older legacy token), immediately closing live connections, deleting push registrations, and invalidating tickets.",
     ),
   ),
+  HttpApiEndpoint.put("device.self.key", "/api/experimental/device/self/key", {
+    payload: Device.RegisterSelfKeyPayload,
+    success: Schema.Struct({ data: Device.SelfKeyResult }),
+    error: [InvalidRequestError, ForbiddenError, DeviceNotFoundError, ConflictError, ServiceUnavailableError],
+  }).annotateMerge(
+    deviceAnnotations(
+      "self.key",
+      "Register caller's P2P client key",
+      "Bind or enroll a 32-byte Ed25519 client public key (64-character lowercase hex) for the calling client to upgrade to P2P, returning the device ID, server public key, and active relay URLs.",
+    ),
+  ),
   HttpApiEndpoint.post("device.self.worker.register", "/api/experimental/device/self/worker", {
     payload: Device.RegisterSelfWorkerPayload,
     success: Schema.Struct({ data: Device.SelfWorkerResult }),
@@ -152,7 +163,7 @@ export const DeviceEndpoints = [
     deviceAnnotations(
       "self.worker.register",
       "Register caller's worker key",
-      "Link or rotate a 32-byte Ed25519 worker public key on the calling paired client device so it can also connect as a worker over opencode-link/1.",
+      "Link or rotate a 32-byte Ed25519 worker public key (64-character lowercase hex) on the calling paired client device so it can also connect as a worker over opencode-link/1.",
     ),
   ),
   HttpApiEndpoint.delete("device.self.worker.remove", "/api/experimental/device/self/worker", {
@@ -163,18 +174,6 @@ export const DeviceEndpoints = [
       "self.worker.remove",
       "Unlink caller's worker key",
       "Disable worker capability on the calling paired client device, removing its backing worker entry and closing active opencode-link/1 connections without unpairing the client.",
-    ),
-  ),
-  HttpApiEndpoint.post("device.update", "/api/experimental/device/:id/update", {
-    params: { id: Schema.String },
-    payload: Device.UpdatePayload,
-    success: Schema.Struct({ data: Device.UpdateResult }),
-    error: [InvalidRequestError, ForbiddenError, DeviceNotFoundError, ConflictError, ServiceUnavailableError],
-  }).annotateMerge(
-    deviceAnnotations(
-      "update",
-      "Update a worker device",
-      "Ask an online worker device to update itself to a version, fetched and verified from its own update source, and return its first answer. `drain` (the default) waits for running commands and port forwards to finish; `force` stops them.",
     ),
   ),
   HttpApiEndpoint.post("pair.create", "/api/experimental/pair", {

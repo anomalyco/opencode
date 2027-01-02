@@ -1,13 +1,6 @@
 import { expect } from "bun:test"
 import { NodeHttpServer } from "@effect/platform-node"
-import {
-  isConflictError,
-  isDeviceNotFoundError,
-  isForbiddenError,
-  isInvalidRequestError,
-  isServiceUnavailableError,
-  OpenCode,
-} from "@opencode/client"
+import { isForbiddenError, isInvalidRequestError, OpenCode } from "@opencode/client"
 import { Identity } from "@opencode/core/machine/identity"
 import { Machine } from "@opencode/core/machine/index"
 import { Devices } from "@opencode/core/device"
@@ -115,7 +108,6 @@ it.live("rejects every device management route with 403 ForbiddenError while dev
           server.api.experimental.device.list(),
           server.api.experimental.pair.create({ name: "gpu", workerOnly: true }),
           server.api.experimental.device.remove({ id: "gpu" }),
-          server.api.experimental.device.update({ id: "gpu" }),
         ].map((call) =>
           call.then(
             () => undefined,
@@ -124,126 +116,7 @@ it.live("rejects every device management route with 403 ForbiddenError while dev
         ),
       ),
     )
-    expect(results.map(isForbiddenError)).toEqual([true, true, true, true])
-  }),
-)
-
-it.live("updates a connected worker device and maps each failure to a declared error", () =>
-  Effect.gen(function* () {
-    const server = yield* start(true)
-    const invite = yield* server.invite("gpu")
-    const legacyInvite = yield* server.invite("legacy")
-    yield* server.machines.add("laptop")
-
-    const updateError = (input: { readonly id: string; readonly version?: string; readonly mode?: "drain" | "force" }) =>
-      Effect.promise(() =>
-        server.api.experimental.device.update(input).then(
-          () => undefined,
-          (error) => error,
-        ),
-      )
-
-    const unknown = yield* updateError({ id: "missing" })
-    expect(isDeviceNotFoundError(unknown)).toBe(true)
-    const offline = yield* updateError({ id: "laptop" })
-    expect(isServiceUnavailableError(offline)).toBe(true)
-    const badVersion = yield* updateError({ id: "gpu", version: "not-a-version" })
-    expect(isInvalidRequestError(badVersion)).toBe(true)
-
-    const gpuSocket = yield* dialSocket(server.link)
-    const gpuLink = yield* Link.connect(gpuSocket, {
-      home: invite.home,
-      identity: invite.identity,
-    })
-    gpuLink.send({
-      type: "hello",
-      protocol: 3,
-      os: "linux",
-      arch: "x64",
-      home: "/home/worker",
-      instance: Machine.Instance.make(crypto.randomUUID()),
-      processes: [],
-      version: "0.2.0",
-    })
-
-    const legacySocket = yield* dialSocket(server.link)
-    const legacyLink = yield* Link.connect(legacySocket, {
-      home: legacyInvite.home,
-      identity: legacyInvite.identity,
-    })
-    legacyLink.send({
-      type: "hello",
-      protocol: 3,
-      os: "linux",
-      arch: "x64",
-      home: "/home/worker",
-      instance: Machine.Instance.make(crypto.randomUUID()),
-      processes: [],
-    })
-
-    yield* gpuLink.messages.pipe(
-      Stream.runForEach((message) =>
-        Effect.sync(() => {
-          if (message.type !== "update") return
-          if (message.version === "0.3.0") {
-            gpuLink.send({
-              type: "update",
-              req: message.req,
-              ok: true,
-              state: "downloading",
-              runningProcesses: 1,
-              activeForwards: 0,
-            })
-            return
-          }
-          if (message.version === "0.4.0") {
-            gpuLink.send({
-              type: "update",
-              req: message.req,
-              ok: false,
-              message: "checksum mismatch",
-            })
-            return
-          }
-          gpuLink.send({
-            type: "update",
-            req: message.req,
-            ok: true,
-            state: "up-to-date",
-          })
-        }),
-      ),
-      Effect.forkScoped,
-    )
-
-    yield* Effect.gen(function* () {
-      while (true) {
-        const listed = yield* Effect.promise(() => server.api.experimental.device.list())
-        const onlineIds = new Set(listed.filter((d) => d.status.type === "online").map((d) => d.id))
-        if (onlineIds.has("gpu") && onlineIds.has("legacy")) return
-        yield* turn
-      }
-    })
-
-    expect(yield* Effect.promise(() => server.api.experimental.device.update({ id: "gpu", version: "0.3.0" }))).toEqual({
-      device: "gpu",
-      version: "0.3.0",
-      state: "downloading",
-      runningProcesses: 1,
-      activeForwards: 0,
-    })
-
-    expect(yield* Effect.promise(() => server.api.experimental.device.update({ id: "gpu", mode: "force" }))).toEqual({
-      device: "gpu",
-      version: Machine.WORKER_VERSION,
-      state: "up-to-date",
-    })
-
-    const failed = yield* updateError({ id: "gpu", version: "0.4.0" })
-    expect(isConflictError(failed)).toBe(true)
-
-    const unsupported = yield* updateError({ id: "legacy" })
-    expect(isConflictError(unsupported)).toBe(true)
+    expect(results.map(isForbiddenError)).toEqual([true, true, true])
   }),
 )
 

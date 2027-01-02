@@ -6,18 +6,17 @@ export type ServerInfo = {
   hostname?: string | undefined
   urls: Array<string>
   paths: { tmp: string }
-  capabilities?:
+  capabilities?: { persistentPty?: boolean | undefined } | undefined
+  experimental?:
     | {
-        persistentPty?: boolean | undefined
         devices?:
           | { management?: boolean | undefined; p2pPairing?: boolean | undefined; relays?: Array<string> | undefined }
           | undefined
       }
     | undefined
-  relays?: Array<string> | undefined
 }
 
-export type PairingCode = { code: string; expires_in: number; id?: string | undefined }
+export type PairingCode = { code: string; expires_in: number; experimental?: { id?: string | undefined } | undefined }
 
 export type PairingSession = { token: string }
 
@@ -496,17 +495,9 @@ export type DeviceTransport =
 
 export type MachineRefusal = { type: "protocol-mismatch"; worker: number; server: number } | { type: "protocol-error" }
 
-export type DeviceSelfWorkerResult = {
-  id: string
-  assignedName: string
-  workerId: string
-  serverPub: string
-  relayUrls: Array<string>
-}
+export type DeviceSelfKeyResult = { id: string; serverPub: string; relays: Array<string> }
 
-export type MachineVersion = string
-
-export type MachineUpdateState = "downloading" | "draining" | "restarting" | "up-to-date"
+export type DeviceSelfWorkerResult = { id: string; workerId: string; serverPub: string; relays: Array<string> }
 
 export type DevicePairResult = { id: string; code: string; expires: number }
 
@@ -1360,14 +1351,6 @@ export type DeviceStatus =
   | { type: "offline" }
   | { type: "online"; version?: string; connection?: DeviceTransport }
   | { type: "incompatible"; reason: MachineRefusal }
-
-export type DeviceUpdateResult = {
-  device: string
-  version: MachineVersion
-  state: MachineUpdateState
-  runningProcesses?: number
-  activeForwards?: number
-}
 
 export type PushDeviceSettings = { default: PushLevel }
 
@@ -3221,7 +3204,7 @@ export type ConfigEntry =
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
           subagent_depth?: number
           location_idle_timeout?: string | false
-          device_relays?: Array<string> | false
+          device_relays?: Array<string>
           policies?: Array<{
             action:
               | "provider.use"
@@ -5697,6 +5680,14 @@ export type ExperimentalDeviceRemoveInput = { readonly id: string }
 
 export type ExperimentalDeviceRemoveOutput = void
 
+export type ExperimentalDeviceSelfKeyInput = {
+  readonly key: string
+  readonly name?: string | undefined
+  readonly platform?: string | undefined
+}
+
+export type ExperimentalDeviceSelfKeyOutput = { data: DeviceSelfKeyResult }["data"]
+
 export type ExperimentalDeviceSelfWorkerRegisterInput = {
   readonly key: string
   readonly name?: string | undefined
@@ -5706,14 +5697,6 @@ export type ExperimentalDeviceSelfWorkerRegisterInput = {
 export type ExperimentalDeviceSelfWorkerRegisterOutput = { data: DeviceSelfWorkerResult }["data"]
 
 export type ExperimentalDeviceSelfWorkerRemoveOutput = void
-
-export type ExperimentalDeviceUpdateInput = {
-  readonly id: string
-  readonly version?: string | undefined
-  readonly mode?: ("drain" | "force") | undefined
-}
-
-export type ExperimentalDeviceUpdateOutput = { data: DeviceUpdateResult }["data"]
 
 export type ExperimentalPairCreateInput = {
   readonly name?: string | undefined

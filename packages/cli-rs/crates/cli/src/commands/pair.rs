@@ -68,7 +68,8 @@ async fn pair_server(context: &Context, args: &PairArgs) -> error::Result<()> {
     let connected = connect(context).await?;
     let urls = server_urls(&connected.client, args.url.as_deref()).await?;
     let pairing = connected.client.server_pair().await?;
-    print(&links(&urls, &pairing.code, pairing.expires_in, pairing.id.is_some()))
+    let devices = pairing.experimental.as_ref().is_some_and(|exp| exp.id.is_some());
+    print(&links(&urls, &pairing.code, pairing.expires_in, devices))
 }
 
 async fn pair(local: &Local, args: &PairArgs) -> error::Result<()> {
@@ -84,7 +85,7 @@ async fn pair(local: &Local, args: &PairArgs) -> error::Result<()> {
         false => server_urls(&client, args.url.as_deref()).await?,
     };
     let pairing = client.server_pair().await?;
-    let devices = pairing.id.is_some();
+    let devices = pairing.experimental.as_ref().is_some_and(|exp| exp.id.is_some());
     print(&links(&urls, &pairing.code, pairing.expires_in, devices))?;
     if devices || args.remote || args.url.is_some() {
         return Ok(());

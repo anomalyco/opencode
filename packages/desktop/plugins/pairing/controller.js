@@ -832,11 +832,15 @@ function create(deps) {
                     dispatch({ type: "code.stale", attempt, pid: infoAfter ? pidAfter : null });
                     return;
                 }
+                const pairingId =
+                    pairing.experimental && typeof pairing.experimental.id === "string"
+                        ? pairing.experimental.id
+                        : null;
                 dispatch({
                     type: "code.loaded",
                     attempt,
-                    id: typeof pairing.id === "string" ? pairing.id : null,
-                    p2p: Boolean(pairing.id),
+                    id: pairingId,
+                    p2p: Boolean(pairingId),
                     code: pairing.code,
                     urls: Array.isArray(infoAfter.urls) ? infoAfter.urls : [],
                     hostname: typeof infoAfter.hostname === "string" ? infoAfter.hostname : null,

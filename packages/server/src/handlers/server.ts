@@ -49,13 +49,14 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
             paths: info.paths,
             capabilities: {
               persistentPty: PersistentPty.available,
+            },
+            experimental: {
               devices: {
                 management: true,
                 p2pPairing: deviceP2p.isAvailable() && (yield* denied) === undefined,
                 relays,
               },
             },
-            relays,
           }
         }),
       )
@@ -67,9 +68,9 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
           }
           const issued = yield* issuePairing(pairing, deviceP2p)
           return {
-            id: issued.id,
             code: issued.code,
             expires_in: issued.expires_in,
+            experimental: { id: issued.id },
           }
         }),
       )

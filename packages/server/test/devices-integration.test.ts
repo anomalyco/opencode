@@ -10,6 +10,7 @@ import { Machine } from "@opencode/core/machine/index"
 import { Link } from "@opencode/core/machine/link"
 import { CloseReason, type CloseReasonCode, P2p } from "@opencode/core/machine/p2p"
 import {
+  DEFAULT_RELAY_URL,
   MAX_FRAME_BYTES,
   type Binding,
   type BindOptions,
@@ -28,7 +29,7 @@ import { createRoutes } from "@opencode/server/routes"
 import { DeviceStreamTracker } from "@opencode/server/stream-tracker"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import type { LayerNode } from "@opencode/util/effect/layer-node"
-import { Cause, Context, Effect, Exit, Layer, Option, Queue, Scope, Stream, Tracer } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Option, Queue, Scope, Tracer } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -189,11 +190,15 @@ const bootRealEffectServer = Effect.fnUntraced(function* (options?: {
   readonly devicesFlag?: boolean
   readonly policyDeny?: boolean
   readonly overrides?: LayerNode.Replacements
+  readonly deviceRelays?: ReadonlyArray<string>
 }) {
   const tmp = yield* tmpdirScoped("opencode-devices-integration-")
   const devicesEnabled = options?.devicesFlag ?? true
   const configObj: Record<string, unknown> = {
-    experimental: { devices: devicesEnabled },
+    experimental: {
+      devices: devicesEnabled,
+      ...(options?.deviceRelays !== undefined ? { device_relays: options.deviceRelays } : {}),
+    },
     ...(options?.policyDeny
       ? { policies: [{ action: "experimental.server.pair", resource: "*", effect: "deny" }] }
       : {}),
@@ -238,6 +243,8 @@ const bootRealEffectServer = Effect.fnUntraced(function* (options?: {
     devices: Context.get(context, Devices.Service),
     pairing: Context.get(context, ServerPairing.Service),
     streamTracker: Context.get(context, DeviceStreamTracker.Service),
+    deviceP2p: Context.get(context, DeviceP2p.Service),
+    serverScope,
     req: (pathname: string, init?: RequestInit) =>
       Effect.promise(() => fetch(new URL(pathname, base), { redirect: "manual", ...init })),
   }
@@ -254,12 +261,15 @@ describe("Devices Phase 1 real Effect server integration", () => {
         const infoRes = yield* srv.req("/api/info", { headers: { authorization: PASSWORD_AUTH } })
         expect(infoRes.status).toBe(200)
         const info = (yield* Effect.promise(() => infoRes.json())) as {
-          capabilities?: { devices?: { management?: boolean; p2pPairing?: boolean; relays?: string[] } }
-          relays?: string[]
+          capabilities?: { persistentPty?: boolean; devices?: unknown }
+          experimental?: { devices?: { management?: boolean; p2pPairing?: boolean; relays?: string[] } }
+          relays?: unknown
         }
-        expect(info.capabilities?.devices?.management).toBe(true)
-        expect(typeof info.capabilities?.devices?.p2pPairing).toBe("boolean")
-        expect(Array.isArray(info.relays)).toBe(true)
+        expect(info.capabilities?.devices).toBeUndefined()
+        expect("relays" in info).toBe(false)
+        expect(info.experimental?.devices?.management).toBe(true)
+        expect(typeof info.experimental?.devices?.p2pPairing).toBe("boolean")
+        expect(Array.isArray(info.experimental?.devices?.relays)).toBe(true)
 
         // Issue 22-char pairing token.
         const pairRes = yield* srv.req("/api/pair", {
@@ -268,11 +278,13 @@ describe("Devices Phase 1 real Effect server integration", () => {
         })
         expect(pairRes.status).toBe(200)
         const pair = (yield* Effect.promise(() => pairRes.json())) as {
-          id: string
+          id?: string
           code: string
           expires_in: number
+          experimental?: { id?: string }
         }
-        expect(pair.id).toMatch(/^pair_/)
+        expect("id" in pair).toBe(false)
+        expect(pair.experimental?.id).toMatch(/^pair_/)
         expect("words" in pair).toBe(false)
         expect(pair.expires_in).toBe(300)
         expect(pair.code).toMatch(/^[A-Za-z0-9_-]{21}[AQgw]$/)
@@ -344,14 +356,18 @@ describe("Devices Phase 1 real Effect server integration", () => {
           method: "POST",
           headers: { authorization: PASSWORD_AUTH },
         })
-        const pair1 = (yield* Effect.promise(() => pair1Res.json())) as { id: string; code: string }
+        const pair1 = (yield* Effect.promise(() => pair1Res.json())) as {
+          code: string
+          experimental: { id: string }
+        }
+        const pair1Id = pair1.experimental.id
 
-        const pendingRes = yield* srv.req(`/api/experimental/pair/${pair1.id}`, {
+        const pendingRes = yield* srv.req(`/api/experimental/pair/${pair1Id}`, {
           headers: { authorization: PASSWORD_AUTH },
         })
         expect(pendingRes.status).toBe(200)
         expect(yield* Effect.promise(() => pendingRes.json())).toEqual({
-          data: { id: pair1.id, status: "pending" },
+          data: { id: pair1Id, status: "pending" },
         })
 
         const redeemRes = yield* srv.req(`/auth/connect/${pair1.code}?name=Tablet`, {
@@ -359,7 +375,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
         })
         expect(redeemRes.status).toBe(200)
 
-        const pairedRes = yield* srv.req(`/api/experimental/pair/${pair1.id}`, {
+        const pairedRes = yield* srv.req(`/api/experimental/pair/${pair1Id}`, {
           headers: { authorization: PASSWORD_AUTH },
         })
         expect(pairedRes.status).toBe(200)
@@ -376,20 +392,24 @@ describe("Devices Phase 1 real Effect server integration", () => {
           method: "POST",
           headers: { authorization: PASSWORD_AUTH },
         })
-        const pair2 = (yield* Effect.promise(() => pair2Res.json())) as { id: string; code: string }
+        const pair2 = (yield* Effect.promise(() => pair2Res.json())) as {
+          code: string
+          experimental: { id: string }
+        }
+        const pair2Id = pair2.experimental.id
 
-        const cancelRes = yield* srv.req(`/api/experimental/pair/${pair2.id}`, {
+        const cancelRes = yield* srv.req(`/api/experimental/pair/${pair2Id}`, {
           method: "DELETE",
           headers: { authorization: PASSWORD_AUTH },
         })
         expect(cancelRes.status).toBe(204)
 
-        const cancelledRes = yield* srv.req(`/api/experimental/pair/${pair2.id}`, {
+        const cancelledRes = yield* srv.req(`/api/experimental/pair/${pair2Id}`, {
           headers: { authorization: PASSWORD_AUTH },
         })
         expect(cancelledRes.status).toBe(200)
         expect(yield* Effect.promise(() => cancelledRes.json())).toEqual({
-          data: { id: pair2.id, status: "cancelled" },
+          data: { id: pair2Id, status: "cancelled" },
         })
 
         // Cancelled code can no longer be redeemed.
@@ -554,10 +574,10 @@ describe("Devices Phase 1 real Effect server integration", () => {
         expect(infoResp.status).toBe(200)
         const infoJson = JSON.parse(infoResp.body) as {
           version: string
-          capabilities?: { devices?: { management?: boolean } }
+          experimental?: { devices?: { management?: boolean } }
         }
         expect(infoJson.version).toBe("test-devices")
-        expect(infoJson.capabilities?.devices?.management).toBe(true)
+        expect(infoJson.experimental?.devices?.management).toBe(true)
 
         // Request 2 on the SAME keep-alive P2P Duplex: GET /api/experimental/device reports current: true.
         const listResp = yield* Effect.promise(async () => {
@@ -627,8 +647,10 @@ describe("Devices Phase 1 real Effect server integration", () => {
         id?: string
         code: string
         expires_in: number
+        experimental?: { id?: string }
       }
       expect(pair.id).toBeUndefined()
+      expect(pair.experimental?.id).toBeUndefined()
       expect(pair.code).toMatch(/^[A-Za-z0-9_-]{22}$/)
 
       const connectRes = yield* srv.req(`/auth/connect/${pair.code}`, {
@@ -835,12 +857,14 @@ describe("Devices Phase 1 real Effect server integration", () => {
       const srv = yield* bootRealEffectServer({ devicesFlag: true })
       const workerKey1 = new Uint8Array(randomBytes(32))
       const workerKey2 = new Uint8Array(randomBytes(32))
+      const workerKey1Hex = Buffer.from(workerKey1).toString("hex")
+      const workerKey2Hex = Buffer.from(workerKey2).toString("hex")
 
       // Password-only and legacy session callers are rejected with 403.
       const pwRes = yield* srv.req("/api/experimental/device/self/worker", {
         method: "POST",
         headers: { authorization: PASSWORD_AUTH, "content-type": "application/json" },
-        body: JSON.stringify({ key: Devices.encodePublicKey(workerKey1) }),
+        body: JSON.stringify({ key: workerKey1Hex }),
       })
       expect(pwRes.status).toBe(403)
 
@@ -848,43 +872,60 @@ describe("Devices Phase 1 real Effect server integration", () => {
       const legacyRes = yield* srv.req("/api/experimental/device/self/worker", {
         method: "POST",
         headers: { authorization: basicAuth(legacyToken), "content-type": "application/json" },
-        body: JSON.stringify({ key: Devices.encodePublicKey(workerKey1) }),
+        body: JSON.stringify({ key: workerKey1Hex }),
       })
       expect(legacyRes.status).toBe(403)
 
       const desktop = yield* attachDesktopP2p(srv)
 
-      // Bad key -> 400; claiming own client key -> 409.
+      // Bad key, base64url, or uppercase hex -> 400; claiming own client key -> 409.
       expect((yield* desktop.send("POST", "/api/experimental/device/self/worker", { key: "bad" })).status).toBe(400)
       expect(
         (
           yield* desktop.send("POST", "/api/experimental/device/self/worker", {
-            key: Devices.encodePublicKey(desktop.clientKey),
+            key: Devices.encodePublicKey(workerKey1),
+          })
+        ).status,
+      ).toBe(400)
+      expect(
+        (yield* desktop.send("POST", "/api/experimental/device/self/worker", { key: workerKey1Hex.toUpperCase() }))
+          .status,
+      ).toBe(400)
+      expect(
+        (
+          yield* desktop.send("POST", "/api/experimental/device/self/worker", {
+            key: Buffer.from(desktop.clientKey).toString("hex"),
           })
         ).status,
       ).toBe(409)
 
-      // Hex key registers cleanly; base64url retry is idempotent; new key rotates in place.
+      // Lowercase hex key registers cleanly; retry is idempotent; new key rotates in place.
       const reg = yield* desktop.send("POST", "/api/experimental/device/self/worker", {
-        key: Buffer.from(workerKey1).toString("hex"),
+        key: workerKey1Hex,
         name: "Dax MacBook",
         platform: "darwin/arm64",
       })
       expect(reg.status).toBe(200)
-      const regData = (JSON.parse(reg.body) as { data: { id: string; workerId: string; assignedName: string; serverPub: string } }).data
+      const regData = (
+        JSON.parse(reg.body) as {
+          data: { id: string; workerId: string; serverPub: string; relays: string[] }
+        }
+      ).data
       expect(regData.id).toBe(desktop.id)
       expect(regData.workerId).toBe("dax-macbook")
-      expect(regData.assignedName).toBe("dax-macbook")
-      expect(Devices.decodePublicKey(regData.serverPub)).toBeDefined()
+      expect("assignedName" in regData).toBe(false)
+      expect("relayUrls" in regData).toBe(false)
+      expect(regData.serverPub).toMatch(/^[0-9a-f]{64}$/)
+      expect(Array.isArray(regData.relays)).toBe(true)
 
       const retry = yield* desktop.send("POST", "/api/experimental/device/self/worker", {
-        key: Devices.encodePublicKey(workerKey1),
+        key: workerKey1Hex,
       })
       expect(retry.status).toBe(200)
       expect((JSON.parse(retry.body) as { data: { workerId: string } }).data.workerId).toBe("dax-macbook")
 
       const rotated = yield* desktop.send("POST", "/api/experimental/device/self/worker", {
-        key: Devices.encodePublicKey(workerKey2),
+        key: workerKey2Hex,
       })
       expect(rotated.status).toBe(200)
       expect((JSON.parse(rotated.body) as { data: { workerId: string } }).data.workerId).toBe("dax-macbook")
@@ -906,12 +947,12 @@ describe("Devices Phase 1 real Effect server integration", () => {
     Effect.gen(function* () {
       const srv = yield* bootRealEffectServer({ devicesFlag: true })
       const desktop = yield* attachDesktopP2p(srv)
-      const workerKey = new Uint8Array(randomBytes(32))
+      const workerKeyHex = randomBytes(32).toString("hex")
 
       expect(
         (
           yield* desktop.send("POST", "/api/experimental/device/self/worker", {
-            key: Devices.encodePublicKey(workerKey),
+            key: workerKeyHex,
           })
         ).status,
       ).toBe(200)
@@ -930,7 +971,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
       const tokenReg = yield* srv.req("/api/experimental/device/self/worker", {
         method: "POST",
         headers: { authorization: basicAuth(tokenClient.token), "content-type": "application/json" },
-        body: JSON.stringify({ key: Devices.encodePublicKey(new Uint8Array(randomBytes(32))) }),
+        body: JSON.stringify({ key: randomBytes(32).toString("hex") }),
       })
       expect(tokenReg.status).toBe(200)
       const tokenDel = yield* srv.req("/api/experimental/device/self/worker", {
@@ -941,7 +982,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
     }),
   )
 
-  it.live("8. linked worker update returns unified dev_* ID and DELETE /api/experimental/device/:id revokes both", () =>
+  it.live("8. linked worker connects over device/link and DELETE /api/experimental/device/:id revokes both", () =>
     Effect.gen(function* () {
       const srv = yield* bootRealEffectServer({ devicesFlag: true })
       const desktop = yield* attachDesktopP2p(srv)
@@ -949,13 +990,13 @@ describe("Devices Phase 1 real Effect server integration", () => {
       const workerIdentity = Identity.fromSeed(workerSeed)
 
       const reg = yield* desktop.send("POST", "/api/experimental/device/self/worker", {
-        key: Devices.encodePublicKey(workerIdentity.publicKey),
+        key: Buffer.from(workerIdentity.publicKey).toString("hex"),
         name: "Dax MacBook",
       })
       expect(reg.status).toBe(200)
-      const { workerId, serverPub } = (JSON.parse(reg.body) as { data: { workerId: string; serverPub: string } }).data
+      const { serverPub } = (JSON.parse(reg.body) as { data: { workerId: string; serverPub: string } }).data
 
-      // Connect the linked worker over /api/experimental/device/link and respond to update requests.
+      // Connect the linked worker over /api/experimental/device/link.
       const wsUrl = new URL("/api/experimental/device/link", srv.base)
       wsUrl.protocol = "ws:"
       const messages = yield* Queue.unbounded<Uint8Array, Cause.Done>()
@@ -983,7 +1024,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
           send: (message: Uint8Array) => Effect.sync(() => ws.send(new Uint8Array(message))),
         },
         {
-          home: Devices.decodePublicKey(serverPub)!,
+          home: new Uint8Array(Buffer.from(serverPub, "hex")),
           identity: workerIdentity,
         },
       )
@@ -997,16 +1038,6 @@ describe("Devices Phase 1 real Effect server integration", () => {
         processes: [],
         version: "0.3.0",
       })
-      yield* linked.messages.pipe(
-        Stream.runForEach((msg) =>
-          Effect.sync(() => {
-            if (msg.type === "update") {
-              linked.send({ type: "update", req: msg.req, ok: true, state: "up-to-date" })
-            }
-          }),
-        ),
-        Effect.forkScoped,
-      )
 
       // Wait until the unified row shows worker online.
       yield* Effect.gen(function* () {
@@ -1019,19 +1050,6 @@ describe("Devices Phase 1 real Effect server integration", () => {
         }
         throw new Error("Linked worker did not come online")
       })
-
-      // POST /api/experimental/device/:id/update returns unified dev_* ID whether addressed by dev_* or workerId.
-      for (const target of [desktop.id, workerId]) {
-        const res = yield* srv.req(`/api/experimental/device/${target}/update`, {
-          method: "POST",
-          headers: { authorization: PASSWORD_AUTH, "content-type": "application/json" },
-          body: JSON.stringify({ version: "0.3.0" }),
-        })
-        expect(res.status).toBe(200)
-        const body = (yield* Effect.promise(() => res.json())) as { data: { device: string; state: string } }
-        expect(body.data.device).toBe(desktop.id)
-        expect(body.data.state).toBe("up-to-date")
-      }
 
       // Atomic DELETE removes both client and linked worker and destroys the live duplex.
       const del = yield* srv.req(`/api/experimental/device/${desktop.id}`, {
@@ -1061,7 +1079,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
             DevicesFlag.Service,
             DevicesFlag.Service.of({
               enabled: Effect.sync(() => flagEnabled),
-              relays: Effect.succeed(false as const),
+              relays: Effect.succeed([] as const),
             }),
           ),
           deps: [],
@@ -1246,7 +1264,8 @@ describe("Devices Phase 1 real Effect server integration", () => {
         Effect.gen(function* () {
           const res = yield* srv.req("/api/pair", { method: "POST", headers: { authorization: PASSWORD_AUTH } })
           expect(res.status).toBe(200)
-          return (yield* Effect.promise(() => res.json())) as { id: string; code: string }
+          const body = (yield* Effect.promise(() => res.json())) as { code: string; experimental?: { id?: string } }
+          return { id: body.experimental!.id!, code: body.code }
         })
 
       // H6a: TokenResp send failure rolls back the newly enrolled device and cancels the invitation.
@@ -1312,7 +1331,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
       const desktop = yield* attachDesktopP2p(srv)
       const workerIdentity = Identity.fromSeed(new Uint8Array(randomBytes(32)))
       const reg = yield* desktop.send("POST", "/api/experimental/device/self/worker", {
-        key: Devices.encodePublicKey(workerIdentity.publicKey),
+        key: Buffer.from(workerIdentity.publicKey).toString("hex"),
         name: "h8-worker",
       })
       expect(reg.status).toBe(200)
@@ -1382,6 +1401,194 @@ describe("Devices Phase 1 real Effect server integration", () => {
       yield* bus.publish(ConfigEvent.Updated, {})
       yield* Effect.promise(() => onBindSignal.promise)
       expect(bindCount).toBe(2)
+    }),
+  )
+
+  it.live("10. PUT /api/experimental/device/self/key enforces guards, binds lazily, and upgrades each principal", () =>
+    Effect.gen(function* () {
+      const sampleKey = randomBytes(32).toString("hex")
+      const put = (
+        srv: { req: (pathname: string, init?: RequestInit) => Effect.Effect<Response> },
+        authorization: string,
+        body: Record<string, unknown>,
+      ) =>
+        srv.req("/api/experimental/device/self/key", {
+          method: "PUT",
+          headers: { authorization, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        })
+
+      // 404 when devices flag is off.
+      const offSrv = yield* bootRealEffectServer({ devicesFlag: false })
+      expect((yield* put(offSrv, PASSWORD_AUTH, { key: sampleKey })).status).toBe(404)
+
+      // 403 when remote-access/pairing policy denies.
+      const deniedSrv = yield* bootRealEffectServer({ devicesFlag: true, policyDeny: true })
+      expect((yield* put(deniedSrv, PASSWORD_AUTH, { key: sampleKey })).status).toBe(403)
+
+      // 503 when P2P is unavailable (not attached).
+      const srv = yield* bootRealEffectServer({ devicesFlag: true, deviceRelays: ["wss://relay.example/ws"] })
+      expect((yield* put(srv, PASSWORD_AUTH, { key: sampleKey })).status).toBe(503)
+
+      // Attach a minimal offline fake P2P binding to verify lazy ensureBound on first PUT self/key.
+      let bindCount = 0
+      const fakeBinding = {
+        bun: {
+          bind: async () => {
+            bindCount += 1
+            return {
+              id: "ep_test",
+              publicKey: new Uint8Array(32),
+              udpPort: 0,
+              udpPortV6: 0,
+              signal: {
+                authed: true,
+                id: "sig_test",
+                urls: ["wss://relay.example/ws"],
+                pairPublish: async (opts) => ({
+                  lookupPubHex: "00".repeat(32),
+                  seq: opts.seq,
+                  status: opts.status,
+                  ttlSecs: opts.ttlSecs ?? 300,
+                }),
+              },
+              connect: async () => {
+                throw new Error("unused")
+              },
+              accept: async () => null,
+              updateRelays: async () => {},
+              close: async () => {},
+            } satisfies PeerEndpoint
+          },
+          CloseReason,
+          MAX_FRAME_BYTES,
+          DEFAULT_RELAY_URL,
+          DEFAULT_STUN_ADDR: "stun.example:3478",
+        },
+        pair: {
+          TokenPairTable: class {
+            wipe() {}
+          } as unknown as new (maxActive?: number) => TokenPairTable,
+        },
+      } as unknown as Binding
+
+      yield* srv.deviceP2p
+        .attach({
+          emitConnection: (socket) => srv.rawServer.emit("connection", socket),
+          isServerReady: () => true,
+        })
+        .pipe(
+          Effect.provideService(P2p.Testing, { offline: false, load: async () => fakeBinding, watch: () => {} }),
+          Effect.provideService(Scope.Scope, srv.serverScope),
+        )
+      expect(srv.deviceP2p.isAvailable()).toBe(true)
+      expect(srv.deviceP2p.isBound()).toBe(false)
+      expect(bindCount).toBe(0)
+
+      // 400 on invalid / uppercase / base64url key.
+      expect((yield* put(srv, PASSWORD_AUTH, { key: "not-hex" })).status).toBe(400)
+      expect((yield* put(srv, PASSWORD_AUTH, { key: sampleKey.toUpperCase() })).status).toBe(400)
+      expect((yield* put(srv, PASSWORD_AUTH, { key: Devices.encodePublicKey(randomBytes(32)) })).status).toBe(400)
+
+      // client_token: binds key onto existing dev_* row, keeps token_hash, lazily binds P2P.
+      const tokenClient = yield* srv.devices.createTokenClient({ name: "My iPhone" })
+      const phoneKey = new Uint8Array(randomBytes(32))
+      const phoneKeyHex = Buffer.from(phoneKey).toString("hex")
+      const tokenRes = yield* put(srv, basicAuth(tokenClient.token), {
+        key: phoneKeyHex,
+        name: "Ignored Override",
+        platform: "ios",
+      })
+      expect(tokenRes.status).toBe(200)
+      expect(bindCount).toBe(1)
+      expect(srv.deviceP2p.isBound()).toBe(true)
+      const tokenBody = (yield* Effect.promise(() => tokenRes.json())) as {
+        data: { id: string; serverPub: string; relays: string[] }
+      }
+      expect(tokenBody.data.id).toBe(tokenClient.device.id)
+      expect(tokenBody.data.serverPub).toMatch(/^[0-9a-f]{64}$/)
+      expect(tokenBody.data.relays).toEqual(["wss://relay.example/ws"])
+      const stored = srv.devices.getClient(tokenClient.device.id)!
+      expect(stored.name).toBe("My iPhone")
+      expect(stored.platform).toBe("ios")
+      expect(stored.tokenHash).toBe(tokenClient.device.tokenHash)
+      expect(stored.key).toBe(Devices.encodePublicKey(phoneKey))
+
+      // Idempotent retry on same key; 409 on a different key for the same client_token.
+      expect((yield* put(srv, basicAuth(tokenClient.token), { key: phoneKeyHex })).status).toBe(200)
+      expect((yield* put(srv, basicAuth(tokenClient.token), { key: randomBytes(32).toString("hex") })).status).toBe(409)
+
+      // Another client_token cannot claim phoneKeyHex (409).
+      const otherToken = yield* srv.devices.createTokenClient({ name: "Other" })
+      expect((yield* put(srv, basicAuth(otherToken.token), { key: phoneKeyHex })).status).toBe(409)
+
+      // p2p_client: idempotent on own key, 409 on different key.
+      const desktop = yield* attachDesktopP2p(srv)
+      const desktopKeyHex = Buffer.from(desktop.clientKey).toString("hex")
+      const p2pSame = yield* desktop.send("PUT", "/api/experimental/device/self/key", { key: desktopKeyHex })
+      expect(p2pSame.status).toBe(200)
+      expect((JSON.parse(p2pSame.body) as { data: { id: string } }).data.id).toBe(desktop.id)
+      const p2pDiff = yield* desktop.send("PUT", "/api/experimental/device/self/key", {
+        key: randomBytes(32).toString("hex"),
+      })
+      expect(p2pDiff.status).toBe(409)
+
+      // Worker key conflict -> 409.
+      const workerKeyHex = randomBytes(32).toString("hex")
+      expect((yield* desktop.send("POST", "/api/experimental/device/self/worker", { key: workerKeyHex })).status).toBe(
+        200,
+      )
+      expect((yield* put(srv, basicAuth(otherToken.token), { key: workerKeyHex })).status).toBe(409)
+      expect((yield* put(srv, PASSWORD_AUTH, { key: workerKeyHex })).status).toBe(409)
+
+      // password: 409 on client_token-owned key; creates new dev_* row and retries idempotently for P2P-only row.
+      expect((yield* put(srv, PASSWORD_AUTH, { key: phoneKeyHex })).status).toBe(409)
+      const pwKeyHex = randomBytes(32).toString("hex")
+      const pwRes = yield* put(srv, PASSWORD_AUTH, { key: pwKeyHex, name: "  iPad  ", platform: "ios" })
+      expect(pwRes.status).toBe(200)
+      const pwId = ((yield* Effect.promise(() => pwRes.json())) as { data: { id: string } }).data.id
+      expect(pwId).toMatch(/^dev_/)
+      expect(srv.devices.getClient(pwId)?.name).toBe("iPad")
+      const pwRetry = yield* put(srv, PASSWORD_AUTH, { key: pwKeyHex })
+      expect(pwRetry.status).toBe(200)
+      expect(((yield* Effect.promise(() => pwRetry.json())) as { data: { id: string } }).data.id).toBe(pwId)
+
+      // legacy_session: creates new dev_* row and does NOT revoke the legacy session token.
+      const legacyToken = ServerAuth.issueSession({ password: Option.some(PASSWORD), username: "opencode" })!
+      const legacyKeyHex = randomBytes(32).toString("hex")
+      const legacyRes = yield* put(srv, basicAuth(legacyToken), { key: legacyKeyHex, platform: "android" })
+      expect(legacyRes.status).toBe(200)
+      expect((yield* srv.req("/api/info", { headers: { authorization: basicAuth(legacyToken) } })).status).toBe(200)
+
+      // HTTP fallback still works for tokenClient, and deleting the single dev_* row revokes both HTTP and P2P.
+      expect((yield* srv.req("/api/info", { headers: { authorization: basicAuth(tokenClient.token) } })).status).toBe(
+        200,
+      )
+      expect(
+        (
+          yield* srv.req(`/api/experimental/device/${tokenClient.device.id}`, {
+            method: "DELETE",
+            headers: { authorization: PASSWORD_AUTH },
+          })
+        ).status,
+      ).toBe(204)
+      expect((yield* srv.req("/api/info", { headers: { authorization: basicAuth(tokenClient.token) } })).status).toBe(
+        401,
+      )
+      expect(yield* srv.devices.lookupByKey(phoneKey)).toBeUndefined()
+
+      // device_relays: [] disables relays.
+      const noRelaySrv = yield* bootRealEffectServer({ devicesFlag: true, deviceRelays: [] })
+      yield* noRelaySrv.deviceP2p
+        .attach({
+          emitConnection: (socket) => noRelaySrv.rawServer.emit("connection", socket),
+          isServerReady: () => true,
+        })
+        .pipe(
+          Effect.provideService(P2p.Testing, { offline: false, load: async () => fakeBinding, watch: () => {} }),
+          Effect.provideService(Scope.Scope, noRelaySrv.serverScope),
+        )
+      expect(noRelaySrv.deviceP2p.relays()).toEqual([])
     }),
   )
 })

@@ -77,12 +77,10 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
       description:
         'How long a location can go without session activity before its services are unloaded. Running sessions and background jobs keep a location loaded. Set to false to never unload (default: "60 minutes")',
     }),
-  device_relays: Schema.Union([Schema.Array(Machine.RelayUrl), Schema.Literal(false)])
-    .pipe(optional)
-    .annotate({
-      description:
-        "Custom blood-p2p relay server URLs (`wss://` or `ws://`) for device P2P connections. Omit to use the default relay, set to `false` or `[]` to disable relays (direct UDP only), or provide one or more custom relay URLs.",
-    }),
+  device_relays: Schema.Array(Machine.RelayUrl).pipe(optional).annotate({
+    description:
+      "Custom blood-p2p relay server URLs (`wss://` or `ws://`) for device P2P connections. Omit to use the default relay, set to `[]` to disable relays (direct UDP only), or provide one or more custom relay URLs.",
+  }),
   policies: ConfigPolicy.Info.pipe(Schema.Array, optional).annotate({
     description: "Deprecated: use top-level policies. Ordered policies controlling access to configured resources",
   }),

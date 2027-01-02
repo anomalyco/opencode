@@ -13,7 +13,6 @@ use std::sync::OnceLock;
 use std::sync::mpsc::{Sender, channel};
 
 use opencode_kit::client::{Server, parse_p2p_url};
-use opencode_kit::servers::key::base64_url_decode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -162,11 +161,7 @@ fn decode_server_pub_bytes(raw: &str) -> Option<[u8; 32]> {
     if raw.is_empty() {
         return None;
     }
-    if let Ok(bytes) = opencode_p2p::hex_decode_exact::<32>(raw) {
-        return Some(bytes);
-    }
-    let bytes = base64_url_decode(raw)?;
-    <[u8; 32]>::try_from(bytes.as_slice()).ok()
+    opencode_p2p::hex_decode_exact::<32>(raw).ok()
 }
 
 fn decode_server_pub_hex(raw: Option<&str>) -> Option<String> {
@@ -250,9 +245,12 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| super::p2p_identity::local_platform());
 
+    let worker_pub_hex = decode_server_pub_hex(Some(&pk.pubkey))
+        .ok_or_else(|| "opencode-link pubkey did not return a 64-hex Ed25519 public key".to_owned())?;
+
     // 2. Register worker's public key under this paired client device.
     let body = json!({
-        "key": pk.pubkey,
+        "key": worker_pub_hex,
         "name": hostname,
         "platform": platform,
     });
@@ -280,12 +278,6 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
         rollback_enable(&server, None);
         return Err("server response missing data.workerId".to_owned());
     };
-    let assigned_name = data
-        .get("assignedName")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(worker_id);
     let resolved_pub = match resolve_server_pub(&server.base, server_pub_hex.as_deref(), data.get("serverPub")) {
         Ok(hex) => hex,
         Err(err) => {
@@ -295,7 +287,7 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
     };
 
     let first_relay = data
-        .get("relayUrls")
+        .get("relays")
         .and_then(Value::as_array)
         .and_then(|arr| arr.iter().filter_map(Value::as_str).map(str::trim).find(|s| !s.is_empty()))
         .map(str::to_owned)
@@ -312,7 +304,7 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
             "--relay",
             &first_relay,
             "--name",
-            assigned_name,
+            worker_id,
             "--device-id",
             worker_id,
             "--reload",

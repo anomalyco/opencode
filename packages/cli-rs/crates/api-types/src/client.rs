@@ -2083,6 +2083,26 @@ pub fn experimental_device_remove(input: &ExperimentalDeviceRemoveInput) -> Call
     call
 }
 
+/// `PUT /api/experimental/device/self/key` (`device.self.key`)
+pub fn experimental_device_self_key(input: &ExperimentalDeviceSelfKeyInput) -> Call<ExperimentalDeviceSelfKeyOutput> {
+    let mut call = Call::new(
+        "PUT",
+        "/api/experimental/device/self/key".to_owned(),
+        Reply::Data,
+        200,
+        &[400, 401, 403, 404, 409, 503],
+    );
+    call.object();
+    call.field("key", &input.key);
+    if let Some(value) = &input.name {
+        call.field("name", value);
+    }
+    if let Some(value) = &input.platform {
+        call.field("platform", value);
+    }
+    call
+}
+
 /// `POST /api/experimental/device/self/worker` (`device.self.worker.register`)
 pub fn experimental_device_self_worker_register(
     input: &ExperimentalDeviceSelfWorkerRegisterInput,
@@ -2108,20 +2128,6 @@ pub fn experimental_device_self_worker_register(
 /// `DELETE /api/experimental/device/self/worker` (`device.self.worker.remove`)
 pub fn experimental_device_self_worker_remove() -> Call<()> {
     Call::new("DELETE", "/api/experimental/device/self/worker".to_owned(), Reply::Empty, 204, &[400, 401, 403])
-}
-
-/// `POST /api/experimental/device/:id/update` (`device.update`)
-pub fn experimental_device_update(input: &ExperimentalDeviceUpdateInput) -> Call<ExperimentalDeviceUpdateOutput> {
-    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 403, 404, 409, 503]);
-    call.path = format!("/api/experimental/device/{}/update", call.param(&input.id));
-    call.object();
-    if let Some(value) = &input.version {
-        call.field("version", value);
-    }
-    if let Some(value) = &input.mode {
-        call.field("mode", value);
-    }
-    call
 }
 
 /// `POST /api/experimental/pair` (`pair.create`)
@@ -3736,6 +3742,14 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 ),
             )
         }
+        "experimental.device.self.key" => Some((|| {
+            Ok(experimental_device_self_key(&ExperimentalDeviceSelfKeyInput {
+                key: field(input, "key")?,
+                name: field(input, "name")?,
+                platform: field(input, "platform")?,
+            })
+            .cast())
+        })()),
         "experimental.device.self.worker.register" => Some((|| {
             Ok(experimental_device_self_worker_register(&ExperimentalDeviceSelfWorkerRegisterInput {
                 key: field(input, "key")?,
@@ -3745,14 +3759,6 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             .cast())
         })()),
         "experimental.device.self.worker.remove" => Some((|| Ok(experimental_device_self_worker_remove().cast()))()),
-        "experimental.device.update" => Some((|| {
-            Ok(experimental_device_update(&ExperimentalDeviceUpdateInput {
-                id: field(input, "id")?,
-                version: field(input, "version")?,
-                mode: field(input, "mode")?,
-            })
-            .cast())
-        })()),
         "experimental.pair.create" => Some((|| {
             Ok(experimental_pair_create(&ExperimentalPairCreateInput {
                 name: field(input, "name")?,

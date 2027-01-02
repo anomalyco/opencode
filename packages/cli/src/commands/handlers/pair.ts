@@ -84,7 +84,7 @@ export default Runtime.handler(
           urls,
           code: pairing.code,
           expiresIn: pairing.expires_in,
-          devices: Boolean(pairing.id),
+          devices: Boolean(pairing.experimental?.id),
         }),
       )
       return
@@ -108,7 +108,7 @@ export default Runtime.handler(
     if (input.remote) yield* ServiceConfig.assertRemoteAllowed(client)
     const urls = yield* pairingURLs(client, input)
     const pairing = yield* Effect.tryPromise({ try: () => client.server.pair(), catch: (cause) => cause })
-    const devices = Boolean(pairing.id)
+    const devices = Boolean(pairing.experimental?.id)
     process.stdout.write(
       formatPairOutput({
         urls,
