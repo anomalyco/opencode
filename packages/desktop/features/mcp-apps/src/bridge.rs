@@ -198,7 +198,7 @@ fn handle_request(
             srv.push_rpc(token, &rpc_result(id, json!({ "mode": "inline" })));
         }
         "ui/message" => {
-            return super::chat::handle_message(host, key, token, id, params, srv, tx);
+            return super::chat::handle_message(host, key, token, id, params, srv);
         }
         "ui/update-model-context" => {
             return super::chat::handle_update_model_context(host, key, token, id, params, srv);

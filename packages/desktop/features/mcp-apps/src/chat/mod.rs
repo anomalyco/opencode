@@ -1,12 +1,10 @@
 //! Host-side support for MCP Apps `ui/message` and `ui/update-model-context`.
 //!
-//! Stored in its own `Slot<McpAppChat>` (separate from `McpApps`) so composer chips and the
-//! confirmation card subscribe only to chat/context changes, never to view loads or resizes.
+//! Stored in its own `Slot<McpAppChat>` (separate from `McpApps`) so composer chips
+//! subscribe only to chat/context changes, never to view loads or resizes.
 
 mod chips;
-mod consent;
 mod parse;
-mod view;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -20,29 +18,30 @@ use opencode_kit::model::Delivery;
 use opencode_kit::prompt::{FileInput, Prompt};
 use opencode_kit::quote::{NoteComment, PromptComment};
 use opencode_kit::servers::ServerKey;
-use rune::{Key, KeyEvent, Tx, Waker};
-use rustc_hash::FxHashSet;
+use rune::{Tx, Waker};
 use serde_json::{Value, json};
 
 use super::host::McpAppsHost;
 use super::protocol::{RpcId, rpc_error, rpc_result};
 use super::server::McpAppHttpServer;
 use super::state::ViewKey;
-use consent::{ConsentEffect, ConsentEvent, ConsentState, PendingMessage, PurgeScope, Thumb, step_consent};
-use parse::{escape_attr, parse_message, parse_model_context, push_escaped_body, strip_bidi};
+use parse::{MessageImage, escape_attr, parse_message, parse_model_context, push_escaped_body, strip_bidi};
 
 pub use chips::composer_chips;
-pub use view::{render_dialog, render_dock};
-
-/// Overlay identifier registered on `ACTION_DIALOG` for `ui/message` consent.
-pub const OVERLAY_ID: &str = "dialog.mcp_app_message";
 
 const MAX_TOTAL_CONTEXT_BYTES: usize = 512 * 1024;
 const MAX_PENDING_CONTEXTS: usize = 64;
-const MAX_ALLOWED_SERVERS: usize = 128;
 const MAX_INFLIGHT_SENDS: usize = 8;
-pub(super) const CANCEL_KEY: &str = "mcp-app-msg-cancel";
-const THUMB_DECODE_PT: f32 = 160.0;
+
+/// A validated `ui/message` request on its way to the session.
+struct PendingMessage {
+    key: ViewKey,
+    token: String,
+    id: RpcId,
+    mcp_server: String,
+    text: String,
+    images: Vec<MessageImage>,
+}
 
 /// Latest pending `ui/update-model-context` snapshot retained for one view.
 #[derive(Clone, Debug)]
@@ -74,15 +73,12 @@ enum SendOutcome {
     Failed { mcp_server: String, error: String, taken: Vec<TakenContext> },
 }
 
-/// Process-window state slot for MCP App pending model contexts and `ui/message` consent.
+/// Process-window state slot for MCP App pending model contexts and in-flight `ui/message` sends.
 pub struct McpAppChat {
     contexts: HashMap<ViewKey, PendingContext>,
     context_bytes: usize,
     next_seq: u64,
     context_rev: u64,
-    allowed: FxHashSet<(ServerKey, String, String)>,
-    consent: ConsentState,
-    next_attempt: u64,
     send_tx: mpsc::Sender<SendOutcome>,
     send_rx: mpsc::Receiver<SendOutcome>,
     send_ready: Arc<AtomicUsize>,
@@ -98,9 +94,6 @@ impl Default for McpAppChat {
             context_bytes: 0,
             next_seq: 1,
             context_rev: 0,
-            allowed: FxHashSet::default(),
-            consent: ConsentState::Idle,
-            next_attempt: 1,
             send_tx,
             send_rx,
             send_ready: Arc::new(AtomicUsize::new(0)),
@@ -113,10 +106,6 @@ impl Default for McpAppChat {
 impl McpAppChat {
     pub fn set_waker(&mut self, waker: Waker) {
         self.waker = Some(Arc::new(move || waker()));
-    }
-
-    pub fn is_asking(&self) -> bool {
-        matches!(self.consent, ConsentState::Asking { .. })
     }
 
     pub fn has_any_context(&self) -> bool {
@@ -212,23 +201,9 @@ impl McpAppChat {
             .contexts
             .capacity()
             .saturating_mul(size_of::<(ViewKey, PendingContext)>() + 1)
-            .saturating_add(self.context_bytes)
-            .saturating_add(
-                self.allowed.capacity().saturating_mul(size_of::<(ServerKey, String, String)>() + 1),
-            );
+            .saturating_add(self.context_bytes);
         for k in self.contexts.keys() {
             total = total.saturating_add(k.session.capacity()).saturating_add(k.tab_id.capacity());
-        }
-        for (_, sid, srv) in &self.allowed {
-            total = total.saturating_add(sid.capacity()).saturating_add(srv.capacity());
-        }
-        if let ConsentState::Asking { current, queued } = &self.consent {
-            total = total
-                .saturating_add(current.estimated_bytes())
-                .saturating_add(queued.capacity().saturating_mul(size_of::<PendingMessage>()));
-            for q in queued {
-                total = total.saturating_add(q.estimated_bytes());
-            }
         }
         total
     }
@@ -336,9 +311,8 @@ pub(super) fn handle_message(
     id: &RpcId,
     params: Option<&Value>,
     srv: &McpAppHttpServer,
-    tx: &mut Tx,
 ) -> bool {
-    let Some((mcp_server, resource_uri)) = view_origin(host, key) else {
+    let Some((mcp_server, _)) = view_origin(host, key) else {
         srv.push_rpc(token, &rpc_result(id, json!({ "isError": true })));
         return false;
     };
@@ -353,90 +327,17 @@ pub(super) fn handle_message(
         srv.push_rpc(token, &rpc_result(id, json!({ "isError": true })));
         return false;
     }
-    let allowed = host
-        .mcp_app_chat_untracked()
-        .allowed
-        .contains(&(key.server.clone(), key.session.clone(), mcp_server.clone()));
-    let attempt = {
-        let chat = host.mcp_app_chat_mut();
-        let a = chat.next_attempt;
-        chat.next_attempt = chat.next_attempt.wrapping_add(1).max(1);
-        a
-    };
-    let msg = Box::new(PendingMessage {
-        attempt,
-        key: key.clone(),
-        token: token.to_owned(),
-        id: id.clone(),
-        mcp_server,
-        resource_uri,
-        text: parsed.text,
-        images: parsed.images,
-        thumbs: Vec::new(),
-    });
-    if allowed {
-        return dispatch_send(host, *msg);
-    }
-    let effects = step_consent(&mut host.mcp_app_chat_mut().consent, ConsentEvent::Request(msg));
-    let opened = effects.iter().any(|e| matches!(e, ConsentEffect::FocusCancel));
-    run_effects(host, effects, Some(tx));
-    if opened {
-        tx.animated();
-    }
-    opened
-}
-
-/// Starts decoding small previews for the request being asked. Bytes that aren't a raster
-/// image keep a plain attachment label.
-fn prepare_thumbs(host: &mut dyn McpAppsHost) {
-    let ConsentState::Asking { current, .. } = &host.mcp_app_chat_untracked().consent else { return };
-    if current.images.is_empty() || !current.thumbs.is_empty() {
-        return;
-    }
-    let cache = host.image_cache();
-    let scale = host.view_scale().max(1.0);
-    let thumbs = current
-        .images
-        .iter()
-        .map(|img| {
-            let info = rune::probe_raster(&img.bytes, rune::ImageLimits::new()).ok()?;
-            let image = cache.load_scaled(Arc::clone(&img.bytes), THUMB_DECODE_PT, scale);
-            Some(Thumb { image, size: info.upright_size.unwrap_or(info.encoded_size) })
-        })
-        .collect();
-    if let ConsentState::Asking { current, .. } = &mut host.mcp_app_chat_mut().consent {
-        current.thumbs = thumbs;
-    }
-}
-
-fn run_effects(host: &mut dyn McpAppsHost, effects: Vec<ConsentEffect>, mut tx: Option<&mut Tx>) {
-    for effect in effects {
-        match effect {
-            ConsentEffect::FocusCancel => {
-                prepare_thumbs(host);
-                if let Some(tx) = tx.as_deref_mut() {
-                    if is_docked(host) {
-                        host.consent_dock_changed(true, tx);
-                    }
-                    tx.focus_when_shown(CANCEL_KEY, false);
-                }
-            }
-            ConsentEffect::Reject { token, id } => {
-                if let Some(srv) = McpAppHttpServer::try_global() {
-                    srv.push_rpc(&token, &rpc_result(&id, json!({ "isError": true })));
-                }
-            }
-            ConsentEffect::Send { msg, allow_session } => {
-                if allow_session {
-                    let chat = host.mcp_app_chat_mut();
-                    if chat.allowed.len() < MAX_ALLOWED_SERVERS {
-                        chat.allowed.insert((msg.key.server.clone(), msg.key.session.clone(), msg.mcp_server.clone()));
-                    }
-                }
-                dispatch_send(host, *msg);
-            }
-        }
-    }
+    dispatch_send(
+        host,
+        PendingMessage {
+            key: key.clone(),
+            token: token.to_owned(),
+            id: id.clone(),
+            mcp_server,
+            text: parsed.text,
+            images: parsed.images,
+        },
+    )
 }
 
 fn dispatch_send(host: &mut dyn McpAppsHost, msg: PendingMessage) -> bool {
@@ -609,142 +510,45 @@ pub fn remove_context(host: &mut dyn McpAppsHost, key: &ViewKey) {
     }
 }
 
-/// Cancels pending `ui/message` prompts for removed views; keeps pending model contexts so an
-/// LRU-evicted view's latest selection still travels with the session's next prompt.
-pub(super) fn on_views_removed(host: &mut dyn McpAppsHost, keys: &[ViewKey]) {
-    if keys.is_empty() || !host.try_mcp_app_chat_untracked().is_some_and(McpAppChat::is_asking) {
-        return;
-    }
-    let effects = step_consent(&mut host.mcp_app_chat_mut().consent, ConsentEvent::Purge(PurgeScope::Views(keys)));
-    run_effects(host, effects, None);
-}
-
 pub fn forget_session_on(host: &mut dyn McpAppsHost, server: &ServerKey, sid: &str) {
-    let needs = host.try_mcp_app_chat_untracked().is_some_and(|c| {
-        c.is_asking()
-            || c.contexts.keys().any(|k| k.server == *server && k.session == sid)
-            || c.allowed.iter().any(|(s, id, _)| s == server && id == sid)
-    });
+    let needs = host
+        .try_mcp_app_chat_untracked()
+        .is_some_and(|c| c.contexts.keys().any(|k| k.server == *server && k.session == sid));
     if !needs {
         return;
     }
-    let effects = {
-        let chat = host.mcp_app_chat_mut();
-        chat.retain_contexts(|k| !(k.server == *server && k.session == sid));
-        chat.allowed.retain(|(s, id, _)| !(s == server && id == sid));
-        step_consent(&mut chat.consent, ConsentEvent::Purge(PurgeScope::Session(server, sid)))
-    };
-    run_effects(host, effects, None);
+    host.mcp_app_chat_mut().retain_contexts(|k| !(k.server == *server && k.session == sid));
 }
 
 pub fn on_flag_disabled(host: &mut dyn McpAppsHost, server: &ServerKey) {
-    let needs = host.try_mcp_app_chat_untracked().is_some_and(|c| {
-        c.is_asking()
-            || c.contexts.keys().any(|k| k.server == *server)
-            || c.allowed.iter().any(|(s, _, _)| s == server)
-    });
+    let needs = host.try_mcp_app_chat_untracked().is_some_and(|c| c.contexts.keys().any(|k| k.server == *server));
     if !needs {
         return;
     }
-    let effects = {
-        let chat = host.mcp_app_chat_mut();
-        chat.retain_contexts(|k| k.server != *server);
-        chat.allowed.retain(|(s, _, _)| s != server);
-        step_consent(&mut chat.consent, ConsentEvent::Purge(PurgeScope::Server(server)))
-    };
-    run_effects(host, effects, None);
+    host.mcp_app_chat_mut().retain_contexts(|k| k.server != *server);
 }
 
 pub fn close_all(host: &mut dyn McpAppsHost) {
-    let needs = host
-        .try_mcp_app_chat_untracked()
-        .is_some_and(|c| c.is_asking() || !c.contexts.is_empty() || !c.allowed.is_empty());
+    let needs = host.try_mcp_app_chat_untracked().is_some_and(|c| !c.contexts.is_empty());
     if !needs {
         return;
     }
-    let effects = {
-        let chat = host.mcp_app_chat_mut();
-        chat.contexts.clear();
-        chat.context_bytes = 0;
-        chat.bump_context_rev();
-        chat.allowed.clear();
-        step_consent(&mut chat.consent, ConsentEvent::Purge(PurgeScope::All))
-    };
-    run_effects(host, effects, None);
+    let chat = host.mcp_app_chat_mut();
+    chat.contexts.clear();
+    chat.context_bytes = 0;
+    chat.bump_context_rev();
 }
 
 pub fn on_rest(host: &mut dyn McpAppsHost) {
-    let shrink = host.try_mcp_app_chat_untracked().is_some_and(|c| {
-        c.contexts.capacity() > c.contexts.len().max(8) * 2 || c.allowed.capacity() > c.allowed.len().max(8) * 2
-    });
+    let shrink = host
+        .try_mcp_app_chat_untracked()
+        .is_some_and(|c| c.contexts.capacity() > c.contexts.len().max(8) * 2);
     if !shrink {
         return;
     }
     let chat = host.mcp_app_chat_mut();
-    let ct = chat.contexts.len().max(8);
-    if chat.contexts.capacity() > ct * 2 {
-        chat.contexts.shrink_to(ct);
+    let target = chat.contexts.len().max(8);
+    if chat.contexts.capacity() > target * 2 {
+        chat.contexts.shrink_to(target);
     }
-    let at = chat.allowed.len().max(8);
-    if chat.allowed.capacity() > at * 2 {
-        chat.allowed.shrink_to(at);
-    }
-}
-
-/// Whether the request being asked shows in the open session's composer dock rather than in
-/// the fallback dialog.
-pub fn is_docked(host: &dyn McpAppsHost) -> bool {
-    let Some(ConsentState::Asking { current, .. }) = host.try_mcp_app_chat_untracked().map(|c| &c.consent) else {
-        return false;
-    };
-    host.is_active_session(&current.key.server, &current.key.session) && host.consent_dock_available()
-}
-
-/// Non-zero while a docked request shows; changes whenever what it draws changes.
-pub fn dock_stamp(host: &dyn McpAppsHost) -> u64 {
-    if !is_docked(host) {
-        return 0;
-    }
-    let chat = host.mcp_app_chat_untracked();
-    let ConsentState::Asking { current, queued } = &chat.consent else { return 0 };
-    let mut h = DefaultHasher::new();
-    (current.attempt, queued.len(), chat.context_rev).hash(&mut h);
-    h.finish().max(1)
-}
-
-/// Moves keyboard focus to the safe answer of the request being asked.
-pub fn focus_cancel(tx: &mut Tx) {
-    tx.focus_when_shown(CANCEL_KEY, tx.focus_visible());
-}
-
-fn answer(host: &mut dyn McpAppsHost, event: ConsentEvent<'_>, tx: &mut Tx) {
-    tx.animated();
-    let was_docked = is_docked(host);
-    let effects = step_consent(&mut host.mcp_app_chat_mut().consent, event);
-    if was_docked && !is_docked(host) {
-        host.consent_dock_changed(false, tx);
-    }
-    run_effects(host, effects, Some(tx));
-}
-
-pub(super) fn approve(host: &mut dyn McpAppsHost, attempt: u64, allow_session: bool, tx: &mut Tx) {
-    answer(host, ConsentEvent::Approve { attempt, allow_session }, tx);
-}
-
-pub(super) fn decline(host: &mut dyn McpAppsHost, attempt: u64, tx: &mut Tx) {
-    answer(host, ConsentEvent::Decline { attempt }, tx);
-}
-
-pub fn decline_current(host: &mut dyn McpAppsHost, tx: &mut Tx) {
-    if host.try_mcp_app_chat_untracked().is_some_and(McpAppChat::is_asking) {
-        answer(host, ConsentEvent::DeclineCurrent, tx);
-    }
-}
-
-pub fn handle_key(host: &mut dyn McpAppsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.key == Key::Escape && host.try_mcp_app_chat_untracked().is_some_and(McpAppChat::is_asking) {
-        decline_current(host, tx);
-        return true;
-    }
-    false
 }

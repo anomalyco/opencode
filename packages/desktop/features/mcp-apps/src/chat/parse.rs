@@ -91,7 +91,7 @@ pub(super) fn parse_message(params: Option<&Value>) -> Result<ParsedMessage, &'s
             _ => return Err("Unsupported content block type"),
         }
     }
-    // Strip hidden formatting/tag characters at the boundary so approved preview matches sent text.
+    // Strip hidden formatting/tag characters at the boundary.
     let joined = strip_bidi(&texts.join("\n\n"), true);
     let text = if joined.trim().is_empty() { String::new() } else { joined };
     if text.is_empty() && images.is_empty() {
