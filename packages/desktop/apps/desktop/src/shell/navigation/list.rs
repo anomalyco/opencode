@@ -577,7 +577,10 @@ pub fn view(s: &App, p: &Pal) -> El {
     // The clip reaches into the sidebar's start padding, as side tabs' sections' does. No scroll
     // anchoring, as side tabs have none: holding the top row in place scrolled at once under a
     // row leaving above it, cancelling its glide.
-    let viewport = group_drag::viewport(s, col().grow(1.0).shrink().min_h(0.0).ml(-GUTTER));
+    let viewport = group_drag::viewport(
+        s,
+        col().grow(1.0).shrink().min_h(0.0).ml(-GUTTER).overscroll_behavior(rune::OverscrollBehavior::None),
+    );
     let scroller = opencode_ui::scroller::scroller(SCROLL_KEY).hidden(viewport, col().key(GUTTER_KEY).w_full().pl(GUTTER).child(body));
 
     let shelf = shelf_idx.map(|idx| {
@@ -598,7 +601,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         if !sec.rows.is_empty() {
             let rows = render_section_rows(s, p, sec, input.selected.as_deref(), shown, &input.servers, &settings.row_actions, shortcuts);
             tray = tray.child(opencode_ui::scroller::scroller(SHELF_SCROLL_KEY).hidden(
-                col().w_full().shrink().min_h(0.0).pl(INSET_START).pr(INSET_END + GAP_ROOM),
+                col().w_full().shrink().min_h(0.0).pl(INSET_START).pr(INSET_END + GAP_ROOM).overscroll_behavior(rune::OverscrollBehavior::None),
                 rows,
             ));
         }

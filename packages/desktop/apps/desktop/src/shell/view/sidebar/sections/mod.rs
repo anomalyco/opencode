@@ -385,7 +385,8 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
             let bot_dist = if at.max[1] > 0.0 { at.max[1] - at.offset[1] } else { 0.0 };
             top_cb.set(fade_height_frac(top_dist));
             bot_cb.set(fade_height_frac(bot_dist));
-        });
+        })
+        .overscroll_behavior(rune::OverscrollBehavior::None);
     let scroll = session_view::scroller::scroller(sec::SCROLL_KEY)
         .bar(session_view::scroller::Bar::Hidden)
         .build::<App>(p, viewport, col().key("gutter").w_full().pl(GUTTER).child(content));
