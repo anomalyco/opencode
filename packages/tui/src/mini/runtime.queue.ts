@@ -254,6 +254,7 @@ export async function runPromptQueue(input: QueueInput): Promise<void> {
     }
 
     const active = state.active
+    const delivery = prompt.delivery ?? "queue"
     if (
       active &&
       active.mode !== "shell" &&
@@ -261,12 +262,13 @@ export async function runPromptQueue(input: QueueInput): Promise<void> {
       prompt.command?.source !== "skill" &&
       !isNewCommand(prompt.text) &&
       !isCompactCommand(prompt.text) &&
-      !state.queue.some((item) => item.mode !== "shell" && (isNewCommand(item.text) || isCompactCommand(item.text)))
+      !state.queue.some((item) => item.mode !== "shell" && (isNewCommand(item.text) || isCompactCommand(item.text))) &&
+      // A queued prompt must not overtake local work submitted before it, such as a shell command.
+      (delivery === "steer" || state.queue.length === 0)
     ) {
       const sent = { ...prompt, messageID: SessionMessage.ID.create() }
       const admission = state.admission
       admissionVersion += 1
-      const delivery = prompt.delivery ?? "queue"
       input.onSend?.(sent, false)
       admissions = admissions
         .then(() => admission)
