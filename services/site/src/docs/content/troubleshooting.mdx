@@ -112,6 +112,22 @@ grep 'role=server' ~/.local/share/opencode/log/opencode.log
 grep 'run=8fc3b1d5' ~/.local/share/opencode/log/opencode.log
 ```
 
+In PowerShell, use the path to your log file in place of the example below. Press `Ctrl+C` to stop following the log.
+
+```powershell
+# Point to the log file for this installation.
+$log = Join-Path $HOME ".local/share/opencode/log/opencode.log"
+# Show the last ten lines and wait for new entries.
+Get-Content -LiteralPath $log -Tail 10 -Wait
+```
+
+To inspect existing entries for one server run, replace the example ID with the one from your log:
+
+```powershell
+# Keep only server entries, then filter those entries by run ID.
+Select-String -LiteralPath $log -SimpleMatch "role=server" | Where-Object { $_.Line.Contains("run=8fc3b1d5") }
+```
+
 ## Export logs
 
 In the desktop app, you can bundle recent diagnostics and redacted logs into one ZIP archive for a bug report.
