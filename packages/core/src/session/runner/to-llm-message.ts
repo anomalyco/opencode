@@ -202,12 +202,16 @@ const toolInput = (tool: SessionMessage.AssistantTool) =>
     ? Option.getOrElse(decodeToolInput(tool.state.input), () => tool.state.input)
     : tool.state.input
 
-const toolCall = (tool: SessionMessage.AssistantTool, native: NativeMetadata | undefined): ToolCallPart =>
+const toolCall = (
+  tool: SessionMessage.AssistantTool,
+  native: NativeMetadata | undefined,
+  providerExecuted = tool.executed,
+): ToolCallPart =>
   ToolCallPart.make({
     id: tool.id,
     name: tool.name,
     input: toolInput(tool),
-    providerExecuted: tool.executed,
+    providerExecuted,
     native,
   })
 
@@ -221,14 +225,19 @@ const completedResult = (content: SessionMessage.ToolStateCompleted["content"], 
   return { type: "text" as const, value: single.text }
 }
 
-const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata | undefined, jsonResult = false) => {
+const toolResult = (
+  tool: SessionMessage.AssistantTool,
+  native: NativeMetadata | undefined,
+  jsonResult = false,
+  providerExecuted = tool.executed,
+) => {
   if (tool.state.status === "completed") {
     // TODO: Materialize remote and managed URIs before provider-history lowering.
     return ToolResultPart.make({
       id: tool.id,
       name: tool.name,
       result: completedResult(tool.state.content, jsonResult),
-      providerExecuted: tool.executed,
+      providerExecuted,
       native,
     })
   }
@@ -238,7 +247,7 @@ const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata |
       name: tool.name,
       result: { error: tool.state.error, content: tool.state.content ?? [] },
       resultType: "error",
-      providerExecuted: tool.executed,
+      providerExecuted,
       native,
     })
   }
@@ -311,17 +320,22 @@ const assistant = (
           ? [{ type: "reasoning", text: item.text }]
           : []
     }
-    const hostedJson = item.executed === true && item.native?.[HOSTED_JSON_RESULT_KEY] === true
+    const hosted = item.executed === true && sameProvider
+    const hostedJson = hosted && item.native?.[HOSTED_JSON_RESULT_KEY] === true
     const toolNative = stripHostedJsonMarker(item.native)
     // Call-side metadata is model-scoped proof of generation (Gemini thought
     // signatures, OpenAI encrypted reasoning): only the producing model may
     // replay it.
-    const call = toolCall(item, canReplay ? nativeMetadata(metadataKey, toolNative) : undefined)
-    if (item.executed !== true) return [call]
+    const call = toolCall(
+      item,
+      canReplay ? nativeMetadata(metadataKey, toolNative) : undefined,
+      item.executed === true && !sameProvider ? false : item.executed,
+    )
+    if (!hosted) return [call]
     // Hosted tools (e.g. google_search) run inside the provider, so their
     // native data is provider-format result data rather than model-scoped
     // proof: it stays replayable across models of the same provider.
-    const result = toolResult(item, sameProvider ? nativeMetadata(metadataKey, toolNative) : undefined, hostedJson)
+    const result = toolResult(item, nativeMetadata(metadataKey, toolNative), hostedJson)
     return result ? [call, result] : [call]
   })
   const meaningful = content.filter((part) => {
@@ -330,8 +344,17 @@ const assistant = (
     return part.text !== "" || (part.native !== undefined && Object.keys(part.native).length > 0)
   })
   const results = items
-    .filter((item): item is SessionMessage.AssistantTool => item.type === "tool" && item.executed !== true)
-    .map((item) => toolResult(item, canReplay ? nativeMetadata(metadataKey, item.native) : undefined))
+    .filter(
+      (item): item is SessionMessage.AssistantTool => item.type === "tool" && (item.executed !== true || !sameProvider),
+    )
+    .map((item) =>
+      toolResult(
+        item,
+        canReplay ? nativeMetadata(metadataKey, item.native) : undefined,
+        false,
+        item.executed === true && !sameProvider ? false : item.executed,
+      ),
+    )
     .filter((message) => message !== undefined)
     .map(Message.tool)
   if (meaningful.length === 0) return results
