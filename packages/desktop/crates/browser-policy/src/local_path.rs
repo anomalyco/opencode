@@ -88,9 +88,8 @@ fn is_raw_unc_href_inner(href: &str) -> bool {
     if has_unc_or_device_prefix(trimmed) || is_unc_file_uri(trimmed) {
         return true;
     }
-    // RFC 6068 §5 writes `mailto:` body line breaks as `%0D%0A`, which `classify_app_link`
-    // allows; mask them for this decoded-control check only, so NUL/bidi/other controls still fail.
-    let decoded = percent_decode_ascii(&crate::app_links::mask_mailto_body_line_breaks(trimmed));
+    // Only the validation copy masks line breaks in web queries and mail bodies.
+    let decoded = percent_decode_ascii(&crate::app_links::mask_line_breaks(trimmed));
     if decoded != trimmed {
         if has_control_or_bidi(&decoded) {
             return true;
@@ -208,6 +207,10 @@ pub fn is_macos_bundle_path(path: &str) -> bool {
     let trimmed = path.trim_end_matches(['/', '\\']);
     let lower = trimmed.to_ascii_lowercase();
     BUNDLES.iter().any(|ext| lower.ends_with(ext))
+}
+
+pub(super) fn has_encoded_control_or_bidi(value: &str) -> bool {
+    value.contains('%') && has_control_or_bidi(&percent_decode_ascii(value))
 }
 
 fn has_control_or_bidi(s: &str) -> bool {

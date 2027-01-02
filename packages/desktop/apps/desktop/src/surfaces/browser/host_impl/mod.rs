@@ -69,8 +69,8 @@ impl BrowserLinksHost for App {
         App::external_url_allowed_for_session(self, sid, url)
     }
 
-    fn open_external_url(&mut self, tx: &mut Tx, url: &str) {
-        crate::open_in::open_external(tx, url);
+    fn open_external_url(&mut self, tx: &mut Tx, url: &str) -> bool {
+        crate::open_in::open_external(tx, url)
     }
 
     fn is_same_server_artifact_link(&self, sid: Option<&str>, url: &str) -> bool {

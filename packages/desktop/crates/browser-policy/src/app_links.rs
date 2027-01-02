@@ -56,14 +56,17 @@ const DENIED: &[&str] = &[
 /// (`"%1"` substitution), `/usr/bin/open`, or `xdg-open` can ever break out of quotes or inject
 /// command-line flags. Applies uniformly to EVERY scheme.
 ///
-/// One exemption: in a `mailto:` URI's literal `body` field, `%0D%0A` (RFC 6068 §5's way to write
+/// In HTTP(S) queries and a `mailto:` URI's literal `body` field, `%0D%0A` (RFC 6068 §5's way to write
 /// a line break) and bare `%0A` are masked as `%20` for validation only. They stay ASCII
 /// characters, so they cannot break out of quotes or start a flag; a lone `%0D` is still refused.
 pub fn is_strict_rfc3986_uri(value: &str) -> bool {
     if value.is_empty() || value.len() > 2048 {
         return false;
     }
-    let value = mask_mailto_body_line_breaks(value);
+    valid_uri_chars(&mask_line_breaks(value))
+}
+
+fn valid_uri_chars(value: &str) -> bool {
     let bytes = value.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -139,7 +142,7 @@ pub fn classify_app_link(value: &str, source: AppSchemeSource) -> Option<AppSche
         // RFC 6068 §5 line breaks (`%0D%0A`) are allowed in the `body` value only.
         if tail.is_empty()
             || tail.starts_with("//")
-            || percent_decode_strict(&mask_mailto_body_line_breaks(value)[colon + 1..]).is_none()
+            || percent_decode_strict(&mask_line_breaks(value)[colon + 1..]).is_none()
         {
             return None;
         }
@@ -184,13 +187,13 @@ pub fn is_page_only_app_scheme(value: &str) -> bool {
 /// `System:OpenExternal`): strictly RFC 3986 credential-free `http:`/`https:` or RFC 6068
 /// allow-listed `mailto:`. Nothing outside this allow-list may reach the OS unconfirmed.
 pub fn is_safe_os_external_url(value: &str) -> bool {
-    if !is_strict_rfc3986_uri(value) || has_unsafe_chars(value) {
-        return false;
-    }
-    let is_http = value.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"))
-        || value.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"));
-    if is_http {
-        return crate::destination_origin(value).is_some();
+    if crate::split_http_scheme(value).is_some() {
+        // Match Rune open_url::MAX_LEN for prefilled web forms. App schemes keep their own limit.
+        if value.len() > 8192 || crate::destination_origin(value).is_none() {
+            return false;
+        }
+        let masked = mask_line_breaks(value);
+        return valid_uri_chars(&masked) && !crate::local_path::has_encoded_control_or_bidi(&masked);
     }
     if value.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:")) {
         return classify_app_link(value, AppSchemeSource::Conversation) == Some(AppSchemeAction::Mail);
@@ -250,12 +253,11 @@ fn has_unsafe_chars(value: &str) -> bool {
     })
 }
 
-/// For validation only: in a `mailto:` URI, replaces each `%0D%0A` or `%0A` in the value of a
-/// literal `body` field with `%20` (same length, so byte offsets stay valid); a lone `%0D` is
-/// left for the caller to refuse. Every other field, the address and the fragment are left as
-/// they are, so line breaks there are still refused. Allocates only when a mask is needed.
-pub(crate) fn mask_mailto_body_line_breaks(value: &str) -> std::borrow::Cow<'_, str> {
-    if !value.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:")) {
+/// Mask encoded LF and CRLF as spaces for validation only. Keep the original URL for
+/// opening, and leave lone CR, paths, fragments and mail headers subject to the usual checks.
+pub(crate) fn mask_line_breaks(value: &str) -> std::borrow::Cow<'_, str> {
+    let web = crate::split_http_scheme(value).is_some();
+    if !web && !value.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:")) {
         return std::borrow::Cow::Borrowed(value);
     }
     // The fragment is not part of the query, even when it contains a `?`.
@@ -265,46 +267,34 @@ pub(crate) fn mask_mailto_body_line_breaks(value: &str) -> std::borrow::Cow<'_, 
     };
     let bytes = value.as_bytes();
     let mut out: Option<Vec<u8>> = None;
-    let mut start = q + 1;
-    while start < end {
-        // Fields split on `&` only (RFC 6068 §2, as mail clients read them): a `;` stays in the
-        // field, so `subject=a;body=%0D%0A` is one `subject` value and its line break is refused.
-        let stop = value[start..end].find('&').map_or(end, |i| start + i);
-        let pair = &value[start..stop];
-        if let Some((key, _)) = pair.split_once('=')
-            && key.eq_ignore_ascii_case("body")
-        {
-            let value_start = start + key.len() + 1;
-            // Stop at a literal `;` so handlers that split on `;` cannot read a masked line break
-            // in a following field.
-            let value_end = value[value_start..stop].find(';').map_or(stop, |i| value_start + i);
-            let mut i = value_start;
-            while i + 3 <= value_end {
-                let esc = &bytes[i..i + 3];
-                if esc[0] == b'%' && esc[1] == b'0' {
-                    let crlf = matches!(esc[2], b'd' | b'D')
-                        && i + 6 <= value_end
-                        && bytes[i + 3] == b'%'
-                        && bytes[i + 4] == b'0'
-                        && matches!(bytes[i + 5], b'a' | b'A');
-                    if crlf || matches!(esc[2], b'a' | b'A') {
-                        let buf = out.get_or_insert_with(|| bytes.to_vec());
-                        buf[i + 1] = b'2';
-                        buf[i + 2] = b'0';
-                        if crlf {
-                            buf[i + 4] = b'2';
-                            buf[i + 5] = b'0';
-                            i += 6;
-                            continue;
-                        }
-                        i += 3;
-                        continue;
-                    }
-                }
+    let mut mask = |mut i: usize, stop: usize| {
+        while i + 3 <= stop {
+            let esc = &bytes[i..i + 3];
+            if esc.eq_ignore_ascii_case(b"%0A") {
+                out.get_or_insert_with(|| bytes.to_vec())[i + 1..i + 3].copy_from_slice(b"20");
+                i += 3;
+            } else if i + 6 <= stop && bytes[i..i + 6].eq_ignore_ascii_case(b"%0D%0A") {
+                out.get_or_insert_with(|| bytes.to_vec())[i..i + 6].copy_from_slice(b"%20%20");
+                i += 6;
+            } else {
                 i += 1;
             }
         }
-        start = stop + 1;
+    };
+    if web {
+        mask(q + 1, end);
+    } else {
+        // Only `&` starts a mail field. Stop at `;` in case a handler also treats it as a separator.
+        let mut start = q + 1;
+        for pair in value[start..end].split('&') {
+            if let Some((key, body)) = pair.split_once('=')
+                && key.eq_ignore_ascii_case("body")
+            {
+                let first = start + key.len() + 1;
+                mask(first, first + body.find(';').unwrap_or(body.len()));
+            }
+            start += pair.len() + 1;
+        }
     }
     match out {
         Some(buf) => match String::from_utf8(buf) {
