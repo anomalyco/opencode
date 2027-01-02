@@ -709,8 +709,12 @@ export const layer = Layer.effect(
       )
     })
     const fallback = Effect.fn("ModelResolver.fallback")(function* () {
+      const configured = yield* models.configured()
       const model = yield* models.default()
-      if (model && hasPackage(model)) return model
+      if (!model) return undefined
+      // A configured default is used as it is, so a model without a package fails instead of running on another
+      // provider. Only an unconfigured default may pick the first loadable text model.
+      if (configured || hasPackage(model)) return model
       return (yield* models.available()).find((model) => hasPackage(model) && Model.supportsText(model))
     })
     return Service.of({
