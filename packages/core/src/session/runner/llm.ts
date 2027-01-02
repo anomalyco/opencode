@@ -2,7 +2,9 @@ export * as SessionRunnerLLM from "./llm.js"
 
 import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
-import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
+import { Cause, Effect, Exit, FiberMap, Layer, Option, Schema } from "effect"
+import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -43,6 +45,23 @@ import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
 import { SessionSide } from "../side.js"
+
+const PromptModel = Schema.Struct({
+  providerID: Schema.String,
+  modelID: Schema.String,
+  variant: Schema.String.pipe(Schema.optional),
+})
+
+/** The composer's model choice a prompt carries in `metadata.model`, as clients record it. */
+const promptModel = (metadata: { readonly [x: string]: unknown } | undefined): Model.Ref | undefined => {
+  const choice = Schema.decodeUnknownOption(PromptModel)(metadata?.model)
+  if (Option.isNone(choice)) return undefined
+  return Model.Ref.make({
+    id: Model.ID.make(choice.value.modelID),
+    providerID: Provider.ID.make(choice.value.providerID),
+    ...(choice.value.variant === undefined ? {} : { variant: Model.VariantID.make(choice.value.variant) }),
+  })
+}
 
 const MAX_MEDIA_RECOVERIES = 4
 
@@ -213,6 +232,7 @@ const layer = Layer.effect(
               }
               const ready = yield* restore(
                 Effect.gen(function* () {
+                  if (pending._tag === "Promote") yield* applyPromptModels(sessionID, pending.items)
                   const selected = yield* prepareContext(sessionID)
                   // Before the prompt this step delivers, so taking back an interrupted prompt still finds it unanswered.
                   yield* recordStep(
@@ -291,6 +311,29 @@ const layer = Layer.effect(
         }
       }
       return loaded
+    })
+
+    // A queued prompt records the composer's model choice; it takes effect when the prompt is
+    // delivered so the turn it waited behind keeps its own model.
+    const applyPromptModels = Effect.fnUntraced(function* (
+      sessionID: SessionSchema.ID,
+      items: ReadonlyArray<SessionInbox.Prompt>,
+    ) {
+      for (const item of items) {
+        if (item.type !== "user") continue
+        const stored = yield* SessionInbox.find(db, item.id)
+        if (stored?.type !== "user") continue
+        const model = promptModel(stored.payload.metadata)
+        if (model === undefined) continue
+        const current = (yield* store.get(sessionID))?.model
+        if (
+          current?.providerID === model.providerID &&
+          current.id === model.id &&
+          (current.variant ?? "default") === (model.variant ?? "default")
+        )
+          continue
+        yield* bus.publish(SessionEvent.ModelSelected, { sessionID, model, previous: current })
+      }
     })
 
     /** Owns logical Step policy; each attempt owns its streaming, tools, and durable settlement. */
