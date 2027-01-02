@@ -88,9 +88,11 @@ if ($Mode -eq 'UnpackDesktop') {
   $tarExe = Join-Path $env:SystemRoot 'System32\tar.exe'
   foreach ($a in 'x64', 'arm64') {
     $stage = Join-Path $env:RUNNER_TEMP "work\desktop-$a"
+    $optionalPE = @('blood_p2p.dll','libblood_p2p.dll')
+    if ($a -eq 'x64') { $optionalPE += 'opencode-link.exe' }
     & $PSCommandPath -Mode Unpack -Arch $a -BundleRoot '.' `
       -InputArchive (Join-Path $env:RUNNER_TEMP "in\build-desktop-windows-$a\unsigned-desktop-windows-$a.zip") `
-      -StageDir $stage -AllowPE @('opencode-desktop.exe','opencode-desktop.dll') -OptionalPE @('blood_p2p.dll','libblood_p2p.dll') `
+      -StageDir $stage -AllowPE @('opencode-desktop.exe','opencode-desktop.dll') -OptionalPE $optionalPE `
       -RequireMinStackExe 'opencode-desktop.exe' -AllowData $data -AllowI18n
     $cliTarget = if ($a -eq 'x64') { 'x64-baseline' } else { 'arm64' }
     $tgz = Join-Path $env:RUNNER_TEMP "in\build-npm-windows\opencode-cli-windows-$cliTarget-$cliVer.tgz"

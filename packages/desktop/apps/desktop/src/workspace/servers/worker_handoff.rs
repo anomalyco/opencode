@@ -97,8 +97,8 @@ fn queue() -> &'static Sender<HandoffOp> {
     })
 }
 
-/// Locates the `opencode-link` binary (`OPENCODE_LINK_BIN` -> executable dir ->
-/// `~/.local/bin/opencode-link` -> `PATH`).
+/// Locates the `opencode-link` binary (`OPENCODE_LINK_BIN` -> bundled executable dir /
+/// Linux `../lib/<exe>/` -> `~/.local/bin/opencode-link` -> absolute `PATH` entries).
 pub(crate) fn find_worker_binary() -> Option<PathBuf> {
     if let Some(env_path) = std::env::var_os("OPENCODE_LINK_BIN")
         .filter(|v| !v.is_empty())
@@ -114,6 +114,13 @@ pub(crate) fn find_worker_binary() -> Option<PathBuf> {
         if sibling.is_file() {
             return Some(sibling);
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let (Some(prefix_dir), Some(exe_name)) = (dir.parent(), exe.file_name()) {
+            let bundled = prefix_dir.join("lib").join(exe_name).join(WORKER_BIN_NAME);
+            if bundled.is_file() {
+                return Some(bundled);
+            }
+        }
     }
     let home = crate::dirs::home();
     if !home.is_empty() {
@@ -124,6 +131,9 @@ pub(crate) fn find_worker_binary() -> Option<PathBuf> {
     }
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
+            if !dir.is_absolute() {
+                continue;
+            }
             let candidate = dir.join(WORKER_BIN_NAME);
             if candidate.is_file() {
                 return Some(candidate);

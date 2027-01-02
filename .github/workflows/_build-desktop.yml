@@ -23,6 +23,14 @@ on:
         required: false
         type: string
         default: ""
+      worker_artifact:
+        required: false
+        type: string
+        default: ""
+      worker_digest:
+        required: false
+        type: string
+        default: ""
       browser_engine:
         required: false
         type: boolean
@@ -161,6 +169,61 @@ jobs:
           echo "OPENCODE_P2P_LIB=${p2p_env}" >> "$GITHUB_ENV"
           echo "OPENCODE_REQUIRE_P2P_LIB=1" >> "$GITHUB_ENV"
           echo "Staged ${pkg}@${ver} -> ${p2p_env}"
+
+      - name: Download built opencode-link binaries
+        if: inputs.worker_artifact != ''
+        uses: ./.github/release/download
+        with:
+          pattern: ${{ inputs.worker_artifact }}
+          digests: ${{ inputs.worker_artifact }}=${{ inputs.worker_digest }}
+          require-digests: "true"
+
+      - name: Stage opencode-link binary
+        if: inputs.worker_artifact != ''
+        shell: bash
+        env:
+          OS: ${{ inputs.os }}
+          ARCH: ${{ matrix.arch }}
+          WORKER_ARTIFACT: ${{ inputs.worker_artifact }}
+        run: |
+          set -euo pipefail
+          in_dir="$RUNNER_TEMP/in/$WORKER_ARTIFACT"
+          link_name=""
+          require_link=1
+          case "$OS-$ARCH" in
+            linux-x64) link_name=opencode-link-linux-x86_64 ;;
+            linux-arm64) link_name=opencode-link-linux-aarch64 ;;
+            macos-arm64) link_name=opencode-link-darwin-arm64 ;;
+            macos-x64) link_name=opencode-link-darwin-x86_64 ;;
+            windows-x64) link_name=opencode-link-windows-x86_64.exe; require_link=0 ;;
+            windows-arm64) require_link=0 ;;
+            *) echo "::error::Unsupported target: $OS-$ARCH" >&2; exit 1 ;;
+          esac
+          echo "OPENCODE_REQUIRE_LINK_BIN=${require_link}" >> "$GITHUB_ENV"
+          if [ -n "$link_name" ] && [ -f "$in_dir/$link_name" ]; then
+            stage_dir="$RUNNER_TEMP/link"
+            mkdir -p "$stage_dir"
+            dst_name=opencode-link
+            [ "$OS" != windows ] || dst_name=opencode-link.exe
+            link_dst="$stage_dir/$dst_name"
+            cp "$in_dir/$link_name" "$link_dst"
+            chmod 0755 "$link_dst"
+            if [ "$OS" = windows ] && command -v cygpath >/dev/null 2>&1; then
+              link_env=$(cygpath -w "$link_dst")
+            else
+              link_env="$link_dst"
+            fi
+            echo "OPENCODE_LINK_BIN=${link_env}" >> "$GITHUB_ENV"
+            echo "Staged ${link_name} -> ${link_env}"
+          elif [ "$require_link" = 1 ]; then
+            echo "::error::Missing required ${link_name} in artifact ${WORKER_ARTIFACT}" >&2
+            exit 1
+          else
+            echo "No opencode-link binary for $OS-$ARCH in ${WORKER_ARTIFACT}; skipping"
+          fi
+          # Remove the verified artifact from $RUNNER_TEMP/in so the subsequent Linux
+          # release/download step's strict verify-artifacts.sh count check stays exact.
+          rm -rf "$in_dir"
 
       - name: Download built Linux CLI and same-run engines
         if: inputs.os == 'linux'
