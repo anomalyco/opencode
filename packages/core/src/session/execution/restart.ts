@@ -1,6 +1,6 @@
 export * as SessionRestart from "./restart.js"
 
-import { Cause, Context, Deferred, Effect, Exit, Layer, Option, Schema } from "effect"
+import { Cause, Context, Deferred, Duration, Effect, Exit, Layer, Option, Schema } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -48,6 +48,23 @@ import { SessionSynthetic } from "../synthetic.js"
 
 const CONTINUE_AFTER_SERVER_RESTART =
   "The server restarted while you were working. Continue from where you left off without repeating completed work."
+
+// Delays before listing a Location's daemon commands again after a failed listing, so a transient failure does
+// not lose a job or foreground call whose process is still running. Each delay covers the recovery cooldown, so
+// the retry lists the daemon again instead of reusing the failed attempt.
+const SHELL_RECOVERY_BACKOFF = [Shell.RECOVERY_COOLDOWN, Duration.times(Shell.RECOVERY_COOLDOWN, 2)]
+
+const awaitShellRecovery = Effect.fnUntraced(function* (shell: Shell.Interface, retried: Set<Shell.Interface>) {
+  if (!shell.recoveryPending() || retried.has(shell)) return
+  retried.add(shell)
+  // Try once immediately in case the cooldown already elapsed since the Location was opened.
+  yield* shell.list()
+  for (const delay of SHELL_RECOVERY_BACKOFF) {
+    if (!shell.recoveryPending()) return
+    yield* Effect.sleep(delay)
+    yield* shell.list()
+  }
+})
 
 const RESUME_EXHAUSTED = {
   type: "aborted",
@@ -760,15 +777,17 @@ export const layer = (options?: Options) =>
       })
 
       // The Shell of a session's Location, booted so it takes back the commands the daemon still runs for it.
-      const shellOf = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      const shellOf = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, retriedShells: Set<Shell.Interface>) {
         const session = yield* store.get(sessionID)
         if (!session) return undefined
-        return yield* Effect.serviceOption(Shell.Service).pipe(
+        const shell = yield* Effect.serviceOption(Shell.Service).pipe(
           instances.provide(session),
           Effect.map(Option.getOrUndefined),
           // The session's directory is gone: its commands are reported like any lost background work.
           Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(undefined)),
         )
+        if (shell) yield* awaitShellRecovery(shell, retriedShells)
+        return shell
       })
 
       // A command whose call cannot resume is stopped and released, so the daemon may forget its retained shell.
@@ -793,8 +812,9 @@ export const layer = (options?: Options) =>
          * will wait on it again, so its shells are stopped instead of spared.
          */
         readonly settled?: ReadonlySet<string>
+        readonly retriedShells: Set<Shell.Interface>
       }) {
-        const shell = yield* shellOf(input.sessionID)
+        const shell = yield* shellOf(input.sessionID, input.retriedShells)
         if (!shell) return
         const running = (yield* shell.list()).flatMap((info) =>
           Schema.is(Schema.String)(info.metadata.callID) && info.metadata.sessionID === input.sessionID
@@ -853,12 +873,14 @@ export const layer = (options?: Options) =>
         recovery: Extract<Job.Recovery, { kind: "shell" }>,
         notices: Notices,
         reattached: Set<string>,
+        retriedShells: Set<Shell.Interface>,
       ) {
-        const shell = background.status === "running" ? yield* shellOf(recovery.sessionID) : undefined
-        const info =
-          shell && Schema.is(ID)(recovery.shellID)
-            ? yield* shell.get(recovery.shellID).pipe(Effect.option)
-            : Option.none()
+        const shellID = Schema.is(ID)(recovery.shellID) ? recovery.shellID : undefined
+        const shell =
+          background.status === "running" && shellID !== undefined
+            ? yield* shellOf(recovery.sessionID, retriedShells)
+            : undefined
+        const info = shell && shellID !== undefined ? yield* shell.get(shellID).pipe(Effect.option) : Option.none()
         if (!shell || Option.isNone(info)) return yield* recoverToolJob(background, recovery, notices)
         reattached.add(info.value.id)
         yield* ShellTool.reattach({
@@ -877,10 +899,11 @@ export const layer = (options?: Options) =>
         sessionID: SessionSchema.ID,
         notices: Notices,
         reattached: ReadonlySet<string>,
+        retriedShells: Set<Shell.Interface>,
       ) {
         const calls = runningShellCalls(yield* SessionHistory.incompleteAssistants(db, sessionID))
         if (calls.length === 0) return
-        const shell = yield* shellOf(sessionID)
+        const shell = yield* shellOf(sessionID, retriedShells)
         if (!shell) return
         yield* Effect.forEach(
           calls,
@@ -918,7 +941,10 @@ export const layer = (options?: Options) =>
 
       // Ends the work a dead worker left: its saved execute runs and Code Mode shells. Runs after recovery, so a script
       // this boot took over has already protected the work it still owns.
-      const cleanupDeadWorker = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      const cleanupDeadWorker = Effect.fnUntraced(function* (
+        sessionID: SessionSchema.ID,
+        retriedShells: Set<Shell.Interface>,
+      ) {
         const messages = yield* SessionHistory.incompleteAssistants(db, sessionID).pipe(
           Effect.orElseSucceed(() => [] as ReadonlyArray<SessionMessage.Info>),
         )
@@ -930,7 +956,7 @@ export const layer = (options?: Options) =>
           yield* discardCodeModeRun(session, sessionID, call.runID, call)
           yield* failCodeModeCall(sessionID, call)
         }
-        const shell = calls.length > 0 ? yield* shellOf(sessionID) : undefined
+        const shell = calls.length > 0 ? yield* shellOf(sessionID, retriedShells) : undefined
         if (shell) {
           yield* Effect.forEach(
             calls,
@@ -941,7 +967,7 @@ export const layer = (options?: Options) =>
             { discard: true },
           )
         }
-        yield* settleCodeModeShells({ sessionID, dead: true })
+        yield* settleCodeModeShells({ sessionID, dead: true, retriedShells })
       })
 
       const deliverSubagentSafe = Effect.fnUntraced(function* (
@@ -1161,6 +1187,7 @@ export const layer = (options?: Options) =>
             // Shell and tool outcomes first, then calls a killed server left unsettled, and only then recovered children,
             // whose first resume would otherwise fail their own unsettled shell calls.
             const reattached = new Set<string>()
+            const retriedShells = new Set<Shell.Interface>()
             const pendingIDs = new Set(pending.map((item) => item.id))
             const protectedCodeModeCalls = new Map<SessionSchema.ID, Set<string>>()
             /** Execute calls whose job this boot refused, so the shell sweep stops the commands they started. */
@@ -1361,7 +1388,7 @@ export const layer = (options?: Options) =>
               if (status !== "cancelled" || recovery.kind !== "subagent" || error !== undefined) continue
               if (!active.has(recovery.childSessionID) && !children.has(recovery.childSessionID)) {
                 yield* SessionDoorbell.abandon(db, recovery.childSessionID)
-                yield* cleanupDeadWorker(recovery.childSessionID)
+                yield* cleanupDeadWorker(recovery.childSessionID, retriedShells)
                 suspended.delete(recovery.childSessionID)
               }
             }
@@ -1398,9 +1425,9 @@ export const layer = (options?: Options) =>
                 yield* discardCodeModeRun(session, recovery.sessionID, background.id, call)
                 if (session && call?.running) yield* failCodeModeCall(recovery.sessionID, call)
               }
-              if (recovery.kind === "shell" && background.status === "running") {
-                const shell = yield* shellOf(recovery.sessionID)
-                if (shell && Schema.is(ID)(recovery.shellID)) yield* stopAndReleaseShell(shell, recovery.shellID)
+              if (recovery.kind === "shell" && background.status === "running" && Schema.is(ID)(recovery.shellID)) {
+                const shell = yield* shellOf(recovery.sessionID, retriedShells)
+                if (shell) yield* stopAndReleaseShell(shell, recovery.shellID)
               }
               yield* jobs.completeBackground(background.notificationID)
             }
@@ -1409,11 +1436,11 @@ export const layer = (options?: Options) =>
             // stamped as one. Their claims and doorbells were already cleared by abandonSubtrees.
             const cleanedDead = new Set<SessionSchema.ID>()
             for (const sessionID of abandoned) {
-              yield* cleanupDeadWorker(sessionID)
+              yield* cleanupDeadWorker(sessionID, retriedShells)
               cleanedDead.add(sessionID)
             }
             for (const session of new Map([...deadSessions, ...orphanedWorkers]).values()) {
-              if (!cleanedDead.has(session.id)) yield* cleanupDeadWorker(session.id)
+              if (!cleanedDead.has(session.id)) yield* cleanupDeadWorker(session.id, retriedShells)
               if (orphanedWorkers.has(session.id))
                 yield* sessions
                   .setMetadata({
@@ -1430,7 +1457,8 @@ export const layer = (options?: Options) =>
                 const recovery = background.recovery
                 if (recovery.kind === "subagent" || recovery.kind === "codemode") return
                 if (!(yield* recoverable(background))) return
-                if (recovery.kind === "shell") return yield* recoverShellJob(background, recovery, notices, reattached)
+                if (recovery.kind === "shell")
+                  return yield* recoverShellJob(background, recovery, notices, reattached, retriedShells)
                 if (recovery.kind === "video") return yield* recoverVideoJob(background, recovery, notices)
                 yield* recoverToolJob(background, recovery, notices)
               }),
@@ -1444,7 +1472,9 @@ export const layer = (options?: Options) =>
               new Set([...suspended, ...codeModeSessions]),
               (sessionID) =>
                 Effect.suspend(() =>
-                  suspended.has(sessionID) ? settleBackgroundedCalls(sessionID, notices, reattached) : Effect.void,
+                  suspended.has(sessionID)
+                    ? settleBackgroundedCalls(sessionID, notices, reattached, retriedShells)
+                    : Effect.void,
                 ).pipe(
                   Effect.catch((error) =>
                     Effect.logWarning("failed to settle backgrounded shell calls", { sessionID, error }),
@@ -1455,6 +1485,7 @@ export const layer = (options?: Options) =>
                         sessionID,
                         protected: protectedCodeModeCalls.get(sessionID),
                         settled: settledCodeModeCalls,
+                        retriedShells,
                       }),
                     ).pipe(
                       Effect.catch((error) =>

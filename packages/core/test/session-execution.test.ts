@@ -935,6 +935,37 @@ describe("SessionRestart background recovery", () => {
     }),
   )
 
+  it.effect("reports a missing shell job lost without waiting when the daemon commands were listed", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = Session.ID.make("ses_background_shell_missing")
+      yield* seedSessions(database, [parent])
+      yield* seedBackground(jobs, parent, [{ id: "call-missing-shell", shellID: "sh_missing", command: "sleep 60" }])
+      const daemon = yield* daemonShells()
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
+      // The listing succeeds and the commands are empty, so recovery must not sleep under the test clock.
+      const shell = yield* daemon.openShell("/project").pipe(Effect.provideService(Scope.Scope, scope))
+      const context = yield* buildExecution(scope, () => Effect.void, undefined, restarted, shell)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      expect(yield* restarted.pendingBackground).toEqual([])
+      expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([
+        {
+          type: "synthetic",
+          payload: {
+            description: "sleep 60",
+            text: expect.stringContaining("Command cancelled because the server restarted"),
+            metadata: { source: "shell", jobID: "call-missing-shell", shellID: "sh_missing", state: "cancelled" },
+          },
+        },
+      ])
+    }),
+  )
+
   it.live("settles a shell call a killed server left running as moved to the background", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -1194,6 +1225,83 @@ describe("SessionRestart background recovery", () => {
       const processOf = (id: string) => daemon.daemon.processes.find((item) => item.pipe?.metadata.id === id)
       for (const shell of [command, backgrounded]) {
         const process = processOf(shell.id)
+        expect(process && daemon.signals(process.id)).toContain("SIGTERM")
+        expect(process?.pipe?.metadata).not.toHaveProperty("retain")
+      }
+      expect(yield* store.listSuspended()).toEqual([])
+      expect((yield* jobs.pendingBackground).map((item) => item.id)).toEqual([])
+    }),
+  )
+
+  it.live("stops and releases a dead worker's shells after a transient daemon listing failure", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const jobs = yield* Job.Service
+      const bus = yield* Bus.Service
+      const worker = Session.ID.make("ses_dead_worker_retry")
+      yield* seedSessions(database, [worker], {
+        time_suspended: Date.now(),
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: worker, structured: false, closed: true } },
+      })
+      const execute = yield* seedToolCall(bus, worker, "call-execute", "execute")
+      const direct = yield* seedToolCall(bus, worker, "call-foreground", "shell")
+
+      const daemon = yield* daemonShells()
+      const [command, foreground, backgrounded] = yield* daemon.withShell("/project", (shell) =>
+        Effect.all([
+          shell.create({
+            shell: "/bin/sh",
+            command: "sleep 60",
+            cwd: "/tmp",
+            retain: true,
+            metadata: { sessionID: worker, callID: execute.callID },
+            toolCall: { sessionID: worker, assistantMessageID: execute.assistantMessageID, callID: "call-inner" },
+          }),
+          shell.create({
+            shell: "/bin/sh",
+            command: "sleep 60",
+            cwd: "/tmp",
+            retain: true,
+            metadata: { sessionID: worker, callID: direct.callID },
+            toolCall: { sessionID: worker, assistantMessageID: direct.assistantMessageID, callID: direct.callID },
+          }),
+          shell.create({
+            shell: "/bin/sh",
+            command: "sleep 60",
+            cwd: "/tmp",
+            retain: true,
+            metadata: { sessionID: worker },
+          }),
+        ]),
+      )
+      yield* seedBackground(jobs, worker, [{ id: "call-background", shellID: backgrounded.id, command: "sleep 60" }])
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const lists = () => daemon.daemon.ops.filter((op) => op === "list").length
+      const before = lists()
+      daemon.daemon.failList.times = Number.POSITIVE_INFINITY
+      const shell = yield* daemon.openShell("/project")
+      expect(shell.recoveryPending()).toBe(true)
+      const failedLists = lists()
+      expect(failedLists).toBeGreaterThan(before)
+
+      daemon.daemon.failList.times = 0
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) => SessionInbox.promote(database.db, bus, sessionID, "steer").pipe(Effect.asVoid),
+        undefined,
+        undefined,
+        shell,
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      expect(shell.recoveryPending()).toBe(false)
+      expect(lists()).toBeGreaterThan(failedLists)
+
+      const processOf = (id: string) => daemon.daemon.processes.find((item) => item.pipe?.metadata.id === id)
+      for (const item of [command, foreground, backgrounded]) {
+        const process = processOf(item.id)
         expect(process && daemon.signals(process.id)).toContain("SIGTERM")
         expect(process?.pipe?.metadata).not.toHaveProperty("retain")
       }
@@ -2976,6 +3084,7 @@ function buildExecution(
               at: () => Effect.die("the harness has no daemon registry"),
               watch: (effect) => effect.pipe(Effect.ignore, Effect.forkIn(scope), Effect.asVoid),
               handoffPrepared: () => false,
+              recovered: () => true,
             }),
           ),
         ),

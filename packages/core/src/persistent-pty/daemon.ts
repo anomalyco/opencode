@@ -184,6 +184,8 @@ export class DaemonError extends Data.TaggedError("PersistentPty.DaemonError")<{
   readonly kind: "connect" | "response" | "registration" | "protocol" | "spawn" | "request"
   readonly message: string
   readonly pid?: number
+  /** True when the daemon registration or socket is confirmed missing rather than transiently unreachable. */
+  readonly absent?: boolean
 }> {}
 
 export interface DaemonTransport {
@@ -245,7 +247,7 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
     const value = yield* Effect.tryPromise({
       try: () =>
         readFile(path.join(directory, "service.json"), "utf8").catch((cause) => {
-          if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return undefined
+          if (isAbsent(cause)) return undefined
           throw cause
         }),
       catch: (cause) => failure("connect", cause),
@@ -371,7 +373,9 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
     Effect.gen(function* () {
       const current = yield* connect(shouldStart)
       if (!current)
-        return yield* Effect.fail(new DaemonError({ kind: "connect", message: "opencode-pty is not running" }))
+        return yield* Effect.fail(
+          new DaemonError({ kind: "connect", message: "opencode-pty is not running", absent: true }),
+        )
       return yield* run(current).pipe(
         Effect.catch((error) => {
           if (error.kind === "registration" && registration === current) registration = undefined
@@ -754,6 +758,14 @@ function responseError(message: string) {
   return new DaemonError({ kind: message === "authentication failed" ? "registration" : "request", message })
 }
 
+function isAbsent(cause: unknown) {
+  return cause instanceof Error && "code" in cause && cause.code === "ENOENT"
+}
+
 function failure(kind: DaemonError["kind"], cause: unknown) {
-  return new DaemonError({ kind, message: cause instanceof Error ? cause.message : String(cause) })
+  return new DaemonError({
+    kind,
+    message: cause instanceof Error ? cause.message : String(cause),
+    ...(kind === "connect" && isAbsent(cause) ? { absent: true } : {}),
+  })
 }
