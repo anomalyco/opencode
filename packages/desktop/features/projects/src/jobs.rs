@@ -39,6 +39,14 @@ pub enum ProjectsJob {
         start: String,
         request: RemoteRequest,
     },
+    /// `git clone -- <url> <target>` for the Add project dialog.
+    #[cfg(not(target_arch = "wasm32"))]
+    Clone {
+        attempt: Attempt,
+        url: String,
+        target: String,
+        control: Arc<crate::add_project::CloneControl>,
+    },
 }
 
 /// Off-thread request for the remote directory picker dialog.
@@ -67,6 +75,11 @@ pub enum ProjectsReply {
         dir: String,
         attempt: Attempt,
         dirs: Option<Vec<Dir>>,
+    },
+    #[cfg(not(target_arch = "wasm32"))]
+    Cloned {
+        attempt: Attempt,
+        outcome: crate::add_project::CloneOutcome,
     },
 }
 
@@ -120,6 +133,18 @@ pub fn execute_local(home: String, start: String, request: RemoteRequest) -> Pro
     }
 }
 
+/// Executes a local `git clone` off the UI thread for the Add project dialog.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn execute_clone(
+    attempt: Attempt,
+    url: String,
+    target: String,
+    control: Arc<crate::add_project::CloneControl>,
+    env: Option<std::collections::BTreeMap<String, String>>,
+) -> ProjectsReply {
+    ProjectsReply::Cloned { attempt, outcome: crate::git_clone::clone_repo(&url, &target, &control, env.as_ref()) }
+}
+
 /// Executes any [`ProjectsJob`] off the UI thread, returning `None` if an active-server job has no
 /// live server handle.
 pub async fn execute_job(active_server: Option<&Server>, job: ProjectsJob) -> Option<ProjectsReply> {
@@ -128,6 +153,8 @@ pub async fn execute_job(active_server: Option<&Server>, job: ProjectsJob) -> Op
         ProjectsJob::Remote { server, request } => Some(execute_remote(&server, request).await),
         #[cfg(not(target_arch = "wasm32"))]
         ProjectsJob::Local { home, start, request } => Some(execute_local(home, start, request)),
+        #[cfg(not(target_arch = "wasm32"))]
+        ProjectsJob::Clone { attempt, url, target, control } => Some(execute_clone(attempt, url, target, control, None)),
     }
 }
 
@@ -172,5 +199,7 @@ pub fn apply_reply(host: &mut dyn ProjectsHost, reply: ProjectsReply, tx: &mut T
         reply @ (ProjectsReply::RemoteLocated { .. } | ProjectsReply::RemoteDirsListed { .. }) => {
             apply_remote_reply(host, reply, tx);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        ProjectsReply::Cloned { attempt, outcome } => crate::add_project::apply_cloned(host, attempt, outcome, tx),
     }
 }

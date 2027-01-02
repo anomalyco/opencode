@@ -70,6 +70,13 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     /// Remote directory picker dialog state (tracked write).
     fn remote_picker_mut(&mut self) -> &mut Picker;
 
+    /// Add project dialog state (tracked read).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn add_project(&self) -> &crate::add_project::Dialog;
+    /// Add project dialog state (tracked write).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn add_project_mut(&mut self) -> &mut crate::add_project::Dialog;
+
     // --- Projects, sessions, transcripts & tabs ---
 
     /// Server projects known on the currently checked-out server.
@@ -386,6 +393,21 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     fn spawn_job(&mut self, job: ProjectsJob) {
         let _ = job;
     }
+}
+
+/// Whether `server` shares this computer's filesystem: fixture mode or the app's own
+/// sidecar/loopback server. Browsers (`wasm32`) and remote/WSL/SSH servers are never local.
+pub fn server_is_local(host: &dyn ProjectsHost, server: &ServerKey) -> bool {
+    let entry = host.listed_servers().into_iter().find(|e| e.key() == *server);
+    let own = host.own_server_base();
+    // Browsers cannot expose filesystem paths through `Tx::open_folder`, so on `wasm32` always
+    // use the in-app server directory picker even for a loopback/sidecar server.
+    !cfg!(target_arch = "wasm32")
+        && (!host.is_live()
+            || entry.as_ref().map_or_else(
+                || server.is_sidecar() && own.as_deref().is_none_or(|url| url.is_empty() || opencode_kit::servers::loopback_origin(url).is_some()),
+                |e| e.conn.local(own.as_deref()),
+            ))
 }
 
 /// Runs `f` checked out on `server`, returning `None` if `host` has no half for `server`.

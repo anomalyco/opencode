@@ -72,6 +72,11 @@ pub mod remote_picker {
         tx: &mut Tx,
         on_pick: impl Fn(&mut dyn ProjectsHost, String, &mut Tx) + 'static,
     ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if opencode_feature_projects::server_is_local(s, server) {
+            opencode_feature_projects::add_project::open(s, server, title, tx, Rc::new(on_pick), None);
+            return;
+        }
         pick_settling(s, server, title, tx, Rc::new(on_pick), None);
     }
 }
@@ -83,12 +88,23 @@ pub fn open_project_dialog_in_settings(s: &mut App, tx: &mut Tx) {
 
 pub(crate) static REMOTE_PICKER: Slot<remote_picker::Picker> = Slot::new();
 pub(crate) static HOME_STATE: Slot<home::Home> = Slot::new();
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) static ADD_PROJECT: Slot<opencode_feature_projects::add_project::Dialog> = Slot::new();
 
 impl ProjectsHost for App {
     crate::kernel::impl_app_field_methods!(project_state => get: project_state, mut: project_state_mut -> ProjectsState);
     crate::kernel::impl_app_slot_methods! {
         HOME_STATE => get: home_state, mut: home_state_mut -> home::Home;
         REMOTE_PICKER => get: remote_picker, mut: remote_picker_mut -> remote_picker::Picker;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn add_project(&self) -> &opencode_feature_projects::add_project::Dialog {
+        self.kernel.slots.get(&ADD_PROJECT)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn add_project_mut(&mut self) -> &mut opencode_feature_projects::add_project::Dialog {
+        self.kernel.slots.get_mut(&ADD_PROJECT)
     }
     crate::kernel::delegate_app_host_methods!(
         projects, projects_mut, project,
@@ -594,6 +610,15 @@ pub(crate) fn spawn_job_impl(s: &mut App, job: ProjectsJob) {
                 deliver(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)));
             });
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        ProjectsJob::Clone { attempt, url, target, control } => {
+            let deliver = s.deliverer();
+            crate::plugin_host::tasks::run_foreground(move || {
+                let env = crate::servers::sidecar::login_env();
+                let reply = opencode_feature_projects::execute_clone(attempt, url, target, control, env);
+                deliver(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)));
+            });
+        }
     }
 }
 
@@ -659,6 +684,8 @@ impl Feature<App> for ProjectsFeature {
             .register_slot(&REMOTE_PICKER)
             .register_slot(&HOME_STATE);
         #[cfg(not(target_arch = "wasm32"))]
+        builder.register_slot(&ADD_PROJECT);
+        #[cfg(not(target_arch = "wasm32"))]
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "open-project",
@@ -718,6 +745,19 @@ impl Feature<App> for ProjectsFeature {
                 .with_key(|s, ev, tx| split::key(s, ev, tx, Target::RemotePicker))
                 .with_dismiss(|s, tx| split::dismiss(s, tx, Target::RemotePicker)),
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        builder.register_overlay(
+            OverlayRegistration::<App>::new(opencode_feature_projects::add_project::OVERLAY_ID)
+                .with_is_open(|s| s.kernel.slots.get(&ADD_PROJECT).is_open())
+                .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
+                    let p = &crate::palette::pal(s.dark(cx));
+                    opencode_feature_projects::add_project::view(s, p, cx)
+                })
+                .above(crate::settings::PROVIDER_REMOVAL_OVERLAY_ID)
+                .after_key(REMOTE_PICKER_OVERLAY_ID)
+                .with_key(|s, ev, tx| opencode_feature_projects::add_project::key(s, ev, tx))
+                .with_dismiss(|s, tx| opencode_feature_projects::add_project::dismiss(s, tx)),
+        );
         // Known/precaution: reads `checkout`, `servers::runtime::sidecar_stamp`, and listed server state.
         builder
             .schedule(crate::tick::stage::INGEST_SERVERS, "projects.home", |s, _, tx| {
@@ -730,4 +770,9 @@ impl Feature<App> for ProjectsFeature {
 #[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("remote-folders", |s| opencode_feature_projects::remote_picker::open_preview(s)),
+    ("add-project", |s| s.open_project_dialog(&mut Tx::default())),
+    ("add-project-error", |s| {
+        s.open_project_dialog(&mut Tx::default());
+        opencode_feature_projects::add_project::submit(s, &mut Tx::default());
+    }),
 ]);
