@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, mock, spyOn, test, type Mock } from "bun:test"
 import {
   ClientError,
   OpenCode,
   type EventSubscribeOutput,
   type ExperimentalJobListOutput,
+  type PermissionReplyInput,
+  type PermissionRequest,
   type SessionActiveOutput,
   type SessionInboxListOutput,
   type SessionMessageAssistantTool,
@@ -321,6 +323,7 @@ function successfulGrep(inboxID: string): V2Event[] {
 async function run(input: {
   turn: (inboxID: string) => V2Event[]
   pendingForms?: FormInfo[]
+  pendingPermissions?: PermissionRequest[]
   auto?: boolean
   standalone?: boolean
   format?: "default" | "json"
@@ -328,7 +331,8 @@ async function run(input: {
   renderTool?: (part: SessionMessageAssistantTool) => Promise<void>
   renderToolError?: (part: SessionMessageAssistantTool) => Promise<void>
   messages?: (inboxID: string) => SessionMessageInfo[]
-  wait?: () => Promise<void>
+  /** `consumed` resolves once the run has handled every event of the turn. */
+  wait?: (consumed: Promise<void>) => Promise<void>
   jobs?: () => ExperimentalJobListOutput
   /** `emit` sends further live events, for state that changes as the run reads it. */
   inbox?: (sessionID: string, emit: (...events: V2Event[]) => void) => SessionInboxListOutput
@@ -341,10 +345,13 @@ async function run(input: {
   const values: V2Event[] = [{ id: "evt_connected", type: "server.connected", data: {} }]
   let wake: (() => void) | undefined
   const wait = Promise.withResolvers<void>()
+  const consumed = Promise.withResolvers<void>()
+  let promptID: string | undefined
   const stream = (async function* (): AsyncGenerator<V2Event, void, unknown> {
     while (true) {
       const value = values.shift()
       if (!value) {
+        if (promptID) consumed.resolve()
         await new Promise<void>((resolve) => {
           wake = resolve
         })
@@ -358,7 +365,7 @@ async function run(input: {
     }
   })()
   spyOn(sdk.event, "subscribe").mockImplementation((() => stream) as typeof sdk.event.subscribe)
-  spyOn(sdk.permission, "list").mockImplementation(() => ok([]) as never)
+  spyOn(sdk.permission, "list").mockImplementation(() => ok(input.pendingPermissions ?? []) as never)
   spyOn(sdk.permission, "reply").mockImplementation(() => ok(undefined) as never)
   spyOn(sdk.session.form, "list").mockImplementation(
     (request) => ok(input.pendingForms?.filter((item) => item.sessionID === request.sessionID) ?? []) as never,
@@ -371,8 +378,7 @@ async function run(input: {
       }) as never,
   )
   spyOn(sdk.session.form, "cancel").mockImplementation((request) => (input.cancel?.(request) ?? ok(undefined)) as never)
-  let promptID = "msg_prompt"
-  spyOn(sdk.experimental.session, "wait").mockImplementation(() => input.wait?.() ?? wait.promise)
+  spyOn(sdk.experimental.session, "wait").mockImplementation(() => input.wait?.(consumed.promise) ?? wait.promise)
   spyOn(sdk.experimental.job, "list").mockImplementation((async () => input.jobs?.() ?? []) as never)
   spyOn(sdk.experimental.job, "cancel").mockImplementation(() => ok(undefined) as never)
   spyOn(sdk.session, "active").mockImplementation((async () => input.active?.() ?? {}) as never)
@@ -390,12 +396,13 @@ async function run(input: {
   spyOn(sdk.session, "get").mockImplementation(
     ({ sessionID }) => ok({ id: sessionID, parentID: sessionID === "ses_child" ? "ses_1" : undefined }) as never,
   )
-  spyOn(sdk.message, "list").mockImplementation(() =>
-    ok({
-      data: input.messages?.(promptID) ?? [{ id: promptID, type: "user", text: "hello", time: { created: 1 } }],
+  spyOn(sdk.message, "list").mockImplementation(() => {
+    const id = promptID ?? "msg_prompt"
+    return ok({
+      data: input.messages?.(id) ?? [{ id, type: "user", text: "hello", time: { created: 1 } }],
       cursor: {},
-    }),
-  )
+    })
+  })
   spyOn(sdk.session, "prompt").mockImplementation((request) => {
     const messageID = request.id ?? "msg_prompt"
     promptID = messageID
@@ -462,6 +469,56 @@ const subagentJob: ExperimentalJobListOutput[number] = {
   agent: "explore",
   description: "scan repo",
   time: { started: 1 },
+}
+
+function permission(id: string, sessionID: string): PermissionRequest {
+  return { id, sessionID, action: "shell", resources: ["touch x"] }
+}
+
+// `step` is the assistant message whose tool call asks.
+function asked(id: string, sessionID: string, step?: string): V2Event {
+  const source = step ? { source: { type: "tool" as const, messageID: step, id: "call_1" } } : {}
+  const data = { ...permission(id, sessionID), ...source }
+  return { id: `evt_${id}`, created: 1, type: "permission.asked", location, data }
+}
+
+// The permission requests a run answers, in order.
+async function answered(turn: (inboxID: string) => V2Event[], auto = false) {
+  const output = await capture({ auto, turn, wait: (consumed) => consumed })
+  const replies = output.sdk.permission.reply as unknown as Mock<(request: PermissionReplyInput) => void>
+  return replies.mock.calls.map((call) => [call[0].requestID, call[0].decision])
+}
+
+function childCreated(sessionID: string): V2Event {
+  return {
+    id: `evt_created_${sessionID}`,
+    created: 1,
+    type: "session.created",
+    durable: { aggregateID: sessionID, seq: 0, version: 1 },
+    data: { sessionID, projectID: "proj_1", location, parentID: "ses_1", slug: sessionID },
+  } as V2Event
+}
+
+function jobUpdated(info: ExperimentalJobListOutput[number]): V2Event {
+  return { id: `evt_job_${info.id}`, created: 1, type: "experimental.job.updated", data: { info } }
+}
+
+// A subagent's report, queued and then delivered.
+function notice(inboxID: string, childID: string): V2Event[] {
+  return [
+    {
+      id: `evt_enqueued_${inboxID}`,
+      created: 1,
+      type: "session.inbox.enqueued",
+      durable: { aggregateID: "ses_1", seq: 1, version: 1 },
+      data: {
+        sessionID: "ses_1",
+        inboxID,
+        item: { type: "synthetic", payload: { text: "report", metadata: { childID } }, delivery: "steer" },
+      },
+    },
+    prompted(inboxID),
+  ]
 }
 
 describe("runNonInteractivePrompt", () => {
@@ -632,10 +689,12 @@ describe("runNonInteractivePrompt", () => {
           return Promise.resolve()
         },
       })
-      const global = standalone ? ["frm_live", "frm_pending_global"] : []
-      expect(cancelled.map((request) => request.formID).sort()).toEqual(["frm_pending", ...global].sort())
-      expect(output.exitCode).toBe(1)
-      expect(jsonLines(output.stdout).filter((event) => event.type === "error")).toHaveLength(1)
+      // On a shared server, a request from before this prompt belongs to another client too.
+      expect(cancelled.map((request) => request.formID).sort()).toEqual(
+        standalone ? ["frm_live", "frm_pending", "frm_pending_global"] : [],
+      )
+      expect(output.exitCode ?? 0).toBe(standalone ? 1 : 0)
+      expect(jsonLines(output.stdout).filter((event) => event.type === "error")).toHaveLength(standalone ? 1 : 0)
     })
   }
 
@@ -1389,5 +1448,105 @@ describe("runNonInteractivePrompt", () => {
     expect(sdk.permission.reply).toHaveBeenCalledWith(
       expect.objectContaining({ sessionID: "ses_1", requestID: "per_req", decision: "reject" }),
     )
+  })
+
+  for (const auto of [false, true]) {
+    const decision = auto ? "once" : "reject"
+
+    test(`${auto ? "--auto approves" : "rejects"} only requests from this prompt's turn and subagent`, async () => {
+      const replies = await answered(
+        (id) => [
+          prompted(id),
+          asked("per_own", "ses_1"),
+          childCreated("ses_child"),
+          jobUpdated(subagentJob),
+          settled(),
+          prompted("msg_other"),
+          asked("per_other", "ses_1"),
+          childCreated("ses_other"),
+          jobUpdated({ ...subagentJob, id: "ses_other", childSessionID: "ses_other" }),
+          asked("per_other_child", "ses_other"),
+          asked("per_own_child", "ses_child"),
+          settled(),
+        ],
+        auto,
+      )
+      expect(replies).toEqual([
+        ["per_own", decision],
+        ["per_own_child", decision],
+      ])
+    })
+
+    // A background script asks on the parent Session, whoever's turn it is by then.
+    test(`${auto ? "--auto approves" : "rejects"} a background script's request only for this prompt's step`, async () => {
+      const replies = await answered(
+        (id) => [
+          prompted(id),
+          stepStarted("msg_own_step"),
+          asked("per_script_before_run", "ses_1", "msg_step_before_run"),
+          settled(),
+          prompted("msg_other"),
+          stepStarted("msg_other_step"),
+          asked("per_other", "ses_1", "msg_other_step"),
+          asked("per_own_script", "ses_1", "msg_own_step"),
+          settled(),
+        ],
+        auto,
+      )
+      expect(replies).toEqual([["per_own_script", decision]])
+    })
+  }
+
+  test("leaves requests from before this prompt to another client", async () => {
+    const output = await capture({
+      pendingPermissions: [permission("per_before", "ses_1")],
+      turn: (id) => [
+        asked("per_unclaimed", "ses_1"),
+        prompted(id),
+        // A subagent from before this prompt ends during its turn.
+        jobUpdated({ ...subagentJob, id: "ses_old", childSessionID: "ses_old", status: "completed" }),
+        asked("per_old_child", "ses_old"),
+        settled(),
+      ],
+      wait: (consumed) => consumed,
+    })
+    expect(output.sdk.permission.reply).not.toHaveBeenCalled()
+    expect(output.stderr).toContain("waiting for another client to answer 1 pending request")
+  })
+
+  test("a subagent's report starts a turn for its owner only when the Session is idle", async () => {
+    const replies = await answered((id) => [
+      prompted(id),
+      jobUpdated(subagentJob),
+      settled(),
+      prompted("msg_other"),
+      ...notice("msg_joined", "ses_child"),
+      asked("per_joined", "ses_1"),
+      settled(),
+      ...notice("msg_woken", "ses_child"),
+      asked("per_woken", "ses_1"),
+      settled(),
+    ])
+    expect(replies).toEqual([["per_woken", "reject"]])
+  })
+
+  test("does not wait for or stop jobs another client's turn started", async () => {
+    const other = shellJob("sh_other", "sleep 600")
+    const persistent = { ...shellJob("sh_other_serve", "bun dev"), persistent: true }
+    const output = await capture({
+      turn: (id) => [
+        prompted(id),
+        settled(),
+        prompted("msg_other"),
+        jobUpdated(other),
+        jobUpdated(persistent),
+        settled(),
+      ],
+      jobs: () => [other, persistent],
+      wait: (consumed) => consumed,
+    })
+    expect(output.exitCode ?? 0).toBe(0)
+    expect(output.stderr).not.toContain("waiting for")
+    expect(output.sdk.experimental.job.cancel).not.toHaveBeenCalled()
   })
 })

@@ -86,17 +86,57 @@ export async function runNonInteractivePrompt(input: Input) {
     started: deferred(),
   }
 
-  // Subagents' asks belong to this run too; other sessions on a shared server must be left alone.
-  const owned = new Map([[input.sessionID, Promise.resolve(true)]])
-  const ownsSession = (sessionID: string): Promise<boolean> => {
-    const known = owned.get(sessionID)
-    if (known) return known
-    const result = input.client.session.get({ sessionID }).then(
-      (session) => (session.parentID ? ownsSession(session.parentID) : false),
-      () => false,
-    )
-    owned.set(sessionID, result)
-    return result
+  // Other clients can prompt the same Session, so ownership follows turns: the latest delivered prompt owns
+  // the steps after it, and whoever's turn started a child session or job owns that too. Children and jobs
+  // from before this run have no entry. Nobody else can answer on a standalone server, so the run owns it all.
+  const owner = {
+    turn: false,
+    // The Session went idle, so the next delivered notice starts a turn rather than joining one.
+    idle: false,
+    children: new Map<string, boolean>(),
+    // By assistant message ID: a background script keeps asking for the step that called it after the turn moves on.
+    steps: new Map<string, boolean>(),
+    jobs: new Map<string, { owned: boolean; running: boolean }>(),
+    // Queued items that are not prompts, with the job each one reports on.
+    notices: new Map<string, unknown>(),
+  }
+  const ownsSession = (sessionID: string) =>
+    input.standalone || (sessionID === input.sessionID ? owner.turn : owner.children.get(sessionID) === true)
+  // A step this run never saw start belongs to someone else.
+  const ownsPermission = (request: PermissionRequest) =>
+    input.standalone ||
+    (request.source ? owner.steps.get(request.source.messageID) === true : ownsSession(request.sessionID))
+
+  const trackOwner = (event: Event) => {
+    if (event.type === "session.created" && event.data.parentID)
+      owner.children.set(event.data.sessionID, ownsSession(event.data.parentID))
+    if (event.type === "experimental.job.updated") {
+      const info = event.data.info
+      const known = owner.jobs.get(info.id)
+      const running = info.status === "running"
+      // A continued subagent reuses its job ID; only a new start changes who owns it.
+      const owned = running && !known?.running ? ownsSession(info.sessionID) : known?.owned === true
+      owner.jobs.set(info.id, { owned, running })
+      if (info.kind === "subagent") owner.children.set(info.childSessionID, owned)
+    }
+    if (event.type === "session.step.started")
+      owner.steps.set(event.data.assistantMessageID, ownsSession(event.data.sessionID))
+    if (!("sessionID" in event.data) || event.data.sessionID !== input.sessionID) return
+    if (terminalOutcome(event)) owner.idle = true
+    if (event.type === "session.inbox.enqueued" && event.data.item.type !== "user") {
+      const metadata = event.data.item.type === "synthetic" ? event.data.item.payload.metadata : undefined
+      owner.notices.set(event.data.inboxID, metadata?.jobID ?? metadata?.shellID ?? metadata?.childID)
+    }
+    if (event.type !== "session.inbox.delivered") return
+    if (!owner.notices.has(event.data.inboxID)) {
+      owner.turn = event.data.inboxID === messageID
+      owner.idle = false
+      return
+    }
+    const job = owner.jobs.get(String(owner.notices.get(event.data.inboxID)))
+    if (!job || !owner.idle) return
+    owner.turn = job.owned
+    owner.idle = false
   }
 
   const replyPermission = async (request: PermissionRequest) => {
@@ -156,12 +196,13 @@ export async function runNonInteractivePrompt(input: Input) {
         throw new Error("Event stream disconnected during prompt execution")
       }
       const event = next.value
+      trackOwner(event)
       if (event.type === "permission.asked") {
-        if (await ownsSession(event.data.sessionID)) await replyPermission(event.data)
+        if (ownsPermission(event.data)) await replyPermission(event.data)
         continue
       }
       if (event.type === "form.created") {
-        if (await ownsForm(event.data.form, event.location)) await cancelForm(event.data.form)
+        if (ownsForm(event.data.form, event.location)) await cancelForm(event.data.form)
         continue
       }
       if (!("sessionID" in event.data)) continue
@@ -187,7 +228,11 @@ export async function runNonInteractivePrompt(input: Input) {
     }
   }
 
-  // The jobs this prompt started (older ones belong to someone else), or `[]` while one of their wakes
+  // Older jobs, and those another client's turn started since, belong to someone else.
+  const ownsJob = (job: Job, since: number) =>
+    job.time.started >= since && (input.standalone || owner.jobs.get(job.id)?.owned !== false)
+
+  // The jobs this prompt started, or `[]` while one of their wakes
   // is queued or running. Work moves job → inbox → active, so reading in that order can't miss it.
   const background = async () => {
     // Any execution in the tree starting or ending from here on means queued work is moving.
@@ -202,9 +247,7 @@ export async function runNonInteractivePrompt(input: Input) {
         throw error
       })
     // A persistent shell outlives the task on purpose; waiting on it would keep the run open forever.
-    const running = jobs.filter(
-      (job) => job.time.started >= since && !(job.kind === "shell" && job.persistent === true),
-    )
+    const running = jobs.filter((job) => ownsJob(job, since) && !(job.kind === "shell" && job.persistent === true))
     running.forEach((job) => {
       state.jobSessions.add(job.sessionID)
       if (job.kind === "subagent") state.jobSessions.add(job.childSessionID)
@@ -231,7 +274,7 @@ export async function runNonInteractivePrompt(input: Input) {
       .catch(() => [])
     await Promise.all(
       jobs
-        .filter((job) => job.time.started >= since && job.kind === "shell" && job.persistent === true)
+        .filter((job) => ownsJob(job, since) && job.kind === "shell" && job.persistent === true)
         .map((job) => input.client.experimental.job.cancel({ id: job.id, quiet: true }).catch(() => {})),
     )
   }
@@ -240,6 +283,13 @@ export async function runNonInteractivePrompt(input: Input) {
     // admitting
     if (input.agent) await input.client.session.switchAgent({ sessionID: input.sessionID, agent: input.agent })
     if (input.model) await input.client.session.switchModel({ sessionID: input.sessionID, model: input.model })
+    const pending = () =>
+      Promise.all([
+        input.client.permission.list({ sessionID: input.sessionID }).catch(() => []),
+        input.client.session.form.list({ sessionID: input.sessionID }).catch(() => []),
+      ])
+    // Requests from before this prompt belong to another client's turn, which this prompt waits behind.
+    const others = input.standalone ? 0 : (await pending()).flat().length
     if (input.signal.aborted) return
     // A failed stream rejects whatever wait is pending, since no further end could be seen.
     consume().catch((error) => state.ended.reject(error))
@@ -251,18 +301,23 @@ export async function runNonInteractivePrompt(input: Input) {
       delivery: "steer",
     })
     await state.admission
-    const [permissions, forms, globals] = await Promise.all([
-      input.client.permission.list({ sessionID: input.sessionID }).catch(() => []),
-      input.client.session.form.list({ sessionID: input.sessionID }).catch(() => []),
-      input.standalone
-        ? input.client.form.list({ location: { directory: input.location.directory } }).catch(() => undefined)
-        : undefined,
-    ])
-    await Promise.all([
-      ...permissions.map(replyPermission),
-      ...forms.map(cancelForm),
-      ...(globals?.data.filter((form) => ownsForm(form, globals.location) === true) ?? []).map(cancelForm),
-    ])
+    if (others > 0)
+      UI.println(
+        UI.Style.TEXT_WARNING_BOLD + "!",
+        UI.Style.TEXT_NORMAL +
+          `waiting for another client to answer ${others} pending request${others === 1 ? "" : "s"}`,
+      )
+    if (input.standalone) {
+      const [[permissions, forms], globals] = await Promise.all([
+        pending(),
+        input.client.form.list({ location: { directory: input.location.directory } }).catch(() => undefined),
+      ])
+      await Promise.all([
+        ...permissions.map(replyPermission),
+        ...forms.map(cancelForm),
+        ...(globals?.data.filter((form) => ownsForm(form, globals.location)) ?? []).map(cancelForm),
+      ])
+    }
 
     // running → settling → waiting for this prompt's jobs
     let waited = false

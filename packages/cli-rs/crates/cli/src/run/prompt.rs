@@ -78,6 +78,28 @@ struct Outcome {
     error: Option<Value>,
 }
 
+/// Other clients can prompt the same Session, so ownership follows turns: the latest delivered prompt owns the
+/// steps after it, and whoever's turn started a child session or job owns that too. Children and jobs from before
+/// this run have no entry.
+#[derive(Default)]
+struct Owner {
+    turn: bool,
+    // The Session went idle, so the next delivered notice starts a turn rather than joining one.
+    idle: bool,
+    children: HashMap<String, bool>,
+    // By assistant message ID: a background script keeps asking for the step that called it after the turn moves on.
+    steps: HashMap<String, bool>,
+    jobs: HashMap<String, OwnedJob>,
+    // Queued items that are not prompts, with the job each one reports on.
+    notices: HashMap<String, String>,
+}
+
+#[derive(Clone, Copy)]
+struct OwnedJob {
+    owned: bool,
+    running: bool,
+}
+
 struct Settled {
     found: bool,
     messages: Vec<Value>,
@@ -100,8 +122,7 @@ struct Run {
     // Counts the executions that started in a job session.
     started: watch::Sender<u64>,
     inbox_grace: std::time::Duration,
-    // Subagents' asks belong to this run too; other sessions on a shared server must be left alone.
-    owned: RefCell<HashMap<String, bool>>,
+    owner: RefCell<Owner>,
     consumer: RefCell<Option<AbortHandle>>,
     render: Renderer,
 }
@@ -135,11 +156,11 @@ pub async fn run(input: Input) -> Result<(), String> {
         admission: watch::channel(Admission::NotSent).0,
         failure: RefCell::default(),
         outcomes: RefCell::default(),
-        job_sessions: RefCell::new(vec![session_id.clone()]),
+        job_sessions: RefCell::new(vec![session_id]),
         ended: watch::channel(Ok(0)).0,
         started: watch::channel(0).0,
         inbox_grace: INBOX_GRACE,
-        owned: RefCell::new(HashMap::from([(session_id, true)])),
+        owner: RefCell::default(),
         consumer: RefCell::default(),
         render,
     });
@@ -226,6 +247,13 @@ impl Run {
             .map_err(|error| error.error_message())?;
             client.empty(call).await.map_err(|error| error.error_message())?;
         }
+        // Requests from before this prompt belong to another client's turn, which this prompt waits behind.
+        let others = if self.input.standalone {
+            0
+        } else {
+            let (permissions, forms) = self.pending(&session).await;
+            array(&permissions).len() + array(&forms).len()
+        };
         if *self.input.signal.borrow() {
             return Ok(None);
         }
@@ -245,28 +273,30 @@ impl Run {
             Err(_) => Admission::Failed,
         });
         admitted?;
-        let (permissions, forms, globals) = tokio::join!(
-            self.data(Client::permission_list_call(&PermissionListInput { session_id: session.clone() })),
-            self.data(Client::session_form_list_call(&SessionFormListInput { session_id: session.0.clone() })),
-            async {
-                if !self.input.standalone {
-                    return None;
-                }
+        if others > 0 {
+            ui::println(&[
+                &format!("{}!", ui::TEXT_WARNING_BOLD),
+                &format!(
+                    "{}waiting for another client to answer {others} pending request{}",
+                    ui::TEXT_NORMAL,
+                    if others == 1 { "" } else { "s" }
+                ),
+            ]);
+        }
+        if self.input.standalone {
+            let ((permissions, forms), globals) = tokio::join!(self.pending(&session), async {
                 let location = LocationQueryInput { directory: Some(self.input.directory.clone()) };
                 let call = Client::form_list_call(&FormListInput { location: Some(location) });
-                async { client.json::<Value>(call?).await }.await.ok()
-            },
-        );
-        let permissions = permissions.unwrap_or_default();
-        let forms = forms.unwrap_or_default();
-        let globals = globals.unwrap_or_default();
-        let owned_globals =
-            array(&globals["data"]).iter().filter(|form| self.owns_global_form(form, globals.get("location")));
-        let (_, cancelled) = tokio::join!(
-            join_all(array(&permissions).iter().map(|request| self.reply_permission(request))),
-            join_all(array(&forms).iter().chain(owned_globals).map(|form| self.cancel_form(form))),
-        );
-        cancelled.into_iter().collect::<Result<Vec<_>, _>>()?;
+                async { client.json::<Value>(call?).await }.await.unwrap_or_default()
+            });
+            let owned_globals =
+                array(&globals["data"]).iter().filter(|form| self.owns_global_form(form, globals.get("location")));
+            let (_, cancelled) = tokio::join!(
+                join_all(array(&permissions).iter().map(|request| self.reply_permission(request))),
+                join_all(array(&forms).iter().chain(owned_globals).map(|form| self.cancel_form(form))),
+            );
+            cancelled.into_iter().collect::<Result<Vec<_>, _>>()?;
+        }
 
         // running → settling → waiting for this prompt's jobs
         let mut waited = false;
@@ -292,6 +322,15 @@ impl Run {
             }
             self.ended_since(mark).await?;
         }
+    }
+
+    /// The Session's pending permission requests and forms.
+    async fn pending(&self, session: &SessionID) -> (Value, Value) {
+        let (permissions, forms) = tokio::join!(
+            self.data(Client::permission_list_call(&PermissionListInput { session_id: session.clone() })),
+            self.data(Client::session_form_list_call(&SessionFormListInput { session_id: session.0.clone() })),
+        );
+        (permissions.unwrap_or_default(), forms.unwrap_or_default())
     }
 
     /// Sends the prompt and returns its `time.created`.
@@ -397,16 +436,17 @@ impl Run {
                 Some(Err(error)) => return Err(error.error_message()),
                 None => return Err("Event stream disconnected during prompt execution".into()),
             };
+            self.track_owner(&event);
             let kind = text(&event["type"]);
             let data = &event["data"];
             if kind == "permission.asked" {
-                if self.owns(text(&data["sessionID"])).await {
+                if self.owns_permission(data) {
                     self.reply_permission(data).await;
                 }
                 continue;
             }
             if kind == "form.created" {
-                if self.owns_form(&data["form"], event.get("location")).await {
+                if self.owns_form(&data["form"], event.get("location")) {
                     self.cancel_form(&data["form"]).await?;
                 }
                 continue;
@@ -481,8 +521,13 @@ impl Run {
             .map_err(|error| error.error_message())
     }
 
-    /// The jobs this prompt started (older ones belong to someone else), or `[]` while one of their wakes is
-    /// queued or running. Work moves job → inbox → active, so reading in that order can't miss it.
+    /// Older jobs, and those another client's turn started since, belong to someone else.
+    fn owns_job(&self, job: &Value, since: f64) -> bool {
+        job["time"]["started"].as_f64().is_some_and(|started| started >= since)
+            && (self.input.standalone || self.owner.borrow().jobs.get(text(&job["id"])).is_none_or(|known| known.owned))
+    }
+
+    /// The jobs this prompt started, or `[]` while one of their wakes is queued or running. Work moves job → inbox → active, so reading in that order can't miss it.
     async fn background(&self) -> Result<Option<Vec<Value>>, String> {
         // Any execution in the tree starting or ending from here on means queued work is moving.
         let (started, ended) = (*self.started.borrow(), self.ended_mark());
@@ -502,7 +547,7 @@ impl Run {
         let running: Vec<Value> = array(&jobs)
             .iter()
             .filter(|job| {
-                job["time"]["started"].as_f64().is_some_and(|started| started >= since)
+                self.owns_job(job, since)
                     && !(text(&job["kind"]) == "shell" && job["persistent"].as_bool() == Some(true))
             })
             .cloned()
@@ -557,11 +602,12 @@ impl Run {
         join_all(
             array(&jobs)
                 .iter()
-                .filter_map(|job| {
-                    let started = job["time"]["started"].as_f64()?;
-                    (started >= since && text(&job["kind"]) == "shell" && job["persistent"].as_bool() == Some(true))
-                        .then(|| text(&job["id"]).to_owned())
+                .filter(|job| {
+                    self.owns_job(job, since)
+                        && text(&job["kind"]) == "shell"
+                        && job["persistent"].as_bool() == Some(true)
                 })
+                .map(|job| text(&job["id"]).to_owned())
                 .map(|id| {
                     let input = ExperimentalJobCancelInput { id, quiet: Some(true) };
                     async move {
@@ -579,31 +625,84 @@ impl Run {
         }
     }
 
-    fn owns<'a>(&'a self, session: &'a str) -> std::pin::Pin<Box<dyn Future<Output = bool> + 'a>> {
-        Box::pin(async move {
-            if let Some(known) = self.owned.borrow().get(session) {
-                return *known;
+    /// Nobody else can answer on a standalone server, so the run owns it all.
+    fn owns(&self, session: &str) -> bool {
+        let owner = self.owner.borrow();
+        self.input.standalone
+            || if session == self.input.session_id { owner.turn } else { owner.children.get(session) == Some(&true) }
+    }
+
+    /// A step this run never saw start belongs to someone else.
+    fn owns_permission(&self, request: &Value) -> bool {
+        match request["source"]["messageID"].as_str() {
+            Some(step) => self.input.standalone || self.owner.borrow().steps.get(step) == Some(&true),
+            None => self.owns(text(&request["sessionID"])),
+        }
+    }
+
+    fn track_owner(&self, event: &Value) {
+        let kind = text(&event["type"]);
+        let data = &event["data"];
+        if kind == "session.created"
+            && let Some(parent) = data["parentID"].as_str()
+        {
+            let owned = self.owns(parent);
+            self.owner.borrow_mut().children.insert(text(&data["sessionID"]).to_owned(), owned);
+        }
+        if kind == "experimental.job.updated" {
+            let info = &data["info"];
+            let running = info["status"] == "running";
+            let known = self.owner.borrow().jobs.get(text(&info["id"])).copied();
+            // A continued subagent reuses its job ID; only a new start changes who owns it.
+            let owned = if running && !known.is_some_and(|known| known.running) {
+                self.owns(text(&info["sessionID"]))
+            } else {
+                known.is_some_and(|known| known.owned)
+            };
+            let mut owner = self.owner.borrow_mut();
+            owner.jobs.insert(text(&info["id"]).to_owned(), OwnedJob { owned, running });
+            if info["kind"] == "subagent" {
+                owner.children.insert(text(&info["childSessionID"]).to_owned(), owned);
             }
-            let result =
-                match self.data(Client::session_get_call(&SessionGetInput { session_id: session.into() })).await {
-                    Ok(info) => match info["parentID"].as_str() {
-                        Some(parent) if !parent.is_empty() => self.owns(parent).await,
-                        _ => false,
-                    },
-                    Err(_) => false,
-                };
-            self.owned.borrow_mut().insert(session.to_owned(), result);
-            result
-        })
+        }
+        if kind == "session.step.started" {
+            let owned = self.owns(text(&data["sessionID"]));
+            self.owner.borrow_mut().steps.insert(text(&data["assistantMessageID"]).to_owned(), owned);
+        }
+        if data["sessionID"] != self.input.session_id.as_str() {
+            return;
+        }
+        let mut owner = self.owner.borrow_mut();
+        if terminal_outcome(event).is_some() {
+            owner.idle = true;
+        }
+        let inbox = text(&data["inboxID"]);
+        if kind == "session.inbox.enqueued" && data["item"]["type"] != "user" {
+            let metadata = &data["item"]["payload"]["metadata"];
+            let job = ["jobID", "shellID", "childID"].iter().find_map(|key| metadata[key].as_str()).unwrap_or_default();
+            owner.notices.insert(inbox.to_owned(), job.to_owned());
+        }
+        if kind != "session.inbox.delivered" {
+            return;
+        }
+        let turn = match owner.notices.get(inbox) {
+            None => Some(inbox == self.message_id),
+            Some(job) if owner.idle => owner.jobs.get(job).map(|job| job.owned),
+            Some(_) => None,
+        };
+        if let Some(turn) = turn {
+            owner.turn = turn;
+            owner.idle = false;
+        }
     }
 
     // MCP elicitations belong to the "global" sentinel rather than a session; on a shared server they may
     // belong to another client.
-    async fn owns_form(&self, form: &Value, location: Option<&Value>) -> bool {
+    fn owns_form(&self, form: &Value, location: Option<&Value>) -> bool {
         if form["sessionID"] == "global" {
             return self.owns_global_form(form, location);
         }
-        self.owns(text(&form["sessionID"])).await
+        self.owns(text(&form["sessionID"]))
     }
 
     fn owns_global_form(&self, form: &Value, location: Option<&Value>) -> bool {
@@ -1479,7 +1578,7 @@ mod tests {
             ended: watch::channel(Ok(0)).0,
             started: watch::channel(0).0,
             inbox_grace: INBOX_GRACE,
-            owned: RefCell::new(HashMap::from([(session_id.clone(), true)])),
+            owner: RefCell::default(),
             consumer: RefCell::default(),
             render: Renderer {
                 session_id,
@@ -1559,7 +1658,7 @@ mod tests {
             ended: watch::channel(Ok(0)).0,
             started: watch::channel(0).0,
             inbox_grace: INBOX_GRACE,
-            owned: RefCell::new(HashMap::from([(session_id.to_owned(), true)])),
+            owner: RefCell::default(),
             consumer: RefCell::default(),
             render: Renderer {
                 session_id: session_id.to_owned(),
@@ -1627,6 +1726,74 @@ mod tests {
         let pending = runtime.block_on(run.background()).unwrap().unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0]["id"], "sh_train");
+    }
+
+    #[test]
+    fn owns_only_this_prompts_turns_and_what_they_started() {
+        use std::sync::Arc;
+
+        use opencode_api::memory::Memory;
+
+        let client = Client::with_transport("http://opencode.local", Arc::new(Memory::new(Vec::new()))).unwrap();
+        let run = run_for_background(client, "ses_1", 1.0);
+        let event = |kind: &str, data: Value| run.track_owner(&json!({ "id": "evt_1", "type": kind, "data": data }));
+        let delivered = |id: &str| event("session.inbox.delivered", json!({ "sessionID": "ses_1", "inboxID": id }));
+        let settled = || event("session.execution.succeeded", json!({ "sessionID": "ses_1" }));
+        let subagent = |id: &str| json!({ "kind": "subagent", "id": id, "sessionID": "ses_1", "status": "running", "childSessionID": id, "time": { "started": 2.0 } });
+        let notice = |id: &str| {
+            let item =
+                json!({ "type": "synthetic", "payload": { "text": "report", "metadata": { "childID": "ses_child" } } });
+            event("session.inbox.enqueued", json!({ "sessionID": "ses_1", "inboxID": id, "item": item }));
+            delivered(id);
+        };
+
+        assert!(!run.owns("ses_1"));
+        delivered("msg_1");
+        assert!(run.owns("ses_1"));
+        event("session.created", json!({ "sessionID": "ses_child", "parentID": "ses_1" }));
+        event("experimental.job.updated", json!({ "info": subagent("ses_child") }));
+        settled();
+
+        delivered("msg_other");
+        event("session.created", json!({ "sessionID": "ses_other", "parentID": "ses_1" }));
+        event("experimental.job.updated", json!({ "info": subagent("ses_other") }));
+        assert!(!run.owns("ses_1") && !run.owns("ses_other") && !run.owns("ses_old"));
+        assert!(run.owns("ses_child"));
+        assert!(run.owns_job(&subagent("ses_child"), 1.0));
+        assert!(!run.owns_job(&subagent("ses_other"), 1.0));
+
+        // A report joins a running turn, but starts one when the Session is idle.
+        notice("msg_joined");
+        assert!(!run.owns("ses_1"));
+        settled();
+        notice("msg_woken");
+        assert!(run.owns("ses_1"));
+    }
+
+    #[test]
+    fn a_background_scripts_requests_belong_to_the_step_that_called_it() {
+        use std::sync::Arc;
+
+        use opencode_api::memory::Memory;
+
+        let client = Client::with_transport("http://opencode.local", Arc::new(Memory::new(Vec::new()))).unwrap();
+        let run = run_for_background(client, "ses_1", 1.0);
+        let turn = |inbox: &str, step: &str| {
+            for (kind, data) in [
+                ("session.inbox.delivered", json!({ "sessionID": "ses_1", "inboxID": inbox })),
+                ("session.step.started", json!({ "sessionID": "ses_1", "assistantMessageID": step })),
+            ] {
+                run.track_owner(&json!({ "id": "evt_1", "type": kind, "data": data }));
+            }
+        };
+        let owns = |step: &str| run.owns_permission(&json!({ "sessionID": "ses_1", "source": { "messageID": step } }));
+
+        turn("msg_1", "msg_own_step");
+        assert!(owns("msg_own_step") && !owns("msg_step_before_run"));
+        assert!(run.owns_permission(&json!({ "sessionID": "ses_1" })));
+        turn("msg_other", "msg_other_step");
+        assert!(owns("msg_own_step") && !owns("msg_other_step"));
+        assert!(!run.owns_permission(&json!({ "sessionID": "ses_1" })));
     }
 
     fn queued_inbox_client() -> Client {
