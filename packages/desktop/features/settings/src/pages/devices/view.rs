@@ -11,7 +11,7 @@ use rune_kit::{Button, ButtonVariant};
 use rune_theme_opencode::icons as ic;
 
 use super::machine::{Event, LoadPhase, RemovePhase};
-use super::wire::{CapabilityBadge, DeviceConnection, DeviceInfo, DeviceKind, DeviceStatus};
+use super::wire::{CapabilityBadge, DeviceConnection, DeviceInfo, DeviceStatus};
 use crate::host::SettingsHost;
 use crate::pages::{header_with, page_with, servers};
 
@@ -56,7 +56,7 @@ fn display_name(d: &DeviceInfo) -> String {
     if d.is_worker() {
         return d.id.clone();
     }
-    if d.kind == DeviceKind::Legacy {
+    if d.legacy {
         return t!("rune.settings.devices.role.legacy").to_owned();
     }
     t!("rune.settings.devices.unnamed").to_owned()
@@ -104,7 +104,7 @@ fn short_id(id: &str) -> String {
 
 fn online_status(conn: Option<&DeviceConnection>) -> String {
     let route = match conn {
-        Some(DeviceConnection::BloodP2p { path, rtt }) => {
+        Some(DeviceConnection::P2p { path, rtt }) => {
             let route = path.as_deref().map_or_else(|| "P2P".to_owned(), capitalized);
             return match rtt {
                 Some(ms) => format!("{route} · {ms} ms"),
@@ -112,7 +112,6 @@ fn online_status(conn: Option<&DeviceConnection>) -> String {
             };
         }
         Some(DeviceConnection::WebSocket) => "WebSocket",
-        Some(DeviceConnection::P2p) => "P2P",
         Some(DeviceConnection::Http) | None => t!("rune.settings.devices.status.online"),
     };
     route.to_owned()
@@ -120,13 +119,10 @@ fn online_status(conn: Option<&DeviceConnection>) -> String {
 
 /// The status words, then the quieter details after them.
 fn device_meta(d: &DeviceInfo, now_ms: i64) -> (String, Vec<String>) {
-    let mut platform = d.platform.as_deref().map(platform_label);
+    let platform = d.platform.as_deref().map(platform_label);
     let mut details = Vec::new();
     let status = match &d.status {
-        DeviceStatus::Online { version, os, arch, connection } => {
-            if platform.is_none() && let Some(os) = os.as_deref() {
-                platform = Some(platform_label(&arch.as_deref().map_or_else(|| os.to_owned(), |a| format!("{os}/{a}"))));
-            }
+        DeviceStatus::Online { version, connection } => {
             details.extend(platform);
             details.extend(version.as_deref().map(|v| if v.starts_with('v') { v.to_owned() } else { format!("v{v}") }));
             online_status(connection.as_ref())
@@ -162,10 +158,8 @@ fn status_color(p: &Pal, status: &DeviceStatus) -> Color {
 
 fn badge_label(badge: CapabilityBadge) -> &'static str {
     match badge {
-        CapabilityBadge::Desktop => t!("rune.settings.devices.badge.desktop"),
-        CapabilityBadge::Worker => t!("rune.settings.devices.badge.worker"),
-        CapabilityBadge::Mobile => t!("rune.settings.devices.badge.mobile"),
         CapabilityBadge::Client => t!("rune.settings.devices.badge.client"),
+        CapabilityBadge::Worker => t!("rune.settings.devices.badge.worker"),
     }
 }
 
@@ -173,12 +167,19 @@ pub(super) fn roles_label(badges: &[CapabilityBadge]) -> String {
     badges.iter().map(|b| badge_label(*b)).collect::<Vec<_>>().join(" + ")
 }
 
-fn device_glyph(badges: &[CapabilityBadge]) -> &'static Icon {
-    match badges.first() {
-        Some(CapabilityBadge::Desktop) => &ic::MONITOR,
-        Some(CapabilityBadge::Worker) => &ic::TERMINAL,
-        Some(CapabilityBadge::Mobile) => &PHONE,
-        Some(CapabilityBadge::Client) | None => &ic::GLOBE,
+fn device_glyph(d: &DeviceInfo) -> &'static Icon {
+    if d.legacy {
+        return &ic::GLOBE;
+    }
+    let has_client = d.has_capability("client");
+    if d.is_worker() && !has_client {
+        return &ic::TERMINAL;
+    }
+    let os = d.platform.as_deref().and_then(|p| p.split(['/', ' ']).next()).map(str::to_ascii_lowercase);
+    match os.as_deref() {
+        Some("ios" | "android") => &PHONE,
+        Some("linux" | "darwin" | "macos" | "windows" | "win32") if has_client => &ic::MONITOR,
+        _ => &ic::GLOBE,
     }
 }
 
@@ -197,7 +198,7 @@ fn remove_warning(d: &DeviceInfo) -> String {
         (true, Some(stopped)) => format!("{} {stopped}", t!("rune.settings.devices.removeConfirm.currentBody")),
         (true, None) => t!("rune.settings.devices.removeConfirm.currentBody").to_owned(),
         (false, Some(stopped)) => stopped,
-        (false, None) if d.kind == DeviceKind::Legacy => t!("rune.settings.devices.removeConfirm.legacyBody").to_owned(),
+        (false, None) if d.legacy => t!("rune.settings.devices.removeConfirm.legacyBody").to_owned(),
         (false, None) => t!("rune.settings.devices.removeConfirm.body").to_owned(),
     }
 }
@@ -224,10 +225,10 @@ fn device_row(p: &Pal, wire: Wire, server: &ServerKey, remove: &RemovePhase, d: 
     let removing = matches!(remove, RemovePhase::Removing { server: key, device_id } if key == server && *device_id == d.id);
     let offline = matches!(d.status, DeviceStatus::Offline | DeviceStatus::Unpaired);
     let badges = d.badges();
-    let roles = match d.kind {
-        DeviceKind::Legacy if d.name.is_some() => t!("rune.settings.devices.role.legacy").to_owned(),
-        DeviceKind::Legacy => String::new(),
-        _ => roles_label(&badges),
+    let roles = if d.legacy {
+        if d.name.is_some() { t!("rune.settings.devices.role.legacy").to_owned() } else { String::new() }
+    } else {
+        roles_label(&badges)
     };
 
     let title = row().gap(8.0).center_y().min_w(0.0)
@@ -236,7 +237,7 @@ fn device_row(p: &Pal, wire: Wire, server: &ServerKey, remove: &RemovePhase, d: 
         .children(d.current.then(|| this_device(p)));
 
     let (status, mut details) = device_meta(d, now_ms);
-    let shows_id = (d.kind == DeviceKind::Legacy || d.name.is_none()) && !d.id.is_empty() && !(d.is_worker() && d.name.is_none());
+    let shows_id = (d.legacy || d.name.is_none()) && !d.id.is_empty() && !(d.is_worker() && d.name.is_none());
     let full = shows_id.then(|| [status.as_str()].into_iter().chain(details.iter().map(String::as_str)).chain([d.id.as_str()]).collect::<Vec<_>>().join(" · "));
     if shows_id {
         details.push(short_id(&d.id));
@@ -258,7 +259,7 @@ fn device_row(p: &Pal, wire: Wire, server: &ServerKey, remove: &RemovePhase, d: 
     });
     let glyph_ink = if offline { p.icon_faint } else { p.icon_muted };
     let main = row().w_full().gap(12.0).py(11.0).center_y()
-        .child(servers::tile(p, device_glyph(&badges), glyph_ink, None))
+        .child(servers::tile(p, device_glyph(d), glyph_ink, None))
         .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0).child(title).child(
             row().gap(6.0).items_start().min_w(0.0)
                 .child(el().size(6.0, 6.0).mt(5.0).shrink_by(0.0).radius(3.0).fill(status_color(p, &d.status)))

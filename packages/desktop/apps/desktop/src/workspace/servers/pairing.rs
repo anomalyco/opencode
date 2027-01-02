@@ -344,7 +344,7 @@ async fn try_pair_p2p(attempt: u64, link: &Link) -> P2pPairOutcome {
     if let Err(err) = std::thread::Builder::new()
         .name("opencode-p2p-pair".to_owned())
         .spawn(move || {
-            let res = opencode_p2p::pair_with_token(&code, &relays, &seed, "desktop", &hostname, platform);
+            let res = opencode_p2p::pair_with_token(&code, &relays, &seed, "client", &hostname, platform);
             let _ = tx.send(res);
         })
     {

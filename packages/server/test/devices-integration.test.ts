@@ -299,13 +299,13 @@ describe("Devices Phase 1 real Effect server integration", () => {
         })
         expect(listRes.status).toBe(200)
         const listBody = (yield* Effect.promise(() => listRes.json())) as {
-          data: Array<{ id: string; name: string | null; role: string; kind: string; current: boolean }>
+          data: Array<{ id: string; name: string | null; capabilities: string[]; legacy?: boolean; current: boolean }>
         }
-        const clientEntry = listBody.data.find((d) => d.kind === "client")
+        const clientEntry = listBody.data.find((d) => d.capabilities.includes("client") && !d.legacy)
         expect(clientEntry).toBeDefined()
         expect(clientEntry!.id).toMatch(/^dev_/)
         expect(clientEntry!.name).toBe("Test Phone")
-        expect(clientEntry!.role).toBe("client")
+        expect(clientEntry!.capabilities).toEqual(["client"])
         expect(clientEntry!.current).toBe(true)
 
         // Register a live stream handle for this client in DeviceStreamTracker.
@@ -364,13 +364,12 @@ describe("Devices Phase 1 real Effect server integration", () => {
         })
         expect(pairedRes.status).toBe(200)
         const pairedBody = (yield* Effect.promise(() => pairedRes.json())) as {
-          data: { id: string; status: string; device?: { id: string; name: string | null; role: string; kind: string } }
+          data: { id: string; status: string; device?: { id: string; name: string | null; capabilities: string[] } }
         }
         expect(pairedBody.data.status).toBe("paired")
         expect(pairedBody.data.device?.id).toMatch(/^dev_/)
         expect(pairedBody.data.device?.name).toBe("Tablet")
-        expect(pairedBody.data.device?.role).toBe("client")
-        expect(pairedBody.data.device?.kind).toBe("client")
+        expect(pairedBody.data.device?.capabilities).toEqual(["client"])
 
         // Second invitation: pending -> cancelled via DELETE.
         const pair2Res = yield* srv.req("/api/pair", {
@@ -476,9 +475,9 @@ describe("Devices Phase 1 real Effect server integration", () => {
         })
         expect(listRes.status).toBe(200)
         const listBody = (yield* Effect.promise(() => listRes.json())) as {
-          data: Array<{ id: string; kind: string; platform: string | null; current: boolean }>
+          data: Array<{ id: string; capabilities: string[]; legacy?: boolean; platform: string | null; current: boolean }>
         }
-        const oldEntry = listBody.data.find((d) => d.kind === "legacy")
+        const oldEntry = listBody.data.find((d) => d.legacy === true)
         expect(oldEntry).toBeDefined()
         expect(oldEntry!.id).toMatch(/^old_/)
         expect(oldEntry!.platform).toBe("LegacyClient/1.0")
@@ -797,7 +796,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
     const clientKey = new Uint8Array(randomBytes(32))
     const enrolled = yield* srv.devices.enrollP2pDevice({
       key: clientKey,
-      role: "desktop",
+      role: "client",
       name,
       platform: "darwin/arm64",
     })
@@ -805,7 +804,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
     const duplex = P2p.peerStreamToDuplex(serverStream)
     P2p.httpPrincipals.set(duplex, {
       id: enrolled.id,
-      role: "desktop",
+      role: "client",
       key: Devices.encodePublicKey(clientKey),
       name,
       platform: "darwin/arm64",
@@ -892,14 +891,12 @@ describe("Devices Phase 1 real Effect server integration", () => {
 
       // Unified device list folds dax-macbook into the desktop row.
       const list = JSON.parse((yield* desktop.send("GET", "/api/experimental/device")).body) as {
-        data: Array<{ id: string; role: string; capabilities: string[]; workerId?: string; current: boolean }>
+        data: Array<{ id: string; capabilities: string[]; current: boolean }>
       }
       expect(list.data.some((d) => d.id === "dax-macbook")).toBe(false)
       expect(list.data.find((d) => d.id === desktop.id)).toMatchObject({
         id: desktop.id,
-        role: "desktop",
         capabilities: ["client", "worker"],
-        workerId: "dax-macbook",
         current: true,
       })
     }),
@@ -923,11 +920,10 @@ describe("Devices Phase 1 real Effect server integration", () => {
       expect(desktop.duplex.destroyed).toBe(false)
 
       const list = JSON.parse((yield* desktop.send("GET", "/api/experimental/device")).body) as {
-        data: Array<{ id: string; capabilities: string[]; workerId?: string }>
+        data: Array<{ id: string; capabilities: string[] }>
       }
       const row = list.data.find((d) => d.id === desktop.id)
       expect(row?.capabilities).toEqual(["client"])
-      expect(row?.workerId).toBeUndefined()
 
       // Also works via an ocdev_ device token.
       const tokenClient = yield* srv.devices.createTokenClient({ name: "Web Desktop", platform: "darwin" })

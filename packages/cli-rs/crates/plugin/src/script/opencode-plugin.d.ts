@@ -1759,10 +1759,8 @@ declare module "opencode:plugin" {
   export type DeviceInfo = {
     id: string
     name?: string | null
-    role: string
-    kind: DeviceKind
-    capabilities?: DeviceCapability[] | null
-    workerId?: string | null
+    capabilities: DeviceCapability[]
+    legacy?: boolean | null
     platform?: string | null
     pairedAt?: number | null
     lastSeen?: number | null
@@ -1770,8 +1768,6 @@ declare module "opencode:plugin" {
     status: DeviceStatus
     runningProcesses?: number | null
   }
-
-  export type DeviceKind = "worker" | "client" | "legacy"
 
   export type DevicePairResult = {
     id: string
@@ -1801,8 +1797,6 @@ declare module "opencode:plugin" {
     type: "offline"
   } | {
     type: "online"
-    os?: string
-    arch?: string
     version?: string
     connection?: DeviceTransport
   } | {
@@ -1813,8 +1807,7 @@ declare module "opencode:plugin" {
   export type DeviceSummary = {
     id: string
     name?: string | null
-    role: string
-    kind: DeviceKind
+    capabilities: DeviceCapability[]
     platform?: string | null
   }
 
@@ -1828,12 +1821,6 @@ declare module "opencode:plugin" {
     type: "websocket"
   } | {
     type: "http"
-  } | {
-    type: "blood-p2p"
-    route?: {
-      path: "direct" | "relayed"
-      rtt: number | "Infinity" | "-Infinity" | "NaN"
-    }
   }
 
   export type DeviceUpdateResult = {

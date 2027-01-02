@@ -1,6 +1,7 @@
 export * as ServerPairing from "./pairing"
 
 import type { TokenLookupKey, TokenPairId } from "@opencode/core/machine/p2p-binding"
+import type { Device } from "@opencode/schema/device"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Clock, Context, Duration, Effect, Layer } from "effect"
 import { createHash, randomBytes } from "node:crypto"
@@ -23,7 +24,7 @@ export type InvitationState = "pending" | "claimed" | "paired" | CloseReason
 export type DeviceSummary = {
   readonly id: string
   readonly name?: string
-  readonly role: string
+  readonly capabilities: ReadonlyArray<Device.Capability>
 }
 
 export type PairingStatus =

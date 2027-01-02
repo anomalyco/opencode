@@ -487,15 +487,12 @@ export type ArtifactID = string
 
 export type ArtifactTime = { created: number; updated: number }
 
-export type DeviceKind = "worker" | "client" | "legacy"
-
 export type DeviceCapability = "client" | "worker"
 
 export type DeviceTransport =
   | { type: "p2p"; route?: { path: "direct" | "relayed"; rtt?: number } }
   | { type: "websocket" }
   | { type: "http" }
-  | { type: "blood-p2p"; route?: { path: "direct" | "relayed"; rtt: number } }
 
 export type MachineRefusal = { type: "protocol-mismatch"; worker: number; server: number } | { type: "protocol-error" }
 
@@ -1354,15 +1351,14 @@ export type ArtifactInfo = {
 export type DeviceSummary = {
   id: string
   name?: string | null | undefined
-  role: string
-  kind: DeviceKind
+  capabilities: Array<DeviceCapability>
   platform?: string | null | undefined
 }
 
 export type DeviceStatus =
   | { type: "unpaired" }
   | { type: "offline" }
-  | { type: "online"; os?: string; arch?: string; version?: string; connection?: DeviceTransport }
+  | { type: "online"; version?: string; connection?: DeviceTransport }
   | { type: "incompatible"; reason: MachineRefusal }
 
 export type DeviceUpdateResult = {
@@ -2828,10 +2824,8 @@ export type DevicePairStatus = { id: string; status: DevicePairState; device?: D
 export type DeviceInfo = {
   id: string
   name?: string | null | undefined
-  role: string
-  kind: DeviceKind
-  capabilities?: Array<DeviceCapability> | undefined
-  workerId?: string | null | undefined
+  capabilities: Array<DeviceCapability>
+  legacy?: boolean | undefined
   platform?: string | null | undefined
   pairedAt?: number | null | undefined
   lastSeen?: number | null | undefined

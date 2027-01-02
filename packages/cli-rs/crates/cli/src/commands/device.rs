@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 use opencode_api::client::Client;
 use opencode_api::error::Error as ApiError;
 use opencode_api::generated::{
-    ConflictError, DeviceCapability, DeviceInfo, DeviceKind, DeviceNotFoundError, DeviceStatus, DeviceTransport,
+    ConflictError, DeviceCapability, DeviceInfo, DeviceNotFoundError, DeviceStatus, DeviceTransport,
     DeviceUpdateResult, ExperimentalDeviceRemoveInput, ExperimentalDeviceUpdateInput, ExperimentalPairCreateInput,
     ForbiddenError, InvalidRequestError, MachineRefusal, MachineUpdateMode, MachineUpdateState,
     ServiceUnavailableError,
@@ -198,14 +198,13 @@ async fn select_targets(client: &Client, args: &DeviceUpdateArgs) -> error::Resu
 }
 
 fn is_worker(device: &DeviceInfo) -> bool {
-    device.capabilities.as_deref().is_some_and(|caps| caps.contains(&DeviceCapability::Worker))
-        || role_label(device) == "worker"
+    device.capabilities.contains(&DeviceCapability::Worker)
 }
 
 fn skip_reason(status: &DeviceStatus) -> String {
     match status {
         DeviceStatus::Unknown(_) => "offline".into(),
-        DeviceStatus::Incompatible(_) => match details(status) {
+        DeviceStatus::Incompatible(_) => match details(status, None) {
             Some(detail) => format!("incompatible, {detail}"),
             None => "incompatible".into(),
         },
@@ -231,7 +230,7 @@ async fn reconnect(client: &Client, mut pending: IndexMap<String, String>) -> er
                     pending.shift_remove(&device.id);
                 }
                 DeviceStatus::Incompatible(_) => {
-                    let detail = details(&device.status).map(|detail| format!(": {detail}")).unwrap_or_default();
+                    let detail = details(&device.status, None).map(|detail| format!(": {detail}")).unwrap_or_default();
                     eprintln!("{} came back incompatible{detail}.", device.id);
                     refused = true;
                     pending.shift_remove(&device.id);
@@ -270,20 +269,17 @@ async fn client(context: &Context) -> error::Result<Connected> {
     connect(context).await
 }
 
-fn role_label(device: &DeviceInfo) -> &str {
-    if device.kind == DeviceKind::Legacy
-        || matches!(device.role.as_str(), "legacy" | "older" | "older client")
-        || device.id.starts_with("old_")
-    {
+fn role_label(device: &DeviceInfo) -> &'static str {
+    if device.legacy == Some(true) {
         return "older client";
     }
-    if device.kind == DeviceKind::Worker || device.role == "worker" {
-        return "worker";
+    let has_client = device.capabilities.contains(&DeviceCapability::Client);
+    let has_worker = device.capabilities.contains(&DeviceCapability::Worker);
+    match (has_client, has_worker) {
+        (true, true) => "client + worker",
+        (false, true) => "worker",
+        _ => "client",
     }
-    if device.kind == DeviceKind::Client || device.role == "client" || device.role.is_empty() {
-        return "client";
-    }
-    &device.role
 }
 
 fn display_name(device: &DeviceInfo) -> &str {
@@ -342,7 +338,7 @@ fn status_text(device: &DeviceInfo, now: i64) -> String {
 fn device_details(device: &DeviceInfo, now: i64) -> Option<String> {
     let mut parts = Vec::new();
     let platform = device.platform.as_ref().and_then(Option::as_deref).filter(|value| !value.is_empty());
-    if let Some(detail) = details(&device.status) {
+    if let Some(detail) = details(&device.status, platform) {
         parts.push(detail);
     } else if let Some(platform) = platform {
         parts.push(platform.to_owned());
@@ -367,15 +363,11 @@ fn device_details(device: &DeviceInfo, now: i64) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("  "))
 }
 
-fn details(status: &DeviceStatus) -> Option<String> {
+fn details(status: &DeviceStatus, platform: Option<&str>) -> Option<String> {
     match status {
         DeviceStatus::Online(online) => {
             let carrier = online.connection.as_ref().and_then(|connection| {
                 let (path, rtt) = match connection {
-                    DeviceTransport::BloodP2p(p2p) => (
-                        p2p.route.as_ref().map(|r| r.path.as_str().to_string()),
-                        p2p.route.as_ref().map(|r| format!("{}ms", js_round(r.rtt) as i64)),
-                    ),
                     DeviceTransport::P2p(p2p) => (
                         p2p.route.as_ref().map(|r| r.path.as_str().to_string()),
                         p2p.route.as_ref().and_then(|r| r.rtt.map(|ms| format!("{}ms", js_round(ms) as i64))),
@@ -387,15 +379,7 @@ fn details(status: &DeviceStatus) -> Option<String> {
                     [Some(connection.tag().to_string()), path, rtt].into_iter().flatten().collect::<Vec<_>>().join(" "),
                 )
             });
-            let platform = match (
-                online.os.as_deref().filter(|value| !value.is_empty()),
-                online.arch.as_deref().filter(|value| !value.is_empty()),
-            ) {
-                (Some(os), Some(arch)) => Some(format!("{os}/{arch}")),
-                (Some(os), None) => Some(os.to_owned()),
-                (None, Some(arch)) => Some(arch.to_owned()),
-                (None, None) => None,
-            };
+            let platform = platform.filter(|p| !p.is_empty()).map(str::to_owned);
             let version =
                 online.version.as_deref().filter(|version| !version.is_empty()).map(|version| format!("v{version}"));
             let joined = [platform, version, carrier].into_iter().flatten().collect::<Vec<_>>().join("  ");

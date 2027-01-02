@@ -53,22 +53,31 @@ function formatRelativeTime(I18n, timestampMs, nowMs) {
     return I18n.T("devices.daysAgo", { count: diffDays });
 }
 
+function hasCapability(device, cap) {
+    return Array.isArray(device && device.capabilities) && device.capabilities.includes(cap);
+}
+
 function roleBadge(I18n, device) {
-    if (device.kind === "legacy") {
+    if (device.legacy === true) {
         return ui.badge({ text: I18n.T("devices.role.legacy"), variant: "subtle" });
     }
-    if (device.role === "worker" || device.kind === "worker") {
+    const hasClient = hasCapability(device, "client");
+    const hasWorker = hasCapability(device, "worker");
+    if (hasClient && hasWorker) {
+        return ui.badge({
+            text: `${I18n.T("devices.role.client")} + ${I18n.T("devices.role.worker")}`,
+            variant: "accent",
+        });
+    }
+    if (hasWorker) {
         return ui.badge({ text: I18n.T("devices.role.worker"), variant: "accent" });
     }
-    if (device.role === "client" || device.kind === "client") {
-        return ui.badge({ text: I18n.T("devices.role.client"), variant: "neutral" });
-    }
-    return ui.badge({ text: String(device.role || I18n.T("devices.role.client")), variant: "neutral" });
+    return ui.badge({ text: I18n.T("devices.role.client"), variant: "neutral" });
 }
 
 function statusBadge(I18n, device) {
     const st = device && device.status && typeof device.status === "object" ? device.status.type : null;
-    if (device.role !== "worker" && device.kind !== "worker") {
+    if (!hasCapability(device, "worker")) {
         return null;
     }
     if (st === "online") {
@@ -90,8 +99,6 @@ function deviceMeta(I18n, device, nowMs) {
     const parts = [];
     if (typeof device.platform === "string" && device.platform.length > 0) {
         parts.push(device.platform);
-    } else if (device.status && device.status.type === "online" && device.status.os) {
-        parts.push(device.status.arch ? `${device.status.os}/${device.status.arch}` : device.status.os);
     }
     const paired = formatRelativeTime(I18n, device.pairedAt, nowMs);
     if (paired) {
@@ -108,7 +115,7 @@ function deviceMeta(I18n, device, nowMs) {
                 : I18n.T("devices.runningProcesses", { count: device.runningProcesses })
         );
     }
-    if ((device.kind === "legacy" || !device.name) && typeof device.id === "string" && device.id.length > 0) {
+    if ((device.legacy === true || !device.name) && typeof device.id === "string" && device.id.length > 0) {
         parts.push(device.id);
     }
     return parts.join(" · ");
