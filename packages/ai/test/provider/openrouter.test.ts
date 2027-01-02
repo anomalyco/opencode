@@ -517,6 +517,122 @@ describe("OpenRouter", () => {
     }),
   )
 
+  it.effect("surfaces the upstream message from OpenRouter metadata.raw", () =>
+    Effect.gen(function* () {
+      const model = OpenRouter.openrouter({ apiKey: "test-key" }).model("google/gemini-4-argon")
+      const upstream = "Requests ending with a model turn are not supported."
+      const body = JSON.stringify({
+        error: {
+          code: 400,
+          message: "Provider returned error",
+          metadata: {
+            raw: JSON.stringify({ error: { code: 400, message: upstream, status: "INVALID_ARGUMENT" } }),
+            provider_name: "Google",
+          },
+        },
+      })
+      const error = yield* ai
+        .generate(ai.request({ model, prompt: "Look at the image." }))
+        .pipe(
+          Effect.provide(fixedResponse(body, { status: 400, headers: { "content-type": "application/json" } })),
+          Effect.flip,
+        )
+
+      expect(error.reason._tag).toBe("InvalidRequest")
+      expect(error.message).toContain(upstream)
+    }),
+  )
+
+  it.effect("anchors text-free tool media on the OpenRouter Gemini route", () =>
+    Effect.gen(function* () {
+      const model = OpenRouter.openrouter({ apiKey: "test-key" }).model("google/gemini-4-argon")
+      const anchor = { type: "text", text: "Attached media from tool result:" }
+      const compileTool = (value: ReadonlyArray<Record<string, unknown>>) =>
+        compileRequest(
+          ai.request({
+            model,
+            cache: "none",
+            messages: [
+              Message.assistant([{ type: "tool-call", id: "call_1", name: "read", input: {} }]),
+              Message.tool({
+                id: "call_1",
+                name: "read",
+                result: { type: "content", value },
+              }),
+            ],
+          }),
+        )
+
+      const unnamedImage = yield* compileTool([{ type: "file", uri: "data:image/png;base64,AAEC", mime: "image/png" }])
+      expect(unnamedImage.body.messages.at(-1)).toEqual({
+        role: "user",
+        content: [anchor, { type: "image_url", image_url: { url: "data:image/png;base64,AAEC" } }],
+      })
+
+      const pdf = yield* compileTool([
+        {
+          type: "file",
+          uri: "data:application/pdf;base64,JVBERi0=",
+          mime: "application/pdf",
+          name: "report.pdf",
+        },
+      ])
+      expect(pdf.body.messages.at(-1)).toEqual({
+        role: "user",
+        content: [
+          anchor,
+          {
+            type: "file",
+            file: { filename: "report.pdf", file_data: "data:application/pdf;base64,JVBERi0=" },
+          },
+        ],
+      })
+
+      const namedImage = yield* compileTool([
+        {
+          type: "file",
+          uri: "data:image/png;base64,AAEC",
+          mime: "image/png",
+          name: "pixel.png",
+        },
+      ])
+      expect(namedImage.body.messages.at(-1)).toEqual({
+        role: "user",
+        content: [
+          { type: "text", text: "pixel.png" },
+          { type: "image_url", image_url: { url: "data:image/png;base64,AAEC" } },
+        ],
+      })
+    }),
+  )
+
+  it.effect("leaves text-free tool media untouched on other OpenRouter routes", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: OpenRouter.openrouter({ apiKey: "test-key" }).model("openai/gpt-4o-mini"),
+          cache: "none",
+          messages: [
+            Message.assistant([{ type: "tool-call", id: "call_1", name: "read", input: {} }]),
+            Message.tool({
+              id: "call_1",
+              name: "read",
+              result: {
+                type: "content",
+                value: [{ type: "file", uri: "data:image/png;base64,AAEC", mime: "image/png" }],
+              },
+            }),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages.at(-1)).toEqual({
+        role: "user",
+        content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAEC" } }],
+      })
+    }),
+  )
+
   it.effect("replays tool call details when the model declares reasoning_content", () =>
     Effect.gen(function* () {
       const model = OpenRouter.openrouter({ apiKey: "test-key" }).model("deepseek/deepseek-v4-pro", {
