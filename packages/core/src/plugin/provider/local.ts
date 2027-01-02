@@ -5,6 +5,7 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Config } from "../../config.js"
 import { Environment } from "../../environment/index.js"
 import { Model } from "../../model.js"
+import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
 import { foldSettings } from "./configured.js"
 import { activeCredential } from "./credential-settings.js"
@@ -16,7 +17,13 @@ export type LocalModel = {
   readonly family?: string | null
   readonly tools?: boolean
   readonly vision?: boolean
+  readonly pdf?: boolean
   readonly context?: number | null
+  /** Input budget and output allowance the server reserves out of the context window, when it reports them. */
+  readonly input?: number | null
+  readonly output?: number | null
+  /** Reasoning controls the server reports, resolved into variants when present. */
+  readonly reasoning?: readonly Variant.Support[]
   /** Decision models answer typed questions through the host's System One endpoint (`/v1/systemone`). */
   readonly type?: "chat" | "decision"
 }
@@ -24,6 +31,8 @@ export type LocalModel = {
 // Remote and tunnelled hosts can take several seconds to connect. Discovery runs in the background, so waiting
 // only delays when the models appear.
 const requestTimeout = "15 seconds"
+
+const modelPackage = "@opencode/ai/providers/openai-compatible"
 
 export type LocalDiscoveryClient = ReturnType<typeof createClient>
 
@@ -67,7 +76,7 @@ export function createLocalProviderPlugin<Discovered>(input: {
           providers.update(input.providerID, (provider) => {
             provider.name = input.name
             provider.activation = "enabled"
-            provider.package = "@opencode/ai/providers/openai-compatible"
+            provider.package = modelPackage
             provider.settings = {
               baseURL: source.current.baseURL,
               provider: input.providerID,
@@ -83,10 +92,14 @@ export function createLocalProviderPlugin<Discovered>(input: {
               model.family = spec.family ? Model.Family.make(spec.family) : undefined
               model.capabilities = {
                 tools: spec.tools ?? false,
-                input: ["text", ...(spec.vision ? ["image"] : [])],
+                input: ["text", ...(spec.vision ? ["image"] : []), ...(spec.pdf ? ["pdf"] : [])],
                 output: ["text"],
               }
               if (typeof spec.context === "number" && spec.context > 0) model.limit.context = spec.context
+              if (typeof spec.input === "number" && spec.input > 0) model.limit.input = spec.input
+              if (typeof spec.output === "number" && spec.output > 0) model.limit.output = spec.output
+              // A discovered model keeps `package` undefined, so variants resolve against the chat package explicitly.
+              if (spec.reasoning) model.variants = [...Variant.resolve({ ...model, package: modelPackage }, spec.reasoning)]
               if (spec.type !== "decision") return
               model.type = "decision"
               model.package = "@opencode/ai/providers/openai-compatible/decisions"
