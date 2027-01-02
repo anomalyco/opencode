@@ -279,6 +279,7 @@ enum TabCommit<'a> {
         screen: RegionToken,
         scrollbar_token: Option<RegionToken>,
         marks_token: Option<RegionToken>,
+        edge_token: Option<RegionToken>,
     },
 }
 
@@ -358,7 +359,9 @@ fn try_route_retained_updates(
                     }
                 }
                 let sb_changed = snap.scrollbar != tab.retained.last_scrollbar.get();
-                let marks_changed = retained::hash_marks(&snap, retained::tab_row_offset(tab, &snap)) != tab.retained.last_marks_hash.get();
+                let row_offset = retained::tab_row_offset(tab, &snap);
+                let marks_changed = retained::hash_marks(&snap, row_offset) != tab.retained.last_marks_hash.get();
+                let edge_changed = retained::tab_edge_hash(tab, &snap, row_offset) != tab.retained.last_edge_hash.get();
                 commits.push(TabCommit::Content {
                     tab,
                     snap_gen: cur_gen,
@@ -367,6 +370,7 @@ fn try_route_retained_updates(
                     screen: tab.retained.screen.token(),
                     scrollbar_token: sb_changed.then(|| tab.retained.scrollbar.token()),
                     marks_token: marks_changed.then(|| tab.retained.marks.token()),
+                    edge_token: edge_changed.then(|| tab.retained.edge.token()),
                 });
             } else {
                 commits.push(TabCommit::Blink(tab.retained.screen.token()));
@@ -386,6 +390,7 @@ fn try_route_retained_updates(
                 screen,
                 scrollbar_token,
                 marks_token,
+                edge_token,
             } => {
                 tab.retained.ime_sync.set(next_ime);
                 match wake {
@@ -402,6 +407,9 @@ fn try_route_retained_updates(
                     tx.invalidate_region(token);
                 }
                 if let Some(token) = marks_token {
+                    tx.invalidate_region(token);
+                }
+                if let Some(token) = edge_token {
                     tx.invalidate_region(token);
                 }
             }
