@@ -6,7 +6,7 @@ import {
   type ClipboardService as CoreClipboardService,
   type ClipboardWriteOptions,
   type ClipboardWriteResult,
-  type HostClipboardService,
+  type HostClipboardWriteResult,
 } from "@opentui/core"
 import { createClipboardAdapter } from "../src/clipboard"
 
@@ -40,6 +40,39 @@ function coreClipboard(options: {
   }
 }
 
+function countingClipboard(options: { remote?: boolean; hostWrite?: HostClipboardWriteResult } = {}) {
+  const writes = { host: 0, terminal: 0 }
+  const clipboard = createClipboardAdapter(
+    createClipboard({
+      host: {
+        maxWriteBytes: 8 * 1024 * 1024,
+        async read() {
+          return { status: "empty" }
+        },
+        async writeText() {
+          writes.host++
+          return options.hostWrite ?? { status: "written" }
+        },
+        async clear() {
+          return { status: "cleared" }
+        },
+        async dispose() {},
+      },
+      terminal: {
+        remote: options.remote ?? false,
+        writeText() {
+          writes.terminal++
+          return { status: "attempted", capability: "supported" }
+        },
+        clear() {
+          return { status: "attempted", capability: "supported" }
+        },
+      },
+    }),
+  )
+  return { clipboard, writes }
+}
+
 test("adapts OpenTUI image and text reads", async () => {
   const requests: ClipboardReadOptions[] = []
   const image = createClipboardAdapter(
@@ -66,37 +99,24 @@ test("adapts OpenTUI image and text reads", async () => {
   expect(requests).toEqual([{ preferredTypes: ["image/png", "text/plain"], selection: "clipboard" }])
 })
 
-test("uses all available routes but skips the process host remotely", async () => {
-  const writes = { host: 0, terminal: 0 }
-  const host: HostClipboardService = {
-    maxWriteBytes: 8 * 1024 * 1024,
-    async read() {
-      return { status: "empty" }
-    },
-    async writeText() {
-      writes.host++
-      return { status: "written" }
-    },
-    async clear() {
-      return { status: "cleared" }
-    },
-    async dispose() {},
-  }
-  const clipboard = createClipboardAdapter(
-    createClipboard({
-      host,
-      terminal: {
-        remote: true,
-        writeText() {
-          writes.terminal++
-          return { status: "attempted", capability: "supported" }
-        },
-        clear() {
-          return { status: "attempted", capability: "supported" }
-        },
-      },
-    }),
-  )
+test("writes to the process host without OSC 52 locally", async () => {
+  const { clipboard, writes } = countingClipboard()
+
+  expect(await clipboard.write("hello")).toBeUndefined()
+  expect(writes).toEqual({ host: 1, terminal: 0 })
+})
+
+test("falls back to OSC 52 when the process host write fails", async () => {
+  const { clipboard, writes } = countingClipboard({
+    hostWrite: { status: "failed", error: new Error("native clipboard failed") },
+  })
+
+  expect(await clipboard.write("hello")).toBeUndefined()
+  expect(writes).toEqual({ host: 1, terminal: 1 })
+})
+
+test("uses OSC 52 without the process host on remote sessions", async () => {
+  const { clipboard, writes } = countingClipboard({ remote: true })
 
   expect(await clipboard.write("hello")).toBeUndefined()
   expect(writes).toEqual({ host: 0, terminal: 1 })
@@ -138,7 +158,7 @@ test("rejects only when no clipboard route accepted the write", async () => {
 
   expect(await fallback.write("hello")).toBeUndefined()
   expect(await clipboard.write("hello").then(undefined, (error) => error)).toBe(failure)
-  expect(writes).toEqual([["hello", { destination: "all-available", selection: "clipboard" }]])
+  expect(writes).toEqual([["hello", { destination: "best-available", selection: "clipboard" }]])
 })
 
 test.each([
