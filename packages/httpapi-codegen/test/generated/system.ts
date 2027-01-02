@@ -15,7 +15,10 @@ type RawGroup = HttpApiClient.Client<typeof GroupSystem>
 
 const EndpointStatusDeclaredError = Schema.Never
 const mapEndpointStatusError = (error: unknown) =>
-  HttpClientError.isHttpClientError(error) || Schema.isSchemaError(error) || Sse.Retry.is(error)
+  HttpClientError.isHttpClientError(error) ||
+  Schema.isSchemaError(error) ||
+  Sse.Retry.is(error) ||
+  error instanceof Sse.SseError
     ? new ClientError({ cause: error })
     : Schema.is(EndpointStatusDeclaredError)(error)
       ? error
