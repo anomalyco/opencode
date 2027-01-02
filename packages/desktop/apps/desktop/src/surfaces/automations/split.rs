@@ -11,8 +11,6 @@
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use std::sync::OnceLock;
 
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-use opencode_feature_automations::source::ServerState;
 use opencode_feature_automations::{State, cancel_delete, delete_dialog, edit, source, view};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use opencode_i18n::t;
@@ -164,23 +162,7 @@ fn init_state_impl(s: &mut App) {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn select_by_id_impl(s: &mut App, id: &str) {
-    if id.is_empty() {
-        return;
-    }
-    let active = crate::servers::runtime::active(s).clone();
-    let server = {
-        let st = s.kernel.slots.untracked(&AUTOMATIONS);
-        let has = |srv: &ServerState| srv.rows.iter().any(|r| r.id == id);
-        if st.servers.get(&active).is_some_and(has) {
-            active
-        } else {
-            st.servers
-                .iter()
-                .find(|(_, srv)| has(srv))
-                .map_or(active, |(k, _)| k.clone())
-        }
-    };
-    s.kernel.slots.get_mut(&AUTOMATIONS).selected = Some(source::entry_key(&server, id));
+    opencode_feature_automations::select_by_id(s, id);
 }
 
 #[cfg(target_arch = "wasm32")]

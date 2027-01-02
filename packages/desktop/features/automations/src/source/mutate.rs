@@ -3,13 +3,18 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use opencode_kit::model::{AutomationExpiry, AutomationInfo, AutomationStatus, AutomationUpdate};
+use opencode_kit::model::{
+    AutomationExpiry, AutomationInfo, AutomationOutcome, AutomationStatus, AutomationUpdate,
+};
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
-use super::super::DeleteModal;
 use super::super::host::AutomationsHost;
-use super::{BgResult, CmdOffer, Entry, FetchEvent, FetchPhase, ProbeToken, ServerState, spawn_bg, step_fetch};
+use super::super::{DETAIL_STRIP_LEN, DeleteModal, RunTick};
+use super::{
+    BgResult, CmdOffer, Entry, FetchEvent, FetchPhase, ProbeToken, ServerState, entry_key,
+    spawn_bg, step_fetch,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
@@ -238,6 +243,7 @@ fn apply_fixture_mutation(s: &mut dyn AutomationsHost, server: &ServerKey, id: &
                 Operation::Run => {
                     r.run_count += 1;
                     r.last_run_at = Some(now_ms);
+                    r.last_outcome = Some(AutomationOutcome::Fired);
                 }
                 Operation::Delete => unreachable!(),
             }
@@ -255,6 +261,33 @@ fn apply_fixture_mutation(s: &mut dyn AutomationsHost, server: &ServerKey, id: &
         return;
     }
     let st = s.automations_mut();
+    let key = entry_key(server, id);
+    if op == Operation::Delete {
+        st.recent_runs.remove(&key);
+        st.settled_runs.remove(&key);
+        if st.selected.as_deref() == Some(key.as_str()) {
+            st.selected = None;
+            st.selected_run = None;
+        }
+        if st.pending_reveal.as_deref() == Some(key.as_str()) {
+            st.pending_reveal = None;
+        }
+    } else if op == Operation::Run {
+        let ticks = st.recent_runs.entry(key.clone()).or_default();
+        ticks.push(RunTick {
+            at_ms: now_ms,
+            outcome: AutomationOutcome::Fired,
+            quiet: false,
+            output: None,
+        });
+        let overflow = ticks.len().saturating_sub(DETAIL_STRIP_LEN);
+        if overflow > 0 {
+            ticks.drain(0..overflow);
+        }
+        if st.selected.as_deref() == Some(key.as_str()) {
+            st.selected_run = None;
+        }
+    }
     st.note_rows_changed();
     st.delete_modal = DeleteModal::Closed;
 }
@@ -283,9 +316,28 @@ pub fn seed_fixture(s: &mut dyn AutomationsHost, rows: Vec<AutomationInfo>, offe
     st.clear_entries_cache();
     st.query = Default::default();
     st.selected = None;
+    st.selected_run = None;
+    st.pending_reveal = None;
+    st.recent_runs.clear();
+    st.settled_runs.clear();
+    st.show_paused = false;
     st.show_done = false;
     st.folds = Default::default();
     st.mutate = MutatePhase::Idle;
     st.delete_modal = DeleteModal::Closed;
     st.edit = super::super::edit::Edit::Closed;
+}
+
+/// Seeds recent run-sequence ticks for story fixture automations on the active server.
+#[cfg(feature = "stories")]
+pub fn seed_fixture_runs(s: &mut dyn AutomationsHost, runs: Vec<(&str, Vec<RunTick>)>) {
+    let server = s.active_server().clone();
+    let st = s.automations_mut();
+    for (id, mut ticks) in runs {
+        let overflow = ticks.len().saturating_sub(DETAIL_STRIP_LEN);
+        if overflow > 0 {
+            ticks.drain(0..overflow);
+        }
+        st.recent_runs.insert(entry_key(&server, id), ticks);
+    }
 }
