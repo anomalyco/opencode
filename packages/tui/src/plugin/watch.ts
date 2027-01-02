@@ -1,7 +1,7 @@
 import path from "path"
 import { existsSync, type FSWatcher } from "fs"
 import { lstat, realpath, stat } from "fs/promises"
-import { safeWatch } from "../util/watch"
+import { closeWatchOnCleanup, safeWatch } from "../util/watch"
 
 // Watch plugin sources for changes. Files are watched through their parent
 // directory (editors that save by rename replace the inode, which silently
@@ -24,7 +24,7 @@ export function createSourceWatcher(onChange: () => void) {
     if (!disposed) onChange()
   }
   const forget = (dir: string) => {
-    watchers.get(dir)?.close()
+    closeWatchOnCleanup(watchers.get(dir))
     watchers.delete(dir)
     watched.delete(dir)
   }
@@ -92,7 +92,7 @@ export function createSourceWatcher(onChange: () => void) {
   const dispose = () => {
     disposed = true
     clearInterval(poll)
-    for (const watcher of watchers.values()) watcher.close()
+    for (const watcher of watchers.values()) closeWatchOnCleanup(watcher)
     watchers.clear()
     watched.clear()
     missing.clear()
