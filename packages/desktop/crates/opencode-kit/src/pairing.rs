@@ -1,6 +1,7 @@
-//! Connect links from `opencode pair`: `<server>/auth/connect/<code>`, where the code is
-//! single-use and short-lived. Redeeming one asks the server for JSON and gets back a session
-//! token, which is then the server's password (`Server::with_password`).
+//! Connect links from `opencode pair`: `<server>/auth/connect/<code>`, universal OpenCode Link
+//! URLs (`opencode://link#<token>`, `https://opencode.ai/link#<token>`), and bare 22-character
+//! canonical base64url pairing tokens. Redeeming an HTTP connect link asks the server for JSON
+//! and gets back a session token, which is then the server's password (`Server::with_password`).
 
 use std::time::Duration;
 
@@ -11,6 +12,57 @@ use serde_json::Value;
 pub struct Link {
     pub server: String,
     pub code: String,
+}
+
+/// Whether `value` is a strict, case-sensitive canonical 22-character unpadded base64url
+/// 128-bit pairing token (`[A-Za-z0-9_-]{21}[AQgw]`, zero unused trailing 4 bits).
+pub fn is_pair_token(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 22
+        && bytes[..21]
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && matches!(bytes[21], b'A' | b'Q' | b'g' | b'w')
+}
+
+/// Extracts a canonical 22-character token (preserving exact case) from
+/// `opencode://link#<token>`, `opencode-rune://link#<token>`, `https://opencode.ai/link#<token>`
+/// (also accepting legacy `pair#` URLs), or a bare 22-character token.
+pub fn parse_pair_token(value: &str) -> Option<String> {
+    if !value.is_ascii() {
+        return None;
+    }
+    let trimmed = value.trim_ascii();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if let Some((scheme, rest)) = trimmed.split_once("://") {
+        if scheme.eq_ignore_ascii_case("opencode") || scheme.eq_ignore_ascii_case("opencode-rune") {
+            let (before, frag) = rest.split_once('#')?;
+            let host = before.split_once('?').map_or(before, |(h, _)| h).trim_end_matches('/');
+            if !host.eq_ignore_ascii_case("link") && !host.eq_ignore_ascii_case("pair") {
+                return None;
+            }
+            frag.trim_ascii()
+        } else if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") {
+            let (before, frag) = rest.split_once('#')?;
+            let before = before.split_once('?').map_or(before, |(b, _)| b);
+            let (host, path) = before.split_once('/')?;
+            if !host.eq_ignore_ascii_case("opencode.ai") {
+                return None;
+            }
+            let seg = path.trim_end_matches('/');
+            if !seg.eq_ignore_ascii_case("link") && !seg.eq_ignore_ascii_case("pair") {
+                return None;
+            }
+            frag.trim_ascii()
+        } else {
+            return None;
+        }
+    } else {
+        trimmed
+    };
+    is_pair_token(candidate).then(|| candidate.to_owned())
 }
 
 /// Reads a connect link, or None when `value` isn't one. The server is the link's origin.
@@ -86,4 +138,3 @@ pub async fn redeem(link: &Link) -> Result<String, String> {
 fn failed(message: std::fmt::Arguments<'_>) -> String {
     std::fmt::format(message)
 }
-

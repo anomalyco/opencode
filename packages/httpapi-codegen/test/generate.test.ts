@@ -583,6 +583,89 @@ describe("HttpApiCodegen.generate", () => {
     expect(() => compileContract(source, { namespace, aliases: new Set(["session.stats"]) })).toThrow("Client alias collision: session.stats")
   })
 
+  test("emits @deprecated JSDoc for endpoints annotated as deprecated", async () => {
+    const note = "Use `client.session.get`. Removed in the next minor."
+    const source = HttpApi.make("test").add(
+      HttpApiGroup.make("session")
+        .add(
+          HttpApiEndpoint.get("get", "/session/:sessionID", {
+            params: { sessionID: Schema.String },
+            success: Schema.String,
+          }).annotateMerge(OpenApi.annotations({ description: "Fetch a session.", deprecated: false })),
+        )
+        .add(
+          HttpApiEndpoint.get("legacy", "/session/legacy/:sessionID", {
+            params: { sessionID: Schema.String },
+            success: Schema.String,
+          }).annotateMerge(OpenApi.annotations({ description: note, deprecated: true })),
+        )
+        .add(
+          HttpApiEndpoint.get("bare", "/session/bare", {
+            success: Schema.String,
+          }).annotateMerge(OpenApi.annotations({ deprecated: true })),
+        )
+        .add(
+          HttpApiEndpoint.get("multiline", "/session/multiline", {
+            success: Schema.String,
+          }).annotateMerge(
+            OpenApi.annotations({
+              description: "Use `client.session.get`.\nRemoved in the next minor. See a*/b.",
+              deprecated: true,
+            }),
+          ),
+        ),
+    )
+    const contract = compileContract(source)
+    const doc = `/** @deprecated ${note} */`
+    const multilineDoc = "/**\n * @deprecated Use `client.session.get`.\n * Removed in the next minor. See a*\\/b.\n */"
+
+    const promise = emitPromise(contract)
+    const promiseClient = promise.files.find((file) => file.path === "client.ts")!.content
+    const promiseTypes = promise.files.find((file) => file.path === "types.ts")!.content
+    expect(promiseClient).toContain(`${doc}\n"legacy":`)
+    expect(promiseClient).toContain('/** @deprecated */\n"bare":')
+    expect(promiseClient).toContain(`${multilineDoc}\n"multiline":`)
+    expect(promiseClient).not.toContain("Fetch a session.")
+    expect(promiseClient).not.toContain('*/\n"get":')
+    expect(promiseTypes).toContain(`${doc}\nexport type SessionLegacyInput =`)
+    expect(promiseTypes).toContain(`${doc}\nexport type SessionLegacyOutput =`)
+    expect(promiseTypes).toContain("/** @deprecated */\nexport type SessionBareOutput =")
+    expect(promiseTypes).not.toContain("*/\nexport type SessionGetInput")
+    expect(promiseTypes).not.toContain("*/\nexport type SessionGetOutput")
+
+    const shape = emitEffectShape(contract).files.find((file) => file.path === "api.ts")!.content
+    expect(shape).toContain(`${doc}\nexport type SessionLegacyInput =`)
+    expect(shape).toContain(`${doc}\nexport type SessionLegacyOutput =`)
+    expect(shape).toContain(`${doc}\nexport type SessionLegacyOperation<E = never> =`)
+    expect(shape).toContain(`${doc}\nreadonly "legacy": SessionLegacyOperation<E>`)
+    expect(shape).toContain("/** @deprecated */\nexport type SessionBareOutput =")
+    expect(shape).toContain("/** @deprecated */\nexport type SessionBareOperation<E = never> =")
+    expect(shape).toContain('/** @deprecated */\nreadonly "bare": SessionBareOperation<E>')
+    expect(shape).toContain(`${multilineDoc}\nreadonly "multiline": SessionMultilineOperation<E>`)
+    expect(shape).not.toContain("Fetch a session.")
+    expect(shape).not.toContain('*/\nreadonly "get":')
+    expect(shape).not.toContain("*/\nexport type SessionGetInput")
+
+    const imported = emitEffectImported(contract, { module: "@example/api", api: "Api" }).files.find(
+      (file) => file.path === "client.ts",
+    )!.content
+    expect(imported).toContain(`${doc}\n"legacy": EndpointSessionLegacy(raw)`)
+    expect(imported).toContain('/** @deprecated */\n"bare": EndpointSessionBare(raw)')
+    expect(imported).not.toContain("Fetch a session.")
+    expect(imported).not.toContain('*/\n"get":')
+
+    const effectGroup = emitEffect(contract).files.find((file) => file.path === "session.ts")!.content
+    expect(effectGroup).toContain(`${doc}\n"legacy": EndpointLegacy(raw)`)
+    expect(effectGroup).not.toContain('*/\n"get":')
+
+    // Ensure escaped `*/` and multi-line comments remain valid TypeScript for prettier.
+    await Promise.all(
+      [promiseClient, promiseTypes, shape, imported, effectGroup].map((content) =>
+        format(content, { parser: "typescript" }),
+      ),
+    )
+  })
+
   test("derives nested paths from OpenAPI operation IDs", () => {
     const source = HttpApi.make("test").add(
       HttpApiGroup.make("server.session").add(

@@ -10,7 +10,7 @@ use rune::time::Instant;
 use serde_json::{Value, json};
 
 use super::hold;
-use super::nav::{BeyondViewportShot, ClassifiedNav, EnabledDomains, ReopenNav, classify_agent_nav};
+use super::nav::{BeyondViewportShot, ClassifiedNav, EnabledDomains, ReopenNav, classify_agent_nav, try_navigate_preview_in_place};
 use super::relay::{WindowMail, global_hub};
 use super::{BrowseHost, BrowseWindowState};
 use crate::host::AgentTabTarget;
@@ -471,13 +471,13 @@ fn handle_cdp_send(
                     hub.reply_err(rpc_id, "overloaded", "Too many concurrent CDP requests on this window.");
                     return false;
                 }
-                app.reopen_resolved_preview_tab_for(
-                    tab_id,
-                    Some(&owned.server_key),
-                    Some(&owned.session_id),
-                    &display_url,
-                    spec,
-                );
+                if let Some(request_id) = try_navigate_preview_in_place(app, tab_id, hibernated, &spec) {
+                    app.browse_mut().pending_cdp.push(PendingCdp {
+                        rpc_id, tab_id, kind: PendingCdpKind::InFlight { request_id }, deadline: now + CDP_TIMEOUT,
+                    });
+                    return false;
+                }
+                app.reopen_resolved_preview_tab_for(tab_id, Some(&owned.server_key), Some(&owned.session_id), &display_url, spec);
                 enqueue_reopen_nav(app, rpc_id, tab_id, owned.target_id, owned.domains, true, now);
                 return true;
             }
@@ -640,14 +640,7 @@ pub(super) fn step_pending_cdp(app: &mut dyn BrowseHost, now: Instant) {
                 if let Some(res) = app.browser_mut().host.take_cdp_response(request_id) {
                     match res {
                         Ok(val) => hub.reply_ok(item.rpc_id, val),
-                        Err(err) => {
-                            let msg = err
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| err.to_string());
-                            hub.reply_err(item.rpc_id, "protocol", &msg);
-                        }
+                        Err(err) => hub.reply_err(item.rpc_id, "protocol", &super::nav::cdp_error_message(&err)),
                     }
                 } else if now >= item.deadline {
                     app.browser_mut().host.cancel_cdp(request_id);

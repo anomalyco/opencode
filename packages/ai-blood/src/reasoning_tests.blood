@@ -1,0 +1,137 @@
+/// Unit tests for `reasoning.blood`.
+namespace ai
+
+priv fn airst_json(
+    requested: str,
+    caps: Option<ReasoningCapabilities>,
+    protocol_id: str,
+    model_id: str,
+) -> Option<str> {
+    match lower_reasoning(requested, caps, protocol_id, model_id) {
+        .Some(lr) => .Some(lr.native_json),
+        .None => .None,
+    }
+}
+
+test "lower_reasoning handles capabilities, clamping, budgets, toggles, and unknown efforts" {
+    let off_caps = Option.Some(ReasoningCapabilities { supported: .Some(false) })
+    assert lower_reasoning("high", off_caps, "openai-responses", "m").is_none()
+
+    // Unknown effort passes through unclamped and properly JSON-escaped.
+    let eff_caps = Option.Some(ReasoningCapabilities { effort: ["low", "high"] })
+    assert airst_json("custom\"x", eff_caps, "openai-chat", "m") == .Some("{\"reasoningEffort\":\"custom\\\"x\"}")
+
+    // Clamps up first, then down; `none` joins `available` only when `toggle` is true.
+    assert airst_json("medium", eff_caps, "openai-chat", "m") == .Some("{\"reasoningEffort\":\"high\"}")
+    assert airst_json("max", eff_caps, "openai-chat", "m") == .Some("{\"reasoningEffort\":\"high\"}")
+    assert airst_json("none", eff_caps, "openai-chat", "m") == .Some("{\"reasoningEffort\":\"low\"}")
+    let eff_toggle = Option.Some(ReasoningCapabilities { toggle: true, effort: ["low", "high"] })
+    assert airst_json("none", eff_toggle, "openai-chat", "m") == .Some("{\"reasoningEffort\":\"none\"}")
+
+    // Budget clamping and `none` handling.
+    let b_caps = Option.Some(ReasoningCapabilities {
+        budget: .Some(ReasoningBudgetBounds { min: .Some(512u64), max: .Some(4_096u64) }),
+    })
+    assert airst_json("none", b_caps, "gemini", "m") == .Some("{\"thinkingConfig\":{\"thinkingBudget\":512}}")
+    assert airst_json("high", b_caps, "gemini", "m") == .Some("{\"thinkingConfig\":{\"thinkingBudget\":4096}}")
+    let b_zero = Option.Some(ReasoningCapabilities {
+        budget: .Some(ReasoningBudgetBounds { min: .Some(0u64), max: .Some(8_192u64) }),
+    })
+    assert airst_json("none", b_zero, "gemini", "m") == .Some("{\"thinkingConfig\":{\"thinkingBudget\":0,\"includeThoughts\":false}}")
+
+    // Toggle-only capability.
+    let t_caps = Option.Some(ReasoningCapabilities { toggle: true })
+    assert airst_json("medium", t_caps, "gemini", "m") == .Some("{\"thinkingConfig\":{\"thinkingBudget\":-1}}")
+    assert airst_json("none", t_caps, "meta-messages", "m").is_none()
+    assert airst_json("high", t_caps, "meta-messages", "m") == .Some("{\"thinking\":{\"type\":\"adaptive\"}}")
+}
+
+test "lower_reasoning enables Anthropic 4.6+ adaptive summarized thinking and Bedrock toggles" {
+    let t_caps = Option.Some(ReasoningCapabilities { toggle: true })
+    let want_adapt_hi = "{\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"},\"effort\":\"high\"}"
+    assert airst_json("high", .None, "anthropic-messages", "claude-sonnet-4-6") == .Some(want_adapt_hi.clone())
+    assert airst_json("high", .None, "anthropic-messages", "claude-opus-5-0") == .Some(want_adapt_hi.clone())
+    // Non-Claude models on anthropic-messages accept adaptive thinking.
+    assert airst_json("high", .None, "anthropic-messages", "custom-model") == .Some(want_adapt_hi.clone())
+    // Earlier Claude models (4.5) are manual-only and emit effort alone.
+    assert airst_json("high", .None, "anthropic-messages", "claude-opus-4-5") == .Some("{\"effort\":\"high\"}")
+    assert airst_json("high", t_caps, "anthropic-messages", "claude-sonnet-4-6") == .Some("{\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"}}")
+    assert airst_json("none", .None, "anthropic-messages", "claude-sonnet-4-6") == .Some("{\"thinking\":{\"type\":\"disabled\"}}")
+
+    // Bedrock Converse delegates Anthropic models and lowers non-Claude toggles to native fields.
+    assert airst_json("high", .None, "bedrock-converse", "us.anthropic.claude-sonnet-4-6") == .Some(want_adapt_hi.clone())
+    assert airst_json("high", t_caps, "bedrock-converse", "us.amazon.nova-2-lite-v1:0") == .Some("{\"reasoningConfig\":{\"type\":\"enabled\"}}")
+    assert airst_json("none", t_caps, "bedrock-converse", "us.amazon.nova-2-lite-v1:0") == .Some("{\"reasoningConfig\":{\"type\":\"disabled\"}}")
+    assert airst_json("high", t_caps, "bedrock-converse", "vendor.other-v1:0") == .Some("{\"effort\":\"high\"}")
+    assert airst_json("none", t_caps, "bedrock-converse", "vendor.other-v1:0") == .Some("{\"effort\":\"none\"}")
+    let b_caps = Option.Some(ReasoningCapabilities { budget: .Some(ReasoningBudgetBounds {}) })
+    assert airst_json("medium", b_caps, "bedrock-converse", "vendor.other-v1:0").is_none()
+}
+
+test "lower_reasoning sets auto summaries and encrypted_content on Responses and Google Interactions" {
+    let resp_protos: Vec<str> = [
+        "openai-responses",
+        "open-responses",
+        "openrouter-responses",
+        "xai-responses",
+        "meta-responses",
+        "vercel-ai-gateway-responses",
+    ]
+    let want_resp = "{\"reasoningEffort\":\"medium\",\"reasoningSummary\":\"auto\",\"include\":[\"reasoning.encrypted_content\"]}"
+    for i in 0u64..resp_protos.len() {
+        let .Some(lr) = lower_reasoning("medium", .None, resp_protos[i], "m") else {
+            assert false
+            return
+        }
+        assert lr.native_json == want_resp
+        assert lr.include == ["reasoning.encrypted_content"]
+        assert lr.reasoning == .Some(RequestReasoning { enabled: true, effort: "medium", summary: "auto" })
+
+        let .Some(off) = lower_reasoning("none", .None, resp_protos[i], "m") else {
+            assert false
+            return
+        }
+        assert off.native_json == "{\"reasoningEffort\":\"none\"}"
+        assert off.include.len() == 0u64
+    }
+
+    // Preserves model-level include entries without duplicating encrypted_content.
+    let merged = merge_reasoning_include(["file_search_call.results"], ["reasoning.encrypted_content"])
+    assert merged == ["file_search_call.results", "reasoning.encrypted_content"]
+    let dedup = merge_reasoning_include(["reasoning.encrypted_content", "x"], ["reasoning.encrypted_content"])
+    assert dedup == ["reasoning.encrypted_content", "x"]
+
+    // Google Interactions enables thinkingSummaries: "auto" on enabled and effort, not disabled.
+    let .Some(gi_eff) = lower_reasoning("low", .None, "google-interactions", "m") else {
+        assert false
+        return
+    }
+    assert gi_eff.native_json == "{\"thinkingLevel\":\"low\",\"thinkingSummaries\":\"auto\"}"
+    assert gi_eff.thinking_summaries == "auto"
+    let t_caps = Option.Some(ReasoningCapabilities { toggle: true })
+    assert airst_json("high", t_caps, "google-interactions", "m") == .Some("{\"thinkingLevel\":\"high\",\"thinkingSummaries\":\"auto\"}")
+    let .Some(gi_off) = lower_reasoning("none", .None, "google-interactions", "m") else {
+        assert false
+        return
+    }
+    assert gi_off.native_json == "{\"thinkingLevel\":\"minimal\"}"
+    assert gi_off.thinking_summaries == ""
+}
+
+test "lower_reasoning covers remaining chat and messages protocol shapes" {
+    let t_caps = Option.Some(ReasoningCapabilities { toggle: true })
+    let b_caps = Option.Some(ReasoningCapabilities { budget: .Some(ReasoningBudgetBounds {}) })
+    assert airst_json("low", b_caps, "openrouter-chat", "m") == .Some("{\"reasoning\":{\"max_tokens\":2048}}")
+    assert airst_json("none", t_caps, "venice-chat", "m") == .Some("{\"reasoning\":{\"enabled\":false}}")
+    assert airst_json("low", b_caps, "alibaba-chat", "m") == .Some("{\"enableThinking\":true,\"thinkingBudget\":2048}")
+    assert airst_json("high", t_caps, "alibaba-responses", "m") == .Some("{\"enableThinking\":true}")
+    assert airst_json("high", t_caps, "alibaba-messages", "m") == .Some("{\"thinking\":{\"type\":\"enabled\"}}")
+    assert airst_json("low", b_caps, "zai-messages", "m").is_none()
+    assert airst_json("high", t_caps, "zai-chat", "m") == .Some("{\"thinking\":{\"type\":\"enabled\"}}")
+    assert airst_json("none", t_caps, "moonshot-chat", "m") == .Some("{\"thinking\":{\"type\":\"disabled\"}}")
+    assert airst_json("high", t_caps, "minimax-chat", "m") == .Some("{\"thinking\":{\"type\":\"adaptive\"}}")
+    assert airst_json("low", b_caps, "cohere-chat", "m") == .Some("{\"thinking\":{\"type\":\"enabled\",\"tokenBudget\":2048}}")
+    assert airst_json("high", .None, "cohere-chat", "m").is_none()
+    assert airst_json("high", t_caps, "vercel-ai-gateway-chat", "m") == .Some("{\"thinking\":{\"type\":\"adaptive\"}}")
+    assert airst_json("low", b_caps, "vercel-ai-gateway-messages", "m") == .Some("{\"thinking\":{\"type\":\"enabled\",\"budgetTokens\":2048}}")
+}

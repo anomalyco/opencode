@@ -68,6 +68,7 @@ pub type OpenAiImageSizing = Arc<dyn Fn(&ImageRequest) -> Option<Map<String, Val
 
 /// Typed options for OpenAI Images. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenAiImageOptions {
     /// Size.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -99,6 +100,11 @@ pub struct OpenAiImageOptions {
 }
 
 impl OpenAiImageOptions {
+    /// Create a new `OpenAiImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Set size.
     pub fn size(mut self, size: impl Into<String>) -> Self {
         self.size = Some(size.into());
@@ -144,6 +150,12 @@ impl OpenAiImageOptions {
     /// Set partial images.
     pub fn partial_images(mut self, count: u32) -> Self {
         self.partial_images = Some(count);
+        self
+    }
+
+    /// Set response format.
+    pub fn response_format(mut self, response_format: impl Into<String>) -> Self {
+        self.response_format = Some(response_format.into());
         self
     }
 }

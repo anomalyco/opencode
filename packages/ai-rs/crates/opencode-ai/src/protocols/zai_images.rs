@@ -26,6 +26,7 @@ const ROUTE: MediaIdentity = MediaIdentity::new("zai-images", "Z.ai Images", "za
 
 /// Typed native options for Z.ai Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ZaiImageOptions {
     /// Size.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -36,6 +37,31 @@ pub struct ZaiImageOptions {
     /// User ID.
     #[serde(rename = "userID", skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
+}
+
+impl ZaiImageOptions {
+    /// Create a new `ZaiImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set size.
+    pub fn size(mut self, size: impl Into<String>) -> Self {
+        self.size = Some(size.into());
+        self
+    }
+
+    /// Set quality.
+    pub fn quality(mut self, quality: impl Into<String>) -> Self {
+        self.quality = Some(quality.into());
+        self
+    }
+
+    /// Set user id.
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
 }
 
 impl From<ZaiImageOptions> for NativeMap {

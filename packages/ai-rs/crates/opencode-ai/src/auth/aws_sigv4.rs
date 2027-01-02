@@ -17,6 +17,7 @@ use crate::transport::HttpRequest;
 
 /// AWS credentials for SigV4 signing.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct AwsCredentials {
     /// Region.
     pub region: String,
@@ -52,6 +53,7 @@ impl AwsCredentials {
 
 /// Authentication mode for Amazon Bedrock (`auto`, `bearer`, or `sigv4`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AwsAuthMode {
     /// Bearer token (`api_key` or `AWS_BEARER_TOKEN_BEDROCK`) wins over SigV4.
     #[default]
@@ -67,6 +69,7 @@ pub type AwsCredentialProvider = Arc<dyn Fn() -> Result<AwsCredentials> + Send +
 
 /// Where SigV4 credentials come from on each request.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum AwsCredentialSource {
     /// Static variant.
     Static(AwsCredentials),
@@ -144,22 +147,36 @@ pub fn resolve_region(region: Option<&str>, credentials: Option<&AwsCredentials>
 
 /// Resolve bearer token: per-request override -> configured key -> `AWS_BEARER_TOKEN_BEDROCK`.
 /// Returns `None` in `AwsAuthMode::SigV4`.
+///
+/// Explicit empty or whitespace-only `override_key` / `configured` values are preserved so
+/// `bedrock_auth` rejects them with `AiErrorReason::Authentication` instead of falling back to
+/// `AWS_BEARER_TOKEN_BEDROCK` or SigV4 (matching `@opencode/ai`).
 pub fn resolve_bearer_token(
     configured: Option<&Secret>,
     override_key: Option<&Secret>,
     mode: AwsAuthMode,
 ) -> Option<Secret> {
+    resolve_bearer_token_with_env(configured, override_key, mode, &|name| {
+        std::env::var(name).ok()
+    })
+}
+
+fn resolve_bearer_token_with_env(
+    configured: Option<&Secret>,
+    override_key: Option<&Secret>,
+    mode: AwsAuthMode,
+    read_env: &dyn Fn(&str) -> Option<String>,
+) -> Option<Secret> {
     if mode == AwsAuthMode::SigV4 {
         return None;
     }
-    if let Some(key) = override_key.filter(|k| !k.expose().trim().is_empty()) {
+    if let Some(key) = override_key {
         return Some(key.clone());
     }
-    if let Some(key) = configured.filter(|k| !k.expose().trim().is_empty()) {
+    if let Some(key) = configured {
         return Some(key.clone());
     }
-    std::env::var("AWS_BEARER_TOKEN_BEDROCK")
-        .ok()
+    read_env("AWS_BEARER_TOKEN_BEDROCK")
         .filter(|v| !v.trim().is_empty())
         .map(Secret::new)
 }
@@ -793,6 +810,56 @@ aws_secret_access_key = staging-secret
         assert_eq!(
             signed_req.headers.get("content-type").map(String::as_str),
             Some("application/json; charset=utf-8")
+        );
+    }
+
+    #[test]
+    fn explicit_empty_bearer_token_does_not_fall_back_to_env_or_configured() {
+        let fake_env = |name: &str| match name {
+            "AWS_BEARER_TOKEN_BEDROCK" => Some("env-token".to_owned()),
+            _ => None,
+        };
+        let empty = Secret::new("");
+        let blank = Secret::new("   ");
+        let configured = Secret::new("configured-token");
+
+        assert_eq!(
+            resolve_bearer_token_with_env(None, None, AwsAuthMode::Auto, &fake_env)
+                .as_ref()
+                .map(Secret::expose),
+            Some("env-token")
+        );
+        assert_eq!(
+            resolve_bearer_token_with_env(Some(&empty), None, AwsAuthMode::Auto, &fake_env)
+                .as_ref()
+                .map(Secret::expose),
+            Some("")
+        );
+        assert_eq!(
+            resolve_bearer_token_with_env(
+                Some(&configured),
+                Some(&empty),
+                AwsAuthMode::Auto,
+                &fake_env
+            )
+            .as_ref()
+            .map(Secret::expose),
+            Some("")
+        );
+        assert_eq!(
+            resolve_bearer_token_with_env(
+                Some(&configured),
+                Some(&blank),
+                AwsAuthMode::Auto,
+                &fake_env
+            )
+            .as_ref()
+            .map(Secret::expose),
+            Some("   ")
+        );
+        assert!(
+            resolve_bearer_token_with_env(None, None, AwsAuthMode::Auto, &|_| Some(String::new()))
+                .is_none()
         );
     }
 }

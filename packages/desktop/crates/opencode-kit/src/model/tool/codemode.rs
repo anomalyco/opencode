@@ -17,7 +17,14 @@ use super::summary::{InputScanResult, truncate_line};
 pub const FLATTEN_THRESHOLD: usize = 10;
 
 pub const CODEMODE_SEARCH_TOOL: &str = "codemode_search";
-pub const CODEMODE_LLM_TOOL: &str = "codemode_llm";
+
+/// True for built-in generation and classification tools counted as model calls in summaries.
+pub fn is_model_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "generate_text" | "generate_image" | "generate_video" | "generate_speech" | "classify"
+    )
+}
 
 /// Canonical tool name after V1 rename normalization (`rules.ts` `renamed`).
 pub fn current_tool_name(name: &str) -> &str {
@@ -50,7 +57,9 @@ pub fn normalize_codemode_tool_name<'a>(raw_tool: &'a str, bun_method: Option<&s
         "fetch" => Cow::Borrowed("webfetch"),
         "search" => Cow::Borrowed(CODEMODE_SEARCH_TOOL),
         "agent" => Cow::Borrowed("subagent"),
-        "llm" => Cow::Borrowed(CODEMODE_LLM_TOOL),
+        "generate.text" => Cow::Borrowed("generate_text"),
+        "generate.image" => Cow::Borrowed("generate_image"),
+        "generate.video" => Cow::Borrowed("generate_video"),
         other => Cow::Borrowed(current_tool_name(other)),
     }
 }
@@ -144,7 +153,7 @@ pub struct ExecuteScriptCounts {
     pub namespaces: Box<[Box<str>]>,
 }
 
-/// Pre-aggregated facts for `activity::label`'s `record_script_calls` under `full_codemode`.
+/// Pre-aggregated facts for `activity::label`'s `record_script_calls`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExecuteGroupFacts {
     pub any: bool,
@@ -308,7 +317,12 @@ impl ExecuteSummaryBuilder {
                 _ => return,
             }
         } else {
-            raw_tool
+            match raw_tool {
+                "generate.text" => "generate_text",
+                "generate.image" => "generate_image",
+                "generate.video" => "generate_video",
+                other => other,
+            }
         };
         let g = &mut self.sum.group;
         g.any = true;
@@ -337,7 +351,7 @@ impl ExecuteSummaryBuilder {
                 g.has_explore = true;
                 g.skills += 1;
             }
-            CODEMODE_LLM_TOOL => g.model_calls += 1,
+            name if is_model_tool(name) => g.model_calls += 1,
             other => {
                 self.tools.insert(other);
             }
@@ -385,7 +399,7 @@ impl ExecuteSummaryBuilder {
             "read" => sc.reads += 1,
             "glob" | "grep" | "list" | CODEMODE_SEARCH_TOOL => sc.searches += 1,
             "shell" => sc.commands += 1,
-            CODEMODE_LLM_TOOL => sc.model_calls += 1,
+            name if is_model_tool(name) => sc.model_calls += 1,
             "subagent" => sc.subagents += 1,
             "edit" | "write" | "patch" => sc.edits += 1,
             other => {
@@ -401,7 +415,7 @@ impl ExecuteSummaryBuilder {
         let norm_raw = serde_json::to_string(&norm_val).unwrap_or_else(|_| "{}".into());
         // Distinguish an explicit empty `{}` object (`Some("{}")`) from absent metadata (`None`):
         // an explicit `{}` on a repeated call clears prior metadata while still storing `None` (0 B heap).
-        let raw_meta_obj = (!matches!(tool_str, "Bun" | "fetch" | "search" | "agent" | "llm"))
+        let raw_meta_obj = (!matches!(tool_str, "Bun" | "fetch" | "search" | "agent"))
             .then_some(raw_metadata_json)
             .flatten()
             .map(str::trim)

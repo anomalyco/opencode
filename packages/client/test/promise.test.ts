@@ -67,8 +67,9 @@ test("exposes every standard HTTP API group", () => {
     "browser",
     "automation",
     "artifacts",
+    "device",
+    "pair",
     "job",
-    "machine",
     "push",
     "space",
     "migration",
@@ -77,7 +78,9 @@ test("exposes every standard HTTP API group", () => {
     "config",
   ])
   expect(Object.keys(client.experimental.job)).toEqual(["list", "cancel"])
-  expect(Object.keys(client.experimental.machine)).toEqual(["list", "add", "remove", "update", "file"])
+  expect(Object.keys(client.experimental.device)).toEqual(["list", "remove", "self", "file"])
+  expect(Object.keys(client.experimental.device.self)).toEqual(["key"])
+  expect(Object.keys(client.experimental.pair)).toEqual(["create", "join", "cancel", "status"])
   expect(Object.keys(client.experimental.session)).toEqual([
     "stats",
     "import",

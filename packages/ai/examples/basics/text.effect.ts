@@ -12,7 +12,7 @@ export const program = ai.text({ model, prompt: "Name the largest planet in one 
 
 export async function docsExample() {
   // #region docs
-  const model = openai().model("gpt-4.1-mini")
+  const model = openai().model("gpt-6-luna")
   const program = ai.text({
     model,
     prompt: "Name the largest planet in one word.",

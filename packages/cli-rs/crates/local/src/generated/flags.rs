@@ -12,7 +12,7 @@ pub const FLAGS: &[&str] = &[
     "full_codemode",
     "codemode_repl",
     "codemode_agents",
-    "machines",
+    "devices",
     "home_memory",
     "project_overlay",
     "sqlite_fts",
@@ -23,6 +23,11 @@ pub const FLAGS: &[&str] = &[
     "sidebar_multi_select",
     "side_threads",
     "remote_gui_plugins",
+];
+
+/// Flags that default to on in every build, including releases.
+pub const DEFAULT_ON: &[&str] = &[
+    "full_codemode",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.

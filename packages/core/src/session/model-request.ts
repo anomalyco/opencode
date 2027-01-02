@@ -127,7 +127,7 @@ export const outputLimit = (limit: Model.Info["limit"], inputTokens?: Input["inp
 interface History {
   readonly model: SessionRunnerModel.Resolved
   readonly messages: ReadonlyArray<SessionMessage.Info>
-  readonly attachmentPaths?: AttachmentPaths
+  readonly attachmentPaths: AttachmentPaths | undefined
   /** Tools offered before the message at index `at`; see `SessionContext.Selection.added`. */
   readonly added?: { readonly tools: ReadonlyArray<ToolDefinition>; readonly at: number }
 }
@@ -182,9 +182,9 @@ const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
 // Which APIs can carry audio and video at all; whether a model accepts them comes from its input modalities. Other
 // APIs reject them, even for a model that lists the modality (e.g. a Gemini model behind an OpenAI Chat-compatible route).
-// "ai-sdk" covers every AI SDK package: the adapter sends audio as a file part, and the package encodes it.
+// "ai-sdk" covers every AI SDK package: the adapter sends both as file parts, and the package encodes them.
 const AUDIO_APIS = new Set(["generate-content", "interactions", "responses", "ai-sdk"])
-const VIDEO_APIS = new Set(["generate-content", "interactions"])
+const VIDEO_APIS = new Set(["generate-content", "interactions", "ai-sdk"])
 
 type MediaUpdate = string | { readonly mime: string } | undefined
 
@@ -231,10 +231,12 @@ const unsupportedMedia = (
   // The model accepts the modality, but the API it is served through cannot carry it.
   if (apis !== undefined && api !== undefined && !apis.has(api))
     return `ERROR: Cannot read ${label} (the ${api} API does not support ${modality} input). Inform the user.`
-  // Providers reject a PDF that needs a password, and the stored one would fail every later turn.
+  // Providers reject incomplete or password-protected PDFs, and the stored one would fail every later turn.
   const bytes = modality === "pdf" ? media.data() : undefined
+  if (bytes && Pdf.isTruncated(bytes))
+    return `ERROR: Cannot read ${label} (the PDF is incomplete or missing its %%EOF marker). Inform the user or re-download the file.`
   if (bytes && Pdf.needsPassword(bytes))
-    return `ERROR: Cannot read ${media.name ? `"${media.name}"` : "pdf"} (the PDF is password protected). Inform the user and ask for a copy without a password.`
+    return `ERROR: Cannot read ${label} (the PDF is password protected). Inform the user and ask for a copy without a password.`
   if (mime !== declared) return { mime }
 }
 
@@ -590,7 +592,14 @@ export const layer = Layer.effect(
               persist: kind === "primary",
             })
           : undefined
-      const fullCodeMode = flags !== undefined && (yield* flags.enabled("full_codemode"))
+      const fullCodeMode =
+        flags !== undefined &&
+        (yield* flags.fullCodeMode({
+          providerID: model.ref.providerID,
+          id: model.ref.id,
+          modelID: model.model.id,
+          family: model.family,
+        }))
       // Follow the tracked baseline (including step 1) so adding, removing, or renaming execute doesn't flip the cached prompt.
       const hasExecute = tracked
         ? tracked.tools.some((t) => t.name === "execute")

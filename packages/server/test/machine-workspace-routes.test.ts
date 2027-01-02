@@ -36,7 +36,7 @@ const start = Effect.fnUntraced(function* () {
       config: {
         directory: path.join(directory, "config"),
         project: false,
-        content: JSON.stringify({ experimental: { machines: true } }),
+        content: JSON.stringify({ experimental: { devices: true } }),
       },
       fs: { filewatcher: false },
     },
@@ -53,7 +53,7 @@ const start = Effect.fnUntraced(function* () {
   const request = (action: "read" | "list", file: string, headers?: Record<string, string>) =>
     Effect.promise(() =>
       server.fetch(
-        `http://opencode.local/api/experimental/machine/file/${action}?${new URLSearchParams({ path: file })}`,
+        `http://opencode.local/api/experimental/device/file/${action}?${new URLSearchParams({ path: file })}`,
         {
           headers: { authorization, ...headers },
         },
@@ -103,7 +103,7 @@ it.live("refuses unknown workspaces, relative paths and a provider that cannot c
 
     const unknown = yield* respond("read", "wrk_nope:/a.txt")
     expect(unknown.status).toBe(404)
-    expect(unknown.body).toMatchObject({ _tag: "MachineNotFoundError", machine: "wrk_nope" })
+    expect(unknown.body).toMatchObject({ _tag: "DeviceNotFoundError", device: "wrk_nope" })
     expect(unknown.body.message).toBe('No workspace named "wrk_nope".')
 
     const disk = yield* workspaces.create({ provider: "disk" })

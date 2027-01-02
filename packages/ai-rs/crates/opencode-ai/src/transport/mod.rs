@@ -52,6 +52,7 @@ mod tls {
     use rustls::{DigitallySignedStruct, SignatureScheme};
 
     pub(crate) fn tls_config() -> Arc<rustls::ClientConfig> {
+        #[allow(clippy::expect_used, reason = "one-time default TLS config bootstrap")]
         static CONFIG: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
             // Match packages/cli-rs: ring avoids CMake/NASM build requirements of aws-lc-sys.
             #[allow(deprecated)]
@@ -147,6 +148,7 @@ pub type BodyStream =
 /// Low-level transport failure before or during an HTTP exchange.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
+#[non_exhaustive]
 pub struct TransportError {
     /// Human-readable message.
     pub message: String,
@@ -184,6 +186,7 @@ impl TransportError {
 
 /// How a [`Transport`] treats `3xx` responses.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum RedirectMode {
     /// Follow redirects inside the transport.
     #[default]
@@ -360,6 +363,7 @@ impl std::fmt::Debug for HttpRequest {
 }
 
 /// Streaming HTTP response returned by a [`Transport`].
+#[non_exhaustive]
 pub struct HttpResponse {
     /// HTTP status code or job state.
     pub status: u16,
@@ -370,6 +374,15 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
+    /// Create a new `HttpResponse`.
+    pub fn new(status: u16, headers: BTreeMap<String, String>, body: BodyStream) -> Self {
+        Self {
+            status,
+            headers,
+            body,
+        }
+    }
+
     /// Return header.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
@@ -1019,7 +1032,7 @@ mod tests {
             vec![],
         );
         let cases = [
-            TimeoutOptions::total(Duration::ZERO),
+            TimeoutOptions::new().total(Duration::ZERO),
             TimeoutOptions {
                 headers: Some(Timeout::Duration(Duration::ZERO)),
                 ..TimeoutOptions::default()

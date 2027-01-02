@@ -336,10 +336,13 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 s.recent_page.observe(&info);
             }
             let parent = info.parent.clone();
+            let now_archived = info.is_archived();
+            let mut was_unarchived = false;
             let revert_sid = info.revert().map(|b| (info.id.clone(), b.to_owned()));
             let (visible_meta, cost_changed, root_and_tab) = match s.session_index(&info.id) {
                 Some(idx) => {
                     let old = &rune::Tracked::untracked(&s.sessions)[idx];
+                    was_unarchived = !old.is_archived();
                     info.viewed = info.viewed.max(old.viewed);
                     let meta = old.title != info.title
                         || old.directory != info.directory
@@ -414,6 +417,20 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 s.fetch_info(&missing);
             }
             let reconciled = root_and_tab.is_some() && s.reconcile_child_tabs(Some(tx));
+            let boot_verify = crate::launch::boot::evict::take_verify_archived(s, &sid);
+            if now_archived && (was_unarchived || boot_verify) {
+                let here = crate::servers::runtime::active(s).clone();
+                let still_unarchived_tab = was_unarchived
+                    || Tracked::untracked(&s.tabs).iter().any(|t| !t.is_draft() && t.server == here && t.id.as_str() == sid.as_str() && !t.archived);
+                if still_unarchived_tab {
+                    crate::rewind::read_sessions(s);
+                    let (moved, closed) = s.close_archived_session_tabs(&here, &sid, tx);
+                    if moved || closed {
+                        if !moved { tx.animated(); }
+                        return true;
+                    }
+                }
+            }
             let worktree_id = match &*s.route {
                 Route::Session { id, server }
                     if server == crate::servers::runtime::active(s)
@@ -515,6 +532,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             }
         }
         Incoming::LookupMissing(id) => {
+            crate::launch::boot::evict::take_verify_archived(s, &id);
             if s.start_lookup_missing(&id, tx) {
                 return true;
             }

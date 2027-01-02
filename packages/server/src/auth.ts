@@ -13,6 +13,34 @@ export type Info = {
   readonly username: string
 }
 
+export type Principal =
+  | { readonly kind: "password" }
+  | { readonly kind: "client_token"; readonly deviceId: string; readonly tokenHash: string }
+  | { readonly kind: "legacy_session"; readonly tokenHash: string }
+  | { readonly kind: "p2p_client"; readonly deviceId: string; readonly key: string }
+
+export const PASSWORD_PRINCIPAL_ID = "password"
+
+export function principalId(principal: Principal): string {
+  switch (principal.kind) {
+    case "password":
+      return PASSWORD_PRINCIPAL_ID
+    case "client_token":
+    case "p2p_client":
+      return principal.deviceId
+    case "legacy_session":
+      return principal.tokenHash
+  }
+}
+
+export function isPairedPrincipal(principal: Principal): boolean {
+  return principal.kind !== "password"
+}
+
+export function hashToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex")
+}
+
 // RFC 6265bis caps browser cookie Max-Age at 400 days.
 export const SESSION_COOKIE_SECONDS = 400 * 24 * 60 * 60
 export const FILE_TICKET_TTL_SECONDS = 60 * 60
@@ -40,6 +68,11 @@ export function required(config: Info) {
   return passwordOf(config) !== undefined
 }
 
+export function verifyPassword(secret: string, config: Info) {
+  const expected = passwordOf(config)
+  return expected !== undefined && equalSecret(secret, expected)
+}
+
 // Session tokens issued by pairing links are accepted anywhere the password is.
 export function authorized(credentials: DecodedCredentials, config: Info) {
   const expected = passwordOf(config)
@@ -64,24 +97,55 @@ export function verifySession(token: string, config: Info) {
   return verifySignature(token, (timestamp) => sign(password, timestamp)) !== undefined
 }
 
-// File tickets stand in for credentials on media URLs, which cannot carry a header. Each is signed with its own key
-// over its expiry and the exact machine path, so it reads that one file, can't pass as a session or the reverse, and
-// is revoked with the password like a session. `expires` is in milliseconds, as the API reports times.
-export function issueFileTicket(config: Info, path: string, now = Date.now()) {
+export type DecodedFileTicket = {
+  readonly principalId: string
+  readonly expires: number
+}
+
+// File tickets stand in for credentials on media URLs, which cannot carry a header. Each is signed with its own domain
+// key over its expiry, the issuing principal ID (`<expires>.<b64url(principalId)>.<mac>`), and the exact machine path,
+// so it reads that one file, cannot pass as a session, and is invalidated immediately when the password rotates, the
+// device is removed, or policy flips. `expires` is in milliseconds, as the API reports times.
+export function issuePrincipalFileTicket(config: Info, path: string, id: string, now = Date.now()) {
   const password = passwordOf(config)
-  if (password === undefined) return
+  if (password === undefined || id === "") return
   const expires = String(Math.floor(now / 1000) + FILE_TICKET_TTL_SECONDS)
+  const encodedPrincipal = Buffer.from(id, "utf8").toString("base64url")
+  const mac = sign(password, `${expires}\n${encodedPrincipal}\n${path}`, PRINCIPAL_FILE_TICKET_KEY)
   return {
-    ticket: `${expires}.${sign(password, `${expires}\n${path}`, FILE_TICKET_KEY)}`,
+    ticket: `${expires}.${encodedPrincipal}.${mac}`,
     expires: Number(expires) * 1000,
   }
 }
 
-export function verifyFileTicket(ticket: string, path: string, config: Info, now = Date.now()) {
+export function decodePrincipalFileTicket(
+  ticket: string,
+  path: string,
+  config: Info,
+  now = Date.now(),
+): DecodedFileTicket | undefined {
   const password = passwordOf(config)
-  if (password === undefined) return false
-  const expires = verifySignature(ticket, (timestamp) => sign(password, `${timestamp}\n${path}`, FILE_TICKET_KEY))
-  return expires !== undefined && expires * 1000 > now
+  if (password === undefined) return undefined
+  const parts = ticket.split(".")
+  if (parts.length !== 3 || !/^\d+$/.test(parts[0]) || !/^[A-Za-z0-9_-]+$/.test(parts[1])) return undefined
+  const timestamp = Number(parts[0])
+  if (!Number.isSafeInteger(timestamp)) return undefined
+  const expected = Buffer.from(sign(password, `${parts[0]}\n${parts[1]}\n${path}`, PRINCIPAL_FILE_TICKET_KEY))
+  const actual = Buffer.from(parts[2])
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return undefined
+  const expires = timestamp * 1000
+  if (expires <= now) return undefined
+  const decoded = Buffer.from(parts[1], "base64url").toString("utf8")
+  if (decoded === "" || Buffer.from(decoded, "utf8").toString("base64url") !== parts[1]) return undefined
+  return { principalId: decoded, expires }
+}
+
+/** Redacts `/auth/connect/<anything>` path segments to `/auth/connect/<redacted>` for request logging and tracing. */
+export function redactPairingUrl(url: string): string {
+  const queryOrHash = url.search(/[?#]/)
+  const pathPart = queryOrHash === -1 ? url : url.slice(0, queryOrHash)
+  const suffix = queryOrHash === -1 ? "" : url.slice(queryOrHash)
+  return pathPart.replace(/(\/auth\/connect\/).+$/i, "$1<redacted>") + suffix
 }
 
 function verifySignature(token: string, mac: (timestamp: string) => string) {
@@ -96,7 +160,7 @@ function verifySignature(token: string, mac: (timestamp: string) => string) {
 }
 
 const SESSION_KEY = "opencode-session-v1"
-const FILE_TICKET_KEY = "opencode-machine-file-v1"
+const PRINCIPAL_FILE_TICKET_KEY = "opencode-machine-file-v2"
 
 function sign(password: string, payload: string, label = SESSION_KEY) {
   const key = createHmac("sha256", password).update(label).digest()

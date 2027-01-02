@@ -17,7 +17,7 @@ const start = Effect.fnUntraced(function* () {
       config: {
         directory: path.join(directory, "config"),
         project: false,
-        content: JSON.stringify({ experimental: { machines: true } }),
+        content: JSON.stringify({ experimental: { devices: true } }),
       },
       fs: { filewatcher: false },
     },

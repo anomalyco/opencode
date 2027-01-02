@@ -785,6 +785,7 @@ pub fn run_native() {
     app.run();
     appearance::disarm_gpu_probe_on_quit();
     plugin_host::finish_app_quit();
+    opencode_p2p::P2pClient::shared().close_all();
     storage::close();
     // A headless run's marks too (`--launch-trace`): the harness's realtime probes, such as the
     // browser engine's timing.

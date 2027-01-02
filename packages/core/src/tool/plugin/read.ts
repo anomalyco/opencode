@@ -5,7 +5,6 @@ import { dirname, extname, isAbsolute, join, relative } from "path"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
-import { Flag } from "../../flag.js"
 import { FileAccess } from "../../file-access.js"
 import { InstructionDiscovery } from "../../instruction-discovery.js"
 import { Permission } from "../../permission.js"
@@ -51,16 +50,13 @@ export const Plugin = {
     const sessionInstructions = yield* SessionInstructions.Service
     const environment = yield* Environment.Service
     const currentWorkingDirectory = yield* Environment.workingDirectoryResolver
-    const flags = yield* Flag.Service
     const discovery = yield* InstructionDiscovery.Service
 
     yield* ctx.tool
       .transform((editor) =>
         editor.add({
           name,
-          options: flags.current().full_codemode.enabled
-            ? { codemode: { pinned: true, description: description(true), idempotent: true } }
-            : { codemode: false },
+          options: { codemode: { pinned: true, description: description(true), idempotent: true } },
           description: description(false),
           input: Input,
           output: ReadToolFileSystem.Output,

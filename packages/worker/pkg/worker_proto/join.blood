@@ -1,0 +1,21 @@
+/// 128-bit pairing token parsing (via `blood-p2p`'s `p2p_pair`) plus legacy `ocjoin_` check.
+namespace worker_proto
+
+@derive(std.Eq, std.Show)
+pub enum JoinInput {
+    Token { canonical: str },
+    LegacyOcJoin,
+}
+
+/// Parses a `join` input (a case-sensitive 22-char unpadded base64url token, or a pairing URL
+/// containing it in `#fragment` or the final path segment) using `blood-p2p`'s `mp_parse_token`.
+/// Recognizes legacy `ocjoin_` strings cleanly so the CLI can show a helpful migration error.
+pub fn parse_join_input(raw: str) -> JoinInput fails { p2p_pair.PairErr } {
+    if raw.trim().starts_with("ocjoin_") {
+        return JoinInput.LegacyOcJoin
+    }
+    let bytes = p2p_pair.mp_parse_token(raw)?
+    let canonical = p2p_pair.mp_encode_token(bytes)
+    std.mem.volatile_zero(mut bytes)
+    JoinInput.Token { canonical }
+}

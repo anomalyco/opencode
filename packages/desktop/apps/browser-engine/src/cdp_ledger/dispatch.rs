@@ -209,12 +209,50 @@ pub(crate) fn handle_typed_cdp_call(
         reach,
         is_tracing_start: started_trace,
     };
+    if method == "Network.emulateNetworkConditionsByRule"
+        && params.get("offline").and_then(Value::as_bool) == Some(true)
+        && let Some(sid) = session_id.as_deref()
+    {
+        let enable = t.cdp_ledger.lock().unwrap().worker_network_enable(sid);
+        if let Some(enable) = enable {
+            t.host.send_dev_tools_message(Some(enable.as_bytes()));
+        }
+    }
     if !send_cdp_or_reject(tab_id, request_id, t, next_cdp_id, out_tx, pending, &method, params, session_id)
         && started_trace
     {
         t.prompts.trace_pid.store(0, Ordering::Release);
         prompt_shared.release_trace(tab_id);
     }
+}
+
+/// Navigates an existing isolated preview tab in place via CDP `Page.navigate` when `spec` stays
+/// inside its current `PreviewGrant`, keeping back/forward history intact.
+pub(crate) fn handle_navigate_preview(
+    tab_id: u64,
+    request_id: u64,
+    not_ready_reason: Option<&str>,
+    t: &crate::engine::ManagedTab,
+    next_cdp_id: &AtomicI32,
+    out_tx: &Output,
+    spec: &crate::wire::PreviewSpec,
+) {
+    if let Some(reason) = not_ready_reason {
+        return send_cdp_err(out_tx, tab_id, request_id, reason);
+    }
+    let Some(internal_url) = t.preview.as_ref().and_then(|g| g.same_grant_url(spec)) else {
+        return send_cdp_err(out_tx, tab_id, request_id, "Preview navigation is outside the tab's current grant.");
+    };
+    t.cdp_ledger.lock().unwrap().app_attached = true;
+    t.prompts.set_pending_top_url(Some(internal_url.clone()));
+    let pending = CdpPending::Raw {
+        request_id,
+        max_bytes: max_cdp_response_bytes("Page.navigate"),
+        typed: Some((Post::None, None)),
+        reach: None,
+        is_tracing_start: false,
+    };
+    send_cdp_or_reject(tab_id, request_id, t, next_cdp_id, out_tx, pending, "Page.navigate", json!({ "url": internal_url }), None);
 }
 
 pub(crate) fn handle_site_cookies(

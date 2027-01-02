@@ -177,6 +177,10 @@ impl Spec {
         Spec { name, alias: None, description, globals: &[], params: &[], commands: &[], hidden: false, own: false }
     }
 
+    const fn hidden(self) -> Spec {
+        Spec { hidden: true, ..self }
+    }
+
     const fn own(self) -> Spec {
         Spec { own: true, ..self }
     }
@@ -304,7 +308,21 @@ const LOGIN: &[Param] = &[
     Param::Flag(string("answer", "Provider form answer (key=value; repeat for multiple fields)").count(AT_MOST_100)),
 ];
 const MCP_NAME: &str = "Name of the MCP server";
-const MACHINE_NAME: &str = "Name of the machine";
+const LINK: &[Param] = &[
+    Param::Flag(string("name", "Add a worker device with this name and print only its one-time code")),
+    Param::Flag(string("url", "Use an external HTTP(S) server URL in pairing URLs").check(Check::ServerUrl)),
+    Param::Flag(boolean(
+        "remote",
+        "Link through the OpenTunnel remote address, enabling remote access if needed (exposes the server to the internet)",
+    )),
+    Param::Flag(
+        boolean(
+            "yes",
+            "Accept exposing the server to the internet when --remote enables remote access for the first time (required without an interactive terminal)",
+        )
+        .alias(&["y"]),
+    ),
+];
 const KEY: &str = "Service setting or env";
 
 pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
@@ -358,17 +376,17 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
                 ..optional("name", "Print only one path: db, home, data, config, cache, state, tmp, bin, log, repos")
             })]),
         ]),
-        Spec::new("auth", "manage integrations and credentials").globals(SERVER_FLAGS).commands(&[
-            Spec::new("list", "list integrations and credentials").params(&[FORMAT]),
-            Spec::new("login", "connect an integration").params(LOGIN),
-            Spec::new("logout", "log out of a saved account").params(&[TARGET, CREDENTIAL]),
-            Spec::new("export", "print stored credentials, including secrets, as JSON").params(&[Param::Arg(optional(
+        Spec::new("auth", "Manage integrations and credentials").globals(SERVER_FLAGS).commands(&[
+            Spec::new("list", "List integrations and credentials").params(&[FORMAT]),
+            Spec::new("login", "Connect an integration").params(LOGIN),
+            Spec::new("logout", "Log out of a saved account").params(&[TARGET, CREDENTIAL]),
+            Spec::new("export", "Print stored credentials, including secrets, as JSON").params(&[Param::Arg(optional(
                 "target",
                 "Integration ID or name (exports every integration when omitted)",
             ))]),
-            Spec::new("import", "import credentials exported by auth export")
+            Spec::new("import", "Import credentials exported by auth export")
                 .params(&[Param::Arg(optional("file", "JSON file to import (reads stdin when omitted)"))]),
-            Spec::new("switch", "switch the active account for an integration").params(&[TARGET, CREDENTIAL]),
+            Spec::new("switch", "Switch the active account for an integration").params(&[TARGET, CREDENTIAL]),
         ]),
         Spec::new("login", "Connect an integration (alias for auth login)").globals(SERVER_FLAGS).params(LOGIN),
         Spec::new("mcp", "Manage MCP (Model Context Protocol) servers").commands(&[
@@ -503,36 +521,14 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
                 .params(&[Param::Arg(arg("key", KEY)), Param::Arg(optional("name", "Environment variable name"))]),
         ]),
         Spec::new("reload", "Reload configuration").globals(SERVER_FLAGS),
-        Spec::new("machine", "Manage remote machines").globals(SERVER_FLAGS).commands(&[
-            Spec::new("add", "Add a machine and print a one-time join string").params(&[
-                Param::Arg(arg("name", MACHINE_NAME)),
-                Param::Flag(string("url", "Use an external HTTP(S) server URL in the join string").check(Check::ServerUrl)),
-                Param::Flag(boolean("replace", "Replace the key of an already-paired machine")),
-            ]),
-            Spec::new("list", "List machines"),
-            Spec::new("remove", "Remove a machine").params(&[Param::Arg(arg("name", MACHINE_NAME))]),
-            Spec::new("update", "Update a machine's worker").params(&[
-                Param::Arg(optional("name", MACHINE_NAME)),
-                Param::Flag(boolean("all", "Update every online machine")),
-                Param::Flag(string(
-                    "to",
-                    "Worker version to update to, such as 0.2.0 (default: the one this server recommends)",
-                )),
-                Param::Flag(boolean("force", "Stop running commands and port forwards instead of waiting for them")),
-                Param::Flag(boolean("wait", "Wait until each machine reconnects on the new version")),
+        Spec::new("link", "Link a device or manage linked devices").globals(SERVER_FLAGS).params(LINK).commands(&[
+            Spec::new("list", "List linked devices"),
+            Spec::new("remove", "Remove a linked device").params(&[
+                Param::Arg(arg("id", "ID of the device to remove")),
+                Param::Flag(boolean("yes", "Skip the confirmation prompt").alias(&["y"])),
             ]),
         ]),
-        Spec::new("pair", "Print one-time links to connect a browser or app").params(&[
-            Param::Flag(string("url", "Use an external HTTP(S) server URL in pairing links").check(Check::ServerUrl)),
-            Param::Flag(boolean(
-                "remote",
-                "Pair through the OpenTunnel remote address, enabling remote access if needed (exposes the server to the internet)",
-            )),
-            Param::Flag(boolean(
-                "yes",
-                "Accept exposing the server to the internet when --remote enables remote access for the first time (required without an interactive terminal)",
-            ).alias(&["y"])),
-        ]),
+        Spec::new("pair", "Link a device (deprecated alias for link)").hidden().globals(SERVER_FLAGS).params(LINK),
         Spec::new("serve", "Start the v2 API and web server").params(&[
             Param::Flag(string("hostname", "")),
             Param::Flag(int("port", "").check(Check::Between(0, 65_535))),
@@ -667,8 +663,7 @@ pub enum Command {
     Session(SessionArgs),
     Service(ServiceArgs),
     Reload,
-    Machine(MachineArgs),
-    Pair(PairArgs),
+    Link(LinkCommand),
     Serve(ServeArgs),
 }
 
@@ -945,41 +940,21 @@ pub struct ServiceUnsetArgs {
 }
 
 #[derive(Debug)]
-pub struct MachineArgs {
-    pub command: Option<MachineCommand>,
-}
-
-#[derive(Debug)]
-pub enum MachineCommand {
-    Add(MachineAddArgs),
+pub enum LinkCommand {
+    Pair(PairArgs),
     List,
-    Remove(MachineRemoveArgs),
-    Update(MachineUpdateArgs),
+    Remove(DeviceRemoveArgs),
 }
 
 #[derive(Debug)]
-pub struct MachineAddArgs {
-    pub name: String,
-    pub url: Option<String>,
-    pub replace: bool,
-}
-
-#[derive(Debug)]
-pub struct MachineRemoveArgs {
-    pub name: String,
-}
-
-#[derive(Debug)]
-pub struct MachineUpdateArgs {
-    pub name: Option<String>,
-    pub all: bool,
-    pub to: Option<String>,
-    pub force: bool,
-    pub wait: bool,
+pub struct DeviceRemoveArgs {
+    pub id: String,
+    pub yes: bool,
 }
 
 #[derive(Debug)]
 pub struct PairArgs {
+    pub name: Option<String>,
     pub url: Option<String>,
     pub remote: bool,
     pub yes: bool,
@@ -1172,28 +1147,23 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
             },
         }),
         ["reload"] => Command::Reload,
-        ["machine", rest @ ..] => Command::Machine(MachineArgs {
-            command: match rest {
-                [] => None,
-                ["add"] => Some(MachineCommand::Add(MachineAddArgs {
-                    name: v.text("name"),
-                    url: v.string("url"),
-                    replace: v.flag("replace"),
-                })),
-                ["list"] => Some(MachineCommand::List),
-                ["update"] => Some(MachineCommand::Update(MachineUpdateArgs {
-                    name: v.string("name"),
-                    all: v.flag("all"),
-                    to: v.string("to"),
-                    force: v.flag("force"),
-                    wait: v.flag("wait"),
-                })),
-                _ => Some(MachineCommand::Remove(MachineRemoveArgs { name: v.text("name") })),
-            },
+        ["link", rest @ ..] => Command::Link(match rest {
+            [] => LinkCommand::Pair(link(v)),
+            ["list"] => LinkCommand::List,
+            _ => LinkCommand::Remove(DeviceRemoveArgs { id: v.text("id"), yes: v.flag("yes") }),
         }),
-        ["pair"] => Command::Pair(PairArgs { url: v.string("url"), remote: v.flag("remote"), yes: v.flag("yes") }),
+        ["pair"] => Command::Link(LinkCommand::Pair(link(v))),
         _ => Command::Serve(ServeArgs),
     })
+}
+
+fn link(values: &mut Values) -> PairArgs {
+    PairArgs {
+        name: values.string("name"),
+        url: values.string("url"),
+        remote: values.flag("remote"),
+        yes: values.flag("yes"),
+    }
 }
 
 fn login(values: &mut Values) -> AuthLoginArgs {

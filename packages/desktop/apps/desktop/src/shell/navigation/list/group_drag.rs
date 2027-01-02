@@ -11,9 +11,10 @@
 //! puts it back, and the click a drag ends with doesn't fold the group.
 
 use std::cell::{Cell, RefCell};
+use std::time::Duration;
 
 use opencode_kernel::{KernelBuilder, Slot};
-use rune::{Drag, El, Phase, Tx};
+use rune::{Drag, El, Live, Phase, ScrollPos, Tx};
 use rustc_hash::FxHashMap;
 
 use super::super::view_model::{NO_PROJECT, SectionHeading};
@@ -28,15 +29,30 @@ const GAP: f32 = crate::view::sidebar::section_head::GROUP_GAP;
 pub(crate) static GROUP_DRAG: Slot<GroupDrag> = Slot::new();
 pub(crate) static GROUP_LIVE: Slot<GroupLive> = Slot::new();
 
-/// Where each group's block last laid out, by section id, read when a drag lifts (no redraw on
-/// report).
-#[derive(Default)]
+/// Where each group's block last laid out, by section id, plus the scroll viewport's rect and
+/// offset for mid-drag scrolling and edge auto-scroll (no redraw on report while idle).
 pub(crate) struct GroupLive {
     rects: RefCell<FxHashMap<String, [f32; 4]>>,
     /// Whether `list::view` is currently band-culling sections. While set, offscreen groups omit
     /// `on_layout_tx` reports and previously visited ones would retain stale window-Y rects after
     /// scrolling, so `lift_groups` reads complete list-local spans from `list::project_group_spans`.
     banded: Cell<bool>,
+    scroll_rect: Live<[f32; 4]>,
+    scroll_pos: Cell<ScrollPos>,
+    /// Last `tx.clock()` timestamp when `auto_scroll` stepped, keeping velocity uniform at 60/120 Hz.
+    last_auto_scroll_at: Cell<Option<f64>>,
+}
+
+impl Default for GroupLive {
+    fn default() -> Self {
+        Self {
+            rects: RefCell::new(FxHashMap::default()),
+            banded: Cell::new(false),
+            scroll_rect: Live::new([0.0; 4]),
+            scroll_pos: Cell::new(ScrollPos::default()),
+            last_auto_scroll_at: Cell::new(None),
+        }
+    }
 }
 
 /// Records whether `list::view` is band-culling sections, clearing cached window-Y rects when
@@ -54,20 +70,32 @@ pub(crate) enum GroupDrag {
     #[default]
     Idle,
     /// Group `id`'s header is down and the pointer hasn't gone past the slop.
-    Pressed { id: String, touch: bool },
+    Pressed { id: String, touch: bool, start_scroll: f32 },
     /// Group `id` follows the pointer: it started at `from` of `ids` (top and height of each in
-    /// `slots`), is over slot `to`, `dy` from where it started.
-    Lifted { id: String, ids: Vec<String>, slots: Vec<[f32; 2]>, from: usize, to: usize, dy: f32 },
+    /// `slots`) with the list at `start_scroll`, is over slot `to`, `dy` from where it started
+    /// (`pointer_dy` plus the scroll delta, clamped to the groups' span).
+    Lifted {
+        id: String,
+        ids: Vec<String>,
+        slots: Vec<[f32; 2]>,
+        from: usize,
+        to: usize,
+        start_scroll: f32,
+        pointer_dy: f32,
+        dy: f32,
+    },
     /// Let go after a drag: the press the release sends to group `id`'s header doesn't fold it.
     /// Cleared by that press, or by `poll` on the next tick when no press arrives.
     Dropped { id: String },
 }
 
 pub(crate) enum Event<'a> {
-    Down { id: &'a str, touch: bool },
-    /// The pointer, `dx`/`dy` from the press; `groups` is the list's groups now, each with its
-    /// block's top and height.
-    Move { dx: f32, dy: f32, groups: &'a [(String, [f32; 2])] },
+    Down { id: &'a str, touch: bool, start_scroll: f32 },
+    /// The pointer, `dx`/`dy` from the press, with the list's vertical scroll offset; `groups` is
+    /// the list's groups now, each with its block's top and height.
+    Move { dx: f32, dy: f32, scroll_y: f32, groups: &'a [(String, [f32; 2])] },
+    /// The list scrolled to `scroll_y` while the pointer stayed put.
+    Scroll { scroll_y: f32 },
     /// The pointer let go, or the gesture was taken away (`cancelled`, Escape included).
     Up { cancelled: bool },
     /// Group `id`'s header press.
@@ -94,7 +122,7 @@ impl GroupDrag {
     /// How far group `id` sits from its place: the lifted group where the pointer has it, and a
     /// group between its place and the slot it's over one block toward its place.
     pub fn offset(&self, id: &str) -> f32 {
-        let Self::Lifted { id: lifted, ids, slots, from, to, dy } = self else { return 0.0 };
+        let Self::Lifted { id: lifted, ids, slots, from, to, dy, .. } = self else { return 0.0 };
         if id == lifted {
             return *dy;
         }
@@ -111,38 +139,33 @@ impl GroupDrag {
 
     pub fn step(&mut self, event: Event<'_>) -> Effect {
         match (std::mem::take(self), event) {
-            (_, Event::Down { id, touch }) => {
-                *self = Self::Pressed { id: id.to_owned(), touch };
+            (_, Event::Down { id, touch, start_scroll }) => {
+                let start_scroll = if start_scroll.is_finite() { start_scroll } else { 0.0 };
+                *self = Self::Pressed { id: id.to_owned(), touch, start_scroll };
                 Effect::None
             }
-            (Self::Pressed { id, touch }, Event::Move { dx, dy, groups }) => {
+            (Self::Pressed { id, touch, start_scroll }, Event::Move { dx, dy, scroll_y, groups }) => {
                 let from = groups.iter().position(|(g, _)| *g == id);
                 let slop = if touch { TOUCH_SLOP } else { MOUSE_SLOP };
                 let Some(from) = from.filter(|_| groups.len() > 1 && dx.is_finite() && dy.is_finite() && dx.hypot(dy) >= slop) else {
-                    *self = Self::Pressed { id, touch };
+                    *self = Self::Pressed { id, touch, start_scroll };
                     return Effect::None;
                 };
                 let (ids, slots) = groups.iter().cloned().unzip();
-                *self = Self::Lifted { id, ids, slots, from, to: from, dy: 0.0 };
-                self.step(Event::Move { dx, dy, groups })
+                *self = Self::Lifted { id, ids, slots, from, to: from, start_scroll, pointer_dy: dy, dy: 0.0 };
+                self.step(Event::Move { dx, dy, scroll_y, groups })
             }
-            (Self::Lifted { id, ids, slots, from, .. }, Event::Move { dy, .. }) => {
-                let (first, last, own) = (slots[0], slots[slots.len() - 1], slots[from]);
-                let min_dy = first[0] - own[0];
-                let max_dy = ((last[0] + last[1]) - (own[0] + own[1])).max(min_dy);
-                let dy = if dy.is_finite() && min_dy.is_finite() && max_dy.is_finite() { dy.clamp(min_dy, max_dy) } else { 0.0 };
-                // A group passes another once its leading edge crosses the other's middle, as
-                // Manual's sections do (`tabs::sections::drag::section_slot`); groups differ in height.
-                let mid = |s: &[f32; 2]| s[0] + s[1] / 2.0;
-                let to = if dy < 0.0 {
-                    let top = own[0] + dy;
-                    from - slots[..from].iter().filter(|s| top < mid(s)).count()
-                } else {
-                    let bottom = own[0] + own[1] + dy;
-                    from + slots[from + 1..].iter().filter(|s| bottom > mid(s)).count()
-                };
-                *self = Self::Lifted { id, ids, slots, from, to, dy };
+            (Self::Lifted { id, ids, slots, from, start_scroll, .. }, Event::Move { dy: pointer_dy, scroll_y, .. }) => {
+                let scroll_delta = if scroll_y.is_finite() { scroll_y - start_scroll } else { 0.0 };
+                let (to, dy) = place(&slots, from, pointer_dy + scroll_delta);
+                *self = Self::Lifted { id, ids, slots, from, to, start_scroll, pointer_dy, dy };
                 Effect::Redraw
+            }
+            (Self::Lifted { id, ids, slots, from, to: prev_to, start_scroll, pointer_dy, dy: prev_dy }, Event::Scroll { scroll_y }) => {
+                let scroll_delta = if scroll_y.is_finite() { scroll_y - start_scroll } else { 0.0 };
+                let (to, dy) = place(&slots, from, pointer_dy + scroll_delta);
+                *self = Self::Lifted { id, ids, slots, from, to, start_scroll, pointer_dy, dy };
+                if to != prev_to || (dy - prev_dy).abs() > f32::EPSILON { Effect::Redraw } else { Effect::None }
             }
             (Self::Lifted { id, mut ids, from, to, .. }, Event::Up { cancelled }) => {
                 if cancelled {
@@ -221,6 +244,104 @@ pub(crate) fn poll(s: &mut App) -> bool {
     true
 }
 
+fn place(slots: &[[f32; 2]], from: usize, raw_dy: f32) -> (usize, f32) {
+    let (first, last, own) = (slots[0], slots[slots.len() - 1], slots[from]);
+    let min_dy = first[0] - own[0];
+    let max_dy = ((last[0] + last[1]) - (own[0] + own[1])).max(min_dy);
+    let dy = if raw_dy.is_finite() && min_dy.is_finite() && max_dy.is_finite() { raw_dy.clamp(min_dy, max_dy) } else { 0.0 };
+    // A group passes another once its leading edge crosses the other's middle, as
+    // Manual's sections do (`tabs::sections::drag::section_slot`); groups differ in height.
+    let mid = |s: &[f32; 2]| s[0] + s[1] / 2.0;
+    let to = if dy < 0.0 {
+        let top = own[0] + dy;
+        from - slots[..from].iter().filter(|s| top < mid(s)).count()
+    } else {
+        let bottom = own[0] + own[1] + dy;
+        from + slots[from + 1..].iter().filter(|s| bottom > mid(s)).count()
+    };
+    (to, dy)
+}
+
+fn scroll_offset(s: &App) -> f32 {
+    s.kernel.slots.untracked(&GROUP_LIVE).scroll_pos.get().offset[1]
+}
+
+fn reset_auto_scroll(s: &App) {
+    s.kernel.slots.untracked(&GROUP_LIVE).last_auto_scroll_at.set(None);
+}
+
+/// Scrolls `nav-sessions-scroll` smoothly when a dragged project group approaches or passes the
+/// top or bottom edge of the viewport, scheduling 120 Hz drag repeats while held there.
+fn auto_scroll(s: &App, d: &Drag, tx: &mut Tx) -> bool {
+    const VELOCITY: f32 = 540.0;
+    const TOLERANCE: f32 = 48.0;
+    const FRAME: Duration = Duration::from_micros(8_333);
+
+    let live = s.kernel.slots.untracked(&GROUP_LIVE);
+    let (at, [x, y, w, h]) = (live.scroll_pos.get(), live.scroll_rect.get());
+    if h <= 0.0 || at.max[1] <= 0.0 {
+        live.last_auto_scroll_at.set(None);
+        return false;
+    }
+    let p = d.window_point();
+    if !(x - TOLERANCE..=x + w + TOLERANCE).contains(&p[0]) {
+        live.last_auto_scroll_at.set(None);
+        return false;
+    }
+    let band = (h * 0.12).clamp(24.0, 44.0);
+    let pos = p[1] - y;
+    let rate = if pos <= band && at.offset[1] > 0.0 {
+        -VELOCITY * ((band - pos) / band).clamp(0.0, 1.5)
+    } else if pos >= h - band && at.offset[1] < at.max[1] {
+        VELOCITY * ((pos - (h - band)) / band).clamp(0.0, 1.5)
+    } else {
+        0.0
+    };
+    if rate == 0.0 {
+        live.last_auto_scroll_at.set(None);
+        return false;
+    }
+    let now = tx.clock();
+    let dt = match live.last_auto_scroll_at.get() {
+        Some(prev) if now <= prev => return false,
+        Some(prev) => (now - prev).clamp(1.0 / 240.0, 0.05) as f32,
+        None => 1.0 / 120.0,
+    };
+    live.last_auto_scroll_at.set(Some(now));
+    let to = (at.offset[1] + rate * dt).clamp(0.0, at.max[1]);
+    if (to - at.offset[1]).abs() <= 0.01 {
+        return false;
+    }
+    let mut moved = at;
+    moved.offset[1] = to;
+    live.scroll_pos.set(moved);
+    tx.scroll_to_instant(super::SCROLL_KEY, 0.0, to);
+    tx.drag_repeat_after(FRAME);
+    true
+}
+
+fn on_scroll(s: &mut App, pos: ScrollPos, tx: &mut Tx) {
+    let prev_y = s.kernel.slots.untracked(&GROUP_LIVE).scroll_pos.replace(pos).offset[1];
+    if !matches!(s.kernel.slots.untracked(&GROUP_DRAG), GroupDrag::Lifted { .. })
+        || (pos.offset[1] - prev_y).abs() <= f32::EPSILON
+    {
+        tx.live_only();
+        return;
+    }
+    if s.kernel.slots.get_mut(&GROUP_DRAG).step(Event::Scroll { scroll_y: pos.offset[1] }) == Effect::Redraw {
+        tx.animated();
+    } else {
+        tx.live_only();
+    }
+}
+
+/// Attaches scroll-viewport tracking to `nav-sessions-scroll` so a lifted group tracks scroll
+/// changes (including wheel scrolling while the pointer is still) and auto-scrolls near the edges.
+pub(super) fn viewport(s: &App, viewport: El) -> El {
+    let live = s.kernel.slots.untracked(&GROUP_LIVE);
+    viewport.drawn_rect_into(&live.scroll_rect).on_scroll_offset_state(on_scroll)
+}
+
 /// A project group header's `on_drag`.
 pub(crate) fn on_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
     if tx.button() != rune::PointerButton::Primary {
@@ -228,22 +349,38 @@ pub(crate) fn on_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
     }
     let effect = match d.phase {
         Phase::Down => {
+            reset_auto_scroll(s);
             let mods = tx.mods();
             if mods.cmd || mods.shift {
                 *s.kernel.slots.get_mut(&GROUP_DRAG) = GroupDrag::Idle;
                 return;
             }
             let touch = session_view::style::touch_controls();
-            s.kernel.slots.get_mut(&GROUP_DRAG).step(Event::Down { id, touch })
+            let start_scroll = scroll_offset(s);
+            s.kernel.slots.get_mut(&GROUP_DRAG).step(Event::Down { id, touch, start_scroll })
         }
         Phase::Move => {
-            if matches!(s.kernel.slots.untracked(&GROUP_DRAG), GroupDrag::Idle | GroupDrag::Dropped { .. }) {
-                return;
+            let was_lifted = match s.kernel.slots.untracked(&GROUP_DRAG) {
+                GroupDrag::Idle | GroupDrag::Dropped { .. } => return,
+                GroupDrag::Lifted { .. } => true,
+                GroupDrag::Pressed { .. } => false,
+            };
+            if was_lifted {
+                auto_scroll(s, d, tx);
             }
             let groups = lift_groups(s);
-            s.kernel.slots.get_mut(&GROUP_DRAG).step(Event::Move { dx: d.dx, dy: d.dy, groups: &groups })
+            let scroll_y = scroll_offset(s);
+            let effect = s.kernel.slots.get_mut(&GROUP_DRAG).step(Event::Move { dx: d.dx, dy: d.dy, scroll_y, groups: &groups });
+            if !was_lifted && matches!(s.kernel.slots.untracked(&GROUP_DRAG), GroupDrag::Lifted { .. }) && auto_scroll(s, d, tx) {
+                let scroll_y = scroll_offset(s);
+                let _ = s.kernel.slots.get_mut(&GROUP_DRAG).step(Event::Scroll { scroll_y });
+            }
+            effect
         }
-        Phase::Up => s.kernel.slots.get_mut(&GROUP_DRAG).step(Event::Up { cancelled: d.cancelled() }),
+        Phase::Up => {
+            reset_auto_scroll(s);
+            s.kernel.slots.get_mut(&GROUP_DRAG).step(Event::Up { cancelled: d.cancelled() })
+        }
     };
     match effect {
         Effect::Redraw => tx.animated(),
@@ -256,7 +393,7 @@ pub(crate) fn on_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
     if matches!(s.kernel.slots.untracked(&GROUP_DRAG), GroupDrag::Dropped { .. }) {
         // Wake the next poll tick to flush `Dropped` after any same-frame trailing press had its
         // chance to swallow it.
-        tx.wake_after(std::time::Duration::ZERO);
+        tx.wake_after(Duration::ZERO);
     }
 }
 

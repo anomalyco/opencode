@@ -198,7 +198,7 @@ export const dict = {
   "go.faq.a5.gptRetention":
     "تُنشأ سجلات مراقبة إساءة الاستخدام لكل استخدام لميزات API، ويُحتفظ بها لمدة تصل إلى 30 يومًا.",
   "go.faq.a5.learnMore": "اعرف المزيد",
-  "go.faq.a5.deepseekRetention": "تُجدَّد اتفاقية ZDR شهريًا. الاتفاقية الحالية سارية حتى 31 ديسمبر 2026.",
+  "go.faq.a5.deepseekRetention": "تُجدَّد اتفاقية ZDR شهريًا. الاتفاقية الحالية سارية حتى 31 يناير 2027.",
   "go.faq.q6": "هل يمكنني شحن رصيد إضافي؟",
   "go.faq.a6": "إذا احتجت إلى استخدام إضافي، يمكنك شحن رصيد حسابك.",
   "go.faq.q7": "هل يمكنني الإلغاء؟",
@@ -345,6 +345,7 @@ export const dict = {
   "docs.version.label": "إصدار الوثائق",
   "docs.version.latest": "(الأحدث)",
   "docs.version.latestDocs": "أحدث الوثائق",
+  "docs.version.latestName": "الأحدث",
   "docs.version.v1Docs": "وثائق V1",
   "docs.version.switch": "{{version}}، تبديل إصدار الوثائق",
   "docs.version.notice": "أنت تتصفّح إصدارًا سابقًا من الوثائق.",

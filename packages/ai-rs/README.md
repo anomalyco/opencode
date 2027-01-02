@@ -207,12 +207,12 @@ fn main() {
             "Get the weather.",
             json!({ "type": "object" }),
         ))
-        .cache(CachePolicy::Custom(CacheOptions {
-            tools: Some(false),
-            messages: Some(CacheMessagesPolicy::Tail(2)),
-            ttl: Some(std::time::Duration::from_secs(3600)),
-            ..Default::default()
-        }));
+        .cache(CachePolicy::Custom(
+            CacheOptions::new()
+                .tools(false)
+                .messages(CacheMessagesPolicy::Tail(2))
+                .ttl(std::time::Duration::from_secs(3600)),
+        ));
     println!(
         "{} ({} messages)",
         request.model.id(),
@@ -265,28 +265,27 @@ Per-phase timeouts default to `headers = 300s`, `chunk = 900s`, and unbounded `t
 // A model default: no more than 10 seconds to the response headers.
 let model = provider.model_with(
     "gpt-4.1-mini",
-    ModelDefinition::default().http(HttpOptions::default().timeout(TimeoutOptions {
-        headers: Some(Timeout::Duration(Duration::from_secs(10))),
-        ..Default::default()
-    })),
+    ModelDefinition::default().http(
+        HttpOptions::default().timeout(TimeoutOptions::new().headers(Duration::from_secs(10))),
+    ),
 )?;
 
 // A request's own limit: the whole call, or per phase. `Timeout::Disabled` turns a limit off.
-let quick =
-    client
-        .text(TextRequest::prompt(model.clone(), "Say one.").http(
-            HttpOptions::default().timeout(TimeoutOptions::total(Duration::from_secs(30))),
-        ))
-        .await?;
+let quick = client
+    .text(TextRequest::prompt(model.clone(), "Say one.").http(
+        HttpOptions::default().timeout(TimeoutOptions::new().total(Duration::from_secs(30))),
+    ))
+    .await?;
 let phased = client
     .text(
-        TextRequest::prompt(model, "Say two.").http(HttpOptions::default().timeout(
-            TimeoutOptions {
-                total: Some(Timeout::Duration(Duration::from_secs(60))),
-                headers: Some(Timeout::Duration(Duration::from_secs(15))),
-                chunk: Some(Timeout::Duration(Duration::from_secs(5))),
-            },
-        )),
+        TextRequest::prompt(model, "Say two.").http(
+            HttpOptions::default().timeout(
+                TimeoutOptions::new()
+                    .total(Duration::from_secs(60))
+                    .headers(Duration::from_secs(15))
+                    .chunk(Duration::from_secs(5)),
+            ),
+        ),
     )
     .await?;
 ```
@@ -761,11 +760,11 @@ let first = client
         )
         .aspect("1:1")
         .resolution("1K")
-        .native(GoogleInteractionsImageOptions {
-            response_format: Some(json!({ "mime_type": "image/jpeg" })),
-            generation_config: Some(json!({ "thinking_level": "minimal" })),
-            ..Default::default()
-        }),
+        .native(
+            GoogleInteractionsImageOptions::new()
+                .response_format(json!({ "mime_type": "image/jpeg" }))
+                .generation_config(json!({ "thinking_level": "minimal" })),
+        ),
     )
     .poll(poll)
     .await?;
@@ -786,12 +785,12 @@ let edited = client
         ImageRequest::new(model, "Add a bright yellow sun in the top right corner.")
             .aspect("1:1")
             .resolution("1K")
-            .native(GoogleInteractionsImageOptions {
-                previous_interaction_id: Some(interaction_id),
-                response_format: Some(json!({ "mime_type": "image/jpeg" })),
-                generation_config: Some(json!({ "thinking_level": "minimal" })),
-                ..Default::default()
-            }),
+            .native(
+                GoogleInteractionsImageOptions::new()
+                    .previous_interaction_id(interaction_id)
+                    .response_format(json!({ "mime_type": "image/jpeg" }))
+                    .generation_config(json!({ "thinking_level": "minimal" })),
+            ),
     )
     .poll(poll)
     .await?;
@@ -1103,7 +1102,7 @@ let answer = client.generate(next).await?.message.text();
 
 ## Prompt caching
 
-Prompt caching is enabled by default (`CachePolicy::Auto`). Opt out with `CachePolicy::None`, or configure per-target breakpoints and lifetimes with `CachePolicy::Custom(CacheOptions { ... })` (see `examples/providers_anthropic_cache.rs`):
+Prompt caching is enabled by default (`CachePolicy::Auto`). Opt out with `CachePolicy::None`, or configure per-target breakpoints and lifetimes with `CachePolicy::Custom(CacheOptions::new()...)` (see `examples/providers_anthropic_cache.rs`):
 
 <!-- example: providers_anthropic_cache#anthropic-cache -->
 ```rust
@@ -1305,11 +1304,11 @@ impl Transport for FakeTransport {
                 .collect();
             let mut headers = BTreeMap::new();
             headers.insert("content-type".into(), "text/event-stream".into());
-            Ok(HttpResponse {
-                status: 200,
+            Ok(HttpResponse::new(
+                200,
                 headers,
-                body: Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(sse))])),
-            })
+                Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(sse))])),
+            ))
         })
     }
 }

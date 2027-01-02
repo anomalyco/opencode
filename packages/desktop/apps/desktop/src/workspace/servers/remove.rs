@@ -274,7 +274,9 @@ impl App {
                 })
                 .or_else(|| {
                     (!key.is_sidecar()
-                        && (key.as_str().starts_with("http://") || key.as_str().starts_with("https://")))
+                        && (key.as_str().starts_with("http://")
+                            || key.as_str().starts_with("https://")
+                            || key.as_str().starts_with("p2p://")))
                         .then(|| key.as_str().to_owned())
                 })
                 .unwrap_or_default()

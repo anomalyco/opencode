@@ -1,0 +1,608 @@
+/// Unit tests for `providers.blood`.
+namespace ai
+
+priv fn aip_has_header(hs: Vec<Header>, name: str, value: str) -> bool {
+    for i: u64 in 0u64..hs.len() {
+        if hs[i].name == name && hs[i].value == value { return true }
+    }
+    false
+}
+
+priv fn aip_has_header_name(hs: Vec<Header>, name: str) -> bool {
+    for i: u64 in 0u64..hs.len() {
+        if hs[i].name == name { return true }
+    }
+    false
+}
+
+priv fn aip_no_auth_headers(hs: Vec<Header>) -> bool {
+    !aip_has_header_name(hs, "Authorization")
+        && !aip_has_header_name(hs, "x-api-key")
+        && !aip_has_header_name(hs, "x-goog-api-key")
+}
+
+priv fn aip_cfg_eq(a: ProviderConfig, b: ProviderConfig) -> bool {
+    a.id == b.id
+        && a.protocol == b.protocol
+        && a.base_url == b.base_url
+        && a.api_key == b.api_key
+        && a.auth_header == b.auth_header
+        && a.auth_prefix == b.auth_prefix
+        && a.reasoning_field == b.reasoning_field
+        && a.use_max_tokens == b.use_max_tokens
+        && a.emit_strict == b.emit_strict
+        && a.include_stream_usage == b.include_stream_usage
+        && a.is_native_anthropic == b.is_native_anthropic
+        && a.legacy_media == b.legacy_media
+        && a.anthropic_version == b.anthropic_version
+        && a.anthropic_beta == b.anthropic_beta
+        && a.send_developer_role == b.send_developer_role
+        && a.require_assistant_content == b.require_assistant_content
+        && a.require_assistant_after_tool == b.require_assistant_after_tool
+}
+
+priv fn aip_check_entry(
+    preset_opt: Option<ProviderPreset>,
+    want_id: str,
+    want_proto: Protocol,
+    want_base_url: str,
+    want_env_key: str,
+    want_auth: AuthStyle,
+    want_ver: str,
+    want_beta: str,
+    want_endpoint: str,
+) -> bool {
+    let .Some(p) = preset_opt else { return false }
+    if p.id.len() == 0u64 || p.id != want_id { return false }
+    if p.protocol != want_proto || p.base_url != want_base_url || p.env_key != want_env_key { return false }
+    if p.auth != want_auth || p.default_version_header != want_ver || p.default_beta_header != want_beta { return false }
+
+    let cfg: ProviderConfig = provider_preset_to_config(p, "sk-test", "test-model")
+    if cfg.id != want_id || cfg.protocol != want_proto || cfg.base_url != want_base_url { return false }
+    if provider_config_endpoint_url(cfg, "test-model") != want_endpoint { return false }
+    let expect_native: bool = want_id == "anthropic" && want_proto == .Anthropic
+    if cfg.is_native_anthropic != expect_native { return false }
+
+    let want_ver_hdr: bool = want_proto == .Anthropic && want_ver.len() > 0u64
+    let want_beta_hdr: bool = want_proto == .Anthropic && want_beta.len() > 0u64
+    if cfg.anthropic_version != (if want_proto == .Anthropic { want_ver } else { "" }) { return false }
+    if cfg.anthropic_beta != (if want_proto == .Anthropic { want_beta } else { "" }) { return false }
+
+    let hs: Vec<Header> = provider_config_build_headers(cfg)
+    let base_hdr_count: u64 = 1u64
+        + (if want_ver_hdr { 1u64 } else { 0u64 })
+        + (if want_beta_hdr { 1u64 } else { 0u64 })
+    let want_hdr_count: u64 = match want_auth {
+        .Unauthenticated => base_hdr_count,
+        .Bearer | .ApiKeyHeader | .XGoogApiKey => base_hdr_count + 1u64,
+    }
+    if hs.len() != want_hdr_count { return false }
+    if !aip_has_header(hs, "Content-Type", "application/json") { return false }
+    if want_ver_hdr {
+        if !aip_has_header(hs, "anthropic-version", want_ver) { return false }
+    } else if aip_has_header_name(hs, "anthropic-version") {
+        return false
+    }
+    if want_beta_hdr {
+        if !aip_has_header(hs, "anthropic-beta", want_beta) { return false }
+    } else if aip_has_header_name(hs, "anthropic-beta") {
+        return false
+    }
+
+    let auth_ok: bool = match want_auth {
+        .Unauthenticated => aip_no_auth_headers(hs),
+        .Bearer => aip_has_header(hs, "Authorization", "Bearer sk-test")
+            && !aip_has_header_name(hs, "x-api-key")
+            && !aip_has_header_name(hs, "x-goog-api-key"),
+        .ApiKeyHeader => aip_has_header(hs, "x-api-key", "sk-test")
+            && !aip_has_header_name(hs, "Authorization")
+            && !aip_has_header_name(hs, "x-goog-api-key"),
+        .XGoogApiKey => aip_has_header(hs, "x-goog-api-key", "sk-test")
+            && !aip_has_header_name(hs, "Authorization")
+            && !aip_has_header_name(hs, "x-api-key"),
+    }
+    if !auth_ok { return false }
+
+    let empty_cfg: ProviderConfig = provider_preset_to_config(p, "", "test-model")
+    if provider_config_endpoint_url(empty_cfg, "test-model") != want_endpoint { return false }
+    let empty_hs: Vec<Header> = provider_config_build_headers(empty_cfg)
+    if empty_hs.len() != base_hdr_count { return false }
+    if !aip_no_auth_headers(empty_hs) { return false }
+    let empty_ver_ok: bool = if want_ver_hdr {
+        aip_has_header(empty_hs, "anthropic-version", want_ver)
+    } else {
+        !aip_has_header_name(empty_hs, "anthropic-version")
+    }
+    let empty_beta_ok: bool = if want_beta_hdr {
+        aip_has_header(empty_hs, "anthropic-beta", want_beta)
+    } else {
+        !aip_has_header_name(empty_hs, "anthropic-beta")
+    }
+    if !empty_ver_ok || !empty_beta_ok { return false }
+    true
+}
+
+priv fn aip_check_default(
+    id: str,
+    want_proto: Protocol,
+    want_base_url: str,
+    want_env_key: str,
+    want_auth: AuthStyle,
+    want_ver: str,
+    want_beta: str,
+    want_endpoint: str,
+) -> bool {
+    aip_check_entry(provider_preset(id), id, want_proto, want_base_url, want_env_key, want_auth, want_ver, want_beta, want_endpoint)
+}
+
+priv fn aip_check_pair(
+    id: str,
+    proto: Protocol,
+    want_base_url: str,
+    want_env_key: str,
+    want_auth: AuthStyle,
+    want_ver: str,
+    want_beta: str,
+    want_endpoint: str,
+) -> bool {
+    aip_check_entry(provider_preset_for(id, proto), id, proto, want_base_url, want_env_key, want_auth, want_ver, want_beta, want_endpoint)
+}
+
+priv fn aip_check_compat(
+    id: str,
+    proto: Protocol,
+    want_reasoning: str,
+    want_max_tokens: bool,
+    want_strict: bool,
+    want_stream_usage: bool,
+) -> bool {
+    let .Some(p) = provider_preset_for(id, proto) else { return false }
+    if p.reasoning_field != want_reasoning || p.use_max_tokens != want_max_tokens { return false }
+    if p.emit_strict != want_strict || p.include_stream_usage != want_stream_usage { return false }
+    let cfg: ProviderConfig = provider_preset_to_config(p, "sk-test", "test-chat-1")
+    cfg.reasoning_field == want_reasoning
+        && cfg.use_max_tokens == want_max_tokens
+        && cfg.emit_strict == want_strict
+        && cfg.include_stream_usage == want_stream_usage
+}
+
+test "all 23 default presets match upstream URLs, protocols, env keys, and auth headers" {
+    assert aip_check_default("anthropic", .Anthropic, "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", .ApiKeyHeader, "2023-06-01", "interleaved-thinking-2025-05-14", "https://api.anthropic.com/v1/messages?beta=true")
+    assert aip_check_default("baseten", .OpenAiChat, "https://inference.baseten.co/v1", "BASETEN_API_KEY", .Bearer, "", "", "https://inference.baseten.co/v1/chat/completions")
+    assert aip_check_default("cerebras", .OpenAiChat, "https://api.cerebras.ai/v1", "CEREBRAS_API_KEY", .Bearer, "", "", "https://api.cerebras.ai/v1/chat/completions")
+    assert aip_check_default("cohere", .OpenAiChat, "https://api.cohere.ai/compatibility/v1", "COHERE_API_KEY", .Bearer, "", "", "https://api.cohere.ai/compatibility/v1/chat/completions")
+    assert aip_check_default("deepinfra", .OpenAiChat, "https://api.deepinfra.com/v1/openai", "DEEPINFRA_API_KEY", .Bearer, "", "", "https://api.deepinfra.com/v1/openai/chat/completions")
+    assert aip_check_default("deepseek", .OpenAiChat, "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY", .Bearer, "", "", "https://api.deepseek.com/v1/chat/completions")
+    assert aip_check_default("digitalocean", .OpenAiChat, "https://inference.do-ai.run/v1", "DIGITALOCEAN_ACCESS_TOKEN", .Bearer, "", "", "https://inference.do-ai.run/v1/chat/completions")
+    assert aip_check_default("fireworks", .OpenAiChat, "https://api.fireworks.ai/inference/v1", "FIREWORKS_API_KEY", .Bearer, "", "", "https://api.fireworks.ai/inference/v1/chat/completions")
+    assert aip_check_default("google", .Google, "https://generativelanguage.googleapis.com/v1beta", "GOOGLE_GENERATIVE_AI_API_KEY", .XGoogApiKey, "", "", "https://generativelanguage.googleapis.com/v1beta/models/test-model:streamGenerateContent?alt=sse")
+    assert aip_check_default("groq", .OpenAiChat, "https://api.groq.com/openai/v1", "GROQ_API_KEY", .Bearer, "", "", "https://api.groq.com/openai/v1/chat/completions")
+    assert aip_check_default("meta", .OpenAiResponses, "https://api.meta.ai/v1", "META_API_KEY", .Bearer, "", "", "https://api.meta.ai/v1/responses")
+    assert aip_check_default("minimax", .Anthropic, "https://api.minimax.io/anthropic/v1", "MINIMAX_API_KEY", .Bearer, "2023-06-01", "", "https://api.minimax.io/anthropic/v1/messages")
+    assert aip_check_default("mistral", .OpenAiChat, "https://api.mistral.ai/v1", "MISTRAL_API_KEY", .Bearer, "", "", "https://api.mistral.ai/v1/chat/completions")
+    assert aip_check_default("moonshotai", .OpenAiChat, "https://api.moonshot.ai/v1", "MOONSHOT_API_KEY", .Bearer, "", "", "https://api.moonshot.ai/v1/chat/completions")
+    assert aip_check_default("openai", .OpenAiResponses, "https://api.openai.com/v1", "OPENAI_API_KEY", .Bearer, "", "", "https://api.openai.com/v1/responses")
+    assert aip_check_default("opencode", .OpenAiChat, "https://opencode.ai/inference/openai/v1", "OPENCODE_API_KEY", .Bearer, "", "", "https://opencode.ai/inference/openai/v1/chat/completions")
+    assert aip_check_default("openrouter", .OpenAiChat, "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", .Bearer, "", "", "https://openrouter.ai/api/v1/chat/completions")
+    assert aip_check_default("togetherai", .OpenAiChat, "https://api.together.xyz/v1", "TOGETHER_API_KEY", .Bearer, "", "", "https://api.together.xyz/v1/chat/completions")
+    assert aip_check_default("venice", .OpenAiChat, "https://api.venice.ai/api/v1", "VENICE_API_KEY", .Bearer, "", "", "https://api.venice.ai/api/v1/chat/completions")
+    assert aip_check_default("vercel-ai-gateway", .Anthropic, "https://ai-gateway.vercel.sh/v1", "AI_GATEWAY_API_KEY", .Bearer, "2023-06-01", "", "https://ai-gateway.vercel.sh/v1/messages")
+    assert aip_check_default("xai", .OpenAiResponses, "https://api.x.ai/v1", "XAI_API_KEY", .Bearer, "", "", "https://api.x.ai/v1/responses")
+    assert aip_check_default("zai", .OpenAiChat, "https://api.z.ai/api/paas/v4", "ZAI_API_KEY", .Bearer, "", "", "https://api.z.ai/api/paas/v4/chat/completions")
+    assert aip_check_default("zai-coding-plan", .OpenAiChat, "https://api.z.ai/api/coding/paas/v4", "ZAI_API_KEY", .Bearer, "", "", "https://api.z.ai/api/coding/paas/v4/chat/completions")
+}
+
+test "multi-protocol providers expose exact secondary endpoints, auth styles, and default headers" {
+    assert aip_check_pair("digitalocean", .OpenAiResponses, "https://inference.do-ai.run/v1", "DIGITALOCEAN_ACCESS_TOKEN", .Bearer, "", "", "https://inference.do-ai.run/v1/responses")
+
+    assert aip_check_pair("meta", .OpenAiChat, "https://api.meta.ai/v1", "META_API_KEY", .Bearer, "", "", "https://api.meta.ai/v1/chat/completions")
+    assert aip_check_pair("meta", .Anthropic, "https://api.meta.ai/v1", "META_API_KEY", .Bearer, "", "", "https://api.meta.ai/v1/messages")
+
+    assert aip_check_pair("minimax", .OpenAiChat, "https://api.minimax.io/v1", "MINIMAX_API_KEY", .Bearer, "", "", "https://api.minimax.io/v1/chat/completions")
+    assert aip_check_pair("minimax", .OpenAiResponses, "https://api.minimax.io/v1", "MINIMAX_API_KEY", .Bearer, "", "", "https://api.minimax.io/v1/responses")
+
+    assert aip_check_pair("moonshotai", .Anthropic, "https://api.moonshot.ai/anthropic/v1", "MOONSHOT_API_KEY", .Bearer, "", "", "https://api.moonshot.ai/anthropic/v1/messages")
+    assert aip_check_pair("moonshotai", .OpenAiResponses, "https://api.moonshot.ai/v1", "MOONSHOT_API_KEY", .Bearer, "", "", "https://api.moonshot.ai/v1/responses")
+
+    assert aip_check_pair("openai", .OpenAiChat, "https://api.openai.com/v1", "OPENAI_API_KEY", .Bearer, "", "", "https://api.openai.com/v1/chat/completions")
+
+    assert aip_check_pair("opencode", .OpenAiResponses, "https://opencode.ai/inference/openai/v1", "OPENCODE_API_KEY", .Bearer, "", "", "https://opencode.ai/inference/openai/v1/responses")
+    assert aip_check_pair("opencode", .Anthropic, "https://opencode.ai/inference/anthropic/v1", "OPENCODE_API_KEY", .ApiKeyHeader, "2023-06-01", "interleaved-thinking-2025-05-14", "https://opencode.ai/inference/anthropic/v1/messages")
+    assert aip_check_pair("opencode", .Google, "https://opencode.ai/inference/google/v1beta", "OPENCODE_API_KEY", .XGoogApiKey, "", "", "https://opencode.ai/inference/google/v1beta/models/test-model:streamGenerateContent?alt=sse")
+
+    assert aip_check_pair("openrouter", .OpenAiResponses, "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", .Bearer, "", "", "https://openrouter.ai/api/v1/responses")
+    assert aip_check_pair("venice", .OpenAiResponses, "https://api.venice.ai/api/v1", "VENICE_API_KEY", .Bearer, "", "", "https://api.venice.ai/api/v1/responses")
+
+    assert aip_check_pair("vercel-ai-gateway", .OpenAiResponses, "https://ai-gateway.vercel.sh/v1", "AI_GATEWAY_API_KEY", .Bearer, "", "", "https://ai-gateway.vercel.sh/v1/responses")
+    assert aip_check_pair("vercel-ai-gateway", .OpenAiChat, "https://ai-gateway.vercel.sh/v1", "AI_GATEWAY_API_KEY", .Bearer, "", "", "https://ai-gateway.vercel.sh/v1/chat/completions")
+
+    assert aip_check_pair("xai", .OpenAiChat, "https://api.x.ai/v1", "XAI_API_KEY", .Bearer, "", "", "https://api.x.ai/v1/chat/completions")
+
+    assert aip_check_pair("zai-coding-plan", .Anthropic, "https://api.z.ai/api/anthropic/v1", "ZAI_API_KEY", .Bearer, "2023-06-01", "", "https://api.z.ai/api/anthropic/v1/messages")
+    assert aip_check_pair("zai-coding-plan", .OpenAiResponses, "https://api.z.ai/api/v1", "ZAI_API_KEY", .Bearer, "", "", "https://api.z.ai/api/v1/responses")
+}
+
+test "provider_preset_ids is duplicate-free, resolves every ID, and matches exact 41-pair matrix" {
+    assert AIP_PRESETS.len() == 41u64
+    for k: u64 in 1u64..AIP_PRESETS.len() {
+        assert !(std.Ord.cmp(AIP_PRESETS[k].id, AIP_PRESETS[k - 1u64].id) is std.Ordering.Less)
+    }
+    let ids: Vec<str> = provider_preset_ids()
+    assert ids.len() == 23u64
+    let protos: Vec<Protocol> = [.OpenAiChat, .OpenAiResponses, .Anthropic, .Google]
+    let total_pairs: u64 = 0u64
+
+    for i: u64 in 0u64..ids.len() {
+        assert ids[i].len() > 0u64
+        for j: u64 in (i + 1u64)..ids.len() {
+            assert ids[i] != ids[j]
+            assert std.Ord.cmp(ids[i], ids[j]) is std.Ordering.Less
+        }
+        let .Some(def_preset) = provider_preset(ids[i]) else { assert false; return }
+        assert def_preset.id == ids[i]
+        let .Some(via_for) = provider_preset_for(ids[i], def_preset.protocol) else { assert false; return }
+        assert def_preset == via_for
+        for pi: u64 in 0u64..protos.len() {
+            if provider_preset_for(ids[i], protos[pi]) is .Some(pair) {
+                assert pair.id == ids[i]
+                assert pair.protocol == protos[pi]
+                assert pair.base_url.len() > 0u64
+                assert pair.env_key.len() > 0u64
+                total_pairs += 1u64
+            }
+        }
+    }
+    assert total_pairs == 41u64
+
+    let .Some(oai_rsp) = provider_preset("openai") else { assert false; return }
+    let .Some(oai_chat) = provider_preset_for("openai", .OpenAiChat) else { assert false; return }
+    assert oai_rsp != oai_chat
+}
+
+test "openai-chat compatibility flags propagate into ProviderConfig" {
+    assert aip_check_compat("baseten", .OpenAiChat, "reasoning_content", false, true, true)
+    assert aip_check_compat("cerebras", .OpenAiChat, "reasoning", true, true, true)
+    assert aip_check_compat("cohere", .OpenAiChat, "reasoning_content", true, false, true)
+    assert aip_check_compat("deepinfra", .OpenAiChat, "reasoning_content", true, true, true)
+    assert aip_check_compat("deepseek", .OpenAiChat, "reasoning_content", true, true, true)
+    assert aip_check_compat("groq", .OpenAiChat, "reasoning", false, false, true)
+    assert aip_check_compat("minimax", .OpenAiChat, "reasoning_content", false, false, true)
+    assert aip_check_compat("mistral", .OpenAiChat, "reasoning_content", true, true, false)
+    assert aip_check_compat("moonshotai", .OpenAiChat, "reasoning_content", true, false, true)
+    assert aip_check_compat("togetherai", .OpenAiChat, "reasoning_content", true, false, true)
+    assert aip_check_compat("vercel-ai-gateway", .OpenAiChat, "reasoning", false, true, true)
+    assert aip_check_compat("zai", .OpenAiChat, "reasoning_content", true, false, true)
+    assert aip_check_compat("zai-coding-plan", .OpenAiChat, "reasoning_content", true, false, true)
+}
+
+test "to_config matches transport constructors, respects custom base_url, and drops key for AuthStyle.Unauthenticated" {
+    let .Some(ant) = provider_preset("anthropic") else { assert false; return }
+    assert aip_cfg_eq(provider_preset_to_config(ant, "sk-test", "test-model"), provider_anthropic("sk-test"))
+
+    let .Some(ggl) = provider_preset("google") else { assert false; return }
+    assert aip_cfg_eq(provider_preset_to_config(ggl, "sk-test", "test-model"), provider_google("sk-test"))
+
+    let .Some(oai) = provider_preset("openai") else { assert false; return }
+    assert aip_cfg_eq(provider_preset_to_config(oai, "sk-test", "test-reason-1"), provider_openai_responses("sk-test"))
+
+    let .Some(oc_chat) = provider_preset("opencode") else { assert false; return }
+    assert aip_cfg_eq(provider_preset_to_config(oc_chat, "sk-test", "test-chat-1"), provider_opencode("sk-test"))
+
+    let .Some(oc_rsp) = provider_preset_for("opencode", .OpenAiResponses) else { assert false; return }
+    assert aip_cfg_eq(provider_preset_to_config(oc_rsp, "sk-test", "test-reason-1"), provider_opencode_for(.OpenAiResponses, "sk-test"))
+
+    let .Some(oc_ant) = provider_preset_for("opencode", .Anthropic) else { assert false; return }
+    assert aip_cfg_eq(provider_preset_to_config(oc_ant, "sk-test", "test-long-1"), provider_opencode_for(.Anthropic, "sk-test"))
+
+    let .Some(oc_ggl) = provider_preset_for("opencode", .Google) else { assert false; return }
+    assert aip_cfg_eq(provider_preset_to_config(oc_ggl, "sk-test", "test-model"), provider_opencode_for(.Google, "sk-test"))
+
+    let proxied = ProviderPreset {
+        id: "anthropic",
+        protocol: .Anthropic,
+        base_url: "https://proxy.example/v1",
+        env_key: "ANTHROPIC_API_KEY",
+        auth: .ApiKeyHeader,
+    }
+    let proxied_cfg: ProviderConfig = provider_preset_to_config(proxied, "sk-test", "test-model")
+    assert proxied_cfg.base_url == "https://proxy.example/v1"
+    assert proxied_cfg.is_native_anthropic
+    assert provider_config_endpoint_url(proxied_cfg, "test-model") == "https://proxy.example/v1/messages?beta=true"
+    let proxied_hs: Vec<Header> = provider_config_build_headers(proxied_cfg)
+    assert proxied_hs.len() == 2u64
+    assert !aip_has_header_name(proxied_hs, "anthropic-version")
+    assert !aip_has_header_name(proxied_hs, "anthropic-beta")
+
+    let local = ProviderPreset {
+        id: "local-test",
+        protocol: .OpenAiChat,
+        base_url: "http://127.0.0.1:8080/v1",
+        env_key: "",
+        auth: .Unauthenticated,
+    }
+    let local_cfg: ProviderConfig = provider_preset_to_config(local, "sk-test", "test-model")
+    assert local_cfg.api_key == ""
+    assert local_cfg.auth_header == ""
+    assert local_cfg.auth_prefix == ""
+    let local_hs: Vec<Header> = provider_config_build_headers(local_cfg)
+    assert local_hs.len() == 1u64
+    assert aip_no_auth_headers(local_hs)
+}
+
+test "anthropic presets emit exact per-preset version and beta headers and match direct constructor defaults" {
+    let .Some(ant) = provider_preset("anthropic") else { assert false; return }
+    let ant_hs: Vec<Header> = provider_config_build_headers(provider_preset_to_config(ant, "sk-test", "m"))
+    assert aip_has_header(ant_hs, "anthropic-version", "2023-06-01")
+    assert aip_has_header(ant_hs, "anthropic-beta", "interleaved-thinking-2025-05-14")
+
+    let .Some(oc) = provider_preset_for("opencode", .Anthropic) else { assert false; return }
+    let oc_hs: Vec<Header> = provider_config_build_headers(provider_preset_to_config(oc, "sk-test", "m"))
+    assert aip_has_header(oc_hs, "anthropic-version", "2023-06-01")
+    assert aip_has_header(oc_hs, "anthropic-beta", "interleaved-thinking-2025-05-14")
+
+    let ver_only_ids: Vec<str> = ["minimax", "vercel-ai-gateway", "zai-coding-plan"]
+    for i: u64 in 0u64..ver_only_ids.len() {
+        let .Some(p) = provider_preset_for(ver_only_ids[i], .Anthropic) else { assert false; return }
+        let hs: Vec<Header> = provider_config_build_headers(provider_preset_to_config(p, "sk-test", "m"))
+        assert aip_has_header(hs, "anthropic-version", "2023-06-01")
+        assert !aip_has_header_name(hs, "anthropic-beta")
+    }
+
+    let bare_ids: Vec<str> = ["meta", "moonshotai"]
+    for i: u64 in 0u64..bare_ids.len() {
+        let .Some(p) = provider_preset_for(bare_ids[i], .Anthropic) else { assert false; return }
+        let hs: Vec<Header> = provider_config_build_headers(provider_preset_to_config(p, "sk-test", "m"))
+        assert !aip_has_header_name(hs, "anthropic-version")
+        assert !aip_has_header_name(hs, "anthropic-beta")
+    }
+
+    let direct: ProviderConfig = provider_with_protocol("proxy", .Anthropic, "https://proxy.example/v1", "sk-test")
+    let direct_hs: Vec<Header> = provider_config_build_headers(direct)
+    assert aip_has_header(direct_hs, "anthropic-version", "2023-06-01")
+    assert aip_has_header(direct_hs, "anthropic-beta", "interleaved-thinking-2025-05-14")
+
+    direct.anthropic_beta = ""
+    let trimmed_hs: Vec<Header> = provider_config_build_headers(direct)
+    assert aip_has_header(trimmed_hs, "anthropic-version", "2023-06-01")
+    assert !aip_has_header_name(trimmed_hs, "anthropic-beta")
+
+    let ant_lit: ProviderConfig = ProviderConfig {
+        id: "anthropic",
+        protocol: .Anthropic,
+        base_url: "https://api.anthropic.com/v1",
+        api_key: "sk-test",
+        auth_header: "x-api-key",
+        auth_prefix: "",
+    }
+    let ant_lit_hs: Vec<Header> = provider_config_build_headers(ant_lit)
+    assert ant_lit_hs.len() == 4u64
+    assert aip_has_header(ant_lit_hs, "anthropic-version", "2023-06-01")
+    assert aip_has_header(ant_lit_hs, "anthropic-beta", "interleaved-thinking-2025-05-14")
+    assert aip_has_header(ant_lit_hs, "x-api-key", "sk-test")
+
+    let ant_lit_empty: ProviderConfig = ProviderConfig {
+        id: "anthropic",
+        protocol: .Anthropic,
+        base_url: "https://api.anthropic.com/v1",
+        api_key: "",
+        anthropic_version: "",
+        anthropic_beta: "",
+    }
+    let ant_lit_empty_hs: Vec<Header> = provider_config_build_headers(ant_lit_empty)
+    assert ant_lit_empty_hs.len() == 1u64
+    assert !aip_has_header_name(ant_lit_empty_hs, "anthropic-version")
+    assert !aip_has_header_name(ant_lit_empty_hs, "anthropic-beta")
+
+    let non_ant_lit: ProviderConfig = ProviderConfig {
+        id: "custom",
+        protocol: .OpenAiChat,
+        base_url: "https://proxy.example/v1",
+        api_key: "",
+    }
+    let non_ant_lit_hs: Vec<Header> = provider_config_build_headers(non_ant_lit)
+    assert non_ant_lit_hs.len() == 1u64
+    assert !aip_has_header_name(non_ant_lit_hs, "anthropic-version")
+    assert !aip_has_header_name(non_ant_lit_hs, "anthropic-beta")
+
+    let non_ant: ProviderConfig = ProviderConfig {
+        id: "custom",
+        protocol: .OpenAiChat,
+        base_url: "https://proxy.example/v1",
+        api_key: "",
+        anthropic_version: "2023-06-01",
+        anthropic_beta: "beta-x",
+    }
+    let non_ant_hs: Vec<Header> = provider_config_build_headers(non_ant)
+    assert non_ant_hs.len() == 1u64
+    assert !aip_has_header_name(non_ant_hs, "anthropic-version")
+    assert !aip_has_header_name(non_ant_hs, "anthropic-beta")
+}
+
+test "unknown, Wave 3 templated, non-text-only IDs and unsupported protocol pairs return None" {
+    assert provider_preset("") is .None
+    assert provider_preset("unknown") is .None
+    assert provider_preset("OPENAI") is .None
+    assert provider_preset("moonshot") is .None
+    assert provider_preset("vercel") is .None
+
+    assert provider_preset("alibaba") is .None
+    assert provider_preset("amazon-bedrock") is .None
+    assert provider_preset("azure") is .None
+    assert provider_preset("cloudflare-ai-gateway") is .None
+    assert provider_preset("cloudflare-workers-ai") is .None
+    assert provider_preset("google-vertex") is .None
+    assert provider_preset("anthropic-compatible") is .None
+    assert provider_preset("openai-compatible") is .None
+
+    assert provider_preset("assemblyai") is .None
+    assert provider_preset("byteplus") is .None
+    assert provider_preset("cartesia") is .None
+    assert provider_preset("deepgram") is .None
+    assert provider_preset("elevenlabs") is .None
+    assert provider_preset("typesafe-ai") is .None
+    assert provider_preset("volcengine") is .None
+
+    assert provider_preset_for("unknown", .OpenAiChat) is .None
+    assert provider_preset_for("anthropic", .OpenAiChat) is .None
+    assert provider_preset_for("google", .OpenAiChat) is .None
+    assert provider_preset_for("openai", .Anthropic) is .None
+    assert provider_preset_for("openai", .Google) is .None
+    assert provider_preset_for("baseten", .OpenAiResponses) is .None
+    assert provider_preset_for("zai", .Anthropic) is .None
+    assert provider_preset_for("meta", .Google) is .None
+    assert provider_preset_for("minimax", .Google) is .None
+    assert provider_preset_for("vercel-ai-gateway", .Google) is .None
+}
+
+test "provider_openai_compatible and provider_anthropic_compatible validate and build configs" {
+    let oai = provider_openai_compatible(OpenAiCompatibleConfig {
+        base_url: "https://host.example/v1///",
+        api_key: "sk-compat",
+    })?
+    assert oai.id == "openai-compatible"
+    assert oai.protocol == .OpenAiChat
+    assert provider_config_endpoint_url(oai, "m") == "https://host.example/v1/chat/completions"
+    assert aip_has_header(provider_config_build_headers(oai), "Authorization", "Bearer sk-compat")
+
+    let oai_rsp = provider_openai_compatible(OpenAiCompatibleConfig {
+        base_url: "https://host.example/v1",
+        provider: "my-host",
+        protocol: .OpenAiResponses,
+    })?
+    assert oai_rsp.id == "my-host"
+    assert provider_config_endpoint_url(oai_rsp, "m") == "https://host.example/v1/responses"
+    assert aip_no_auth_headers(provider_config_build_headers(oai_rsp))
+
+    let oai_empty = try {
+        let _ = provider_openai_compatible(OpenAiCompatibleConfig { base_url: "  " })?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidRequest }
+    let oai_bad_proto = try {
+        let _ = provider_openai_compatible(OpenAiCompatibleConfig {
+            base_url: "https://host.example/v1",
+            protocol: .Anthropic,
+        })?
+        false
+    } catch { Error { kind, .. } => kind == .Unsupported }
+    assert oai_empty
+    assert oai_bad_proto
+
+    let ant_key = provider_anthropic_compatible(AnthropicCompatibleConfig {
+        base_url: "https://ant.example/v1/",
+        api_key: "ak-test",
+        provider: "anthropic",
+    })?
+    assert ant_key.id == "anthropic"
+    assert ant_key.is_native_anthropic
+    assert provider_config_endpoint_url(ant_key, "m") == "https://ant.example/v1/messages?beta=true"
+    assert aip_has_header(provider_config_build_headers(ant_key), "x-api-key", "ak-test")
+
+    let ant_tok = provider_anthropic_compatible(AnthropicCompatibleConfig {
+        base_url: "https://ant.example/v1",
+        auth_token: "bt-test",
+    })?
+    assert ant_tok.id == "anthropic-compatible"
+    assert !ant_tok.is_native_anthropic
+    assert provider_config_endpoint_url(ant_tok, "m") == "https://ant.example/v1/messages"
+    assert aip_has_header(provider_config_build_headers(ant_tok), "Authorization", "Bearer bt-test")
+    assert !aip_has_header_name(provider_config_build_headers(ant_tok), "x-api-key")
+
+    let ant_kl = provider_anthropic_compatible(AnthropicCompatibleConfig {
+        base_url: "https://ant.example/v1",
+    })?
+    assert aip_no_auth_headers(provider_config_build_headers(ant_kl))
+
+    let ant_both = try {
+        let _ = provider_anthropic_compatible(AnthropicCompatibleConfig {
+            base_url: "https://ant.example/v1",
+            api_key: "k",
+            auth_token: "t",
+        })?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidRequest }
+    let ant_empty = try {
+        let _ = provider_anthropic_compatible(AnthropicCompatibleConfig { base_url: "" })?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidRequest }
+    assert ant_both
+    assert ant_empty
+}
+
+test "ProviderConfig trims trailing slashes in endpoint_url and skips empty auth_header" {
+    let chat = provider_with_protocol("p", .OpenAiChat, "https://host.example/v1///", "sk-test")
+    assert provider_config_endpoint_url(chat, "m") == "https://host.example/v1/chat/completions"
+    let rsp = provider_with_protocol("p", .OpenAiResponses, "https://host.example/v1/", "sk-test")
+    assert provider_config_endpoint_url(rsp, "m") == "https://host.example/v1/responses"
+    let ant = provider_with_protocol("anthropic", .Anthropic, "https://host.example/v1//", "ak-test")
+    assert provider_config_endpoint_url(ant, "m") == "https://host.example/v1/messages?beta=true"
+    let ggl = provider_with_protocol("p", .Google, "https://host.example/v1beta/", "gk-test")
+    assert provider_config_endpoint_url(ggl, "m") == "https://host.example/v1beta/models/m:streamGenerateContent?alt=sse"
+
+    let no_hdr = provider_with_protocol("p", .OpenAiChat, "https://host.example/v1", "sk-test")
+    no_hdr.auth_header = ""
+    let hs = provider_config_build_headers(no_hdr)
+    assert hs.len() == 1u64
+    assert !aip_has_header_name(hs, "")
+}
+
+test "media_provider_preset covers all 7 non-text-only upstream providers and auth headers" {
+    let ids = media_provider_preset_ids()
+    assert ids.len() == 7u64
+    for i: u64 in 1u64..ids.len() {
+        assert std.Ord.cmp(ids[i - 1u64], ids[i]) is std.Ordering.Less
+    }
+    assert media_provider_preset("openai") is .None
+    assert media_provider_preset("unknown") is .None
+    assert ASSEMBLYAI_EU_BASE_URL == "https://api.eu.assemblyai.com"
+
+    let .Some(aai) = media_provider_preset("assemblyai") else { assert false; return }
+    assert aai.base_url == "https://api.assemblyai.com" && aai.env_key == "ASSEMBLYAI_API_KEY"
+    assert aai.transcription == .Some(.AssemblyAi) && aai.speech is .None
+    assert aip_has_header(media_preset_build_headers(aai, "k"), "Authorization", "k")
+
+    let .Some(bp) = media_provider_preset("byteplus") else { assert false; return }
+    assert bp.base_url == "https://ark.ap-southeast.bytepluses.com/api/v3" && bp.env_key == "BYTEPLUS_API_KEY"
+    assert bp.video == .Some(.Seedance)
+    assert aip_has_header(media_preset_build_headers(bp, "k"), "Authorization", "Bearer k")
+
+    let .Some(car) = media_provider_preset("cartesia") else { assert false; return }
+    assert car.base_url == "https://api.cartesia.ai" && car.env_key == "CARTESIA_API_KEY"
+    assert car.speech == .Some(.Cartesia)
+    let car_hs = media_preset_build_headers(car, "k")
+    assert aip_has_header(car_hs, "Authorization", "Bearer k")
+    assert aip_has_header(car_hs, "Cartesia-Version", "2026-08-14")
+
+    let .Some(dg) = media_provider_preset("deepgram") else { assert false; return }
+    assert dg.base_url == "https://api.deepgram.com" && dg.env_key == "DEEPGRAM_API_KEY"
+    assert dg.speech == .Some(.Deepgram) && dg.transcription == .Some(.Deepgram)
+    assert aip_has_header(media_preset_build_headers(dg, "k"), "Authorization", "Token k")
+
+    let .Some(el) = media_provider_preset("elevenlabs") else { assert false; return }
+    assert el.base_url == "https://api.elevenlabs.io" && el.env_key == "ELEVENLABS_API_KEY"
+    assert el.speech == .Some(.ElevenLabs) && el.transcription == .Some(.ElevenLabs)
+    assert aip_has_header(media_preset_build_headers(el, "k"), "xi-api-key", "k")
+
+    let .Some(ts) = media_provider_preset("typesafe-ai") else { assert false; return }
+    assert ts.base_url == "https://api.typesafe.ai/v1" && ts.env_key == "TYPESAFE_API_KEY"
+    assert ts.metadata_key == "typesafe"
+    assert ts.decision == .Some(.SystemOne)
+    let ts_hs = media_preset_build_headers(ts, "k")
+    assert aip_has_header(ts_hs, "Authorization", "Bearer k")
+    assert aip_has_header(ts_hs, "TypeSafe-Danger-Zone-Images", "true")
+    assert media_preset_build_headers(ts, "").len() == 1u64
+
+    let .Some(ve) = media_provider_preset("volcengine") else { assert false; return }
+    assert ve.base_url == "https://ark.cn-beijing.volces.com/api/v3" && ve.env_key == "ARK_API_KEY"
+    assert ve.video == .Some(.Seedance)
+    assert aip_has_header(media_preset_build_headers(ve, "k"), "Authorization", "Bearer k")
+
+    let vm = vertex_messages_config(.AccessToken { token: "tok" }, "proj-1", "")
+    assert vm.protocol == .Anthropic && vm.project == "proj-1" && vm.r#region == "global"
+
+    let custom_path = ProviderConfig { id: "custom", base_url: "https://api.example.com/v1/", path: "/decisions", api_key: "k" }
+    assert provider_config_endpoint_url(custom_path, "m") == "https://api.example.com/v1/decisions"
+    let bare_path = ProviderConfig { id: "custom", base_url: "https://api.example.com/v1", path: "custom/chat", api_key: "k" }
+    assert provider_config_endpoint_url(bare_path, "m") == "https://api.example.com/v1/custom/chat"
+    let root_path = ProviderConfig { id: "custom", base_url: "https://api.example.com/v1/", path: "/", api_key: "k" }
+    assert provider_config_endpoint_url(root_path, "m") == "https://api.example.com/v1"
+}

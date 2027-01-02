@@ -1694,3 +1694,159 @@ describe("CodeMode typed arrays", () => {
     }
   })
 })
+
+describe("CodeMode session cell tools", () => {
+  const named = (name: string, value = name) =>
+    Tool.make({
+      description: `The ${name} tool`,
+      input: Schema.Struct({}),
+      output: Schema.String,
+      execute: () => Effect.succeed(value),
+    })
+  const probe = (own: string, other: string) =>
+    `[await tools.${own}({}), await tools.${other}({}).catch((e) => e.message), Object.keys(tools), (await search("")).items.map((i) => i.path)]`
+
+  test("isolates each cell's tools concurrently, across awaits, and only while running", async () => {
+    const started = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<string>()
+    const alpha = CodeMode.make({
+      tools: {
+        alpha: named("alpha"),
+        hold: Tool.make({
+          description: "Waits for the test",
+          input: Schema.Struct({}),
+          output: Schema.String,
+          execute: () => Effect.promise(() => (started.resolve(), gate.promise)),
+        }),
+      },
+    })
+    const beta = CodeMode.make({ tools: { beta: named("beta") } })
+    const session = CodeMode.make({ tools: { base: named("base") } }).experimental.session()
+
+    // Creating a program without calling run() must not bind its tools into the session.
+    session.program("1", undefined, { runId: "unrun", tools: alpha })
+    expect(await Effect.runPromise(session.eval(probe("base", "alpha"), undefined, { runId: "unrun" }))).toMatchObject({
+      ok: true,
+      value: ["base", expect.stringContaining("Unknown tool 'alpha'"), ["base"], ["tools.base"]],
+    })
+
+    const held = Effect.runPromise(
+      session.program(`await tools.hold({}); ${probe("alpha", "beta")}`, undefined, { tools: alpha }).run(),
+    )
+    await started.promise
+    const [first, second] = await Effect.runPromise(
+      Effect.all(
+        [
+          session.program(probe("alpha", "beta"), undefined, { tools: alpha }).run(),
+          session.program(probe("beta", "alpha"), undefined, { tools: beta }).run(),
+        ],
+        { concurrency: "unbounded" },
+      ),
+    )
+    const expectedAlpha = [
+      "alpha",
+      expect.stringContaining("Unknown tool 'beta'"),
+      ["alpha", "hold"],
+      ["tools.alpha", "tools.hold"],
+    ]
+    expect(first).toMatchObject({ ok: true, value: expectedAlpha })
+    expect(second).toMatchObject({
+      ok: true,
+      value: ["beta", expect.stringContaining("Unknown tool 'alpha'"), ["beta"], ["tools.beta"]],
+    })
+    gate.resolve("done")
+    expect(await held).toMatchObject({ ok: true, value: expectedAlpha })
+    expect(await Effect.runPromise(session.eval(probe("base", "alpha")))).toMatchObject({
+      ok: true,
+      value: ["base", expect.stringContaining("Unknown tool 'alpha'"), ["base"], ["tools.base"]],
+    })
+  })
+
+  test("dispatches same-name tools per cell, including durable vs plain (preserving undefined) and search alias", async () => {
+    const durable = (value: string) =>
+      Tool.make({
+        description: value,
+        input: Schema.Struct({}),
+        output: Schema.String,
+        execute: Tool.durable({
+          start: () => Effect.succeed({ ok: true }),
+          wait: () => Effect.succeed(value),
+          cancel: () => Effect.void,
+        }),
+      })
+    const one = CodeMode.make({
+      tools: {
+        pick: named("pick", "one"),
+        noop: Tool.make({ description: "noop", input: Schema.Struct({}), execute: () => Effect.void }),
+      },
+    })
+    const two = CodeMode.make({
+      tools: { pick: named("pick", "two"), noop: durable("durable-noop"), search: durable("custom") },
+    })
+    const session = one.experimental.session()
+    const results = await Effect.runPromise(
+      Effect.all(
+        [
+          session.eval("[await tools.pick({}), (await tools.noop({})) === undefined]", undefined, { tools: one }),
+          session.eval("[await tools.pick({}), await tools.noop({}), await tools.search({})]", undefined, {
+            tools: two,
+          }),
+          session.eval('(await tools.search("pick")).items.map((i) => i.path)', undefined, { tools: one }),
+        ],
+        { concurrency: "unbounded" },
+      ),
+    )
+    expect(results).toMatchObject([
+      { ok: true, value: ["one", true] },
+      { ok: true, value: ["two", "durable-noop", "custom"] },
+      { ok: true, value: ["tools.pick"] },
+    ])
+    await expect(Effect.runPromise(session.eval("1", undefined, { tools: { ...two } }))).rejects.toThrow(TypeError)
+  })
+
+  test("replaces an idle session's default tools in place via setTools", async () => {
+    const one = CodeMode.make({
+      tools: { pick: named("pick", "one"), old: named("old") },
+      unlisted: (path) => (path === "secret" ? { tool: named("secret", "s1") } : undefined),
+    })
+    const two = CodeMode.make({
+      tools: { pick: named("pick", "two"), fresh: named("fresh") },
+      unlisted: (path) => (path === "secret" ? { tool: named("secret", "s2") } : undefined),
+    })
+    const session = one.experimental.session()
+    expect(
+      await Effect.runPromise(
+        session.eval("const kept = 42; const fn = tools.pick; [await fn({}), await tools.secret({})]"),
+      ),
+    ).toMatchObject({ ok: true, value: ["one", "s1"] })
+
+    session.setTools(two)
+    expect(
+      await Effect.runPromise(
+        session.eval(
+          `[kept, await fn({}), await tools.fresh({}), await tools.secret({}),
+            await tools.old({}).catch((e) => e.message), Object.keys(tools),
+            (await search("")).items.map((i) => i.path)]`,
+        ),
+      ),
+    ).toMatchObject({
+      ok: true,
+      value: [
+        42,
+        "two",
+        "fresh",
+        "s2",
+        expect.stringContaining("Unknown tool 'old'"),
+        ["pick", "fresh"],
+        ["tools.fresh", "tools.pick"],
+      ],
+    })
+    // Per-cell overrides still work and revert to the newly installed default table.
+    expect(await Effect.runPromise(session.eval("await tools.pick({})", undefined, { tools: one }))).toMatchObject({
+      ok: true,
+      value: "one",
+    })
+    expect(await Effect.runPromise(session.eval("await tools.pick({})"))).toMatchObject({ ok: true, value: "two" })
+    expect(() => session.setTools({ ...two })).toThrow(TypeError)
+  })
+})

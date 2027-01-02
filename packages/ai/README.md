@@ -638,9 +638,9 @@ values, or a `score` on ordered levels, each with the probability of every optio
 
 ```ts
 import { NodeFileSystem } from "@effect/platform-node"
-import { Effect } from "effect"
 import { fileURLToPath } from "node:url"
-import { ai } from "@opencode/ai/effect"
+import { Effect } from "effect"
+import { AI, ai } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
 
 const program = Effect.gen(function* () {

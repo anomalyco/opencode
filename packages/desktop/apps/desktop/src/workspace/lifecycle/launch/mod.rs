@@ -231,6 +231,9 @@ pub struct Launch {
     /// What the saved state says of the tab the restored page was in, held until the page's
     /// family is loaded up to its root or the route leaves it (`saved::page_tab`).
     pub page_tab: saved::page_tab::PageTab,
+    /// Restored unarchived session tabs queued for `Request::Lookup` on connect, so a session
+    /// archived while the client was closed closes its tab once `Incoming::Info` returns.
+    pub(crate) verify_archived: std::collections::HashMap<ServerId, std::collections::HashSet<String>>,
     /// Desktop Beta tabs waiting for Stage B storage to confirm `!seed_deferred()` before applying.
     pub(super) pending_beta_tabs: Option<Vec<crate::tabs::Tab>>,
     /// The first reads' thread `setup` started before the first frame, for `on_ready`'s Start.
@@ -259,6 +262,7 @@ impl Launch {
     pub fn forget(&mut self, server: &str) {
         self.phases.remove(server);
         self.saved_lists.remove(server);
+        self.verify_archived.remove(server);
     }
     /// Whether `server`'s sessions on screen are its saved ones: it hasn't listed its own yet.
     pub(crate) fn lists_saved(&self, server: &str) -> bool { self.saved_lists.contains_key(server) }
@@ -669,7 +673,6 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
         Err(TryRecvError::Empty) => return slow,
         Err(TryRecvError::Disconnected) => Ready { first: Some(Err("The first server reads stopped".into())), ..Default::default() },
     };
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(server_id) = window_server(s) {
         let grace = probe_grace(s, &server_id);
         let defer_plugins = matches!(window_phase(s), Some(Phase::Probing { defer_plugins: true, .. }));

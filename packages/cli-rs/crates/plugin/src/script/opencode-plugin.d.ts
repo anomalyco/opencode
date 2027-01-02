@@ -1463,7 +1463,9 @@ declare module "opencode:plugin" {
         catalog?: number
         execution?: number
       }
-      servers?: Record<string, McpLocalConfigEncoded | McpRemoteConfigEncoded>
+      servers?: Record<string, McpLocalConfigEncoded | McpRemoteConfigEncoded | {
+        disabled: true
+      }>
     }
     compaction?: {
       auto?: boolean
@@ -1495,10 +1497,9 @@ declare module "opencode:plugin" {
       console_watches?: boolean
       model_promotions?: boolean
       model_speeds?: boolean
-      full_codemode?: boolean
       codemode_repl?: boolean
       codemode_agents?: boolean
-      machines?: boolean
+      devices?: boolean
       home_memory?: boolean
       project_overlay?: boolean
       sqlite_fts?: boolean
@@ -1509,6 +1510,7 @@ declare module "opencode:plugin" {
       sidebar_multi_select?: boolean
       side_threads?: boolean
       remote_gui_plugins?: boolean
+      full_codemode?: boolean | Record<string, boolean>
       video_generate?: boolean | {
         model?: ConfigModelShort | {
           providerID: string
@@ -1527,7 +1529,7 @@ declare module "opencode:plugin" {
       }
       subagent_depth?: number
       location_idle_timeout?: string | false
-      machine_relays?: string[] | false
+      device_relays?: string[]
       policies?: Array<{
         action: "provider.use" | "tool.use" | "experimental.tool.auto" | "experimental.permission.save" | "experimental.server.pair" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
         resource: string
@@ -1741,6 +1743,89 @@ declare module "opencode:plugin" {
   }>
 
   export type CredentialValue = CredentialOAuth | CredentialKey | CredentialExternal
+
+  export type DeviceCapability = "client" | "worker"
+
+  export type DeviceFileEntry = {
+    path: string
+    type: "file" | "directory"
+  }
+
+  export type DeviceFileTicket = {
+    url: string
+    expires?: number | null
+  }
+
+  export type DeviceInfo = {
+    id: string
+    name?: string | null
+    workerName?: string | null
+    capability: DeviceCapability
+    legacy?: boolean | null
+    platform?: string | null
+    pairedAt?: number | null
+    lastSeen?: number | null
+    current: boolean
+    status: DeviceStatus
+    runningProcesses?: number | null
+  }
+
+  export type DevicePairJoinResult = {
+    id: string
+    name: string
+    serverPub: string
+  }
+
+  export type DevicePairResult = {
+    id: string
+    code: string
+    expires: number
+    serverPub?: string | null
+    p2pPublished?: boolean | null
+  }
+
+  export type DevicePairState = "pending" | "paired" | "cancelled" | "expired" | "policy"
+
+  export type DevicePairStatus = {
+    id: string
+    status: DevicePairState
+    device?: DeviceSummary | null
+  }
+
+  export type DeviceSelfKeyResult = {
+    id: string
+    serverPub: string
+    serverPeerId: string
+    relays: string[]
+  }
+
+  export type DeviceStatus = {
+    type: "offline"
+  } | {
+    type: "online"
+    version?: string
+    connection?: DeviceTransport
+  } | {
+    type: "incompatible"
+    reason: MachineRefusal
+  }
+
+  export type DeviceSummary = {
+    id: string
+    name?: string | null
+    capability: DeviceCapability
+    platform?: string | null
+  }
+
+  export type DeviceTransport = {
+    type: "p2p"
+    route?: {
+      path: "direct" | "relayed"
+      rtt?: number | "Infinity" | "-Infinity" | "NaN"
+    }
+  } | {
+    type: "http"
+  }
 
   export type EventID = string
 
@@ -2480,36 +2565,6 @@ declare module "opencode:plugin" {
 
   export type LocationShutdown = _Event1<"location.shutdown", unknown>
 
-  export type MachineFileEntry = {
-    path: string
-    type: "file" | "directory"
-  }
-
-  export type MachineFileTicket = {
-    url: string
-    expires?: number | null
-  }
-
-  export type MachineInfo = {
-    id: string
-    status: MachineStatus
-  }
-
-  export type MachineInvite = {
-    name: string
-    join: string
-    expires: number
-    reach: Array<MachineReach | {
-      type: "iroh"
-      relays?: string[]
-    }>
-  }
-
-  export type MachineReach = {
-    type: "url"
-    url: string
-  }
-
   export type MachineRefusal = {
     type: "protocol-mismatch"
     worker: number
@@ -2517,45 +2572,6 @@ declare module "opencode:plugin" {
   } | {
     type: "protocol-error"
   }
-
-  export type MachineStatus = {
-    type: "unpaired"
-  } | {
-    type: "offline"
-  } | {
-    type: "online"
-    os: string
-    arch: string
-    version?: string
-    connection?: MachineTransport
-  } | {
-    type: "incompatible"
-    reason: MachineRefusal
-  }
-
-  export type MachineTransport = {
-    type: "websocket"
-  } | {
-    type: "iroh"
-    route?: {
-      path: "direct" | "relayed"
-      rtt: number | "Infinity" | "-Infinity" | "NaN"
-    }
-  }
-
-  export type MachineUpdateMode = "drain" | "force"
-
-  export type MachineUpdateResult = {
-    machine: string
-    version: MachineVersion
-    state: MachineUpdateState
-    runningProcesses?: number
-    activeForwards?: number
-  }
-
-  export type MachineUpdateState = "downloading" | "draining" | "restarting" | "up-to-date"
-
-  export type MachineVersion = string
 
   export type McpAppCallResult = {
     isError: boolean
@@ -2818,6 +2834,10 @@ declare module "opencode:plugin" {
   export type PairingCode = {
     code: string
     expires_in: number
+    experimental?: {
+      id?: string | null
+      p2pPublished?: boolean | null
+    } | null
   }
 
   export type PairingSession = {
@@ -3256,6 +3276,13 @@ declare module "opencode:plugin" {
     }
     capabilities?: {
       persistentPty?: boolean | null
+    } | null
+    experimental?: {
+      devices?: {
+        management?: boolean | null
+        p2pPairing?: boolean | null
+        relays?: string[] | null
+      } | null
     } | null
   }
 
@@ -5132,6 +5159,31 @@ declare module "opencode:plugin" {
           }
         }) => Promise<void>
       }
+      device: {
+        file: {
+          list: (input: {
+            path: string
+          }) => Promise<DeviceFileEntry[]>
+          read: (input: {
+            path: string
+            ticket?: string
+          }) => Promise<string>
+          ticket: (input: {
+            path: string
+          }) => Promise<DeviceFileTicket>
+        }
+        list: (input?: {}) => Promise<DeviceInfo[]>
+        remove: (input: {
+          id: string
+        }) => Promise<void>
+        self: {
+          key: (input: {
+            key: string
+            name?: string
+            platform?: string
+          }) => Promise<DeviceSelfKeyResult>
+        }
+      }
       file: {
         unwatch: (input: {
           location?: { directory?: string }
@@ -5232,34 +5284,6 @@ declare module "opencode:plugin" {
           descendants?: boolean
         }) => Promise<JobInfo[]>
       }
-      machine: {
-        add: (input: {
-          name: string
-          reach: MachineReach[]
-          replace?: boolean | null
-        }) => Promise<MachineInvite>
-        file: {
-          list: (input: {
-            path: string
-          }) => Promise<MachineFileEntry[]>
-          read: (input: {
-            path: string
-            ticket?: string
-          }) => Promise<string>
-          ticket: (input: {
-            path: string
-          }) => Promise<MachineFileTicket>
-        }
-        list: (input?: {}) => Promise<MachineInfo[]>
-        remove: (input: {
-          name: string
-        }) => Promise<void>
-        update: (input: {
-          name: string
-          version?: string
-          mode?: MachineUpdateMode
-        }) => Promise<MachineUpdateResult>
-      }
       mcp: {
         add: (input: {
           server: string
@@ -5331,6 +5355,25 @@ declare module "opencode:plugin" {
             error: string
           }>
         }
+      }
+      pair: {
+        cancel: (input: {
+          id: string
+        }) => Promise<void>
+        create: (input?: {
+          name?: string
+          workerOnly?: boolean
+        }) => Promise<DevicePairResult>
+        join: (input: {
+          code: string
+          key: string
+          sig: string
+          name?: string
+          platform?: string
+        }) => Promise<DevicePairJoinResult>
+        status: (input: {
+          id: string
+        }) => Promise<DevicePairStatus>
       }
       persistentPty: {
         connectToken: (input: {
@@ -5915,6 +5958,7 @@ declare module "opencode:plugin" {
     server: {
       connect: (input: {
         code: string
+        name?: string
       }) => Promise<PairingSession>
       info: (input?: {}) => Promise<ServerInfo>
       pair: (input?: {}) => Promise<PairingCode>

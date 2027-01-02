@@ -1,0 +1,263 @@
+/// Pure sans-IO `opencode-link/1` stream framing and bulk-stream JSON codecs.
+///
+/// Runs directly over a mutually authenticated, encrypted `blood-p2p` connection:
+/// - Control stream (opened by worker): `[u32 BE len][UTF-8 JSON]` (`1..=LINK_MAX_MESSAGE`),
+///   starting directly with `hello` (`protocol: 5`).
+/// - Bulk streams (one native stream per operation, opened by home):
+///   `[u32 BE len][JSON BulkOpen]` -> `[u32 BE len][JSON BulkOpenAck]` -> raw bytes + half-close
+///   (and `[u32 BE len][JSON BulkWriteOutcome]` + half-close for `bulk-write`).
+namespace worker_proto
+
+pub const LINK_HEADER_LEN: u64 = 4u64
+pub const LINK_MAX_MESSAGE: u64 = 16u64 * 1024u64 * 1024u64
+pub const LINK_MAX_BULK_HEADER: u64 = 64u64 * 1024u64
+pub const P2P_MAX_FRAME: u64 = 65497u64
+pub const P2P_RELAY_BULK_CHUNK: u64 = 16384u64
+
+@derive(std.Eq, std.Show, Copy)
+pub enum LinkFrameError {
+    BadFrame,
+    TooLong,
+}
+
+pub enum FramePop {
+    NeedMore,
+    Frame { body: Vec<u8> },
+    BadFrame,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum ResetCode {
+    Cancel,
+    ProtocolError,
+    FlowControl,
+    Unsupported,
+    IoError,
+    Denied,
+    Superseded,
+}
+
+pub fn ResetCode.to_u8(c: ResetCode) -> u8 {
+    match c {
+        .Cancel => 0u8,
+        .ProtocolError => 1u8,
+        .FlowControl => 2u8,
+        .Unsupported => 3u8,
+        .IoError => 4u8,
+        .Denied => 5u8,
+        .Superseded => 6u8,
+    }
+}
+
+pub fn ResetCode.to_u16(c: ResetCode) -> u16 {
+    c.to_u8().to_u16()
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct BulkRange {
+    pub offset: u64,
+    pub length: u64,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum BulkWriteMode {
+    Write,
+    Append,
+}
+
+@derive(std.Eq, std.Show)
+pub enum BulkOpen {
+    BulkRead {
+        path: str,
+        range: Option<BulkRange>,
+    },
+    BulkWrite {
+        path: str,
+        mode: BulkWriteMode,
+    },
+}
+
+@derive(std.Eq, std.Show)
+pub enum BulkOpenAck {
+    Ok {
+        info: Option<FileInfo>,
+    },
+    Err {
+        code: u8,
+        message: str,
+        fs_error: Option<FsError>,
+    },
+}
+
+pub fn json_push_escaped(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte(34u8)
+    let n = s.len()
+    for i: u64 in 0u64..n {
+        let c = s.byte(i)
+        if c == 34u8 { out.push_str("\\\"") }
+        else if c == 92u8 { out.push_str("\\\\") }
+        else if c == 10u8 { out.push_str("\\n") }
+        else if c == 13u8 { out.push_str("\\r") }
+        else if c == 9u8 { out.push_str("\\t") }
+        else if c < 32u8 {
+            out.push_str("\\u00")
+            let hex = "0123456789abcdef"
+            out.push_byte(hex.byte((c >> 4).to_u64()))
+            out.push_byte(hex.byte((c & 15u8).to_u64()))
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte(34u8)
+}
+
+/// Encodes `payload` with a 4-byte big-endian uint32 length prefix (`1..=max_len`).
+pub fn encode_length_prefixed(payload: [u8], max_len: u64) -> Vec<u8> fails { LinkFrameError } {
+    if payload.len == 0u64 { fail LinkFrameError.BadFrame }
+    if payload.len > max_len { fail LinkFrameError.TooLong }
+    let out = std.bytes.Bytes.with_capacity(LINK_HEADER_LEN + payload.len)
+    out.push_u32_be(payload.len.to_u32())
+    out.push_bytes(payload)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Slices `data` into chunks of at most `max_frame` bytes (clamped to `>= 1`).
+pub fn slice_into_frames(data: [u8], max_frame: u64) -> Vec<Vec<u8>> {
+    let cap = if max_frame == 0u64 { 1u64 } else { max_frame }
+    let out = Vec.new<Vec<u8>>()
+    let off: u64 = 0u64
+    while off < data.len {
+        let rem = data.len - off
+        let take = if rem < cap { rem } else { cap }
+        let b = std.bytes.Bytes.with_capacity(take)
+        b.push_bytes(data[off..(off + take)])
+        out.push(std.bytes.Bytes.into_vec(move b))
+        off += take
+    }
+    out
+}
+
+/// Pops one complete 4-byte-BE length-prefixed frame from `pending`, leaving any trailing bytes in `pending`.
+pub fn try_pop_frame(mut pending: std.bytes.Bytes, max_len: u64) -> FramePop {
+    if pending.len() < LINK_HEADER_LEN { return .NeedMore }
+    let full = pending.view_of()
+    let msg_len = (full[0].to_u64() << 24)
+        | (full[1].to_u64() << 16)
+        | (full[2].to_u64() << 8)
+        | full[3].to_u64()
+    if msg_len == 0u64 || msg_len > max_len {
+        return .BadFrame
+    }
+    let total = LINK_HEADER_LEN + msg_len
+    if full.len < total { return .NeedMore }
+    let body_b = std.bytes.Bytes.with_capacity(msg_len)
+    body_b.push_bytes(full[LINK_HEADER_LEN..total])
+    let rem_len = full.len - total
+    let rest = std.bytes.Bytes.with_capacity(rem_len)
+    if rem_len > 0u64 { rest.push_bytes(full[total..full.len]) }
+    pending = rest
+    .Frame { body: std.bytes.Bytes.into_vec(move body_b) }
+}
+
+pub fn encode_bulk_open(open: BulkOpen) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    match open {
+        .BulkRead { path, range } => {
+            out.push_str("{\"kind\":\"bulk-read\",\"path\":")
+            json_push_escaped(mut out, path)
+            if range is .Some(r) {
+                out.push_str(",\"range\":{\"offset\":")
+                out.push_u64(r.offset)
+                out.push_str(",\"length\":")
+                out.push_u64(r.length)
+                out.push_byte(125u8)
+            }
+            out.push_byte(125u8)
+        }
+        .BulkWrite { path, mode } => {
+            out.push_str("{\"kind\":\"bulk-write\",\"path\":")
+            json_push_escaped(mut out, path)
+            out.push_str(",\"mode\":")
+            let mstr = match mode { .Write => "write", .Append => "append" }
+            json_push_escaped(mut out, mstr)
+            out.push_byte(125u8)
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_bulk_open(bytes: [u8]) -> BulkOpen fails { LinkFrameError } {
+    let txt = try { std.bytes.to_str(bytes)? } catch { std.Malformed { .. } => { fail LinkFrameError.BadFrame } }
+    let doc = try { std.json.decode<std.json.Value>(txt)? } catch { _ => { fail LinkFrameError.BadFrame } }
+    let .Some(kv) = doc.get_view("kind") else { fail LinkFrameError.BadFrame }
+    let .Some(kind) = kv.as_str() else { fail LinkFrameError.BadFrame }
+    let .Some(pv) = doc.get_view("path") else { fail LinkFrameError.BadFrame }
+    let .Some(path) = pv.as_str() else { fail LinkFrameError.BadFrame }
+    if kind == "bulk-read" {
+        let range: Option<BulkRange> = if doc.get_view("range") is .Some(rv) {
+            let .Some(ov) = rv.get_view("offset") else { fail LinkFrameError.BadFrame }
+            let .Some(lv) = rv.get_view("length") else { fail LinkFrameError.BadFrame }
+            let .Some(offset) = ov.as_u64() else { fail LinkFrameError.BadFrame }
+            let .Some(length) = lv.as_u64() else { fail LinkFrameError.BadFrame }
+            .Some(BulkRange { offset, length })
+        } else {
+            .None
+        }
+        return BulkOpen.BulkRead { path: path.clone(), range }
+    }
+    if kind == "bulk-write" {
+        let .Some(mv) = doc.get_view("mode") else { fail LinkFrameError.BadFrame }
+        let .Some(ms) = mv.as_str() else { fail LinkFrameError.BadFrame }
+        let mode = if ms == "write" {
+            BulkWriteMode.Write
+        } else if ms == "append" {
+            BulkWriteMode.Append
+        } else {
+            fail LinkFrameError.BadFrame
+        }
+        return BulkOpen.BulkWrite { path: path.clone(), mode }
+    }
+    fail LinkFrameError.BadFrame
+}
+
+pub fn encode_bulk_open_ack(ack: BulkOpenAck) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    match ack {
+        .Ok { info } => {
+            out.push_str("{\"ok\":true")
+            if info is .Some(fi) {
+                out.push_str(",\"info\":")
+                push_file_info_json(mut out, fi)
+            }
+            out.push_byte(125u8)
+        }
+        .Err { code, message, fs_error } => {
+            out.push_str("{\"ok\":false,\"code\":")
+            out.push_u64(code.to_u64())
+            out.push_str(",\"message\":")
+            json_push_escaped(mut out, message)
+            if fs_error is .Some(fe) {
+                out.push_str(",\"fsError\":")
+                push_fs_error_json(mut out, fe)
+            }
+            out.push_byte(125u8)
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn encode_bulk_write_outcome(ok: bool, err: Option<FsError>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    if ok {
+        out.push_str("{\"ok\":true}")
+    } else {
+        out.push_str("{\"ok\":false,\"error\":")
+        if err is .Some(fe) {
+            push_fs_error_json(mut out, fe)
+        } else {
+            out.push_str("{\"kind\":\"failed\",\"message\":\"write failed\"}")
+        }
+        out.push_byte(125u8)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

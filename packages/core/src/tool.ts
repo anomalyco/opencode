@@ -106,7 +106,7 @@ export interface SnapshotOptions {
   readonly services?: Context.Context<CodeModeTool.Services>
   /** What `opencode://` fetch sends requests through; gated by the `opencode_api` permission. */
   readonly api?: Context.Context<CodeModeTool.Api>
-  /** What runs Code Mode's agent() and llm() with `mode.agents`. */
+  /** What runs Code Mode's agent() and agent.start() with `mode.agents`. */
   readonly agents?: CodeModeAgents.Interface
   readonly tools?: Policy
 }
@@ -328,10 +328,7 @@ const layer = Layer.effect(
       // Only execute saves its run ID on the running part for a restarted server to wait on; any other durable call
       // runs the durable execute itself, which always cancels on failure.
       const runnable =
-        phases === undefined ||
-        tool.name !== "execute" ||
-        context.codemode === true ||
-        !flags.current().full_codemode.enabled
+        phases === undefined || tool.name !== "execute" || context.codemode === true
           ? tool
           : { ...tool, execute: (decoded: unknown, call: Tool.Context) => runDurable(phases, decoded, call) }
       const execution = yield* execute(runnable, input, { ...context, tool: calls(reachable, context) }).pipe(toResult)
@@ -725,7 +722,7 @@ const layer = Layer.effect(
                 initial,
                 input.call.input,
                 initialCodemode ? { ...context, codemode: true } : context,
-              )
+              ).pipe(Effect.provideService(CodeModeTool.DirectOffers, (id) => direct.has(id)))
               const requested = input.definitions?.get(event.tool)
               // Preserve session context removal and alias resolution, now after the repair hook.
               if (!requested && input.definitions && (direct.has(event.tool) || codemode?.tool.name === event.tool))
@@ -766,10 +763,7 @@ const layer = Layer.effect(
                     context,
                     run,
                     // Repair strips `background` against shell's Code Mode schema, so read the original call input.
-                    mode.full &&
-                      found.id === "shell" &&
-                      isRecord(input.call.input) &&
-                      input.call.input.background === true
+                    found.id === "shell" && isRecord(input.call.input) && input.call.input.background === true
                       ? { background: true }
                       : undefined,
                   )
@@ -956,7 +950,12 @@ function wrapExecute(execute: Tool.Execute): Tool.Execute {
 function* codeModeTools(registered: Data["tools"], paths: ReadonlyArray<string>) {
   for (const path of paths) {
     const tool = registered.get(path.replaceAll(".", "_"))
-    if (tool && defaultCodeMode(tool) && CodeModeTool.qualifiedName(tool) === path) yield [path, tool] as const
+    if (
+      tool &&
+      defaultCodeMode(tool) &&
+      (CodeModeTool.qualifiedName(tool) === path || CodeModeTool.legacyPaths.has(path))
+    )
+      yield [path, tool] as const
   }
 }
 

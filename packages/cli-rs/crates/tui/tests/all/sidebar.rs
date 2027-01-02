@@ -222,6 +222,9 @@ fn a_hidden_sidebar_mounts_no_section() {
     h.wait_gone("Getting started");
     h.app.wait_until(std::time::Duration::from_millis(100), || false);
     assert_eq!(h.tui.settings.listener_count(), hidden);
+    // Closing the narrow overlay leaves the saved `auto` preference intact when the terminal widens.
+    h.app.resize(170, 30);
+    h.wait_for("Getting started");
 }
 
 #[test]

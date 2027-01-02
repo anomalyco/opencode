@@ -20,6 +20,7 @@ struct State {
     connected: bool,
     device: bool,
     go: bool,
+    unlisted: bool,
     fail_connect: bool,
     order: Vec<&'static str>,
 }
@@ -34,7 +35,16 @@ fn mount(initial: State) -> (Harness, Arc<Mutex<State>>, Rc<Cell<usize>>, openco
             ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
             ("GET", "/api/experimental/usage/limits") => {
                 s.order.push("usage");
-                ok(json!(null))
+                let meter = json!({ "limited": false, "percent": 3, "resetsAt": 1_700_000_060_000.0 });
+                ok(if s.go {
+                    json!({
+                        "workspace": { "id": "wrk_1", "name": "Personal", "usageURL": "https://example.test/usage" },
+                        "budgets": [],
+                        "go": { "rolling": meter, "weekly": meter, "monthly": meter },
+                    })
+                } else {
+                    json!(null)
+                })
             }
             ("GET", "/api/integration") => {
                 let mut methods = vec![json!({ "type": "key", "label": "API key" })];
@@ -59,7 +69,7 @@ fn mount(initial: State) -> (Harness, Arc<Mutex<State>>, Rc<Cell<usize>>, openco
             ("GET", "/api/model") => {
                 s.order.push("model");
                 let mut list = vec![support::model("opencode", "big-pickle", "Big Pickle")];
-                if s.go {
+                if s.go && !s.unlisted {
                     list.insert(0, support::model("opencode-go", "glm-5-go", "GLM-5 Go"));
                 }
                 ok(json!(list))
@@ -134,6 +144,12 @@ fn backs_off_polling_pauses_after_ten_minutes_and_restarts_on_r() {
         h.app.advance(Duration::from_secs(secs));
         assert!(!h.app.text().contains("Checking subscription"), "{}", h.app.text());
     };
+    // Hold the fake server across multi-interval jumps so `TestApp::advance` cannot drain a finished poll on an
+    // unrelated timer tick (such as devtools' 2s sampler) and re-arm extra polls before the jump ends.
+    let jump = |secs| {
+        let _hold = state.lock().unwrap();
+        h.app.advance(Duration::from_secs(secs));
+    };
     h.app.press("return");
     h.wait_for("Waiting for OpenCode Go");
     let start = polls();
@@ -142,13 +158,13 @@ fn backs_off_polling_pauses_after_ten_minutes_and_restarts_on_r() {
     h.app.advance(Duration::from_secs(1));
     assert!(h.app.wait_until(WAIT, || polls() == start + 1 && h.app.text().contains("Checking automatically")));
 
-    h.app.advance(Duration::from_secs(120));
+    jump(120);
     assert!(h.app.wait_until(WAIT, || polls() == start + 2 && h.app.text().contains("Checking automatically")));
     quiet(10);
     h.app.advance(Duration::from_secs(5));
     assert!(h.app.wait_until(WAIT, || polls() == start + 3 && h.app.text().contains("Checking automatically")));
 
-    h.app.advance(Duration::from_secs(8 * 60));
+    jump(8 * 60);
     h.wait_for("Automatic checks paused. Press r to check again.");
     let paused = polls();
     quiet(30);
@@ -183,4 +199,23 @@ fn shows_error_and_retries_when_device_method_missing_or_connect_fails() {
     h.app.press("r");
     let auth = h.wait_for("RTRY-9999");
     assert!(auth.contains("copy code c") && auth.contains("open link enter"), "{auth}");
+}
+
+#[test]
+fn offers_model_picker_when_go_is_active_without_an_eligible_model() {
+    let capture = links::testing::capture();
+    let (h, state, subscribed, _home) =
+        mount(State { connected: true, device: true, unlisted: true, ..State::default() });
+    h.app.press("return");
+    h.wait_for("Waiting for OpenCode Go");
+    state.lock().unwrap().go = true;
+    h.app.press("r");
+    let frame = h.wait_for("OpenCode Go is active");
+    assert!(frame.contains("No Go model") && frame.contains("browse models enter"), "{frame}");
+    assert!(!frame.contains(GO_URL) && !frame.contains("No active Go subscription"), "{frame}");
+    h.app.press("return");
+    let picker = h.wait_for("Search models");
+    assert!(picker.contains("Big Pickle"), "{picker}");
+    assert_eq!(*capture.0.opened.borrow(), [GO_UPSELL_URL]);
+    assert_eq!(subscribed.get(), 0);
 }

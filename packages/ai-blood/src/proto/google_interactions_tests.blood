@@ -1,0 +1,2331 @@
+/// Regression tests for `proto_google_interactions` tool snapshot reconciliation and required names (`prefix aigirt_`).
+namespace ai
+
+priv fn aigirt_join_tool_deltas(evs: Vec<StreamEvent>) -> str {
+    let buf = std.bytes.Bytes.new()
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .ToolInputDelta { text, .. } {
+            buf.push_str(text)
+        }
+    }
+    buf.to_str() ?? ""
+}
+
+test "google interactions reconciles object argument snapshots and rejects divergent replacements" {
+    // Divergent object replacement is rejected before emitting a call and stays latched.
+    let st_div = google_interactions_state_new()
+    let div_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut div_evs, google_interactions_feed_data(mut st_div, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"f\"}}")?)
+    aigi_push_all(mut div_evs, google_interactions_feed_data(mut st_div, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":{\"x\":1}}}")?)
+    assert aigi_feed_check(mut st_div, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":{\"x\":2}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_feed_check(mut st_div, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_div, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_div, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_count_kind(div_evs, "tool-call") == 0u64
+
+    // Shorter divergent object snapshot after a longer streamed prefix is also rejected.
+    let st_short = google_interactions_state_new()
+    let _ = google_interactions_feed_data(mut st_short, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"f\"}}")?
+    let _ = google_interactions_feed_data(mut st_short, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":{\"x\":12}}}")?
+    assert aigi_feed_check(mut st_short, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":{\"x\":1}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Divergent object snapshot after pre-populated start arguments is also rejected.
+    let st_init = google_interactions_state_new()
+    let _ = google_interactions_feed_data(mut st_init, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"f\",\"arguments\":{\"x\":1}}}")?
+    assert aigi_feed_check(mut st_init, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":{\"x\":2}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Compatible object snapshot emits only the missing suffix; identical repeat emits nothing.
+    let st_ok = google_interactions_state_new()
+    let ok_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"f\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":\"{\\\"x\\\":1\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":{\"x\":1}}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":{\"x\":1}}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "content.stop", "{\"index\":0}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_finish(mut st_ok)?)
+    assert aigi_count_kind(ok_evs, "ti-delta") == 2u64
+    assert aigirt_join_tool_deltas(ok_evs) == "{\"x\":1}"
+    assert aigi_count_kind(ok_evs, "tool-call") == 1u64
+    assert aigi_nth_tool_call(ok_evs, 0u64).args == "{\"x\":1}"
+
+    // Deferred metadata stays compatible when a prefix string is completed by an object snapshot.
+    let st_def = google_interactions_state_new()
+    let def_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut def_evs, google_interactions_feed_data(mut st_def, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\"}}")?)
+    aigi_push_all(mut def_evs, google_interactions_feed_data(mut st_def, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":\"{\\\"x\\\":1\"}}")?)
+    aigi_push_all(mut def_evs, google_interactions_feed_data(mut st_def, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"f\",\"arguments\":{\"x\":1}}}")?)
+    aigi_push_all(mut def_evs, google_interactions_feed_data(mut st_def, "content.stop", "{\"index\":0}")?)
+    aigi_push_all(mut def_evs, google_interactions_feed_data(mut st_def, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}")?)
+    aigi_push_all(mut def_evs, google_interactions_finish(mut st_def)?)
+    assert aigi_count_kind(def_evs, "ti-delta") == 1u64
+    assert aigirt_join_tool_deltas(def_evs) == "{\"x\":1}"
+    assert aigi_nth_tool_call(def_evs, 0u64).args == "{\"x\":1}"
+}
+
+test "google interactions rejects missing or blank tool names on strict finish without synthesizing tool" {
+    // Missing name on content.start is allowed until strict finalization, then rejected and latched.
+    let st_miss = google_interactions_state_new()
+    assert aigi_feed_check(mut st_miss, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_miss, "content.stop", "{\"index\":0}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_miss, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}") == .Ok { count: 0u64 }
+    assert aigi_finish_check(mut st_miss, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_miss, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_miss, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Whitespace-only name on content.start is also rejected on strict finish and never starts a tool.
+    let st_ws = google_interactions_state_new()
+    assert aigi_feed_check(mut st_ws, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"   \"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_ws, "content.stop", "{\"index\":0}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_ws, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}") == .Ok { count: 0u64 }
+    assert aigi_finish_check(mut st_ws, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Whitespace-only name on strict step.start fails immediately.
+    let st_step_ws = google_interactions_state_new()
+    assert aigi_feed_check(mut st_step_ws, "step.start", "{\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"   \"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Non-tool-eligible finish (incomplete / partial) does not fail on a deferred unnamed slot.
+    let st_inc = google_interactions_state_new()
+    let _ = google_interactions_feed_data(mut st_inc, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\"}}")?
+    let _ = google_interactions_feed_data(mut st_inc, "interaction.complete", "{\"interaction\":{\"status\":\"incomplete\"}}")?
+    let inc_evs: Vec<StreamEvent> = google_interactions_finish(mut st_inc)?
+    assert aigi_count_kind(inc_evs, "tool-call") == 0u64
+
+    let st_part = google_interactions_state_new()
+    let _ = google_interactions_feed_data(mut st_part, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\"}}")?
+    let part_evs: Vec<StreamEvent> = google_interactions_finish_partial(mut st_part)?
+    assert aigi_count_kind(part_evs, "tool-call") == 0u64
+}
+
+priv fn aigirt_first_tool_start_name(evs: Vec<StreamEvent>) -> str {
+    let buf = std.bytes.Bytes.new()
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .ToolInputStart { name, .. } {
+            buf.push_str(name)
+            break
+        }
+    }
+    buf.to_str() ?? ""
+}
+
+test "google interactions treats empty object arguments as placeholder only when buffer is empty" {
+    // Non-empty object snapshot followed by {} diverges, fails before emitting a call, and latches.
+    let st_stale = google_interactions_state_new()
+    let stale_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut stale_evs, google_interactions_feed_data(mut st_stale, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"f\"}}")?)
+    aigi_push_all(mut stale_evs, google_interactions_feed_data(mut st_stale, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":{\"x\":1}}}")?)
+    assert aigi_feed_check(mut st_stale, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":{}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_feed_check(mut st_stale, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_stale, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_stale, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_count_kind(stale_evs, "tool-call") == 0u64
+
+    // Pre-populated start arguments followed by {} also diverges.
+    let st_start_stale = google_interactions_state_new()
+    let _ = google_interactions_feed_data(mut st_start_stale, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"f\",\"arguments\":{\"x\":1}}}")?
+    assert aigi_feed_check(mut st_start_stale, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":{}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // String prefix "{" followed by {} completes cleanly; a repeated {} is a no-op.
+    let st_complete = google_interactions_state_new()
+    let comp_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut comp_evs, google_interactions_feed_data(mut st_complete, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"f\"}}")?)
+    aigi_push_all(mut comp_evs, google_interactions_feed_data(mut st_complete, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":\"{\"}}")?)
+    aigi_push_all(mut comp_evs, google_interactions_feed_data(mut st_complete, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":{}}}")?)
+    aigi_push_all(mut comp_evs, google_interactions_feed_data(mut st_complete, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":{}}}")?)
+    aigi_push_all(mut comp_evs, google_interactions_feed_data(mut st_complete, "content.stop", "{\"index\":0}")?)
+    aigi_push_all(mut comp_evs, google_interactions_feed_data(mut st_complete, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}")?)
+    aigi_push_all(mut comp_evs, google_interactions_finish(mut st_complete)?)
+    assert aigi_count_kind(comp_evs, "ti-delta") == 2u64
+    assert aigirt_join_tool_deltas(comp_evs) == "{}"
+    assert aigi_count_kind(comp_evs, "tool-call") == 1u64
+    assert aigi_nth_tool_call(comp_evs, 0u64).args == "{}"
+
+    // Empty-buffer {} remains a placeholder and can be followed by real object arguments.
+    let st_ph = google_interactions_state_new()
+    let ph_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut ph_evs, google_interactions_feed_data(mut st_ph, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"f\"}}")?)
+    aigi_push_all(mut ph_evs, google_interactions_feed_data(mut st_ph, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":{}}}")?)
+    aigi_push_all(mut ph_evs, google_interactions_feed_data(mut st_ph, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"arguments\":{\"x\":1}}}")?)
+    aigi_push_all(mut ph_evs, google_interactions_feed_data(mut st_ph, "content.stop", "{\"index\":0}")?)
+    aigi_push_all(mut ph_evs, google_interactions_feed_data(mut st_ph, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}")?)
+    aigi_push_all(mut ph_evs, google_interactions_finish(mut st_ph)?)
+    assert aigi_count_kind(ph_evs, "ti-delta") == 1u64
+    assert aigirt_join_tool_deltas(ph_evs) == "{\"x\":1}"
+    assert aigi_nth_tool_call(ph_evs, 0u64).args == "{\"x\":1}"
+}
+
+test "google interactions replaces whitespace-only deferred tool name from later delta" {
+    // Whitespace-only content.start name is filled when a later delta supplies a real name.
+    let st = google_interactions_state_new()
+    let evs: Vec<StreamEvent> = []
+    aigi_push_all(mut evs, google_interactions_feed_data(mut st, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"   \"}}")?)
+    assert evs.len() == 1u64
+    aigi_push_all(mut evs, google_interactions_feed_data(mut st, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"name\":\"read\"}}")?)
+    aigi_push_all(mut evs, google_interactions_feed_data(mut st, "content.stop", "{\"index\":0}")?)
+    aigi_push_all(mut evs, google_interactions_feed_data(mut st, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}")?)
+    aigi_push_all(mut evs, google_interactions_finish(mut st)?)
+    assert aigirt_first_tool_start_name(evs) == "read"
+    assert aigi_count_kind(evs, "tool-call") == 1u64
+    assert aigi_nth_tool_call(evs, 0u64).name == "read"
+    assert aigi_nth_tool_call(evs, 0u64).args == "{}"
+
+    // An intermediate whitespace-only delta name does not start the tool or block the real name,
+    // and repeating the populated name stays valid.
+    let st2 = google_interactions_state_new()
+    let evs2: Vec<StreamEvent> = []
+    assert aigi_feed_check(mut st2, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"   \"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st2, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"name\":\"\\t \",\"arguments\":\"{\\\"x\\\":1}\"}}") == .Ok { count: 0u64 }
+    aigi_push_all(mut evs2, google_interactions_feed_data(mut st2, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"name\":\"read\"}}")?)
+    aigi_push_all(mut evs2, google_interactions_feed_data(mut st2, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"name\":\"read\"}}")?)
+    aigi_push_all(mut evs2, google_interactions_feed_data(mut st2, "content.stop", "{\"index\":0}")?)
+    aigi_push_all(mut evs2, google_interactions_feed_data(mut st2, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}")?)
+    aigi_push_all(mut evs2, google_interactions_finish(mut st2)?)
+    assert aigirt_first_tool_start_name(evs2) == "read"
+    assert aigi_nth_tool_call(evs2, 0u64).name == "read"
+    assert aigi_nth_tool_call(evs2, 0u64).args == "{\"x\":1}"
+
+    // Once the real name is populated, a later distinct name is rejected and latched.
+    let st3 = google_interactions_state_new()
+    assert aigi_feed_check(mut st3, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"   \"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st3, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"name\":\"read\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st3, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"name\":\"other\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st3, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st3, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+}
+
+test "google interactions rejects contradictory tool id or name on one index before mutating" {
+    // Contradictory id and name on the same open slot fail before emitting deltas and stay latched.
+    let st_both = google_interactions_state_new()
+    let both_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut both_evs, google_interactions_feed_data(mut st_both, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"a\",\"name\":\"first\"}}")?)
+    assert both_evs.len() == 2u64
+    assert aigi_feed_check(mut st_both, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"id\":\"b\",\"name\":\"second\",\"arguments\":{\"x\":1}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_feed_check(mut st_both, "content.stop", "{\"index\":0}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_feed_check(mut st_both, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_both, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_both, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_count_kind(both_evs, "ti-delta") == 0u64
+    assert aigi_count_kind(both_evs, "tool-call") == 0u64
+
+    // Contradictory id alone (name omitted) is rejected and latched.
+    let st_id = google_interactions_state_new()
+    assert aigi_feed_check(mut st_id, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"a\",\"name\":\"first\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_id, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"id\":\"b\",\"arguments\":{\"x\":1}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_id, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Contradictory name alone (id matching) is rejected and latched.
+    let st_name = google_interactions_state_new()
+    assert aigi_feed_check(mut st_name, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"a\",\"name\":\"first\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_name, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"id\":\"a\",\"name\":\"second\",\"arguments\":{\"x\":1}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_name, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Deferred id filled on delta cannot later be contradicted.
+    let st_def_id = google_interactions_state_new()
+    assert aigi_feed_check(mut st_def_id, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_def_id, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"id\":\"a\"}}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_def_id, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"id\":\"b\",\"name\":\"first\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_def_id, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Deferred name conflict paired with an unclaimed deferred id is rejected before claiming or emitting.
+    let st_mix = google_interactions_state_new()
+    assert aigi_feed_check(mut st_mix, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"name\":\"first\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_mix, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"id\":\"a\",\"name\":\"second\",\"arguments\":{\"x\":1}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_mix, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Deferred identity filling, repeated matching metadata, and empty metadata remain valid.
+    let st_ok = google_interactions_state_new()
+    let ok_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"id\":\"a\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"name\":\"first\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"id\":\"a\",\"name\":\"first\",\"arguments\":\"{\\\"x\\\":\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"id\":\"\",\"name\":\"\",\"arguments\":\"1}\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "content.stop", "{\"index\":0}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_finish(mut st_ok)?)
+    assert aigi_count_kind(ok_evs, "tool-call") == 1u64
+    assert aigi_nth_tool_call(ok_evs, 0u64).id == "a"
+    assert aigi_nth_tool_call(ok_evs, 0u64).name == "first"
+    assert aigi_nth_tool_call(ok_evs, 0u64).args == "{\"x\":1}"
+}
+
+test "google interactions rejects duplicate explicit tool ids across slots, deferred fills, and after close" {
+    // Two open calls at distinct indices sharing explicit id c (content.start).
+    let st_dup = google_interactions_state_new()
+    let dup_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut dup_evs, google_interactions_feed_data(mut st_dup, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"first\"}}")?)
+    assert aigi_feed_check(mut st_dup, "content.start", "{\"index\":1,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"second\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_feed_check(mut st_dup, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_dup, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_dup, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_count_kind(dup_evs, "ti-start") == 1u64
+    assert aigi_count_kind(dup_evs, "tool-call") == 0u64
+
+    // Two open calls sharing explicit id c via step.start (different and same index).
+    let st_step = google_interactions_state_new()
+    assert aigi_feed_check(mut st_step, "step.start", "{\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"first\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_step, "step.start", "{\"index\":1,\"step\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"second\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_step_same = google_interactions_state_new()
+    assert aigi_feed_check(mut st_step_same, "step.start", "{\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"first\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_step_same, "step.start", "{\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"second\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Deferred id claimed on unstarted slot 0 blocks slot 1 from starting with the same id.
+    let st_def_first = google_interactions_state_new()
+    assert aigi_feed_check(mut st_def_first, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_def_first, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"id\":\"c\"}}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_def_first, "content.start", "{\"index\":1,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"second\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_def_first, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Slot 1 claims c first; earlier deferred slot 0 cannot later claim c.
+    let st_def_late = google_interactions_state_new()
+    assert aigi_feed_check(mut st_def_late, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"name\":\"first\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_def_late, "content.start", "{\"index\":1,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"second\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_def_late, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"id\":\"c\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Two deferred slots claiming the same id via deltas.
+    let st_def_both = google_interactions_state_new()
+    assert aigi_feed_check(mut st_def_both, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"name\":\"first\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_def_both, "content.start", "{\"index\":1,\"content\":{\"type\":\"function_call\",\"name\":\"second\"}}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_def_both, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"id\":\"c\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_def_both, "content.delta", "{\"index\":1,\"delta\":{\"type\":\"function_call\",\"id\":\"c\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Post-close reuse on different index, same index, and via deferred id are all rejected.
+    let st_close_diff = google_interactions_state_new()
+    assert aigi_feed_check(mut st_close_diff, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"first\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_close_diff, "content.stop", "{\"index\":0}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_close_diff, "content.start", "{\"index\":1,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"second\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_close_same = google_interactions_state_new()
+    assert aigi_feed_check(mut st_close_same, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"first\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_close_same, "content.stop", "{\"index\":0}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_close_same, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"second\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_close_def = google_interactions_state_new()
+    assert aigi_feed_check(mut st_close_def, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_close_def, "content.stop", "{\"index\":0}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_close_def, "content.start", "{\"index\":1,\"content\":{\"type\":\"function_call\",\"name\":\"second\"}}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_close_def, "content.delta", "{\"index\":1,\"delta\":{\"type\":\"function_call\",\"id\":\"c\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Distinct explicit ids (including reusing index 0 after close with a new id) succeed.
+    let st_ok = google_interactions_state_new()
+    let ok_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"first\",\"arguments\":{\"x\":1}}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "content.stop", "{\"index\":0}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c2\",\"name\":\"second\",\"arguments\":{\"y\":2}}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "content.stop", "{\"index\":0}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_finish(mut st_ok)?)
+    assert aigi_count_kind(ok_evs, "tool-call") == 2u64
+
+    // Empty IDs stay unrecorded, conflicting names fail before recording, same-slot repeats pass, cross-slot reuse fails.
+    let st_owner = google_interactions_state_new()
+    assert aigi_feed_check(mut st_owner, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"\",\"name\":\"first\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_owner, "content.start", "{\"index\":1,\"content\":{\"type\":\"function_call\",\"id\":\"\",\"name\":\"second\"}}") == .Ok { count: 0u64 }
+    assert st_owner.tool_id_owners.len() == 0u64
+    let bad_delta: std.json.Value = std.json.decode<std.json.Value>("{\"id\":\"c_bad\",\"name\":\"other\"}")?
+    let bad_res: Result<(), Error> = try {
+        aigi_apply_tool_identity(mut st_owner, 0u64, 0u64, bad_delta)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    assert bad_res is .Err
+    assert st_owner.tool_id_owners.len() == 0u64 && st_owner.tools[0u64].id.len() == 0u64
+    assert aigi_feed_check(mut st_owner, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"id\":\"c1\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_owner, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"function_call\",\"id\":\"c1\"}}") == .Ok { count: 0u64 }
+    assert st_owner.tool_id_owners.len() == 1u64
+    assert aigi_feed_check(mut st_owner, "content.delta", "{\"index\":1,\"delta\":{\"type\":\"function_call\",\"id\":\"c1\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+}
+
+test "google interactions validates tool identity on arguments_delta for both frame styles" {
+    // Content frame style rejects contradictory id and name on arguments_delta before mutating and latches.
+    let st_c = google_interactions_state_new()
+    let c_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut c_evs, google_interactions_feed_data(mut st_c, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"a\",\"name\":\"first\"}}")?)
+    assert c_evs.len() == 2u64
+    assert aigi_feed_check(mut st_c, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"id\":\"b\",\"name\":\"second\",\"arguments\":\"{}\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_feed_check(mut st_c, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"{}\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_feed_check(mut st_c, "content.stop", "{\"index\":0}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_feed_check(mut st_c, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_c, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_c, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_count_kind(c_evs, "ti-delta") == 0u64
+
+    // Step frame style rejects contradictory id and name on arguments_delta before mutating and latches.
+    let st_s = google_interactions_state_new()
+    let s_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut s_evs, google_interactions_feed_data(mut st_s, "step.start", "{\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"a\",\"name\":\"first\"}}")?)
+    assert s_evs.len() == 2u64
+    assert aigi_feed_check(mut st_s, "step.delta", "{\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"id\":\"b\",\"name\":\"second\",\"arguments\":\"{}\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_feed_check(mut st_s, "step.delta", "{\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"{}\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_feed_check(mut st_s, "step.stop", "{\"index\":0}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_feed_check(mut st_s, "interaction.completed", "{\"interaction\":{\"status\":\"requires_action\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_s, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_s, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_count_kind(s_evs, "ti-delta") == 0u64
+
+    // Conflicting id alone, name alone, matching-id with conflicting name, and empty chunk all fail and latch.
+    let st_id = google_interactions_state_new()
+    assert aigi_feed_check(mut st_id, "step.start", "{\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"a\",\"name\":\"first\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_id, "step.delta", "{\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"id\":\"b\",\"arguments\":\"{}\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_id, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_name = google_interactions_state_new()
+    assert aigi_feed_check(mut st_name, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"a\",\"name\":\"first\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_name, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"name\":\"second\",\"arguments\":\"{}\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_name, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_empty = google_interactions_state_new()
+    assert aigi_feed_check(mut st_empty, "step.start", "{\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"a\",\"name\":\"first\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_empty, "step.delta", "{\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"id\":\"a\",\"name\":\"second\",\"arguments\":\"\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_empty, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Non-string identity fields on arguments_delta are rejected and latched.
+    let st_bad_id = google_interactions_state_new()
+    assert aigi_feed_check(mut st_bad_id, "step.start", "{\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"a\",\"name\":\"first\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_bad_id, "step.delta", "{\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"id\":123,\"arguments\":\"{}\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_bad_id, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_bad_name = google_interactions_state_new()
+    assert aigi_feed_check(mut st_bad_name, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"a\",\"name\":\"first\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_bad_name, "content.delta", "{\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"name\":true,\"arguments\":\"{}\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_bad_name, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Deferred id claimed on arguments_delta cannot later change or steal an already-owned id.
+    let st_def = google_interactions_state_new()
+    assert aigi_feed_check(mut st_def, "step.start", "{\"index\":0,\"step\":{\"type\":\"function_call\",\"name\":\"first\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_def, "step.delta", "{\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"id\":\"a\",\"arguments\":\"{\\\"x\\\":\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_def, "step.delta", "{\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"id\":\"b\",\"arguments\":\"1}\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_def, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_dup = google_interactions_state_new()
+    assert aigi_feed_check(mut st_dup, "step.start", "{\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"a\",\"name\":\"first\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_dup, "step.stop", "{\"index\":0}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_dup, "step.start", "{\"index\":1,\"step\":{\"type\":\"function_call\",\"name\":\"second\"}}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_dup, "step.delta", "{\"index\":1,\"delta\":{\"type\":\"arguments_delta\",\"id\":\"a\",\"arguments\":\"{}\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_dup, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Matching, empty, and null identity fields remain valid, and deferred fill emits arguments once.
+    let st_ok = google_interactions_state_new()
+    let ok_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "step.start", "{\"index\":0,\"step\":{\"type\":\"function_call\",\"name\":\"first\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "step.delta", "{\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"{\\\"x\\\":\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "step.delta", "{\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"id\":\"a\",\"arguments\":\"1\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "step.delta", "{\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"id\":\"a\",\"name\":\"first\",\"arguments\":\"\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "step.delta", "{\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"id\":\"\",\"name\":\"\",\"arguments\":\"}\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "step.delta", "{\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"id\":null,\"name\":null,\"arguments\":\"\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "step.stop", "{\"index\":0}")?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "interaction.completed", "{\"interaction\":{\"status\":\"requires_action\"}}")?)
+    aigi_push_all(mut ok_evs, google_interactions_finish(mut st_ok)?)
+    assert aigi_count_kind(ok_evs, "tool-call") == 1u64
+    assert aigirt_join_tool_deltas(ok_evs) == "{\"x\":1}"
+    assert aigi_nth_tool_call(ok_evs, 0u64).id == "a"
+    assert aigi_nth_tool_call(ok_evs, 0u64).name == "first"
+    assert aigi_nth_tool_call(ok_evs, 0u64).args == "{\"x\":1}"
+}
+
+test "google interactions rejects replacing an active index and preserves post-stop reuse" {
+    // Active content.start function_call replaced with a different explicit id fails without closing or leaking.
+    let st_rep = google_interactions_state_new()
+    let rep_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut rep_evs, google_interactions_feed_data(mut st_rep, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"first\"}}")?)
+    assert rep_evs.len() == 2u64
+    assert aigi_feed_check(mut st_rep, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c2\",\"name\":\"second\",\"arguments\":{\"y\":2}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_feed_check(mut st_rep, "content.stop", "{\"index\":0}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_feed_check(mut st_rep, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_rep, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_rep, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_count_kind(rep_evs, "ti-start") == 1u64
+    assert aigi_count_kind(rep_evs, "ti-end") == 0u64
+    assert aigi_count_kind(rep_evs, "ti-delta") == 0u64
+    assert aigi_count_kind(rep_evs, "tool-call") == 0u64
+
+    // Partial finish first stays latched identically to strict finish without leaking.
+    let st_pf = google_interactions_state_new()
+    let pf_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut pf_evs, google_interactions_feed_data(mut st_pf, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"first\"}}")?)
+    assert aigi_feed_check(mut st_pf, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c2\",\"name\":\"second\",\"arguments\":{\"y\":2}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_pf, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_pf, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_pf, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_count_kind(pf_evs, "ti-end") == 0u64
+    assert aigi_count_kind(pf_evs, "tool-call") == 0u64
+
+    // Active step.start function_call replacement with a different id is rejected and latched.
+    let st_step = google_interactions_state_new()
+    assert aigi_feed_check(mut st_step, "step.start", "{\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"first\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_step, "step.start", "{\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c2\",\"name\":\"second\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_feed_check(mut st_step, "step.stop", "{\"index\":0}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_feed_check(mut st_step, "interaction.completed", "{\"interaction\":{\"status\":\"requires_action\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_step, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_step, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Unstarted deferred function_call slot and cross-style start on the same active index fail.
+    let st_def = google_interactions_state_new()
+    assert aigi_feed_check(mut st_def, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_def, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c2\",\"name\":\"second\",\"arguments\":{\"y\":2}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_def, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_def, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_cross = google_interactions_state_new()
+    assert aigi_feed_check(mut st_cross, "step.start", "{\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"first\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_cross, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c2\",\"name\":\"second\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_cross, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_cross, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Active tool cannot be replaced by text or thought without stop.
+    let st_tool_txt = google_interactions_state_new()
+    let tt_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut tt_evs, google_interactions_feed_data(mut st_tool_txt, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"first\"}}")?)
+    assert aigi_feed_check(mut st_tool_txt, "content.start", "{\"index\":0,\"content\":{\"type\":\"text\",\"text\":\"hi\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_tool_txt, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_tool_txt, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_count_kind(tt_evs, "ti-end") == 0u64
+    assert aigi_count_kind(tt_evs, "tool-call") == 0u64
+
+    let st_tool_th = google_interactions_state_new()
+    assert aigi_feed_check(mut st_tool_th, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"first\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_tool_th, "content.start", "{\"index\":0,\"content\":{\"type\":\"thought\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_tool_th, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_tool_th, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Active text and thought blocks reject replacement by tool or another block without stop.
+    let st_txt_tool = google_interactions_state_new()
+    assert aigi_feed_check(mut st_txt_tool, "content.start", "{\"index\":0,\"content\":{\"type\":\"text\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_txt_tool, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"first\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_txt_tool, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_txt_tool, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_txt_th = google_interactions_state_new()
+    assert aigi_feed_check(mut st_txt_th, "content.start", "{\"index\":0,\"content\":{\"type\":\"text\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_txt_th, "content.start", "{\"index\":0,\"content\":{\"type\":\"thought\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_txt_th, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_txt_txt = google_interactions_state_new()
+    assert aigi_feed_check(mut st_txt_txt, "content.start", "{\"index\":0,\"content\":{\"type\":\"text\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_txt_txt, "content.start", "{\"index\":0,\"content\":{\"type\":\"text\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_txt_txt, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_th_tool = google_interactions_state_new()
+    assert aigi_feed_check(mut st_th_tool, "step.start", "{\"index\":0,\"step\":{\"type\":\"thought\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_th_tool, "step.start", "{\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"first\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_th_tool, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_th_tool, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_th_txt = google_interactions_state_new()
+    assert aigi_feed_check(mut st_th_txt, "step.start", "{\"index\":0,\"step\":{\"type\":\"thought\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_th_txt, "step.start", "{\"index\":0,\"step\":{\"type\":\"model_output\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_th_txt, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_th_th = google_interactions_state_new()
+    assert aigi_feed_check(mut st_th_th, "step.start", "{\"index\":0,\"step\":{\"type\":\"thought\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_th_th, "step.start", "{\"index\":0,\"step\":{\"type\":\"thought\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_th_th, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Reusing an index after explicit stop (block to tool, and tool to tool with a new id) still succeeds.
+    let st_reuse = google_interactions_state_new()
+    let reuse_evs: Vec<StreamEvent> = []
+    aigi_push_all(mut reuse_evs, google_interactions_feed_data(mut st_reuse, "content.start", "{\"index\":0,\"content\":{\"type\":\"text\",\"text\":\"hi\"}}")?)
+    aigi_push_all(mut reuse_evs, google_interactions_feed_data(mut st_reuse, "content.stop", "{\"index\":0}")?)
+    aigi_push_all(mut reuse_evs, google_interactions_feed_data(mut st_reuse, "content.start", "{\"index\":0,\"content\":{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"first\",\"arguments\":{\"x\":1}}}")?)
+    aigi_push_all(mut reuse_evs, google_interactions_feed_data(mut st_reuse, "content.stop", "{\"index\":0}")?)
+    aigi_push_all(mut reuse_evs, google_interactions_feed_data(mut st_reuse, "step.start", "{\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c2\",\"name\":\"second\",\"arguments\":{\"y\":2}}}")?)
+    aigi_push_all(mut reuse_evs, google_interactions_feed_data(mut st_reuse, "step.stop", "{\"index\":0}")?)
+    aigi_push_all(mut reuse_evs, google_interactions_feed_data(mut st_reuse, "interaction.complete", "{\"interaction\":{\"status\":\"requires_action\"}}")?)
+    aigi_push_all(mut reuse_evs, google_interactions_finish(mut st_reuse)?)
+    assert aigi_count_kind(reuse_evs, "ti-start") == 2u64
+    assert aigi_count_kind(reuse_evs, "ti-end") == 2u64
+    assert aigi_count_kind(reuse_evs, "tool-call") == 2u64
+}
+
+test "google interactions validates completed and status_update before committing continuation state" {
+    let st1 = google_interactions_state_new()
+    let _ = google_interactions_feed_data(mut st1, "interaction.created", "{\"interaction\":{\"id\":\"old\"}}")?
+    assert aigi_feed_check(mut st1, "interaction.completed", "{\"interaction\":{\"id\":\"new\",\"continuation_token\":\"next\",\"status\":false}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert st1.interaction_id == .Some("old") && st1.continuation_token.is_none()
+
+    let st2 = google_interactions_state_new()
+    let _ = google_interactions_feed_data(mut st2, "interaction.created", "{\"interaction\":{\"id\":\"old\"}}")?
+    assert aigi_feed_check(mut st2, "interaction.completed", "{\"interaction\":{\"id\":\"new\",\"continuation_token\":\"next\",\"usage\":{\"total_input_tokens\":9},\"status\":\"bogus\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert st2.interaction_id == .Some("old") && st2.continuation_token.is_none() && st2.usage_state.usage.input_tokens == 0u64
+
+    let st3 = google_interactions_state_new()
+    let _ = google_interactions_feed_data(mut st3, "interaction.created", "{\"interaction\":{\"id\":\"old\"}}")?
+    assert aigi_feed_check(mut st3, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"interaction_id\":\"new\",\"continuation_token\":\"next\",\"usage\":{\"total_input_tokens\":9}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert st3.interaction_id == .Some("old") && st3.continuation_token.is_none() && st3.usage_state.usage.input_tokens == 0u64
+
+    let st4 = google_interactions_state_new()
+    let _ = google_interactions_feed_data(mut st4, "interaction.created", "{\"interaction\":{\"id\":\"old\"}}")?
+    assert aigi_feed_check(mut st4, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"interaction_id\":\"new\",\"continuation_token\":\"next\",\"status\":\"in_progress\",\"usage\":{\"total_input_tokens\":-1}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert st4.interaction_id == .Some("old") && st4.continuation_token.is_none()
+}
+
+test "google interactions partial finish before any step emits Finish without StepFinish" {
+    let st = google_interactions_state_new()
+    let evs: Vec<StreamEvent> = google_interactions_finish_partial(mut st)?
+    assert aigi_count_kind(evs, "step-start") == 0u64
+    assert aigi_count_kind(evs, "step-finish") == 0u64
+    assert aigi_count_kind(evs, "finish") == 1u64
+    assert google_interactions_finish_partial(mut st)?.len() == 0u64
+
+    // Non-step status update before partial finish still omits StepFinish.
+    let st_upd = google_interactions_state_new()
+    let pre: Vec<StreamEvent> = google_interactions_feed_data(mut st_upd, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"status\":\"in_progress\"}")?
+    assert pre.len() == 0u64
+    let upd_evs: Vec<StreamEvent> = google_interactions_finish_partial(mut st_upd)?
+    assert aigi_count_kind(upd_evs, "step-finish") == 0u64
+    assert aigi_count_kind(upd_evs, "finish") == 1u64
+}
+
+priv fn aigirt_step_pairs_ok(evs: Vec<StreamEvent>, want_steps: u64) -> bool {
+    let starts: u64 = aigi_count_kind(evs, "step-start")
+    let finishes: u64 = aigi_count_kind(evs, "step-finish")
+    let done: u64 = aigi_count_kind(evs, "finish")
+    if starts != want_steps || finishes != want_steps || done != 1u64 { return false }
+    let n: u64 = evs.len()
+    if n == 0u64 { return false }
+    if !(evs[n - 1u64] is .Finish) { return false }
+    if want_steps == 0u64 { return true }
+    if n < 2u64 { return false }
+    evs[n - 2u64] is .StepFinish
+}
+
+test "google interactions seals, finishes, clears state, and replays error after malformed JSON" {
+    let st = google_interactions_state_new()
+    assert aigi_feed_check(mut st, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st, "step.start", "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"read\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st, "step.delta", "{not-json") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert stream_is_sealed(st.lifecycle) && stream_is_finished(st.lifecycle) && (st.lifecycle is .Failed)
+    assert st.blocks.len() == 0u64 && st.tools.len() == 0u64 && st.tool_id_owners.len() == 0u64
+    assert aigi_feed_check(mut st, "done", "[DONE]") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_feed_check(mut st, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+}
+
+test "google interactions emits exact 1:1 StepFinish per StepStart on strict and partial finish" {
+    // Strict single-step finish.
+    let st_s = google_interactions_state_new()
+    let ev_s: Vec<StreamEvent> = []
+    aigi_push_all(mut ev_s, google_interactions_feed_data(mut st_s, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}")?)
+    aigi_push_all(mut ev_s, google_interactions_feed_data(mut st_s, "step.delta", "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"hi\"}}")?)
+    aigi_push_all(mut ev_s, google_interactions_feed_data(mut st_s, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\"}}")?)
+    aigi_push_all(mut ev_s, google_interactions_finish(mut st_s)?)
+    assert aigirt_step_pairs_ok(ev_s, 1u64) && stream_is_sealed(st_s.lifecycle) && stream_is_finished(st_s.lifecycle)
+    assert google_interactions_finish(mut st_s)?.len() == 0u64
+
+    // Strict multi-step stream (thought + model_output) still emits one StepStart and one StepFinish.
+    let st_m = google_interactions_state_new()
+    let ev_m: Vec<StreamEvent> = []
+    aigi_push_all(mut ev_m, google_interactions_feed_data(mut st_m, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"thought\"}}")?)
+    aigi_push_all(mut ev_m, google_interactions_feed_data(mut st_m, "step.stop", "{\"event_type\":\"step.stop\",\"index\":0}")?)
+    aigi_push_all(mut ev_m, google_interactions_feed_data(mut st_m, "step.start", "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"model_output\"}}")?)
+    aigi_push_all(mut ev_m, google_interactions_feed_data(mut st_m, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\"}}")?)
+    aigi_push_all(mut ev_m, google_interactions_finish(mut st_m)?)
+    assert aigirt_step_pairs_ok(ev_m, 1u64)
+
+    // Strict bare interaction.completed starts a step and pairs it with one StepFinish.
+    let st_b = google_interactions_state_new()
+    let ev_b: Vec<StreamEvent> = []
+    aigi_push_all(mut ev_b, google_interactions_feed_data(mut st_b, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\"}}")?)
+    aigi_push_all(mut ev_b, google_interactions_finish(mut st_b)?)
+    assert aigirt_step_pairs_ok(ev_b, 1u64)
+
+    // Partial finish after a started step emits one StepFinish paired with StepStart.
+    let st_p = google_interactions_state_new()
+    let ev_p: Vec<StreamEvent> = []
+    aigi_push_all(mut ev_p, google_interactions_feed_data(mut st_p, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}")?)
+    aigi_push_all(mut ev_p, google_interactions_feed_data(mut st_p, "step.delta", "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"part\"}}")?)
+    aigi_push_all(mut ev_p, google_interactions_finish_partial(mut st_p)?)
+    assert aigirt_step_pairs_ok(ev_p, 1u64) && stream_is_sealed(st_p.lifecycle) && stream_is_finished(st_p.lifecycle)
+    assert google_interactions_finish_partial(mut st_p)?.len() == 0u64
+
+    // Partial finish before any step emits zero StepStart and zero StepFinish.
+    let st_u = google_interactions_state_new()
+    let ev_u: Vec<StreamEvent> = []
+    aigi_push_all(mut ev_u, google_interactions_feed_data(mut st_u, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"status\":\"in_progress\"}")?)
+    aigi_push_all(mut ev_u, google_interactions_finish_partial(mut st_u)?)
+    assert aigirt_step_pairs_ok(ev_u, 0u64) && stream_is_sealed(st_u.lifecycle) && stream_is_finished(st_u.lifecycle)
+}
+
+test "google interactions rejects mistyped start fields while a tool call is pending" {
+    let ev_types: Vec<str> = [
+        "step.start",
+        "step.start",
+        "step.start",
+        "step.start",
+        "step.start",
+        "step.start",
+        "step.start",
+        "step.start",
+        "step.start",
+        "step.start",
+        "step.start",
+        "content.start",
+        "content.start",
+        "content.start",
+    ]
+    let bodies: Vec<str> = [
+        "{\"event_type\":\"step.start\",\"index\":\"1\",\"step\":{\"type\":\"model_output\"}}",
+        "{\"event_type\":\"step.start\",\"index\":-1,\"step\":{\"type\":\"model_output\"}}",
+        "{\"event_type\":\"step.start\",\"index\":1.5,\"step\":{\"type\":\"model_output\"}}",
+        "{\"event_type\":\"step.start\",\"index\":18446744073709551616,\"step\":{\"type\":\"model_output\"}}",
+        "{\"event_type\":\"step.start\",\"index\":null,\"step\":{\"type\":\"model_output\"}}",
+        "{\"event_type\":\"step.start\",\"index\":1,\"step\":123}",
+        "{\"event_type\":\"step.start\",\"index\":1,\"step\":[]}",
+        "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":42}}",
+        "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"model_output\",\"signature\":true}}",
+        "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"function_call\",\"id\":99,\"name\":\"w\"}}",
+        "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"function_call\",\"id\":\"c1\",\"name\":{}}}",
+        "{\"event_type\":\"content.start\",\"index\":1,\"content\":\"bad\"}",
+        "{\"event_type\":\"content.start\",\"index\":1,\"content\":{\"type\":\"text\",\"text\":123}}",
+        "{\"event_type\":\"content.start\",\"index\":1,\"content\":{\"type\":\"thought\",\"thought\":123}}",
+    ]
+    let setup: str = "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c0\",\"name\":\"read\",\"arguments\":{}}}"
+    for mode: u64 in 0u64..2u64 {
+        let close_tool: bool = mode == 1u64
+        for bi: u64 in 0u64..ev_types.len() {
+            let st = google_interactions_state_new()
+            let out: Vec<StreamEvent> = []
+            aigi_push_all(mut out, google_interactions_feed_data(mut st, "step.start", setup)?)
+            if close_tool {
+                aigi_push_all(mut out, google_interactions_feed_data(mut st, "step.stop", "{\"event_type\":\"step.stop\",\"index\":0}")?)
+            }
+            assert aigi_feed_check(mut st, ev_types[bi], bodies[bi]) == .Failed { kind: .InvalidOutput, retryable: false }
+            assert aigi_feed_check(mut st, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_action\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+            assert aigi_finish_check(mut st, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+            assert st.tools.len() == 0u64 && !ait_has_tool_call(out)
+        }
+    }
+}
+
+// --- Extracted from src/proto_google_interactions.blood ---
+
+// --- Unit tests (synthetic IDs only) ---
+
+@derive(Copy, Eq, Show)
+priv enum AigiErrCheck {
+    Ok { count: u64 },
+    Failed { kind: ErrorKind, retryable: bool },
+}
+
+priv fn aigi_push_all(mut dst: Vec<StreamEvent>, src: Vec<StreamEvent>) {
+    for i: u64 in 0u64..src.len() {
+        dst.push(src[i].clone())
+    }
+}
+
+priv fn aigi_feed_check(mut st: GoogleInteractionsState, event_type: str, data: str) -> AigiErrCheck {
+    let out: AigiErrCheck = try {
+        let evs: Vec<StreamEvent> = google_interactions_feed_data(mut st, event_type, data)?
+        .Ok { count: evs.len() }
+    } catch {
+        err => .Failed { kind: err.kind, retryable: err.retryable },
+    }
+    out
+}
+
+priv fn aigi_finish_check(mut st: GoogleInteractionsState, mode: FinishMode) -> AigiErrCheck {
+    let out: AigiErrCheck = try {
+        let evs: Vec<StreamEvent> = match mode {
+            .RequireReason => google_interactions_finish(mut st)?,
+            .AllowPartial => google_interactions_finish_partial(mut st)?,
+        }
+        .Ok { count: evs.len() }
+    } catch {
+        err => .Failed { kind: err.kind, retryable: err.retryable },
+    }
+    out
+}
+
+priv fn aigi_join_text(evs: Vec<StreamEvent>) -> str {
+    let b = std.bytes.Bytes.new()
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .TextDelta { text, .. } {
+            b.push_str(text)
+        }
+    }
+    b.to_str() ?? ""
+}
+
+priv fn aigi_join_reasoning(evs: Vec<StreamEvent>) -> str {
+    let b = std.bytes.Bytes.new()
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .ReasoningDelta { text, .. } {
+            b.push_str(text)
+        }
+    }
+    b.to_str() ?? ""
+}
+
+priv fn aigi_count_kind(evs: Vec<StreamEvent>, tag: str) -> u64 {
+    let n: u64 = 0u64
+    for i: u64 in 0u64..evs.len() {
+        let matched: bool = match evs[i] {
+            .StepStart => tag == "step-start",
+            .ReasoningStart => tag == "r-start",
+            .ReasoningDelta => tag == "r-delta",
+            .ReasoningEnd => tag == "r-end",
+            .TextStart => tag == "t-start",
+            .TextDelta => tag == "t-delta",
+            .TextEnd => tag == "t-end",
+            .ToolInputStart => tag == "ti-start",
+            .ToolInputDelta => tag == "ti-delta",
+            .ToolInputEnd => tag == "ti-end",
+            .ToolInputError => tag == "tool-input-error",
+            .ToolCall => tag == "tool-call",
+            .StepFinish => tag == "step-finish",
+            .ToolResult => tag == "tool-result",
+            .Compaction => tag == "compaction",
+            .Finish => tag == "finish",
+        }
+        if matched { n += 1u64 }
+    }
+    n
+}
+
+priv struct AigiToolSummary {
+    id: str = "",
+    name: str = "",
+    args: str = "",
+    sig: Option<str> = .None,
+}
+
+priv struct AigiFinishSummary {
+    reason: Option<FinishReason> = .None,
+    raw: str = "",
+    usage: Usage = Usage {},
+}
+
+priv fn aigi_nth_tool_call(evs: Vec<StreamEvent>, target: u64) -> AigiToolSummary {
+    let seen: u64 = 0u64
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .ToolCall { id, name, arguments_json, thought_signature, .. } {
+            if seen == target {
+                return AigiToolSummary {
+                    id: id.clone(),
+                    name: name.clone(),
+                    args: arguments_json.clone(),
+                    sig: thought_signature.clone(),
+                }
+            }
+            seen += 1u64
+        }
+    }
+    AigiToolSummary {}
+}
+
+priv fn aigi_nth_reasoning_sig(evs: Vec<StreamEvent>, target: u64) -> Option<str> {
+    let seen: u64 = 0u64
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .ReasoningEnd { signature, .. } {
+            if seen == target {
+                return signature.clone()
+            }
+            seen += 1u64
+        }
+    }
+    .None
+}
+
+priv fn aigi_finish_info(evs: Vec<StreamEvent>) -> AigiFinishSummary {
+    let r: Option<FinishReason> = .None
+    let raw: str = ""
+    let u: Usage = Usage {}
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .Finish { reason, raw_reason, usage } {
+            r = .Some(reason)
+            raw = raw_reason.clone()
+            u = usage
+        }
+    }
+    AigiFinishSummary { reason: r, raw, usage: u }
+}
+
+test "google interactions resolves endpoint URLs and x-goog-api-key headers" {
+    assert google_interactions_endpoint("", false) == "https://generativelanguage.googleapis.com/v1beta/interactions"
+    assert google_interactions_endpoint("   ", true) == "https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse"
+    assert google_interactions_endpoint("///", false) == "https://generativelanguage.googleapis.com/v1beta/interactions"
+    assert google_interactions_endpoint(GOOGLE_INTERACTIONS_DEFAULT_BASE_URL, false) == "https://generativelanguage.googleapis.com/v1beta/interactions"
+    assert google_interactions_endpoint("https://generativelanguage.googleapis.com/v1beta///", true) == "https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse"
+    assert google_interactions_endpoint("https://generativelanguage.googleapis.com/v1beta/interactions", false) == "https://generativelanguage.googleapis.com/v1beta/interactions"
+    assert google_interactions_endpoint("https://generativelanguage.googleapis.com/v1beta/interactions/", true) == "https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse"
+    assert google_interactions_endpoint("https://proxy.example/myinteractions", false) == "https://proxy.example/myinteractions/interactions"
+    assert google_interactions_endpoint("https://interactions", false) == "https://interactions/interactions"
+    assert google_interactions_endpoint("http://interactions", true) == "http://interactions/interactions?alt=sse"
+    assert google_interactions_endpoint("https://interactions/", false) == "https://interactions/interactions"
+    assert google_interactions_endpoint("https://interactions?foo=1", true) == "https://interactions/interactions?foo=1&alt=sse"
+    assert google_interactions_endpoint("https://interactions/interactions", false) == "https://interactions/interactions"
+    assert google_interactions_endpoint("https://interactions/interactions/", true) == "https://interactions/interactions?alt=sse"
+    assert google_interactions_endpoint("//interactions", false) == "//interactions/interactions"
+    assert google_interactions_endpoint("https:///interactions", false) == "https:///interactions/interactions"
+    assert google_interactions_endpoint("https:/interactions", false) == "https:/interactions/interactions"
+    assert google_interactions_endpoint("///interactions", false) == "///interactions/interactions"
+    assert google_interactions_endpoint("//proxy.example/http://interactions", false) == "//proxy.example/http://interactions"
+    assert google_interactions_endpoint("/a://interactions", false) == "/a://interactions"
+    assert google_interactions_endpoint("https://aiplatform.googleapis.com/v1beta1/projects/test-proj/locations/global", true) == "https://aiplatform.googleapis.com/v1beta1/projects/test-proj/locations/global/interactions?alt=sse"
+    assert google_interactions_endpoint("https://aiplatform.googleapis.com/v1beta1/locations/global", true) == "https://aiplatform.googleapis.com/v1beta1/locations/global/interactions?alt=sse"
+    assert google_interactions_endpoint("https://proxy.example/v1beta?", false) == "https://proxy.example/v1beta/interactions"
+    assert google_interactions_endpoint("?foo=1", true) == "https://generativelanguage.googleapis.com/v1beta/interactions?foo=1&alt=sse"
+    assert google_interactions_endpoint("https://proxy.example/v1beta?foo=1", false) == "https://proxy.example/v1beta/interactions?foo=1"
+    assert google_interactions_endpoint("https://proxy.example/v1beta?foo=1", true) == "https://proxy.example/v1beta/interactions?foo=1&alt=sse"
+    assert google_interactions_endpoint("https://proxy.example/v1beta/interactions?alt=sse", true) == "https://proxy.example/v1beta/interactions?alt=sse"
+    assert google_interactions_endpoint("https://proxy.example/v1beta/interactions?foo=1&alt=sse", true) == "https://proxy.example/v1beta/interactions?foo=1&alt=sse"
+    assert google_interactions_endpoint("https://proxy.example/v1beta/interactions?alt", true) == "https://proxy.example/v1beta/interactions?alt"
+    assert google_interactions_endpoint("https://proxy.example/v1beta/interactions?foo=1&alt", true) == "https://proxy.example/v1beta/interactions?foo=1&alt"
+    assert google_interactions_endpoint("https://proxy.example/v1beta/interactions?alt&foo=1", true) == "https://proxy.example/v1beta/interactions?alt&foo=1"
+    assert google_interactions_endpoint("https://proxy.example/v1beta?foo=1&", true) == "https://proxy.example/v1beta/interactions?foo=1&alt=sse"
+    assert google_interactions_endpoint("https://proxy.example/v1beta#frag", false) == "https://proxy.example/v1beta/interactions#frag"
+    assert google_interactions_endpoint("https://proxy.example/v1beta/#frag?alt=sse", true) == "https://proxy.example/v1beta/interactions?alt=sse#frag?alt=sse"
+    assert google_interactions_endpoint("#frag", true) == "https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse#frag"
+    assert google_interactions_endpoint("https://proxy.example/v1beta?foo=1#frag", false) == "https://proxy.example/v1beta/interactions?foo=1#frag"
+    assert google_interactions_endpoint("https://proxy.example/v1beta?foo=1#frag", true) == "https://proxy.example/v1beta/interactions?foo=1&alt=sse#frag"
+    assert google_interactions_endpoint("https://proxy.example/v1beta/interactions?alt=sse#frag", true) == "https://proxy.example/v1beta/interactions?alt=sse#frag"
+
+    let with_key: Vec<Header> = google_interactions_http_headers("sk-test")
+    assert with_key.len() == 2u64
+    assert with_key[0u64].name == "Content-Type" && with_key[0u64].value == "application/json"
+    assert with_key[1u64].name == "x-goog-api-key" && with_key[1u64].value == "sk-test"
+
+    let no_key: Vec<Header> = google_interactions_http_headers("")
+    assert no_key.len() == 1u64
+    assert no_key[0u64].name == "Content-Type"
+}
+
+test "google interactions streams thought summary, signature, text, and inclusive usage" {
+    let st = google_interactions_state_new()
+    let all: Vec<StreamEvent> = []
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "interaction.created", "{\"event_type\":\"interaction.created\",\"interaction\":{\"id\":\"int_1\",\"model\":\"test-model\",\"object\":\"interaction\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"interaction_id\":\"int_1\",\"status\":\"in_progress\"}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"thought\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.delta", "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"thought_summary\",\"content\":{\"type\":\"text\",\"text\":\"Plan \"}}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.delta", "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"thought_summary\",\"content\":{\"type\":\"text\",\"text\":\"step.\"}}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.delta", "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"thought_signature\",\"signature\":\"sig_r1\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.stop", "{\"event_type\":\"step.stop\",\"index\":0}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.start", "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"model_output\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.delta", "{\"event_type\":\"step.delta\",\"index\":1,\"delta\":{\"type\":\"text\",\"text\":\"Hello \"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.delta", "{\"event_type\":\"step.delta\",\"index\":1,\"delta\":{\"type\":\"text_annotation_delta\",\"annotations\":[{\"type\":\"url_citation\"}]}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.delta", "{\"event_type\":\"step.delta\",\"index\":1,\"delta\":{\"type\":\"text\",\"text\":\"world\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.stop", "{\"event_type\":\"step.stop\",\"index\":1}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"completed\",\"usage\":{\"total_input_tokens\":32,\"total_cached_tokens\":4,\"total_output_tokens\":399,\"total_thought_tokens\":1276,\"total_tokens\":1707}}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "done", "[DONE]")?)
+    aigi_push_all(mut all, google_interactions_finish(mut st)?)
+
+    assert st.interaction_id == .Some("int_1")
+    assert aigi_join_reasoning(all) == "Plan step."
+    assert aigi_nth_reasoning_sig(all, 0u64) == .Some("sig_r1")
+    assert aigi_join_text(all) == "Hello world"
+    assert aigi_count_kind(all, "step-start") == 1u64
+    assert aigi_count_kind(all, "r-start") == 1u64
+    assert aigi_count_kind(all, "r-delta") == 2u64
+    assert aigi_count_kind(all, "r-end") == 1u64
+    assert aigi_count_kind(all, "t-start") == 1u64
+    assert aigi_count_kind(all, "t-delta") == 2u64
+    assert aigi_count_kind(all, "t-end") == 1u64
+    assert aigi_count_kind(all, "finish") == 1u64
+
+    let fin: AigiFinishSummary = aigi_finish_info(all)
+    assert fin.reason == .Some(.Stop)
+    assert fin.raw == "completed"
+    assert fin.usage.input_tokens == 32u64
+    assert fin.usage.cache_read_tokens == 4u64
+    assert fin.usage.output_tokens == 1675u64
+    assert fin.usage.reasoning_tokens == 1276u64
+    assert fin.usage.total_tokens == 1707u64
+}
+
+test "google interactions retains signature-only thought and streams function_call steps" {
+    let st = google_interactions_state_new()
+    let all: Vec<StreamEvent> = []
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"thought\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.delta", "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"thought_signature\",\"signature\":\"sig_only\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.stop", "{\"event_type\":\"step.stop\",\"index\":0}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.start", "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"function_call\",\"id\":\"call_w1\",\"name\":\"get_weather\",\"arguments\":{},\"signature\":\"sig_fc1\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.delta", "{\"event_type\":\"step.delta\",\"index\":1,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"{\\\"city\\\":\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.delta", "{\"event_type\":\"step.delta\",\"index\":1,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"\\\"Paris\\\"}\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.delta", "{\"event_type\":\"step.delta\",\"index\":1,\"delta\":{\"type\":\"thought_signature\",\"signature\":\"sig_fc2\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.stop", "{\"event_type\":\"step.stop\",\"index\":1}")?)
+    assert aigi_count_kind(all, "tool-call") == 0u64
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_action\",\"usage\":{\"total_input_tokens\":68,\"total_output_tokens\":16,\"total_thought_tokens\":30,\"total_tokens\":114}}}")?)
+    aigi_push_all(mut all, google_interactions_finish(mut st)?)
+
+    assert aigi_count_kind(all, "r-start") == 1u64
+    assert aigi_count_kind(all, "r-delta") == 0u64
+    assert aigi_nth_reasoning_sig(all, 0u64) == .Some("sig_only")
+    assert aigi_count_kind(all, "ti-start") == 1u64
+    assert aigi_count_kind(all, "ti-delta") == 2u64
+    assert aigi_count_kind(all, "ti-end") == 1u64
+    assert aigi_count_kind(all, "tool-call") == 1u64
+    let tc: AigiToolSummary = aigi_nth_tool_call(all, 0u64)
+    assert tc.id == "call_w1" && tc.name == "get_weather" && tc.args == "{\"city\":\"Paris\"}" && tc.sig == .Some("sig_fc2")
+    let fin: AigiFinishSummary = aigi_finish_info(all)
+    assert fin.reason == .Some(.ToolCalls) && fin.raw == "requires_action" && fin.usage.output_tokens == 46u64
+
+    // Pre-populated arguments object with status "completed" normalizes finish reason to ToolCalls.
+    let st2 = google_interactions_state_new()
+    let ev2: Vec<StreamEvent> = []
+    aigi_push_all(mut ev2, google_interactions_feed_data(mut st2, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"call_2\",\"name\":\"lookup\",\"arguments\":{\"query\":\"weather\"}}}")?)
+    aigi_push_all(mut ev2, google_interactions_feed_data(mut st2, "step.stop", "{\"event_type\":\"step.stop\",\"index\":0}")?)
+    aigi_push_all(mut ev2, google_interactions_feed_data(mut st2, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\"}}")?)
+    aigi_push_all(mut ev2, google_interactions_finish(mut st2)?)
+    let tc2: AigiToolSummary = aigi_nth_tool_call(ev2, 0u64)
+    assert tc2.id == "call_2" && tc2.name == "lookup" && tc2.args == "{\"query\":\"weather\"}"
+    let f2: AigiFinishSummary = aigi_finish_info(ev2)
+    assert f2.reason == .Some(.ToolCalls) && f2.raw == "completed"
+}
+
+test "google interactions supports interaction.start/complete and content.* aliases while keeping step.delta strict" {
+    let st = google_interactions_state_new()
+    let all: Vec<StreamEvent> = []
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "interaction.start", "{\"event_type\":\"interaction.start\",\"interaction\":{\"id\":\"int_c1\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "content.start", "{\"event_type\":\"content.start\",\"index\":0,\"content\":{\"type\":\"thought\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "content.delta", "{\"event_type\":\"content.delta\",\"index\":0,\"delta\":{\"type\":\"thought\",\"thought\":\"Thinking...\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "content.stop", "{\"event_type\":\"content.stop\",\"index\":0}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "content.start", "{\"event_type\":\"content.start\",\"index\":1,\"content\":{\"type\":\"text\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "content.delta", "{\"event_type\":\"content.delta\",\"index\":1,\"delta\":{\"type\":\"text\",\"text\":\"Ok\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "content.stop", "{\"event_type\":\"content.stop\",\"index\":1}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "content.start", "{\"event_type\":\"content.start\",\"index\":2,\"content\":{\"type\":\"function_call\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "content.delta", "{\"event_type\":\"content.delta\",\"index\":2,\"delta\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"name\":\"ping\",\"arguments\":{\"x\":1}}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "content.stop", "{\"event_type\":\"content.stop\",\"index\":2}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "interaction.complete", "{\"event_type\":\"interaction.complete\",\"interaction\":{\"status\":\"requires_action\",\"usage\":{\"total_input_tokens\":10,\"total_output_tokens\":5,\"total_thought_tokens\":2}}}")?)
+    aigi_push_all(mut all, google_interactions_finish(mut st)?)
+
+    assert st.interaction_id == .Some("int_c1")
+    assert aigi_join_reasoning(all) == "Thinking..."
+    assert aigi_join_text(all) == "Ok"
+    let tc: AigiToolSummary = aigi_nth_tool_call(all, 0u64)
+    assert tc.id == "fc_1" && tc.name == "ping" && tc.args == "{\"x\":1}"
+    let fin: AigiFinishSummary = aigi_finish_info(all)
+    assert fin.reason == .Some(.ToolCalls) && fin.usage.output_tokens == 7u64 && fin.usage.total_tokens == 17u64
+
+    let st_img = google_interactions_state_new()
+    assert aigi_feed_check(mut st_img, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_img, "step.delta", "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"image\",\"data\":\"AA==\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_th = google_interactions_state_new()
+    assert aigi_feed_check(mut st_th, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"thought\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_th, "step.delta", "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"thought\",\"thought\":\"raw\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+}
+
+test "google interactions reserves supplied tool IDs and wraps fallback IDs with wrapping_add" {
+    let st = google_interactions_state_new()
+    let all: Vec<StreamEvent> = []
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"name\":\"first\",\"arguments\":{}}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.delta", "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"{\\\"k\\\":1}\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.stop", "{\"event_type\":\"step.stop\",\"index\":0}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.start", "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"function_call\",\"id\":\"call_0\",\"name\":\"second\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.stop", "{\"event_type\":\"step.stop\",\"index\":1}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_action\"}}")?)
+    aigi_push_all(mut all, google_interactions_finish(mut st)?)
+
+    assert aigi_count_kind(all, "ti-start") == 2u64
+    assert aigi_count_kind(all, "ti-end") == 2u64
+    assert aigi_count_kind(all, "tool-call") == 2u64
+    let t0: AigiToolSummary = aigi_nth_tool_call(all, 0u64)
+    let t1: AigiToolSummary = aigi_nth_tool_call(all, 1u64)
+    assert t0.id == "call_1" && t0.name == "first" && t0.args == "{\"k\":1}"
+    assert t1.id == "call_0" && t1.name == "second" && t1.args == "{}"
+
+    let st_wrap = google_interactions_state_new()
+    assert aigi_feed_check(mut st_wrap, "step.start", "{\"event_type\":\"step.start\",\"index\":18446744073709551615,\"step\":{\"type\":\"function_call\",\"name\":\"wrap_fn\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_wrap, "step.stop", "{\"event_type\":\"step.stop\",\"index\":18446744073709551615}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_wrap, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"call_18446744073709551615\",\"name\":\"max_fn\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_wrap, "step.stop", "{\"event_type\":\"step.stop\",\"index\":0}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_wrap, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_action\"}}") == .Ok { count: 0u64 }
+    let ev_wrap: Vec<StreamEvent> = google_interactions_finish(mut st_wrap)?
+    assert aigi_nth_tool_call(ev_wrap, 0u64).id == "call_0"
+    assert aigi_nth_tool_call(ev_wrap, 1u64).id == "call_18446744073709551615"
+
+    // An unclosed sibling's supplied ID stays reserved so a closed anonymous call cannot collide.
+    let st_open = google_interactions_state_new()
+    let open_evs = Vec.new<StreamEvent>()
+    let open_s0 = "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"name\":\"first\",\"arguments\":{}}}"
+    let open_stop0 = "{\"event_type\":\"step.stop\",\"index\":0}"
+    let open_s1 = "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"function_call\",\"id\":\"call_0\",\"name\":\"second\"}}"
+    let open_done = "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_action\"}}"
+    aigi_push_all(mut open_evs, google_interactions_feed_data(mut st_open, "step.start", open_s0)?)
+    aigi_push_all(mut open_evs, google_interactions_feed_data(mut st_open, "step.stop", open_stop0)?)
+    aigi_push_all(mut open_evs, google_interactions_feed_data(mut st_open, "step.start", open_s1)?)
+    aigi_push_all(
+        mut open_evs,
+        google_interactions_feed_data(mut st_open, "interaction.completed", open_done)?,
+    )
+    aigi_push_all(mut open_evs, google_interactions_finish(mut st_open)?)
+    assert aigi_count_kind(open_evs, "ti-start") == 2u64
+    assert aigi_count_kind(open_evs, "ti-end") == 1u64
+    assert aigi_count_kind(open_evs, "tool-call") == 1u64
+    assert aigi_nth_tool_call(open_evs, 0u64).id == "call_1"
+
+    // A discarded slot that already emitted ToolInputStart keeps its ID out of fallback
+    // allocation across requires_continuation hops, while still allowing explicit retries.
+    let cont_ev = "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_continuation\",\"continuation_token\":\"tok_fb\"}}"
+    let cont_done = "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\"}}"
+    let st_cont = google_interactions_state_new()
+    let cont_evs = Vec.new<StreamEvent>()
+    aigi_push_all(mut cont_evs, google_interactions_feed_data(mut st_cont, "step.start", open_s0)?)
+    aigi_push_all(mut cont_evs, google_interactions_feed_data(mut st_cont, "step.stop", open_stop0)?)
+    aigi_push_all(mut cont_evs, google_interactions_feed_data(mut st_cont, "step.start", open_s1)?)
+    aigi_push_all(
+        mut cont_evs,
+        google_interactions_feed_data(mut st_cont, "interaction.completed", cont_ev)?,
+    )
+    aigi_push_all(
+        mut cont_evs,
+        google_interactions_feed_data(mut st_cont, "interaction.completed", cont_done)?,
+    )
+    aigi_push_all(mut cont_evs, google_interactions_finish(mut st_cont)?)
+    assert aigi_count_kind(cont_evs, "ti-start") == 2u64
+    assert aigi_count_kind(cont_evs, "ti-end") == 1u64
+    assert aigi_count_kind(cont_evs, "tool-call") == 1u64
+    let c0 = aigi_nth_tool_call(cont_evs, 0u64)
+    assert c0.id == "call_1" && c0.name == "first"
+    assert aigi_finish_info(cont_evs).reason == .Some(.ToolCalls)
+
+    let retry_s1 = "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"function_call\",\"id\":\"call_0\",\"name\":\"retry\"}}"
+    let stop_1 = "{\"event_type\":\"step.stop\",\"index\":1}"
+    let st_retry = google_interactions_state_new()
+    let retry_evs = Vec.new<StreamEvent>()
+    aigi_push_all(mut retry_evs, google_interactions_feed_data(mut st_retry, "step.start", open_s0)?)
+    aigi_push_all(mut retry_evs, google_interactions_feed_data(mut st_retry, "step.stop", open_stop0)?)
+    aigi_push_all(mut retry_evs, google_interactions_feed_data(mut st_retry, "step.start", open_s1)?)
+    aigi_push_all(
+        mut retry_evs,
+        google_interactions_feed_data(mut st_retry, "interaction.completed", cont_ev)?,
+    )
+    aigi_push_all(mut retry_evs, google_interactions_feed_data(mut st_retry, "step.start", retry_s1)?)
+    aigi_push_all(mut retry_evs, google_interactions_feed_data(mut st_retry, "step.stop", stop_1)?)
+    aigi_push_all(
+        mut retry_evs,
+        google_interactions_feed_data(mut st_retry, "interaction.completed", cont_done)?,
+    )
+    aigi_push_all(mut retry_evs, google_interactions_finish(mut st_retry)?)
+    assert aigi_count_kind(retry_evs, "ti-start") == 3u64
+    assert aigi_count_kind(retry_evs, "ti-end") == 2u64
+    assert aigi_count_kind(retry_evs, "tool-call") == 2u64
+    let r0 = aigi_nth_tool_call(retry_evs, 0u64)
+    let r1 = aigi_nth_tool_call(retry_evs, 1u64)
+    assert r0.id == "call_1" && r0.name == "first"
+    assert r1.id == "call_0" && r1.name == "retry"
+}
+
+test "google interactions classifies errors, failed/cancelled statuses, and latches feed errors" {
+    let st_rl = google_interactions_state_new()
+    assert aigi_feed_check(mut st_rl, "error", "{\"event_type\":\"error\",\"error\":\"Rate limit exceeded, too many requests\"}") == .Failed { kind: .RateLimit, retryable: true }
+    assert aigi_feed_check(mut st_rl, "", "") == .Failed { kind: .RateLimit, retryable: true }
+    assert aigi_feed_check(mut st_rl, "done", "[DONE]") == .Failed { kind: .RateLimit, retryable: true }
+    assert aigi_finish_check(mut st_rl, .RequireReason) == .Failed { kind: .RateLimit, retryable: true }
+    assert aigi_finish_check(mut st_rl, .AllowPartial) == .Failed { kind: .RateLimit, retryable: true }
+
+    let st_ctx = google_interactions_state_new()
+    assert aigi_feed_check(mut st_ctx, "error", "{\"event_type\":\"error\",\"error\":\"prompt is too long\"}") == .Failed { kind: .ContextOverflow, retryable: false }
+
+    let st_bare = google_interactions_state_new()
+    assert aigi_feed_check(mut st_bare, "error", "{\"event_type\":\"error\"}") == .Failed { kind: .ProviderUnknown, retryable: true }
+
+    let st_rec = google_interactions_state_new()
+    assert aigi_feed_check(mut st_rec, "error", "{\"event_type\":\"error\",\"error\":{\"code\":\"malformed_function_call\",\"message\":\"bad tool\"}}") == .Failed { kind: .IncompleteStream, retryable: true }
+
+    let st_rec2 = google_interactions_state_new()
+    assert aigi_feed_check(mut st_rec2, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"failed\",\"errors\":[{\"code\":\"malformed-tool-call\",\"message\":\"retry me\"}]}}") == .Failed { kind: .IncompleteStream, retryable: true }
+    assert st_rec2.finish_reason == .Some(.Error) && st_rec2.raw_finish == "failed"
+
+    let st_inv = google_interactions_state_new()
+    assert aigi_feed_check(mut st_inv, "error", "{\"event_type\":\"error\",\"error\":{\"code\":\"missing_thought_signature\",\"message\":\"missing sig\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_cf = google_interactions_state_new()
+    assert aigi_feed_check(mut st_cf, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"failed\",\"errors\":[{\"code\":\"prohibited_content\",\"message\":\"blocked\"}]}}") == .Failed { kind: .ContentFilter, retryable: false }
+
+    let st_cf_pref = google_interactions_state_new()
+    assert aigi_feed_check(mut st_cf_pref, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"failed\",\"errors\":[{\"code\":\"google.rpc/prohibited-content\",\"message\":\"blocked\"}]}}") == .Failed { kind: .ContentFilter, retryable: false }
+
+    let st_cf_err = google_interactions_state_new()
+    assert aigi_feed_check(mut st_cf_err, "error", "{\"event_type\":\"error\",\"error\":{\"code\":\"reasons/model-armor\",\"message\":\"blocked\"}}") == .Failed { kind: .ContentFilter, retryable: false }
+
+    let st_srv = google_interactions_state_new()
+    assert aigi_feed_check(mut st_srv, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"failed\",\"errors\":[{\"message\":\"first\"},{\"code\":\"RESOURCE_EXHAUSTED\",\"message\":\"second\"}]}}") == .Failed { kind: .ProviderInternal, retryable: true }
+    let srv_msg: str = ""
+    if st_srv.lifecycle is .Failed { err: e } {
+        srv_msg = e.message.clone()
+    }
+    assert srv_msg == "first\nsecond"
+
+    let st_can = google_interactions_state_new()
+    assert aigi_feed_check(mut st_can, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"cancelled\"}}") == .Failed { kind: .ProviderUnknown, retryable: true }
+    assert st_can.finish_reason == .Some(.Error) && st_can.raw_finish == "cancelled"
+
+    let st_ovf = google_interactions_state_new()
+    assert aigi_feed_check(mut st_ovf, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\",\"usage\":{\"total_output_tokens\":18446744073709551615,\"total_thought_tokens\":1}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert st_ovf.usage_state.usage.output_tokens == 0u64 && st_ovf.usage_state.usage.total_tokens == 0u64
+    assert aigi_finish_check(mut st_ovf, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Validation & unknown event handling + header event_type fallback + no double-count on status_update.
+    let st_ok = google_interactions_state_new()
+    assert aigi_feed_check(mut st_ok, "ping", "{\"event_type\":\"ping\"}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_ok, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"status\":\"in_progress\",\"usage\":{\"total_input_tokens\":10,\"total_output_tokens\":2,\"total_thought_tokens\":5}}") == .Ok { count: 0u64 }
+    let ev_hdr: Vec<StreamEvent> = google_interactions_feed_data(mut st_ok, "step.start", "{\"index\":0,\"step\":{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}")?
+    assert aigi_join_text(ev_hdr) == "hi"
+    assert aigi_feed_check(mut st_ok, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\",\"usage\":{\"total_output_tokens\":8}}}") == .Ok { count: 0u64 }
+    let ok_fin: AigiFinishSummary = aigi_finish_info(google_interactions_finish(mut st_ok)?)
+    assert ok_fin.usage.input_tokens == 10u64 && ok_fin.usage.reasoning_tokens == 5u64 && ok_fin.usage.output_tokens == 13u64 && ok_fin.usage.total_tokens == 23u64
+
+    let st_notype = google_interactions_state_new()
+    assert aigi_feed_check(mut st_notype, "", "{}") == .Failed { kind: .InvalidOutput, retryable: false }
+    let st_orphan_d = google_interactions_state_new()
+    assert aigi_feed_check(mut st_orphan_d, "step.delta", "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"x\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    let st_orphan_s = google_interactions_state_new()
+    assert aigi_feed_check(mut st_orphan_s, "step.stop", "{\"event_type\":\"step.stop\",\"index\":0}") == .Failed { kind: .InvalidOutput, retryable: false }
+    let st_bad_json = google_interactions_state_new()
+    assert aigi_feed_check(mut st_bad_json, "step.start", "{not-json") == .Failed { kind: .InvalidOutput, retryable: false }
+}
+
+test "google interactions enforces terminal sealing, continuation, incomplete, and partial finish" {
+    let st = google_interactions_state_new()
+    assert aigi_feed_check(mut st, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st, "step.delta", "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"ok\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\",\"usage\":{\"total_input_tokens\":10,\"total_output_tokens\":5}}}") == .Ok { count: 0u64 }
+
+    assert aigi_feed_check(mut st, "done", "[DONE]") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st, "step.delta", "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"late\"}}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st, "error", "{\"event_type\":\"error\",\"error\":\"boom\"}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st, "step.start", "{not-json") == .Ok { count: 0u64 }
+
+    let fin_evs: Vec<StreamEvent> = google_interactions_finish(mut st)?
+    assert aigi_count_kind(fin_evs, "t-end") == 1u64
+    assert aigi_count_kind(fin_evs, "finish") == 1u64
+    let fin: AigiFinishSummary = aigi_finish_info(fin_evs)
+    assert fin.reason == .Some(.Stop) && fin.raw == "completed" && fin.usage.total_tokens == 15u64
+    assert google_interactions_finish(mut st)?.len() == 0u64
+
+    // requires_continuation does not seal.
+    let st_cont = google_interactions_state_new()
+    assert aigi_feed_check(mut st_cont, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_continuation\",\"continuation_token\":\"tok_1\",\"usage\":{\"total_input_tokens\":12,\"total_output_tokens\":3}}}") == .Ok { count: 0u64 }
+    assert !stream_is_sealed(st_cont.lifecycle) && st_cont.continuation_token == .Some("tok_1")
+    assert aigi_finish_check(mut st_cont, .RequireReason) == .Failed { kind: .IncompleteStream, retryable: true }
+    assert aigi_feed_check(mut st_cont, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\"}}") == .Ok { count: 1u64 }
+    assert aigi_finish_info(google_interactions_finish(mut st_cont)?).reason == .Some(.Stop)
+
+    // incomplete maps to Length and suppresses buffered tool calls.
+    let st_inc = google_interactions_state_new()
+    assert aigi_feed_check(mut st_inc, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"read\",\"arguments\":{\"p\":\"a\"}}}") == .Ok { count: 3u64 }
+    assert aigi_feed_check(mut st_inc, "step.stop", "{\"event_type\":\"step.stop\",\"index\":0}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_inc, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"incomplete\"}}") == .Ok { count: 0u64 }
+    let inc_evs: Vec<StreamEvent> = google_interactions_finish(mut st_inc)?
+    assert aigi_count_kind(inc_evs, "ti-end") == 0u64
+    assert aigi_count_kind(inc_evs, "tool-call") == 0u64
+    let inc_f: AigiFinishSummary = aigi_finish_info(inc_evs)
+    assert inc_f.reason == .Some(.Length) && inc_f.raw == "incomplete"
+
+    // Partial finish closes open blocks, suppresses buffered tools, seals, and is idempotent.
+    let st_p = google_interactions_state_new()
+    assert aigi_feed_check(mut st_p, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"thought\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_p, "step.start", "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"model_output\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_p, "step.start", "{\"event_type\":\"step.start\",\"index\":2,\"step\":{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"read\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_p, "done", "[DONE]") == .Ok { count: 0u64 }
+    assert aigi_finish_check(mut st_p, .RequireReason) == .Failed { kind: .IncompleteStream, retryable: true }
+    let p_evs: Vec<StreamEvent> = google_interactions_finish_partial(mut st_p)?
+    assert aigi_count_kind(p_evs, "r-end") == 1u64
+    assert aigi_count_kind(p_evs, "t-end") == 1u64
+    assert aigi_count_kind(p_evs, "ti-end") == 0u64
+    assert aigi_count_kind(p_evs, "tool-call") == 0u64
+    assert aigi_count_kind(p_evs, "finish") == 1u64
+    assert aigi_finish_info(p_evs).reason == .Some(.Stop)
+    assert aigi_feed_check(mut st_p, "step.delta", "{\"event_type\":\"step.delta\",\"index\":1,\"delta\":{\"type\":\"text\",\"text\":\"after\"}}") == .Ok { count: 0u64 }
+    assert google_interactions_finish_partial(mut st_p)?.len() == 0u64
+
+    let st_pa = google_interactions_state_new()
+    assert aigi_feed_check(mut st_pa, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"read\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_pa, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_action\"}}") == .Ok { count: 0u64 }
+    let pa_evs: Vec<StreamEvent> = google_interactions_finish_partial(mut st_pa)?
+    assert aigi_count_kind(pa_evs, "ti-end") == 0u64
+    assert aigi_count_kind(pa_evs, "tool-call") == 0u64
+}
+
+test "google interactions combines continuation usage and validates tool JSON" {
+    let st_u = google_interactions_state_new()
+    assert aigi_feed_check(mut st_u, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"status\":\"in_progress\",\"continuation_token\":\"older\",\"usage\":{\"total_input_tokens\":7,\"total_output_tokens\":1}}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_u, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_continuation\",\"continuation_token\":\"next-hop\",\"usage\":{\"total_input_tokens\":10,\"total_cached_tokens\":3,\"total_output_tokens\":3,\"total_thought_tokens\":4,\"total_tokens\":17}}}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_u, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"final-hop\",\"status\":\"completed\",\"usage\":{\"total_input_tokens\":17,\"total_cached_tokens\":10,\"total_output_tokens\":4,\"total_thought_tokens\":2,\"total_tokens\":99}}}") == .Ok { count: 1u64 }
+    let u: Usage = aigi_finish_info(google_interactions_finish(mut st_u)?).usage
+    assert u.input_tokens == 10u64
+    assert u.cache_read_tokens == 3u64
+    assert u.output_tokens == 13u64
+    assert u.reasoning_tokens == 6u64
+    assert u.total_tokens == 23u64
+
+    // First-hop missing cache stays 0 instead of adopting hop-2 cached count; hop-2 mid-hop update does not double-count.
+    let st_u2 = google_interactions_state_new()
+    assert aigi_feed_check(mut st_u2, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_continuation\",\"usage\":{\"total_input_tokens\":12,\"total_output_tokens\":3}}}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_u2, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"status\":\"in_progress\",\"usage\":{\"total_input_tokens\":20,\"total_cached_tokens\":9,\"total_output_tokens\":1,\"total_thought_tokens\":1}}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_u2, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\",\"usage\":{\"total_input_tokens\":20,\"total_cached_tokens\":9,\"total_output_tokens\":4,\"total_thought_tokens\":2}}}") == .Ok { count: 1u64 }
+    let u2: Usage = aigi_finish_info(google_interactions_finish(mut st_u2)?).usage
+    assert u2.input_tokens == 12u64 && u2.cache_read_tokens == 0u64 && u2.output_tokens == 9u64 && u2.reasoning_tokens == 2u64 && u2.total_tokens == 21u64
+
+    let st_bad = google_interactions_state_new()
+    assert aigi_feed_check(mut st_bad, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"search\"}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_bad, "step.delta", "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"{\\\"q\\\":\\\"partial\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_bad, "step.stop", "{\"event_type\":\"step.stop\",\"index\":0}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_bad, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_action\"}}") == .Ok { count: 0u64 }
+    assert aigi_finish_check(mut st_bad, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_bad, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aigi_finish_check(mut st_bad, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+}
+
+priv fn check_interaction_encode_err(
+    req: Request,
+    opts: GoogleInteractionsOptions,
+) -> Option<ErrorKind> {
+    try {
+        let _ = google_interactions_encode_request(req, opts)?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+}
+
+test "google interactions discards unclosed tool calls at interaction.completed" {
+    let start_fc = "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"call_1\",\"name\":\"lookup\",\"arguments\":{}}}"
+    let delta_fc = "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"{\\\"query\\\":\\\"wea\"}}"
+    let done_inc = "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"incomplete\"}}"
+
+    let st_inc = google_interactions_state_new()
+    let inc_evs = Vec.new<StreamEvent>()
+    aigi_push_all(mut inc_evs, google_interactions_feed_data(mut st_inc, "step.start", start_fc)?)
+    aigi_push_all(mut inc_evs, google_interactions_feed_data(mut st_inc, "step.delta", delta_fc)?)
+    aigi_push_all(
+        mut inc_evs,
+        google_interactions_feed_data(mut st_inc, "interaction.completed", done_inc)?,
+    )
+    aigi_push_all(mut inc_evs, google_interactions_finish(mut st_inc)?)
+    assert aigi_count_kind(inc_evs, "ti-end") == 0u64
+    assert aigi_count_kind(inc_evs, "tool-call") == 0u64
+    assert aigi_count_kind(inc_evs, "tool-input-error") == 0u64
+    let inc_fin = aigi_finish_info(inc_evs)
+    assert inc_fin.reason == .Some(.Length) && inc_fin.raw == "incomplete"
+
+    // Unclosed-only call must not promote status=completed to ToolCalls or fail on partial JSON.
+    let done_ok = "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_2\",\"status\":\"completed\"}}"
+    let st_ok = google_interactions_state_new()
+    let ok_evs = Vec.new<StreamEvent>()
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "step.start", start_fc)?)
+    aigi_push_all(mut ok_evs, google_interactions_feed_data(mut st_ok, "step.delta", delta_fc)?)
+    aigi_push_all(
+        mut ok_evs,
+        google_interactions_feed_data(mut st_ok, "interaction.completed", done_ok)?,
+    )
+    aigi_push_all(mut ok_evs, google_interactions_finish(mut st_ok)?)
+    assert aigi_count_kind(ok_evs, "ti-end") == 0u64
+    assert aigi_count_kind(ok_evs, "tool-call") == 0u64
+    assert aigi_count_kind(ok_evs, "tool-input-error") == 0u64
+    let ok_fin = aigi_finish_info(ok_evs)
+    assert ok_fin.reason == .Some(.Stop) && ok_fin.raw == "completed"
+
+    // Mixed closed + unclosed: only the closed call is emitted and promotes completed.
+    let start_ok = "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"function_call\",\"id\":\"call_2\",\"name\":\"ping\",\"arguments\":{\"x\":1}}}"
+    let stop_ok = "{\"event_type\":\"step.stop\",\"index\":1}"
+    let st_mix = google_interactions_state_new()
+    let mix_evs = Vec.new<StreamEvent>()
+    aigi_push_all(mut mix_evs, google_interactions_feed_data(mut st_mix, "step.start", start_fc)?)
+    aigi_push_all(mut mix_evs, google_interactions_feed_data(mut st_mix, "step.delta", delta_fc)?)
+    aigi_push_all(mut mix_evs, google_interactions_feed_data(mut st_mix, "step.start", start_ok)?)
+    aigi_push_all(mut mix_evs, google_interactions_feed_data(mut st_mix, "step.stop", stop_ok)?)
+    aigi_push_all(
+        mut mix_evs,
+        google_interactions_feed_data(mut st_mix, "interaction.completed", done_ok)?,
+    )
+    aigi_push_all(mut mix_evs, google_interactions_finish(mut st_mix)?)
+    assert aigi_count_kind(mix_evs, "ti-end") == 1u64
+    assert aigi_count_kind(mix_evs, "tool-call") == 1u64
+    assert aigi_nth_tool_call(mix_evs, 0u64).id == "call_2"
+    assert aigi_finish_info(mix_evs).reason == .Some(.ToolCalls)
+
+    // requires_continuation discards pending tools and releases their IDs while keeping closed ones.
+    let cont_ev = "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_continuation\",\"continuation_token\":\"tok_2\"}}"
+    let done_act = "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_action\"}}"
+    let hop_open = "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c_open\",\"name\":\"drop\"}}"
+    let hop_keep = "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"function_call\",\"id\":\"c_keep\",\"name\":\"keep\",\"arguments\":{\"n\":1}}}"
+    let hop_retry = "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c_open\",\"name\":\"retry\",\"arguments\":{\"n\":2}}}"
+    let stop_0 = "{\"event_type\":\"step.stop\",\"index\":0}"
+    let st_hop = google_interactions_state_new()
+    let hop_evs = Vec.new<StreamEvent>()
+    aigi_push_all(mut hop_evs, google_interactions_feed_data(mut st_hop, "step.start", hop_open)?)
+    aigi_push_all(mut hop_evs, google_interactions_feed_data(mut st_hop, "step.start", hop_keep)?)
+    aigi_push_all(mut hop_evs, google_interactions_feed_data(mut st_hop, "step.stop", stop_ok)?)
+    aigi_push_all(
+        mut hop_evs,
+        google_interactions_feed_data(mut st_hop, "interaction.completed", cont_ev)?,
+    )
+    aigi_push_all(mut hop_evs, google_interactions_feed_data(mut st_hop, "step.start", hop_retry)?)
+    aigi_push_all(mut hop_evs, google_interactions_feed_data(mut st_hop, "step.stop", stop_0)?)
+    aigi_push_all(
+        mut hop_evs,
+        google_interactions_feed_data(mut st_hop, "interaction.completed", done_act)?,
+    )
+    aigi_push_all(mut hop_evs, google_interactions_finish(mut st_hop)?)
+    assert aigi_count_kind(hop_evs, "tool-call") == 2u64
+    let h0 = aigi_nth_tool_call(hop_evs, 0u64)
+    let h1 = aigi_nth_tool_call(hop_evs, 1u64)
+    assert h0.id == "c_keep" && h0.name == "keep"
+    assert h1.id == "c_open" && h1.name == "retry"
+
+    // A stray stop in the next hop cannot close an abandoned tool, and closed IDs stay reserved.
+    let st_stray = google_interactions_state_new()
+    let _ = google_interactions_feed_data(mut st_stray, "step.start", hop_open)?
+    let _ = google_interactions_feed_data(mut st_stray, "interaction.completed", cont_ev)?
+    assert aigi_feed_check(mut st_stray, "step.stop", stop_0) == .Failed {
+        kind: .InvalidOutput,
+        retryable: false,
+    }
+
+    let st_dup = google_interactions_state_new()
+    let hop_dup = "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c_keep\",\"name\":\"dup\"}}"
+    let _ = google_interactions_feed_data(mut st_dup, "step.start", hop_open)?
+    let _ = google_interactions_feed_data(mut st_dup, "step.start", hop_keep)?
+    let _ = google_interactions_feed_data(mut st_dup, "step.stop", stop_ok)?
+    let _ = google_interactions_feed_data(mut st_dup, "interaction.completed", cont_ev)?
+    assert aigi_feed_check(mut st_dup, "step.start", hop_dup) == .Failed {
+        kind: .InvalidOutput,
+        retryable: false,
+    }
+}
+
+test "google interactions encodes text, system, store, tier, and previous_interaction_id" {
+    let base_req = Request {
+        model: "test-gemini",
+        system: "Be brief.",
+        messages: [
+            Message { role: .System, parts: [.Text { text: "Use plain text." }] },
+            Message {
+                role: .User,
+                parts: [.Text { text: "Hello " }, .Text { text: "world" }],
+            },
+        ],
+        service_tier: "standard",
+    }
+    let body = google_interactions_encode_request(base_req, GoogleInteractionsOptions {})?
+    let root = std.json.decode<std.json.Value>(body)?
+    assert json_str(root, "model") == .Some("test-gemini")
+    assert json_bool(root, "stream") == .Some(true)
+    assert json_bool(root, "store") == .Some(false)
+    assert json_str(root, "system_instruction") == .Some("Be brief.\nUse plain text.")
+    assert json_str(root, "service_tier") == .Some("standard")
+    assert json_get(root, "previous_interaction_id").is_none()
+    assert json_get(root, "tools").is_none()
+    assert json_get(root, "safety_settings").is_none()
+    assert ais_is_object(root.get("generation_config")?)
+
+    let inp = root.get("input")?
+    assert ais_opt_at(inp, 1u64).is_none()
+    let s0 = inp.at(0u64)?
+    assert json_str(s0, "type") == .Some("user_input")
+    let c = s0.get("content")?
+    assert json_str(c.at(0u64)?, "text") == .Some("Hello ")
+    assert json_str(c.at(1u64)?, "text") == .Some("world")
+
+    // req.store is honored when opts.store is None; opts.store and opts.service_tier override req.
+    let req_store = Request {
+        model: "test-gemini",
+        messages: [Message { role: .User, parts: [.Text { text: "Hi" }] }],
+        store: .Some(true),
+        service_tier: "standard",
+    }
+    let b_req = google_interactions_encode_request(req_store, GoogleInteractionsOptions {})?
+    let r_req = std.json.decode<std.json.Value>(b_req)?
+    assert json_bool(r_req, "store") == .Some(true)
+
+    let opts_over = GoogleInteractionsOptions {
+        previous_interaction_id: "int_prev_1",
+        store: .Some(false),
+        service_tier: "priority",
+    }
+    let b_over = google_interactions_encode_request(req_store, opts_over)?
+    let r_over = std.json.decode<std.json.Value>(b_over)?
+    assert json_bool(r_over, "store") == .Some(false)
+    assert json_bool(r_over, "stream") == .Some(true)
+    assert json_str(r_over, "previous_interaction_id") == .Some("int_prev_1")
+    assert json_str(r_over, "service_tier") == .Some("priority")
+}
+
+test "google interactions encodes multi-turn thoughts, signatures, tool results, and system_input" {
+    let req = Request {
+        model: "test-gemini",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "Weather?" }] },
+            Message {
+                role: .Assistant,
+                parts: [
+                    .Reasoning { text: "Check city.", signature: .Some("sig_t1") },
+                    .ToolCall {
+                        id: "c1",
+                        name: "get_weather",
+                        arguments_json: "{\"city\":\"Paris\"}",
+                    },
+                    .ToolCall {
+                        id: "c2",
+                        name: "get_time",
+                        arguments_json: "",
+                        thought_signature: .Some("sig_c2"),
+                    },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [
+                    .ToolResult {
+                        call_id: "c1",
+                        tool_name: "get_weather",
+                        content: "{\"temp\":22}",
+                    },
+                    .ToolResult {
+                        call_id: "c2",
+                        tool_name: "get_time",
+                        content: "{\"err\":\"boom\"}",
+                        is_error: true,
+                    },
+                ],
+            },
+            Message { role: .System, parts: [.Text { text: "Reply in French." }] },
+            Message {
+                role: .Assistant,
+                parts: [
+                    .Text { text: "Checking" },
+                    .Reasoning {
+                        text: "",
+                        signature: .Some("foreign_sig"),
+                        protocol: "anthropic",
+                    },
+                    .ToolCall { id: "c3", name: "ping", arguments_json: "{}" },
+                    .Text { text: "Done" },
+                ],
+            },
+            Message { role: .System, parts: [.Text { text: "Add tag." }] },
+            Message { role: .User, parts: [.Text { text: "Thanks" }] },
+        ],
+    }
+    let body = google_interactions_encode_request(
+        req,
+        GoogleInteractionsOptions { system_updates: true },
+    )?
+    let inp = std.json.decode<std.json.Value>(body)?.get("input")?
+
+    // 0: user_input, 1: thought(sig_t1), 2: fc(c1, no sig since thought signed), 3: fc(c2, sig_c2)
+    let th1 = inp.at(1u64)?
+    assert json_str(th1, "type") == .Some("thought")
+    assert json_str(th1, "signature") == .Some("sig_t1")
+    assert json_str(th1.get("summary")?.at(0u64)?, "text") == .Some("Check city.")
+
+    let fc1 = inp.at(2u64)?
+    assert json_str(fc1, "type") == .Some("function_call")
+    assert json_str(fc1, "id") == .Some("c1")
+    assert json_str(fc1.get("arguments")?, "city") == .Some("Paris")
+    assert json_get(fc1, "signature").is_none()
+
+    let fc2 = inp.at(3u64)?
+    assert json_str(fc2, "signature") == .Some("sig_c2")
+    assert ais_is_object(fc2.get("arguments")?)
+
+    // 4: function_result object (no is_error), 5: function_result error (string + is_error: true)
+    let fr1 = inp.at(4u64)?
+    assert json_str(fr1, "type") == .Some("function_result")
+    assert json_str(fr1, "call_id") == .Some("c1")
+    assert json_str(fr1, "name") == .Some("get_weather")
+    assert json_u64(fr1.get("result")?, "temp") == .Some(22u64)
+    assert json_get(fr1, "is_error").is_none()
+
+    let fr2 = inp.at(5u64)?
+    assert json_str(fr2, "result") == .Some("{\"err\":\"boom\"}")
+    assert json_bool(fr2, "is_error") == .Some(true)
+
+    // 6..8: mid-tool-loop system_input wrapped with model_output("…") and user_input("Continue.")
+    assert json_str(inp.at(6u64)?, "type") == .Some("model_output")
+    assert json_str(inp.at(6u64)?.get("content")?.at(0u64)?, "text") == .Some("…")
+    assert json_str(inp.at(7u64)?, "type") == .Some("system_input")
+    assert json_str(inp.at(7u64)?.get("content")?.at(0u64)?, "text") == .Some("Reply in French.")
+    assert json_str(inp.at(8u64)?, "type") == .Some("user_input")
+    assert json_str(inp.at(8u64)?.get("content")?.at(0u64)?, "text") == .Some("Continue.")
+
+    // 9: model_output, 10: thought (foreign sig dropped), 11: fc(c3, skip validator), 12: model_output
+    assert json_str(inp.at(9u64)?, "type") == .Some("model_output")
+    let th2 = inp.at(10u64)?
+    assert json_get(th2, "signature").is_none()
+    assert json_get(th2, "summary").is_none()
+    let fc3 = inp.at(11u64)?
+    assert json_str(fc3, "signature") == .Some("skip_thought_signature_validator")
+    assert json_str(inp.at(12u64)?, "type") == .Some("model_output")
+
+    // 13: system_input placed directly before 14: user_input
+    assert json_str(inp.at(13u64)?, "type") == .Some("system_input")
+    assert json_str(inp.at(13u64)?.get("content")?.at(0u64)?, "text") == .Some("Add tag.")
+    assert json_str(inp.at(14u64)?, "type") == .Some("user_input")
+    assert json_str(inp.at(14u64)?.get("content")?.at(0u64)?, "text") == .Some("Thanks")
+    assert ais_opt_at(inp, 15u64).is_none()
+}
+
+test "google interactions gates system_updates, continuation updates, signatures, and tool payloads" {
+    // Without system_updates, mid-conversation system messages wrap in place as user_input text.
+    let wrap_req = Request {
+        model: "test-gemini",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "One." }] },
+            Message { role: .Assistant, parts: [.Text { text: "Done." }] },
+            Message { role: .System, parts: [.Text { text: "Reply <b>&</b> fast." }] },
+            Message { role: .User, parts: [.Text { text: "Two." }] },
+        ],
+    }
+    let wrap_inp = std.json.decode<std.json.Value>(
+        google_interactions_encode_request(wrap_req, GoogleInteractionsOptions {})?,
+    )?.get("input")?
+    assert json_str(wrap_inp.at(0u64)?, "type") == .Some("user_input")
+    assert json_str(wrap_inp.at(1u64)?, "type") == .Some("model_output")
+    assert json_str(wrap_inp.at(2u64)?, "type") == .Some("user_input")
+    assert json_str(wrap_inp.at(2u64)?.get("content")?.at(0u64)?, "text")
+        == .Some("<system-update>\nReply &lt;b&gt;&amp;&lt;/b&gt; fast.\n</system-update>")
+    assert json_str(wrap_inp.at(3u64)?, "type") == .Some("user_input")
+    assert ais_opt_at(wrap_inp, 4u64).is_none()
+
+    // Leading .System on a previous_interaction_id continuation stays in input, not system_instruction.
+    let cont_req = Request {
+        model: "test-gemini",
+        system: "Base.",
+        messages: [
+            Message { role: .System, parts: [.Text { text: "Reply in French." }] },
+            Message { role: .User, parts: [.Text { text: "Two." }] },
+        ],
+    }
+    let cont_native = std.json.decode<std.json.Value>(
+        google_interactions_encode_request(
+            cont_req,
+            GoogleInteractionsOptions {
+                previous_interaction_id: "int_2",
+                system_updates: true,
+            },
+        )?,
+    )?
+    assert json_str(cont_native, "system_instruction") == .Some("Base.")
+    let cn_inp = cont_native.get("input")?
+    assert json_str(cn_inp.at(0u64)?, "type") == .Some("system_input")
+    assert json_str(cn_inp.at(0u64)?.get("content")?.at(0u64)?, "text")
+        == .Some("Reply in French.")
+    assert json_str(cn_inp.at(1u64)?, "type") == .Some("user_input")
+    assert json_str(cn_inp.at(1u64)?.get("content")?.at(0u64)?, "text") == .Some("Two.")
+    assert ais_opt_at(cn_inp, 2u64).is_none()
+
+    let cont_wrapped = std.json.decode<std.json.Value>(
+        google_interactions_encode_request(
+            cont_req,
+            GoogleInteractionsOptions { previous_interaction_id: "int_2" },
+        )?,
+    )?
+    assert json_str(cont_wrapped, "system_instruction") == .Some("Base.")
+    let cw_inp = cont_wrapped.get("input")?
+    assert json_str(cw_inp.at(0u64)?, "type") == .Some("user_input")
+    assert json_str(cw_inp.at(0u64)?.get("content")?.at(0u64)?, "text")
+        == .Some("<system-update>\nReply in French.\n</system-update>")
+    assert json_str(cw_inp.at(1u64)?, "type") == .Some("user_input")
+    assert ais_opt_at(cw_inp, 2u64).is_none()
+
+    // Signature isolation (drop "google", keep "google-interactions"), non-object tool args,
+    // and text-only structured tool results preserved as an array.
+    let sig_req = Request {
+        model: "test-gemini",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [
+                    .Reasoning {
+                        text: "",
+                        signature: .Some("gen_sig"),
+                        protocol: "google",
+                    },
+                    .ToolCall { id: "c_g", name: "ping", arguments_json: "[1, 2]" },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [
+                    .ToolResult {
+                        call_id: "c_g",
+                        tool_name: "ping",
+                        parts: [.Text { text: "one" }, .Text { text: "two" }],
+                    },
+                ],
+            },
+            Message {
+                role: .Assistant,
+                parts: [
+                    .Reasoning {
+                        text: "",
+                        signature: .Some("int_sig"),
+                        protocol: "google-interactions",
+                    },
+                    .ToolCall { id: "c_i", name: "pong", arguments_json: "\"raw\"" },
+                ],
+            },
+        ],
+    }
+    let sig_inp = std.json.decode<std.json.Value>(
+        google_interactions_encode_request(sig_req, GoogleInteractionsOptions {})?,
+    )?.get("input")?
+    assert json_get(sig_inp.at(0u64)?, "signature").is_none()
+    let fc_g = sig_inp.at(1u64)?
+    assert json_str(fc_g, "signature") == .Some("skip_thought_signature_validator")
+    let fc_g_args = fc_g.get("arguments")?
+    assert ais_is_list(fc_g_args)
+    assert std.json.encode<std.json.Value>(fc_g_args) == "[1,2]"
+
+    let tr_parts = sig_inp.at(2u64)?.get("result")?
+    assert ais_is_list(tr_parts)
+    assert json_str(tr_parts.at(0u64)?, "type") == .Some("text")
+    assert json_str(tr_parts.at(0u64)?, "text") == .Some("one")
+    assert json_str(tr_parts.at(1u64)?, "type") == .Some("text")
+    assert json_str(tr_parts.at(1u64)?, "text") == .Some("two")
+    assert ais_opt_at(tr_parts, 2u64).is_none()
+
+    assert json_str(sig_inp.at(3u64)?, "signature") == .Some("int_sig")
+    let fc_i = sig_inp.at(4u64)?
+    assert json_get(fc_i, "signature").is_none()
+    assert json_str(fc_i, "arguments") == .Some("raw")
+
+    // Malformed tool call arguments are rejected instead of replaced with {}.
+    let bad_args = Request {
+        model: "test-gemini",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "c_bad", name: "ping", arguments_json: "{bad" }],
+            },
+        ],
+    }
+    assert check_interaction_encode_err(bad_args, GoogleInteractionsOptions {}) == .Some(.InvalidRequest)
+}
+
+test "google interactions encodes tools, tool_choice, safety_settings, and generation_config" {
+    let req = Request {
+        model: "test-gemini",
+        messages: [Message { role: .User, parts: [.Text { text: "Go" }] }],
+        tools: [
+            ToolDef {
+                name: "get_weather",
+                description: "Weather lookup",
+                parameters_json: "{\"type\":\"object\"}",
+            },
+        ],
+        tool_choice: .Some(.Named { name: "get_weather" }),
+        max_tokens: .Some(2048u64),
+        temperature_raw: .Some("0.5"),
+        top_p_raw: .Some("0.9"),
+        seed: .Some(42u64),
+        stop_sequences: ["END", "STOP"],
+        reasoning: .Some(RequestReasoning { level: "low", effort: "minimal" }),
+    }
+    let opts = GoogleInteractionsOptions {
+        thinking_level: "high",
+        thinking_summaries: "auto",
+        safety_settings: [
+            GoogleInteractionsSafetySetting {
+                category: "HARM_CATEGORY_HATE_SPEECH",
+                threshold: "BLOCK_MEDIUM_AND_ABOVE",
+            },
+            GoogleInteractionsSafetySetting {
+                category: "HARASSMENT",
+                threshold: "OFF",
+            },
+        ],
+    }
+    let root = std.json.decode<std.json.Value>(google_interactions_encode_request(req, opts)?)?
+
+    let t0 = root.get("tools")?.at(0u64)?
+    assert json_str(t0, "type") == .Some("function")
+    assert json_str(t0, "name") == .Some("get_weather")
+    assert json_str(t0, "description") == .Some("Weather lookup")
+    assert json_str(t0.get("parameters")?, "type") == .Some("object")
+
+    let ss = root.get("safety_settings")?
+    assert json_str(ss.at(0u64)?, "type") == .Some("hate_speech")
+    assert json_str(ss.at(0u64)?, "threshold") == .Some("block_medium_and_above")
+    assert json_get(ss.at(0u64)?, "category").is_none()
+    assert json_str(ss.at(1u64)?, "type") == .Some("harassment")
+    assert json_str(ss.at(1u64)?, "threshold") == .Some("off")
+
+    let gc = root.get("generation_config")?
+    assert json_u64(gc, "max_output_tokens") == .Some(2048u64)
+    assert json_f64(gc, "temperature") == .Some(0.5)
+    assert json_f64(gc, "top_p") == .Some(0.9)
+    assert json_u64(gc, "seed") == .Some(42u64)
+    assert ais_opt_str_value(gc.get("stop_sequences")?.at(0u64)?) == .Some("END")
+    assert ais_opt_str_value(gc.get("stop_sequences")?.at(1u64)?) == .Some("STOP")
+    assert json_str(gc, "thinking_level") == .Some("high")
+    assert json_str(gc, "thinking_summaries") == .Some("auto")
+    let allowed = gc.get("tool_choice")?.get("allowed_tools")?
+    assert json_str(allowed, "mode") == .Some("any")
+    assert ais_opt_str_value(allowed.get("tools")?.at(0u64)?) == .Some("get_weather")
+
+    // Remaining tool_choice variants and thinking_level fallbacks (level -> effort -> disabled).
+    let r_auto = Request {
+        model: "test-gemini",
+        messages: [],
+        tool_choice: .Some(.Auto),
+        reasoning: .Some(RequestReasoning { level: "medium", effort: "low" }),
+    }
+    let gc_auto = std.json.decode<std.json.Value>(
+        google_interactions_encode_request(r_auto, GoogleInteractionsOptions {})?,
+    )?.get("generation_config")?
+    assert json_str(gc_auto, "tool_choice") == .Some("auto")
+    assert json_str(gc_auto, "thinking_level") == .Some("medium")
+
+    let r_none = Request {
+        model: "test-gemini",
+        messages: [],
+        tool_choice: .Some(.Disabled),
+        reasoning: .Some(RequestReasoning { effort: "low" }),
+    }
+    let gc_none = std.json.decode<std.json.Value>(
+        google_interactions_encode_request(r_none, GoogleInteractionsOptions {})?,
+    )?.get("generation_config")?
+    assert json_str(gc_none, "tool_choice") == .Some("none")
+    assert json_str(gc_none, "thinking_level") == .Some("low")
+
+    let r_req = Request {
+        model: "test-gemini",
+        messages: [],
+        tool_choice: .Some(.Required),
+        reasoning: .Some(RequestReasoning { enabled: false, level: "high" }),
+    }
+    let gc_req = std.json.decode<std.json.Value>(
+        google_interactions_encode_request(r_req, GoogleInteractionsOptions {})?,
+    )?.get("generation_config")?
+    assert json_str(gc_req, "tool_choice") == .Some("any")
+    assert json_get(gc_req, "thinking_level").is_none()
+}
+
+test "google interactions encodes inline and URI media and rejects unsupported inputs" {
+    let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    let req = Request {
+        model: "test-gemini",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "AQID" } },
+                    .Media { media: MediaPart { media_type: "audio/wav", data_base64: "AQID" } },
+                    .Media {
+                        media: MediaPart {
+                            media_type: "video/mp4",
+                            url: "https://example.com/clip.mp4",
+                        },
+                    },
+                    .Media {
+                        media: MediaPart {
+                            media_type: "application/pdf",
+                            file_uri: "gs://example-bucket/doc.pdf",
+                        },
+                    },
+                    .Media {
+                        media: MediaPart {
+                            media_type: docx,
+                            file_uri: "files/abc123",
+                        },
+                    },
+                    .Media {
+                        media: MediaPart {
+                            media_type: "video/mp4",
+                            url: "gs://example-bucket/clip.mp4",
+                        },
+                    },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [
+                    .ToolResult {
+                        call_id: "c_img",
+                        tool_name: "snap",
+                        parts: [
+                            .Text { text: "ok" },
+                            .Media {
+                                media: MediaPart { media_type: "text/csv", data_base64: "YSxi" },
+                            },
+                        ],
+                    },
+                ],
+            },
+        ],
+    }
+    let inp = std.json.decode<std.json.Value>(
+        google_interactions_encode_request(req, GoogleInteractionsOptions {})?,
+    )?.get("input")?
+    let c = inp.at(0u64)?.get("content")?
+    assert json_str(c.at(0u64)?, "type") == .Some("image")
+    assert json_str(c.at(0u64)?, "data") == .Some("AQID")
+    assert json_str(c.at(0u64)?, "mime_type") == .Some("image/png")
+    assert json_str(c.at(1u64)?, "type") == .Some("audio")
+    assert json_str(c.at(2u64)?, "type") == .Some("video")
+    assert json_str(c.at(2u64)?, "uri") == .Some("https://example.com/clip.mp4")
+    assert json_str(c.at(3u64)?, "type") == .Some("document")
+    assert json_str(c.at(3u64)?, "uri") == .Some("gs://example-bucket/doc.pdf")
+    assert json_str(c.at(4u64)?, "type") == .Some("document")
+    assert json_str(c.at(4u64)?, "uri") == .Some("files/abc123")
+    assert json_str(c.at(5u64)?, "type") == .Some("video")
+    assert json_str(c.at(5u64)?, "uri") == .Some("gs://example-bucket/clip.mp4")
+
+    let tr = inp.at(1u64)?.get("result")?
+    assert json_str(tr.at(0u64)?, "type") == .Some("text")
+    assert json_str(tr.at(1u64)?, "type") == .Some("document")
+    assert json_str(tr.at(1u64)?, "mime_type") == .Some("text/csv")
+
+    // Reject unsupported top_k, frequency_penalty_raw, presence_penalty_raw.
+    let opts = GoogleInteractionsOptions {}
+    assert check_interaction_encode_err(
+        Request { model: "test-gemini", messages: [], top_k: .Some(10u64) },
+        opts,
+    ) == .Some(.InvalidRequest)
+    assert check_interaction_encode_err(
+        Request { model: "test-gemini", messages: [], frequency_penalty_raw: .Some("0.2") },
+        GoogleInteractionsOptions {},
+    ) == .Some(.InvalidRequest)
+    assert check_interaction_encode_err(
+        Request { model: "test-gemini", messages: [], presence_penalty_raw: .Some("0.1") },
+        GoogleInteractionsOptions {},
+    ) == .Some(.InvalidRequest)
+
+    // Reject unsupported document MIME, non-video http URL without file_uri, and wrong role parts.
+    let bad_mime = Request {
+        model: "test-gemini",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Media { media: MediaPart { media_type: "application/zip", data_base64: "AQID" } },
+                ],
+            },
+        ],
+    }
+    assert check_interaction_encode_err(bad_mime, GoogleInteractionsOptions {}) == .Some(.InvalidRequest)
+
+    let bad_url = Request {
+        model: "test-gemini",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Media {
+                        media: MediaPart {
+                            media_type: "image/png",
+                            url: "https://example.com/a.png",
+                        },
+                    },
+                ],
+            },
+        ],
+    }
+    assert check_interaction_encode_err(bad_url, GoogleInteractionsOptions {}) == .Some(.InvalidRequest)
+
+    let bad_gs_img = Request {
+        model: "test-gemini",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Media {
+                        media: MediaPart {
+                            media_type: "image/png",
+                            url: "gs://example-bucket/a.png",
+                        },
+                    },
+                ],
+            },
+        ],
+    }
+    assert check_interaction_encode_err(bad_gs_img, GoogleInteractionsOptions {})
+        == .Some(.InvalidRequest)
+
+    let bad_files = Vec.new<str>()
+    bad_files.push("files/")
+    bad_files.push("files//abc")
+    bad_files.push("files/a b")
+    for uri in bad_files {
+        let bad_file_req = Request {
+            model: "test-gemini",
+            messages: [
+                Message {
+                    role: .User,
+                    parts: [
+                        .Media {
+                            media: MediaPart {
+                                media_type: "application/pdf",
+                                file_uri: uri.clone(),
+                            },
+                        },
+                    ],
+                },
+            ],
+        }
+        assert check_interaction_encode_err(bad_file_req, GoogleInteractionsOptions {})
+            == .Some(.InvalidRequest)
+    }
+
+    let bad_tool_msg = Request {
+        model: "test-gemini",
+        messages: [Message { role: .Tool, parts: [.Text { text: "oops" }] }],
+    }
+    let bad_tool_err = check_interaction_encode_err(bad_tool_msg, GoogleInteractionsOptions {})
+    assert bad_tool_err == .Some(.InvalidRequest)
+}
+
+test "google interactions exposes pending_continuation only while requires_continuation is active" {
+    let st = google_interactions_state_new()
+    assert aigi_pending_continuation(st).is_none()
+
+    assert aigi_feed_check(mut st, "interaction.created", "{\"event_type\":\"interaction.created\",\"interaction\":{\"id\":\"int_0\"}}") == .Ok { count: 1u64 }
+    assert aigi_pending_continuation(st).is_none()
+
+    assert aigi_feed_check(mut st, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"interaction_id\":\"int_1\",\"status\":\"in_progress\",\"continuation_token\":\"tok_early\"}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st).is_none()
+
+    assert aigi_feed_check(mut st, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"requires_continuation\",\"continuation_token\":\"tok_1\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st) == .Some(GoogleInteractionsContinuation {
+        interaction_id: "int_1",
+        continuation_token: "tok_1",
+    })
+
+    // Strict finish fails with IncompleteStream without discarding the pending continuation.
+    assert aigi_finish_check(mut st, .RequireReason) == .Failed { kind: .IncompleteStream, retryable: true }
+    assert aigi_pending_continuation(st).is_some()
+
+    assert aigi_feed_check(mut st, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_2\",\"status\":\"completed\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st).is_none()
+    let _ = google_interactions_finish(mut st)?
+    assert aigi_pending_continuation(st).is_none()
+
+    // requires_continuation without a token does not expose a pending continuation.
+    let st_notok = google_interactions_state_new()
+    assert aigi_feed_check(mut st_notok, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_n\",\"status\":\"requires_continuation\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st_notok).is_none()
+
+    // requires_continuation without an interaction id leaves interaction_id empty; terminal failure clears it.
+    let st_fail = google_interactions_state_new()
+    assert aigi_feed_check(mut st_fail, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_continuation\",\"continuation_token\":\"tok_f\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st_fail) == .Some(GoogleInteractionsContinuation {
+        interaction_id: "",
+        continuation_token: "tok_f",
+    })
+    assert aigi_feed_check(mut st_fail, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"failed\"}}") is .Failed
+    assert aigi_pending_continuation(st_fail).is_none()
+
+    // Partial finish clears a pending continuation.
+    let st_part = google_interactions_state_new()
+    assert aigi_feed_check(mut st_part, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_p\",\"status\":\"requires_continuation\",\"continuation_token\":\"tok_p\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st_part).is_some()
+    let _ = google_interactions_finish_partial(mut st_part)?
+    assert aigi_pending_continuation(st_part).is_none()
+}
+
+test "google interactions isolates pending_continuation across continuation hops" {
+    let st = google_interactions_state_new()
+    assert aigi_feed_check(mut st, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"requires_continuation\",\"continuation_token\":\"tok_1\"}}") == .Ok { count: 0u64 }
+    let want_1 = GoogleInteractionsContinuation { interaction_id: "int_1", continuation_token: "tok_1" }
+    assert aigi_pending_continuation(st) == .Some(want_1)
+
+    // Trailing blank, [DONE], and unknown frames preserve the pending cursor.
+    assert aigi_feed_check(mut st, "message", "   ") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st, "done", "[DONE]") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st, "done", "{\"event_type\":\"done\"}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st) == .Some(GoogleInteractionsContinuation {
+        interaction_id: "int_1",
+        continuation_token: "tok_1",
+    })
+
+    // Hop-2 interaction.created clears the cursor instead of exposing a torn (int_2, tok_1).
+    assert aigi_feed_check(mut st, "interaction.created", "{\"event_type\":\"interaction.created\",\"interaction\":{\"id\":\"int_2\"}}") == .Ok { count: 1u64 }
+    assert aigi_pending_continuation(st).is_none()
+
+    // Hop-2 status_update carrying tok_2 does not arm pending_continuation on its own.
+    assert aigi_feed_check(mut st, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"interaction_id\":\"int_2\",\"status\":\"in_progress\",\"continuation_token\":\"tok_2\"}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st).is_none()
+
+    // Intervening content invalidates the earlier status_update token for a tokenless requires_continuation.
+    assert aigi_feed_check(mut st, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st, "step.delta", "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"hi\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_2\",\"status\":\"requires_continuation\"}}") == .Ok { count: 1u64 }
+    assert aigi_pending_continuation(st).is_none()
+
+    // Fresh token on hop-2 requires_continuation arms (int_2, tok_3).
+    assert aigi_feed_check(mut st, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_2\",\"status\":\"requires_continuation\",\"continuation_token\":\"tok_3\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st) == .Some(GoogleInteractionsContinuation {
+        interaction_id: "int_2",
+        continuation_token: "tok_3",
+    })
+
+    // Without interaction.created, a direct hop-3 status_update still clears the pending cursor.
+    assert aigi_feed_check(mut st, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"interaction_id\":\"int_3\",\"status\":\"in_progress\",\"continuation_token\":\"tok_4\"}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st).is_none()
+
+    // A tokenless requires_continuation with no intervening content adopts the fresh status_update token.
+    assert aigi_feed_check(mut st, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_3\",\"status\":\"requires_continuation\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st) == .Some(GoogleInteractionsContinuation {
+        interaction_id: "int_3",
+        continuation_token: "tok_4",
+    })
+
+    // Omitted, empty, or repeated token on a subsequent requires_continuation does not reuse tok_4.
+    assert aigi_feed_check(mut st, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_3\",\"status\":\"requires_continuation\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st).is_none()
+    assert aigi_feed_check(mut st, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_3\",\"status\":\"requires_continuation\",\"continuation_token\":\"\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st).is_none()
+    assert aigi_feed_check(mut st, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_3\",\"status\":\"requires_continuation\",\"continuation_token\":\"tok_4\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st).is_none()
+
+    // Hop-2 step/content frames clear the cursor so a mid-hop EOF does not report a stale continuation.
+    let st_eof = google_interactions_state_new()
+    assert aigi_feed_check(mut st_eof, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_a\",\"status\":\"requires_continuation\",\"continuation_token\":\"tok_a\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st_eof).is_some()
+    assert aigi_feed_check(mut st_eof, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}") == .Ok { count: 2u64 }
+    assert aigi_pending_continuation(st_eof).is_none()
+    assert aigi_finish_check(mut st_eof, .RequireReason) == .Failed { kind: .IncompleteStream, retryable: true }
+    assert aigi_pending_continuation(st_eof).is_none()
+
+    // An id-less next hop (with empty interaction.created or omitting created) never inherits the prior owner.
+    let st_owner = google_interactions_state_new()
+    assert aigi_feed_check(mut st_owner, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_a\",\"status\":\"requires_continuation\",\"continuation_token\":\"tok_1\"}}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_owner, "interaction.created", "{\"event_type\":\"interaction.created\",\"interaction\":{}}") == .Ok { count: 1u64 }
+    assert aigi_pending_continuation(st_owner).is_none()
+    assert aigi_feed_check(mut st_owner, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_continuation\",\"continuation_token\":\"tok_2\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st_owner) == .Some(GoogleInteractionsContinuation {
+        interaction_id: "",
+        continuation_token: "tok_2",
+    })
+
+    // Same when hop 2 omits interaction.created and goes straight to an id-less status_update or completed.
+    assert aigi_feed_check(mut st_owner, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_b\",\"status\":\"requires_continuation\",\"continuation_token\":\"tok_3\"}}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_owner, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_continuation\",\"continuation_token\":\"tok_4\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st_owner) == .Some(GoogleInteractionsContinuation {
+        interaction_id: "",
+        continuation_token: "tok_4",
+    })
+    assert aigi_feed_check(mut st_owner, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_c\",\"status\":\"requires_continuation\",\"continuation_token\":\"tok_5\"}}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_owner, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"status\":\"in_progress\",\"continuation_token\":\"tok_6\"}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_owner, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_continuation\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st_owner) == .Some(GoogleInteractionsContinuation {
+        interaction_id: "",
+        continuation_token: "tok_6",
+    })
+
+    // Empty model_output/thought step.start and stop do not invalidate a staged status_update token,
+    // whereas a signed empty thought or a function_call start does.
+    let st_empty = google_interactions_state_new()
+    assert aigi_feed_check(mut st_empty, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"interaction_id\":\"int_e\",\"status\":\"in_progress\",\"continuation_token\":\"tok_e1\"}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_empty, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\",\"content\":[]}}") == .Ok { count: 2u64 }
+    assert aigi_feed_check(mut st_empty, "step.stop", "{\"event_type\":\"step.stop\",\"index\":0}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_empty, "step.start", "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"thought\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_empty, "step.stop", "{\"event_type\":\"step.stop\",\"index\":1}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_empty, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_continuation\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st_empty) == .Some(GoogleInteractionsContinuation {
+        interaction_id: "int_e",
+        continuation_token: "tok_e1",
+    })
+
+    assert aigi_feed_check(mut st_empty, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"status\":\"in_progress\",\"continuation_token\":\"tok_e2\"}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_empty, "step.start", "{\"event_type\":\"step.start\",\"index\":2,\"step\":{\"type\":\"thought\",\"signature\":\"sig_1\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_empty, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_continuation\"}}") == .Ok { count: 1u64 }
+    assert aigi_pending_continuation(st_empty).is_none()
+
+    assert aigi_feed_check(mut st_empty, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"status\":\"in_progress\",\"continuation_token\":\"tok_e3\"}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_empty, "step.start", "{\"event_type\":\"step.start\",\"index\":3,\"step\":{\"type\":\"function_call\",\"id\":\"c_e\",\"name\":\"ping\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_empty, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_continuation\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st_empty).is_none()
+}
+
+test "google interactions assigns unique block ids on same-kind post-stop index reuse" {
+    let st = google_interactions_state_new()
+    let all: Vec<StreamEvent> = []
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.delta", "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"one\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.stop", "{\"event_type\":\"step.stop\",\"index\":0}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"thought\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.stop", "{\"event_type\":\"step.stop\",\"index\":0}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.delta", "{\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"two\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.stop", "{\"event_type\":\"step.stop\",\"index\":0}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.start", "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"thought\"}}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "step.stop", "{\"event_type\":\"step.stop\",\"index\":0}")?)
+    aigi_push_all(mut all, google_interactions_feed_data(mut st, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\"}}")?)
+    aigi_push_all(mut all, google_interactions_finish(mut st)?)
+
+    let text_starts: Vec<str> = []
+    let text_deltas: Vec<str> = []
+    let text_ends: Vec<str> = []
+    let reason_starts: Vec<str> = []
+    let reason_ends: Vec<str> = []
+    for i: u64 in 0u64..all.len() {
+        if all[i] is .TextStart { id } {
+            text_starts.push(id.clone())
+        } else if all[i] is .TextDelta { id, .. } {
+            text_deltas.push(id.clone())
+        } else if all[i] is .TextEnd { id, .. } {
+            text_ends.push(id.clone())
+        } else if all[i] is .ReasoningStart { id, .. } {
+            reason_starts.push(id.clone())
+        } else if all[i] is .ReasoningEnd { id, .. } {
+            reason_ends.push(id.clone())
+        }
+    }
+    assert text_starts.len() == 2u64 && text_starts[0u64] == "t_0" && text_starts[1u64] == "t_0_1"
+    assert text_deltas.len() == 2u64 && text_deltas[0u64] == "t_0" && text_deltas[1u64] == "t_0_1"
+    assert text_ends.len() == 2u64 && text_ends[0u64] == "t_0" && text_ends[1u64] == "t_0_1"
+    assert reason_starts.len() == 2u64 && reason_starts[0u64] == "r_0" && reason_starts[1u64] == "r_0_1"
+    assert reason_ends.len() == 2u64 && reason_ends[0u64] == "r_0" && reason_ends[1u64] == "r_0_1"
+}
+
+test "google interactions invalidates staged continuation_token when interaction_id changes" {
+    let st_none = google_interactions_state_new()
+    assert aigi_feed_check(mut st_none, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"interaction_id\":\"A\",\"status\":\"in_progress\",\"continuation_token\":\"T\"}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_none, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"B\",\"status\":\"requires_continuation\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st_none).is_none()
+
+    let st_empty = google_interactions_state_new()
+    assert aigi_feed_check(mut st_empty, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"interaction_id\":\"A\",\"status\":\"in_progress\",\"continuation_token\":\"T\"}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_empty, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"B\",\"status\":\"requires_continuation\",\"continuation_token\":\"\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st_empty).is_none()
+
+    let st_new = google_interactions_state_new()
+    assert aigi_feed_check(mut st_new, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"interaction_id\":\"A\",\"status\":\"in_progress\",\"continuation_token\":\"T\"}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_new, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"B\",\"status\":\"requires_continuation\",\"continuation_token\":\"T2\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st_new) == .Some(GoogleInteractionsContinuation {
+        interaction_id: "B",
+        continuation_token: "T2",
+    })
+
+    let st_upd = google_interactions_state_new()
+    assert aigi_feed_check(mut st_upd, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"interaction_id\":\"A\",\"status\":\"in_progress\",\"continuation_token\":\"T\"}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_upd, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"interaction_id\":\"B\",\"status\":\"in_progress\"}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_upd, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_continuation\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st_upd).is_none()
+
+    // An id-less status_update on a hop with no prior id retains its token when completed names the id.
+    let st_noid = google_interactions_state_new()
+    assert aigi_feed_check(mut st_noid, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"status\":\"in_progress\",\"continuation_token\":\"T\"}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_noid, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"A\",\"status\":\"requires_continuation\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st_noid) == .Some(GoogleInteractionsContinuation {
+        interaction_id: "A",
+        continuation_token: "T",
+    })
+
+    // When interaction.created established A, an id-less status_update token is still dropped if completed switches to B.
+    let st_created = google_interactions_state_new()
+    assert aigi_feed_check(mut st_created, "interaction.created", "{\"event_type\":\"interaction.created\",\"interaction\":{\"id\":\"A\"}}") == .Ok { count: 1u64 }
+    assert aigi_feed_check(mut st_created, "interaction.status_update", "{\"event_type\":\"interaction.status_update\",\"status\":\"in_progress\",\"continuation_token\":\"T\"}") == .Ok { count: 0u64 }
+    assert aigi_feed_check(mut st_created, "interaction.completed", "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"B\",\"status\":\"requires_continuation\"}}") == .Ok { count: 0u64 }
+    assert aigi_pending_continuation(st_created).is_none()
+}
+
+test "google interactions fails and latches named error events with empty, blank, or [DONE] payloads" {
+    let st_empty = google_interactions_state_new()
+    assert aigi_feed_check(mut st_empty, "error", "") == .Failed { kind: .ProviderUnknown, retryable: true }
+    assert aigi_finish_check(mut st_empty, .RequireReason) == .Failed { kind: .ProviderUnknown, retryable: true }
+
+    let st_ws = google_interactions_state_new()
+    assert aigi_feed_check(mut st_ws, "  ERROR ", "   ") == .Failed { kind: .ProviderUnknown, retryable: true }
+    assert aigi_finish_check(mut st_ws, .AllowPartial) == .Failed { kind: .ProviderUnknown, retryable: true }
+
+    let st_done = google_interactions_state_new()
+    assert aigi_feed_check(mut st_done, "error", "[DONE]") == .Failed { kind: .ProviderUnknown, retryable: true }
+    assert aigi_feed_check(mut st_done, "interaction.created", "{\"event_type\":\"interaction.created\",\"interaction\":{}}") == .Failed { kind: .ProviderUnknown, retryable: true }
+
+    let st_upper = google_interactions_state_new()
+    assert aigi_feed_check(mut st_upper, "ERROR", "{\"message\":\"boom\"}") == .Failed { kind: .ProviderUnknown, retryable: true }
+    assert aigi_finish_check(mut st_upper, .RequireReason) == .Failed { kind: .ProviderUnknown, retryable: true }
+
+    let st_typed = google_interactions_state_new()
+    assert aigi_feed_check(mut st_typed, "error", "{\"event_type\":\"interaction.created\",\"message\":\"boom\"}") == .Failed { kind: .ProviderUnknown, retryable: true }
+    assert aigi_finish_check(mut st_typed, .AllowPartial) == .Failed { kind: .ProviderUnknown, retryable: true }
+
+    let st_num_typ = google_interactions_state_new()
+    assert aigi_feed_check(mut st_num_typ, "error", "{\"event_type\":123,\"message\":\"boom\"}") == .Failed { kind: .ProviderUnknown, retryable: true }
+    let st_plain = google_interactions_state_new()
+    assert aigi_feed_check(mut st_plain, "error", "plain failure") == .Failed { kind: .InvalidOutput, retryable: false }
+}
+
+test "google interactions closes open text and thought blocks across requires_continuation hops" {
+    let st = google_interactions_state_new()
+    let _ = google_interactions_feed_data(
+        mut st,
+        "step.start",
+        "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"thought\",\"summary\":[{\"type\":\"text\",\"text\":\"Plan.\"}],\"signature\":\"sig_0\"}}",
+    )?
+    let _ = google_interactions_feed_data(
+        mut st,
+        "step.start",
+        "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"model_output\"}}",
+    )?
+    let _ = google_interactions_feed_data(
+        mut st,
+        "step.delta",
+        "{\"event_type\":\"step.delta\",\"index\":1,\"delta\":{\"type\":\"text\",\"text\":\"One, two\"}}",
+    )?
+
+    let cont_evs = google_interactions_feed_data(
+        mut st,
+        "interaction.completed",
+        "{\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_continuation\",\"continuation_token\":\"next-hop\"}}",
+    )?
+    assert cont_evs.len() == 2u64
+    assert cont_evs[0u64] is .ReasoningEnd
+    if cont_evs[0u64] is .ReasoningEnd { id, signature } {
+        assert id == "r_0" && signature == .Some("sig_0")
+    }
+    assert cont_evs[1u64] is .TextEnd
+    if cont_evs[1u64] is .TextEnd { id, thought_signature } {
+        assert id == "t_1" && thought_signature.is_none()
+    }
+    assert aigi_pending_continuation(st) == .Some(GoogleInteractionsContinuation {
+        interaction_id: "",
+        continuation_token: "next-hop",
+    })
+
+    // Hop 2 reuses indices 0 and 1 directly without a prior step.stop or interaction.created.
+    let hop2_r = google_interactions_feed_data(
+        mut st,
+        "step.start",
+        "{\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"thought\"}}",
+    )?
+    assert hop2_r.len() == 1u64 && (hop2_r[0u64] is .ReasoningStart)
+    if hop2_r[0u64] is .ReasoningStart { id, .. } { assert id == "r_0_1" }
+    let _ = google_interactions_feed_data(mut st, "step.stop", "{\"event_type\":\"step.stop\",\"index\":0}")?
+
+    let hop2_t = google_interactions_feed_data(
+        mut st,
+        "step.start",
+        "{\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"model_output\"}}",
+    )?
+    assert hop2_t.len() == 1u64 && (hop2_t[0u64] is .TextStart)
+    if hop2_t[0u64] is .TextStart { id } { assert id == "t_1_1" }
+    let hop2_d = google_interactions_feed_data(
+        mut st,
+        "step.delta",
+        "{\"event_type\":\"step.delta\",\"index\":1,\"delta\":{\"type\":\"text\",\"text\":\", three.\"}}",
+    )?
+    assert hop2_d.len() == 1u64 && (hop2_d[0u64] is .TextDelta)
+    if hop2_d[0u64] is .TextDelta { id, text } { assert id == "t_1_1" && text == ", three." }
+    let _ = google_interactions_feed_data(mut st, "step.stop", "{\"event_type\":\"step.stop\",\"index\":1}")?
+    let _ = google_interactions_feed_data(
+        mut st,
+        "interaction.completed",
+        "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"final-hop\",\"status\":\"completed\"}}",
+    )?
+    let fin_evs = google_interactions_finish(mut st)?
+    assert aigi_count_kind(fin_evs, "t-end") == 0u64
+    assert aigi_count_kind(fin_evs, "r-end") == 0u64
+    assert aigi_finish_info(fin_evs).reason == .Some(.Stop)
+}
+
+test "google_interactions_encode_request emits cache_control off only for provider_id google" {
+    let req = Request {
+        model: "gemini-2.5-flash",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        cache_policy: .Some(.Disabled),
+    }
+    let g_body = google_interactions_encode_request(req, GoogleInteractionsOptions { provider_id: "google" })?
+    assert g_body.contains("\"cache_control\":{\"mode\":\"off\"}")
+    let def_body = google_interactions_encode_request(req, GoogleInteractionsOptions {})?
+    assert !def_body.contains("cache_control")
+    let v_body = google_interactions_encode_request(req, GoogleInteractionsOptions { provider_id: "google-vertex" })?
+    assert !v_body.contains("cache_control")
+}

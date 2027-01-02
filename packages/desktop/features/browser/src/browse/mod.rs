@@ -203,9 +203,9 @@ fn sync_sessions_if_changed(app: &dyn BrowseHost) {
         return;
     }
     st.last_sessions_stamp.set(Some(stamp));
-    let prefer_in_app = app.browser_links_in_opencode();
+    // Agent browsing defaults to `in-app` in Desktop; `Open links in` only governs clicked links.
     let sessions = app.open_sessions_snapshot();
-    global_hub().update_window_sessions(st.window_id, prefer_in_app, sessions);
+    global_hub().update_window_sessions(st.window_id, true, sessions);
 }
 
 /// Per-frame poll system (`browse_bridge.poll`), gated on lock-free flags and narrow stamps.

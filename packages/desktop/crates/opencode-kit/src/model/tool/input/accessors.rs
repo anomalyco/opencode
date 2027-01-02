@@ -95,18 +95,9 @@ impl InputScanResult {
 
     pub fn prompt_title_line(&self) -> Option<&str> {
         match &self.detail {
-            InputDetail::Llm { prompt_title_line, .. }
-            | InputDetail::SubagentInline { prompt_title_line, .. } => prompt_title_line.as_deref(),
+            InputDetail::SubagentInline { prompt_title_line, .. } => prompt_title_line.as_deref(),
             InputDetail::Subagent(s) => s.prompt_title_line.as_deref(),
             InputDetail::Overflow(o) => o.prompt_title_line.as_deref(),
-            _ => None,
-        }
-    }
-
-    pub fn llm_subtitle(&self) -> Option<&str> {
-        match &self.detail {
-            InputDetail::Llm { subtitle, .. } => subtitle.as_deref(),
-            InputDetail::Overflow(o) => o.llm_subtitle.as_deref(),
             _ => None,
         }
     }
@@ -232,7 +223,6 @@ impl InputScanResult {
             InputDetail::SearchFull(b) => size_of::<SearchFullInput>()
                 .saturating_add(b.path.len()).saturating_add(opt_str_bytes(&b.pattern)).saturating_add(b.include.len()),
             InputDetail::Web { query, namespace } => opt_str_bytes(query).saturating_add(opt_str_bytes(namespace)),
-            InputDetail::Llm { subtitle, prompt_title_line } => opt_str_bytes(subtitle).saturating_add(opt_str_bytes(prompt_title_line)),
             InputDetail::Skill { name, id } => opt_str_bytes(name).saturating_add(opt_str_bytes(id)),
             InputDetail::SubagentInline { description, prompt_title_line } => opt_str_bytes(description).saturating_add(opt_str_bytes(prompt_title_line)),
             InputDetail::Subagent(b) => size_of::<SubagentInput>()
@@ -241,7 +231,7 @@ impl InputScanResult {
                 .saturating_add(opt_str_bytes(&b.input_session_id)),
             InputDetail::Custom(b) => size_of::<CustomInputSummary>().saturating_add(b.heap_bytes()),
             InputDetail::Overflow(b) => [&b.file_path, &b.raw_path, &b.command, &b.description, &b.pattern, &b.include,
-                &b.query, &b.namespace, &b.prompt_title_line, &b.llm_subtitle, &b.url, &b.input_name,
+                &b.query, &b.namespace, &b.prompt_title_line, &b.url, &b.input_name,
                 &b.input_id, &b.raw_agent, &b.raw_subagent_type, &b.input_session_id, &b.code_first_line]
                 .into_iter().fold(size_of::<InputFields>(), |a, s| a.saturating_add(opt_str_bytes(s)))
                 .saturating_add(b.custom.as_ref().map_or(0, CustomInputSummary::heap_bytes)),

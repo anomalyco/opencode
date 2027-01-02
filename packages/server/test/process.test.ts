@@ -346,12 +346,12 @@ it.live("rejects raw path-traversal ticket smuggling, //api cross-site bypass, a
 
     expect(
       yield* Effect.promise(() =>
-        rawHttpStatus(port, "/api/experimental/machine/file/read;path=gpu%3A%2Fetc%2Fpasswd&a=/../read?ticket=1"),
+        rawHttpStatus(port, "/api/experimental/device/file/read;path=gpu%3A%2Fetc%2Fpasswd&a=/../read?ticket=1"),
       ),
     ).toBe(401)
     expect(
       yield* Effect.promise(() =>
-        rawHttpStatus(port, "/x/%2e%2e/api/experimental/machine/file/read?path=gpu%3A%2Fetc%2Fpasswd&ticket=1"),
+        rawHttpStatus(port, "/x/%2e%2e/api/experimental/device/file/read?path=gpu%3A%2Fetc%2Fpasswd&ticket=1"),
       ),
     ).toBe(401)
     expect(yield* Effect.promise(() => rawHttpStatus(port, "//a:b/api/info"))).toBe(401)

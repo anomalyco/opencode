@@ -1,0 +1,849 @@
+/// High-level text generation, streaming, tool-loop, and compaction API over `http.Client`
+/// (`namespace ai`, prefix `aic_`).
+///
+/// Zero `provide` and zero FFI: callers wire `http.Client` (such as `http.Client.Host` with
+/// `tls.awslc`, `tls.Unaudited`, or `tls.Disabled`, or `http.Client.Stub` in tests) and
+/// `std.sys.Clock` (already included in `http.Client.Host`).
+namespace ai
+
+priv const AIC_NS_PER_MS: i64 = 1_000_000i64
+priv const AIC_NS_PER_S: i64 = 1_000_000_000i64
+priv const AIC_CANCEL_SLICE_MS: u64 = 100u64
+priv const AIC_READ_CHUNK_BYTES: u64 = 16_384u64
+priv const AIC_MAX_ERROR_BODY_BYTES: u64 = 1_048_576u64
+priv const AIC_RAW_COMPACT_BYTES: u64 = 65_536u64
+
+/// AI-aware retry policy matching `@opencode/ai` and `opencode-ai`.
+///
+/// Retries `RateLimit` (`429`), overloaded (`529`), transient `5xx`/network/timeout failures, and
+/// pre-first-event SSE errors, honoring `x-should-retry`, `retry-after-ms`, and `Retry-After`
+/// (delta-seconds and RFC 9110 IMF-fixdate). Never retries `QuotaExceeded` or `ContentFilter`.
+@derive(Copy, Eq, Show)
+pub struct RetryOptions {
+    /// Maximum retries after the initial attempt (`0` disables retries).
+    pub max_retries: u64 = 2,
+    /// Initial exponential-backoff delay in milliseconds.
+    pub base_delay_ms: u64 = 2_000,
+    /// Per-gap exponential-backoff ceiling in milliseconds before `Retry-After`.
+    pub backoff_cap_ms: u64 = 10_000,
+    /// Hard cap on any single retry wait in milliseconds, including server `Retry-After`.
+    pub max_delay_ms: u64 = 60_000,
+    /// Maximum `ErrorKind.Timeout` retries within one call, even when `max_retries` is larger.
+    pub max_timeout_retries: u64 = 3,
+}
+
+/// Options for `text`, `generate`, and `stream`.
+pub struct TextOptions {
+    pub system: str = "",
+    pub tools: Vec<Tool> = [],
+    pub tool_choice: Option<ToolChoice> = .None,
+    pub max_tokens: Option<u64> = .None,
+    pub temperature: Option<f64> = .None,
+    pub top_p: Option<f64> = .None,
+    pub top_k: Option<u64> = .None,
+    pub stop_sequences: Vec<str> = [],
+    pub frequency_penalty: Option<f64> = .None,
+    pub presence_penalty: Option<f64> = .None,
+    pub seed: Option<u64> = .None,
+    pub disable_parallel_tool_use: bool = false,
+    pub store: Option<bool> = .None,
+    pub include: Option<Vec<str>> = .None,
+    pub prompt_cache_key: str = "",
+    pub service_tier: str = "",
+    pub metadata_user_id: str = "",
+    pub reasoning_effort: Option<ReasoningEffort> = .None,
+    pub reasoning: Option<RequestReasoning> = .None,
+    pub cache_policy: Option<CachePolicy> = .None,
+    pub system_cache: Option<CacheHint> = .None,
+    pub cached_content: str = "",
+    pub headers: Vec<Header> = [],
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
+    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
+    pub retry: RetryOptions = RetryOptions {},
+    pub anthropic: AnthropicRequestOptions = AnthropicRequestOptions {},
+}
+
+/// Options for `agent_loop`.
+pub struct LoopOptions {
+    pub system: str = "",
+    pub tools: Vec<Tool> = [],
+    pub tool_choice: Option<ToolChoice> = .None,
+    pub max_steps: u64 = 8,
+    pub max_tokens: Option<u64> = .None,
+    pub temperature: Option<f64> = .None,
+    pub reasoning_effort: Option<ReasoningEffort> = .None,
+    pub reasoning: Option<RequestReasoning> = .None,
+    pub disable_parallel_tool_use: bool = false,
+    pub headers: Vec<Header> = [],
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
+    pub retry: RetryOptions = RetryOptions {},
+}
+
+/// Options for `compact` (OpenAI Responses `/responses/compact`).
+pub struct CompactOptions {
+    pub instructions: str = "",
+    pub previous_response_id: str = "",
+    pub headers: Vec<Header> = [],
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
+    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
+    pub retry: RetryOptions = RetryOptions {},
+}
+
+/// Result returned by a tool handler in `agent_loop` or passed to `append_step`.
+@derive(Eq, Show)
+pub enum ToolOutput {
+    Ok { content: str },
+    Error { message: str },
+    Parts {
+        content: str = "",
+        is_error: bool = false,
+        parts: Vec<ToolResultPart> = [],
+    },
+}
+
+/// Completed assistant response returned by `generate`, `TextStream.collect`, and `agent_loop`.
+pub struct TextResponse {
+    pub message: Message,
+    pub finish_reason: FinishReason,
+    pub raw_finish: str = "",
+    pub usage: Usage = Usage {},
+    pub invalid_tool_calls: Vec<ToolInputError> = [],
+    pub provider_executed_ids: Vec<str> = [],
+}
+
+/// Concatenates all `Part.Text` blocks in `response.message`.
+pub fn TextResponse.text(response: TextResponse) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..response.message.parts.len() {
+        if response.message.parts[i] is .Text { text, .. } {
+            out.push_str(text)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn aic_to_step_response(response: TextResponse) -> StepResponse {
+    StepResponse {
+        message: aial_clone_message(response.message),
+        finish_reason: response.finish_reason,
+        raw_finish: response.raw_finish.clone(),
+        usage: .Some(response.usage),
+        provider_executed_ids: response.provider_executed_ids.clone(),
+    }
+}
+
+/// Client tool calls awaiting results after `response` (empty when the step finished without
+/// tool calls or with a non-tool-eligible finish reason).
+pub fn TextResponse.pending_calls(response: TextResponse) -> Vec<PendingCall> {
+    let sr = aic_to_step_response(response)
+    pending_calls(sr, response.invalid_tool_calls)
+}
+
+priv fn aic_to_dispatch_result(out: ToolOutput) -> ToolDispatchResult {
+    match out {
+        .Ok { content } => ToolDispatchResult { content: content.clone(), is_error: false },
+        .Error { message } => ToolDispatchResult { content: message.clone(), is_error: true },
+        .Parts { content, is_error, parts } => ToolDispatchResult {
+            content: content.clone(),
+            is_error,
+            parts: aial_clone_tool_result_parts(parts),
+        },
+    }
+}
+
+/// Appends `step`'s assistant message and matching `Role.Tool` result messages to `messages`.
+/// Fails with `ErrorKind.InvalidRequest` when `results.len()` does not match `step.pending_calls().len()`.
+pub fn append_step(
+    move messages: Vec<Message>,
+    step: TextResponse,
+    results: Vec<ToolOutput>,
+) -> Vec<Message> fails { Error } {
+    let sr = aic_to_step_response(step)
+    let calls = pending_calls(sr, step.invalid_tool_calls)
+    let dispatched: Vec<ToolDispatchResult> = Vec.with_capacity(results.len())
+    for i in 0u64..results.len() {
+        dispatched.push(aic_to_dispatch_result(results[i]))
+    }
+    let added = step_messages(sr, calls, dispatched)?
+    messages.append_move(move added)
+    messages
+}
+
+/// Must-consume incremental pull stream returned by `ai.stream`.
+///
+/// Always close with `defer ai.TextStream.close(move stream)` or drain via `stream.collect()?`.
+pub linear struct TextStream {
+    priv body: http.BodyHandle,
+    priv decoder: ai.codec.Decoder,
+    priv kind: AidCodecKind,
+    priv queue: Vec<StreamEvent>,
+    priv queue_at: u64,
+    priv pending_error: Option<Error>,
+    priv eof: bool,
+    priv finished: bool,
+}
+
+priv fn aic_cancelled() -> Error {
+    Error { kind: .Cancelled, message: "request cancelled", retryable: false }
+}
+
+priv fn aic_check_cancelled() fails { Error } {
+    if std.tasks.scope_cancelled() {
+        fail aic_cancelled()
+    }
+}
+
+priv fn aic_wall_ms() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns <= 0i64 { 0u64 } else { (ns / AIC_NS_PER_MS).to_u64() }
+}
+
+priv fn aic_wall_unix_s() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / AIC_NS_PER_S
+}
+
+priv fn aic_sleep_ms(total_ms: u64) needs { std.sys.Clock } fails { Error } {
+    let rem = total_ms
+    while rem > 0u64 {
+        aic_check_cancelled()?
+        let slice = if rem > AIC_CANCEL_SLICE_MS { AIC_CANCEL_SLICE_MS } else { rem }
+        std.sys.Clock.sleep(std.time.millis(slice.to_i64()))
+        rem -= slice
+    }
+    aic_check_cancelled()?
+}
+
+priv fn aic_should_retry(
+    err: Error,
+    retry: RetryOptions,
+    attempt: u64,
+    timeouts: u64,
+) -> bool {
+    if attempt >= retry.max_retries { return false }
+    if !err.retryable { return false }
+    if err.kind == .Cancelled || err.kind == .ContentFilter || err.kind == .QuotaExceeded {
+        return false
+    }
+    if err.kind == .Timeout && timeouts >= retry.max_timeout_retries {
+        return false
+    }
+    true
+}
+
+priv fn aic_wait_retry(
+    err: Error,
+    retry: RetryOptions,
+    attempt: u64,
+) needs { std.sys.Clock } fails { Error } {
+    let hint: Option<u64> = match err.kind {
+        .RateLimit | .ProviderInternal | .ProviderUnknown | .IncompleteStream => err.retry_after_ms,
+        _ => .None,
+    }
+    let delay_ms = retry_backoff_ms(
+        attempt,
+        retry.base_delay_ms,
+        retry.backoff_cap_ms,
+        retry.max_delay_ms,
+        hint,
+        0.5,
+    )
+    aic_sleep_ms(delay_ms)?
+}
+
+priv fn aic_format_opt_f64(val: Option<f64>, field: str) -> Option<str> fails { Error } {
+    let .Some(v) = val else { return .None }
+    if !std.f64.is_finite(v) {
+        fail ais_invalid_req("${field} must be a finite number")
+    }
+    .Some("${v}")
+}
+
+priv fn aic_clone_tools(tools: Vec<Tool>) -> Vec<ToolDef> {
+    let out: Vec<ToolDef> = Vec.with_capacity(tools.len())
+    for i in 0u64..tools.len() {
+        out.push(ToolDef {
+            name: tools[i].name.clone(),
+            description: tools[i].description.clone(),
+            parameters_json: tools[i].parameters_json.clone(),
+            cache: tools[i].cache,
+        })
+    }
+    out
+}
+
+priv fn aic_build_request(model: Model, messages: Vec<Message>, options: TextOptions) -> Request fails { Error } {
+    let msgs: Vec<Message> = Vec.with_capacity(messages.len())
+    for i in 0u64..messages.len() {
+        msgs.push(aial_clone_message(messages[i]))
+    }
+    let effort = match options.reasoning_effort {
+        .Some(e) => e.wire(),
+        .None => "",
+    }
+    Request {
+        model: model.model_id.clone(),
+        system: options.system.clone(),
+        messages: move msgs,
+        tools: aic_clone_tools(options.tools),
+        tool_choice: options.tool_choice.clone(),
+        max_tokens: options.max_tokens,
+        temperature_raw: aic_format_opt_f64(options.temperature, "temperature")?,
+        top_p_raw: aic_format_opt_f64(options.top_p, "top_p")?,
+        top_k: options.top_k,
+        stop_sequences: options.stop_sequences.clone(),
+        frequency_penalty_raw: aic_format_opt_f64(options.frequency_penalty, "frequency_penalty")?,
+        presence_penalty_raw: aic_format_opt_f64(options.presence_penalty, "presence_penalty")?,
+        seed: options.seed,
+        disable_parallel_tool_use: options.disable_parallel_tool_use,
+        store: options.store,
+        include: options.include.clone(),
+        prompt_cache_key: options.prompt_cache_key.clone(),
+        service_tier: options.service_tier.clone(),
+        metadata_user_id: options.metadata_user_id.clone(),
+        reasoning: options.reasoning.clone(),
+        reasoning_effort: effort,
+        cache_policy: options.cache_policy,
+        system_cache: options.system_cache,
+        cached_content: options.cached_content.clone(),
+        headers: aipr_clone_headers(options.headers),
+        anthropic: options.anthropic.clone(),
+    }
+}
+
+priv fn aic_to_client_request(
+    post: HttpPost,
+    timeout: http.ClientTimeout,
+    max_response_bytes: u64,
+    identity_encoding: bool,
+) -> http.ClientRequest fails { Error } {
+    let hdrs = http.ClientHeaders.new()
+    for i in 0u64..post.headers.len() {
+        let h = post.headers[i]
+        try {
+            hdrs.set(h.name, h.value)?
+        } catch {
+            err => fail ais_invalid_req("invalid HTTP header ${h.name}: ${err}"),
+        }
+    }
+    if identity_encoding && !hdrs.contains("Accept-Encoding") {
+        try {
+            hdrs.set("Accept-Encoding", "identity")?
+        } catch {
+            err => fail ais_invalid_req("invalid Accept-Encoding header: ${err}"),
+        }
+    }
+    http.ClientRequest {
+        method: http.Method.Post,
+        url: post.url.clone(),
+        headers: move hdrs,
+        body: http.ClientBody.Json { data: post.body.clone() },
+        timeout,
+        max_response_bytes,
+    }
+}
+
+priv fn aic_bytes_to_str(bytes: [u8]) -> str {
+    let b = std.bytes.Bytes.with_capacity(bytes.len())
+    b.push_bytes(bytes)
+    b.to_str() ?? ""
+}
+
+priv fn aic_from_client_headers(headers: http.ClientHeaders) -> Vec<Header> {
+    let entries = headers.entries()
+    let out: Vec<Header> = Vec.with_capacity(entries.len())
+    for i in 0u64..entries.len() {
+        out.push(Header {
+            name: entries[i].name.clone(),
+            value: aic_bytes_to_str(entries[i].value.view_of()),
+        })
+    }
+    out
+}
+
+priv fn aic_map_client_error(err: http.ClientError, err_proto: Protocol, now_ms: u64) -> Error {
+    match err {
+        .Request { kind, .. } => match kind {
+            .Cancelled => aic_cancelled(),
+            .Timeout { phase } => Error {
+                kind: .Timeout,
+                message: "request timed out (${phase})",
+                retryable: true,
+            },
+            .InvalidUrl { detail } => ais_invalid_req("invalid URL: ${detail}"),
+            .InvalidHeader { err: he } => ais_invalid_req("invalid header: ${he}"),
+            .Insecure => Error {
+                kind: .Network,
+                message: "cleartext HTTP is disallowed by the active http.Client layer",
+                retryable: false,
+            },
+            .PrivateAddress { host, addr } => Error {
+                kind: .Network,
+                message: "private address disallowed for ${host} (${addr})",
+                retryable: false,
+            },
+            .Downgrade { target } => Error {
+                kind: .Network,
+                message: "HTTPS downgrade redirect refused: ${target}",
+                retryable: false,
+            },
+            .BadRedirect { detail } => Error {
+                kind: .Network,
+                message: "bad redirect: ${detail}",
+                retryable: false,
+            },
+            .TooManyRedirects { max } => Error {
+                kind: .Network,
+                message: "too many redirects (max ${max})",
+                retryable: false,
+            },
+            .Tls { kind: tk, detail } => Error {
+                kind: .Network,
+                message: "TLS error (${tk}): ${detail}",
+                retryable: false,
+            },
+            .Connect { detail } => Error {
+                kind: .Network,
+                message: "connect failed: ${detail}",
+                retryable: true,
+            },
+            .Dns { host, detail } => Error {
+                kind: .Network,
+                message: "DNS lookup failed for ${host}: ${detail}",
+                retryable: true,
+            },
+            .Transport { detail } => Error {
+                kind: .Network,
+                message: "transport error: ${detail}",
+                retryable: true,
+            },
+            .BodyRead { detail } => Error {
+                kind: .Network,
+                message: "response body read error: ${detail}",
+                retryable: true,
+            },
+        },
+        .Response { status, headers, body, kind, .. } => match kind {
+            .Status => {
+                let hs = aic_from_client_headers(headers)
+                let text = aic_bytes_to_str(body.view_of())
+                classify_http_response_at(err_proto, status, hs, text, now_ms)
+            },
+            .BodyTooLarge { seen, max } => Error {
+                kind: .PayloadTooLarge,
+                status,
+                message: "response body exceeded limit (${seen} > ${max} bytes)",
+                retryable: false,
+            },
+            .Decode { detail } => Error {
+                kind: .InvalidOutput,
+                status,
+                message: "response decode error: ${detail}",
+                retryable: false,
+            },
+            .Malformed { detail } => Error {
+                kind: .InvalidOutput,
+                status,
+                message: "malformed HTTP response: ${detail}",
+                retryable: false,
+            },
+        },
+    }
+}
+
+priv fn aic_read_error_body(mut body: http.BodyHandle) -> str needs { http.Client } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        if std.tasks.scope_cancelled() { break }
+        if buf.len() >= AIC_MAX_ERROR_BODY_BYTES { break }
+        let want = std.num.min<u64>(AIC_READ_CHUNK_BYTES, AIC_MAX_ERROR_BODY_BYTES - buf.len())
+        let res: Result<http.ClientBodyChunk, http.ClientError> = try http.Client.read_body(mut body, want)
+        match move res {
+            .Ok(chunk) => {
+                if chunk.data.len() > 0u64 {
+                    buf.push_bytes(chunk.data.view_of())
+                }
+                if chunk.done { break }
+            },
+            .Err(_) => break,
+        }
+    }
+    buf.to_str() ?? ""
+}
+
+priv fn aic_has_output_event(s: TextStream) -> bool {
+    for i in s.queue_at..s.queue.len() {
+        if !(s.queue[i] is .StepStart { .. }) {
+            return true
+        }
+    }
+    false
+}
+
+/// Advances `s` by one body read (or EOF finalization), appending decoded events to `s.queue` and
+/// holding any decode/finish error in `s.pending_error` so queued events drain first.
+priv fn aic_read_step(mut s: TextStream) needs { http.Client } fails { Error } {
+    if s.eof {
+        s.finished = true
+        let fin_res: Result<(), Error> = try s.decoder.finish(mut s.queue, .RequireReason)
+        if fin_res is .Err(err) {
+            s.pending_error = .Some(err)
+        }
+        return
+    }
+    aic_check_cancelled()?
+    let err_proto = aid_codec_error_protocol(s.kind)
+    let chunk_res: Result<http.ClientBodyChunk, http.ClientError> =
+        try http.Client.read_body(mut s.body, AIC_READ_CHUNK_BYTES)
+    let chunk = match move chunk_res {
+        .Ok(c) => c,
+        .Err(ce) => fail aic_map_client_error(ce, err_proto, 0u64),
+    }
+    if chunk.done {
+        s.eof = true
+    }
+    if chunk.data.len() > 0u64 {
+        let feed_res: Result<(), Error> =
+            try s.decoder.feed_bytes(chunk.data.view_of(), mut s.queue)
+        match move feed_res {
+            .Ok(()) => {
+                if aid_codec_is_terminal(s.decoder.codec) {
+                    s.eof = true
+                }
+            },
+            .Err(err) => {
+                // Hold the error until any events decoded earlier in this chunk are drained.
+                s.pending_error = .Some(err)
+            },
+        }
+    }
+}
+
+/// Pumps `s` until at least one unread `StreamEvent` is queued or the stream finishes cleanly.
+priv fn aic_pump(mut s: TextStream) needs { http.Client } fails { Error } {
+    while s.queue_at >= s.queue.len() {
+        if s.pending_error is .Some(err) {
+            let out_err = ais_copy_error(err)
+            s.pending_error = .None
+            s.finished = true
+            fail out_err
+        }
+        if s.finished { return }
+        if s.queue.len() > 0u64 {
+            s.queue.clear()
+            s.queue_at = 0u64
+        }
+        aic_read_step(mut s)?
+    }
+}
+
+/// Pulls the next `StreamEvent`, or `.None` once the stream finishes.
+pub fn TextStream.next(mut stream: TextStream) -> Option<StreamEvent> needs { http.Client } fails { Error } {
+    aic_pump(mut stream)?
+    if stream.queue_at >= stream.queue.len() {
+        return .None
+    }
+    let idx = stream.queue_at
+    stream.queue_at = idx + 1u64
+    .Some(stream.queue[idx].clone())
+}
+
+/// Consumes `stream` and closes its underlying HTTP response body without failing.
+pub fn TextStream.close(move stream: TextStream) needs { http.Client } {
+    let TextStream { body, .. } = move stream
+    http.Client.close_body_quiet(move body)
+}
+
+/// Drains and closes `stream`, folding its events into a `TextResponse`.
+pub fn TextStream.collect(move stream: TextStream) -> TextResponse needs { http.Client } fails { Error } {
+    defer TextStream.close(move stream)
+    let events: Vec<StreamEvent> = []
+    loop {
+        let .Some(ev) = stream.next()? else { break }
+        events.push(move ev)
+    }
+    let outcome = fold_step_events(events)?
+    TextResponse {
+        message: outcome.response.message,
+        finish_reason: outcome.response.finish_reason,
+        raw_finish: outcome.response.raw_finish,
+        usage: outcome.response.usage ?? Usage {},
+        invalid_tool_calls: outcome.invalid,
+        provider_executed_ids: outcome.response.provider_executed_ids,
+    }
+}
+
+priv fn aic_open_stream_once(
+    model: Model,
+    req: Request,
+    timeout: http.ClientTimeout,
+    max_response_bytes: u64,
+) -> TextStream needs { http.Client, std.sys.Clock } fails { Error } {
+    aic_check_cancelled()?
+    let built = aipr_build_text_post(model, req, aic_wall_unix_s())?
+    let err_proto = aid_codec_error_protocol(built.kind)
+    let creq = aic_to_client_request(built.post, timeout, max_response_bytes, true)?
+    let open_res: Result<http.OpenedResponse, http.ClientError> = try http.Client.open(creq)
+    let opened = match move open_res {
+        .Ok(o) => o,
+        .Err(ce) => fail aic_map_client_error(ce, err_proto, aic_wall_ms()),
+    }
+    let (status, headers, body) = http.OpenedResponse.into_parts(move opened)
+    if status < 200u16 || status >= 300u16 {
+        let body_text = aic_read_error_body(mut body)
+        http.Client.close_body_quiet(move body)
+        aic_check_cancelled()?
+        let hs = aic_from_client_headers(headers)
+        fail classify_http_response_at(err_proto, status, hs, body_text, aic_wall_ms())
+    }
+    let dec_res: Result<ai.codec.Decoder, Error> = try ai.codec.Decoder.for_model(model)
+    let decoder = match move dec_res {
+        .Ok(d) => d,
+        .Err(err) => {
+            http.Client.close_body_quiet(move body)
+            fail err
+        },
+    }
+    let st = TextStream {
+        body: move body,
+        decoder: move decoder,
+        kind: built.kind,
+        queue: [],
+        queue_at: 0u64,
+        pending_error: .None,
+        eof: false,
+        finished: false,
+    }
+    // Pump until the first non-StepStart event (or clean finish) so pre-output errors such as
+    // Anthropic message_start -> overloaded_error or Responses response.created -> response.failed
+    // can be retried without ever duplicating output to the caller.
+    let first_err: Option<Error> = try {
+        while !aic_has_output_event(st) {
+            if st.pending_error is .Some(err) {
+                fail ais_copy_error(err)
+            }
+            if st.finished { break }
+            aic_read_step(mut st)?
+        }
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    if first_err is .Some(err) {
+        TextStream.close(move st)
+        fail err
+    }
+    st
+}
+
+priv fn aic_retry_step(
+    move err: Error,
+    retry: RetryOptions,
+    mut attempt: u64,
+    mut timeouts: u64,
+) needs { std.sys.Clock } fails { Error } {
+    if !aic_should_retry(err, retry, attempt, timeouts) {
+        fail err
+    }
+    aic_wait_retry(err, retry, attempt)?
+    if err.kind == .Timeout { timeouts += 1u64 }
+    attempt += 1u64
+}
+
+/// Opens a streaming text call with AI-aware retries (including pre-first-event stream errors).
+/// Sends `Accept-Encoding: identity` unless the caller supplies an explicit `Accept-Encoding`.
+pub fn stream(
+    model: Model,
+    messages: Vec<Message>,
+    options: TextOptions = TextOptions {},
+) -> TextStream needs { http.Client, std.sys.Clock } fails { Error } {
+    let req = aic_build_request(model, messages, options)?
+    let attempt: u64 = 0u64
+    let timeouts: u64 = 0u64
+    loop {
+        let res: Result<TextStream, Error> =
+            try aic_open_stream_once(model, req, options.timeout, options.max_response_bytes)
+        match move res {
+            .Ok(st) => return st,
+            .Err(err) => aic_retry_step(move err, options.retry, mut attempt, mut timeouts)?,
+        }
+    }
+}
+
+/// Runs a text call to completion and returns the folded `TextResponse`.
+///
+/// Unlike `stream`, partial output is never exposed, so retryable mid-stream errors retry the
+/// whole buffered call under a single `options.retry` budget (matching `@opencode/ai`).
+pub fn generate(
+    model: Model,
+    messages: Vec<Message>,
+    options: TextOptions = TextOptions {},
+) -> TextResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    let req = aic_build_request(model, messages, options)?
+    let attempt: u64 = 0u64
+    let timeouts: u64 = 0u64
+    loop {
+        let res: Result<TextResponse, Error> = try {
+            let st = aic_open_stream_once(model, req, options.timeout, options.max_response_bytes)?
+            st.collect()?
+        }
+        match move res {
+            .Ok(out) => return out,
+            .Err(err) => aic_retry_step(move err, options.retry, mut attempt, mut timeouts)?,
+        }
+    }
+}
+
+/// Sends a single user prompt and returns the assistant's concatenated text.
+pub fn text(
+    model: Model,
+    prompt: str,
+    options: TextOptions = TextOptions {},
+) -> str needs { http.Client, std.sys.Clock } fails { Error } {
+    let res = generate(model, [Message.user(prompt)], options)?
+    res.text()
+}
+
+priv fn aic_clone_pub_tools(tools: Vec<Tool>) -> Vec<Tool> {
+    let out: Vec<Tool> = Vec.with_capacity(tools.len())
+    for i in 0u64..tools.len() {
+        out.push(Tool {
+            name: tools[i].name.clone(),
+            description: tools[i].description.clone(),
+            parameters_json: tools[i].parameters_json.clone(),
+            cache: tools[i].cache,
+        })
+    }
+    out
+}
+
+/// Runs a multi-step tool-calling loop, invoking `run_tool` for each valid client tool call.
+///
+/// `run_tool` is an inline callback and inherits the caller's ambient `needs` (such as
+/// `std.sys.Fs` or application services). Malformed-JSON tool calls are returned to the model as
+/// tool errors without invoking `run_tool`. Forced `tool_choice` (`.Required` or `.Named`) resets
+/// to `.Auto` after the first step.
+pub fn agent_loop(
+    model: Model,
+    messages: Vec<Message>,
+    options: LoopOptions,
+    run_tool: LoopToolCall -> ToolOutput,
+) -> TextResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    if options.max_steps == 0u64 {
+        fail ais_invalid_req("agent_loop max_steps must be at least 1")
+    }
+    let history: Vec<Message> = Vec.with_capacity(messages.len())
+    for i in 0u64..messages.len() {
+        history.push(aial_clone_message(messages[i]))
+    }
+    let choice: Option<ToolChoice> = options.tool_choice.clone()
+    let total_usage = Usage {}
+    let step_num: u64 = 0u64
+    loop {
+        step_num += 1u64
+        let step_opts = TextOptions {
+            system: options.system.clone(),
+            tools: aic_clone_pub_tools(options.tools),
+            tool_choice: choice.clone(),
+            max_tokens: options.max_tokens,
+            temperature: options.temperature,
+            reasoning_effort: options.reasoning_effort,
+            reasoning: options.reasoning.clone(),
+            disable_parallel_tool_use: options.disable_parallel_tool_use,
+            headers: aipr_clone_headers(options.headers),
+            timeout: options.timeout,
+            retry: options.retry,
+        }
+        let step = generate(model, history, step_opts)?
+        total_usage = Usage.add(total_usage, step.usage)
+        let calls = step.pending_calls()
+        if calls.len() == 0u64 || step_num >= options.max_steps {
+            step.usage = total_usage
+            return step
+        }
+        let results: Vec<ToolOutput> = Vec.with_capacity(calls.len())
+        for i in 0u64..calls.len() {
+            aic_check_cancelled()?
+            let pc = calls[i]
+            let out = match pc.error {
+                .Some(msg) => ToolOutput.Error { message: msg.clone() },
+                .None => run_tool(pc.call),
+            }
+            results.push(move out)
+        }
+        history = append_step(move history, step, results)?
+        if choice is .Some(.Required) | .Some(.Named { .. }) {
+            choice = .Some(.Auto)
+        }
+    }
+}
+
+/// Whether `model` supports the OpenAI Responses `/responses/compact` endpoint.
+pub fn can_compact(model: Model) -> bool {
+    if model.provider.kind is .Bedrock { .. } {
+        return false
+    }
+    aipr_resolved_text_protocol(model) == .Some(.OpenAiResponses)
+}
+
+priv fn aic_compact_once(
+    model: Model,
+    input_json: str,
+    options: CompactOptions,
+) -> CompactResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    aic_check_cancelled()?
+    let probe = Request {
+        model: model.model_id.clone(),
+        messages: [],
+        headers: aipr_clone_headers(options.headers),
+    }
+    let built = aipr_build_text_post(model, probe, aic_wall_unix_s())?
+    let .Some(url) = aipr_compact_url(built.post.url) else {
+        fail ais_unsupported("provider ${model.provider.provider_id} does not expose a /responses/compact endpoint")
+    }
+    let body = build_compact_request_body(CompactRequest {
+        model: model.model_id.clone(),
+        input_json: input_json.clone(),
+        instructions: options.instructions.clone(),
+        previous_response_id: options.previous_response_id.clone(),
+    })
+    let post = HttpPost { url, headers: built.post.headers, body }
+    let creq = aic_to_client_request(post, options.timeout, options.max_response_bytes, false)?
+    let res: Result<http.ClientResponse, http.ClientError> = try http.Client.execute(creq)
+    let resp = match move res {
+        .Ok(r) => r,
+        .Err(ce) => fail aic_map_client_error(ce, .OpenAiResponses, aic_wall_ms()),
+    }
+    let text_body = aic_bytes_to_str(resp.body.view_of())
+    if resp.status < 200u16 || resp.status >= 300u16 {
+        let hs = aic_from_client_headers(resp.headers)
+        fail classify_http_response_at(.OpenAiResponses, resp.status, hs, text_body, aic_wall_ms())
+    }
+    decode_compact_response(resp.status, text_body)?
+}
+
+/// Compacts an OpenAI Responses conversation via `POST .../responses/compact`.
+pub fn compact(
+    model: Model,
+    input_json: str,
+    options: CompactOptions = CompactOptions {},
+) -> CompactResponse needs { http.Client, std.sys.Clock } fails { Error } {
+    if !can_compact(model) {
+        fail ais_unsupported("model ${model} does not support endpoint compaction")
+    }
+    let attempt: u64 = 0u64
+    let timeouts: u64 = 0u64
+    loop {
+        let res: Result<CompactResponse, Error> = try aic_compact_once(model, input_json, options)
+        match move res {
+            .Ok(out) => return out,
+            .Err(err) => {
+                if !aic_should_retry(err, options.retry, attempt, timeouts) {
+                    fail err
+                }
+                aic_wait_retry(err, options.retry, attempt)?
+                if err.kind == .Timeout { timeouts += 1u64 }
+                attempt += 1u64
+            },
+        }
+    }
+}

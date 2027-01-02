@@ -37,7 +37,6 @@ mod host {
         fn transcript_source_id(&self) -> u64;
         fn transcript_version(&self, session: &str) -> Option<u64>;
         fn transcript_change_since(&self, session: &str, since: u64) -> Option<(usize, usize)>;
-        fn full_codemode(&self, session: &str) -> bool;
         fn flatten_code_mode(&self) -> bool;
         fn timeline_detail(&self) -> Detail;
         fn transcript_media(&self) -> bool;
@@ -92,9 +91,6 @@ mod host {
         }
         fn transcript_change_since(&self, session: &str, since: u64) -> Option<(usize, usize)> {
             <S as TimelineHost>::transcript_change_since(self, session, since)
-        }
-        fn full_codemode(&self, session: &str) -> bool {
-            <S as TimelineHost>::full_codemode(self, session)
         }
         fn flatten_code_mode(&self) -> bool {
             <S as TimelineHost>::flatten_code_mode(self)
@@ -416,7 +412,7 @@ impl Dependencies {
                     let Some(t) = st.tool_ref() else { continue };
                     let sum = t.summary();
                     deps.mcp_apps |= sum.has_mcp_app();
-                    deps.images |= !t.files.is_empty();
+                    deps.images |= crate::images::shows_tool(t.name, t.payload, t.files);
                     let is_execute = t.name == "execute";
                     if is_execute {
                         push_unique(&mut executes, &mut executes_seen, t.id);
@@ -545,7 +541,7 @@ impl Dependencies {
             }
         };
         mcp_stamp.hash(&mut h);
-        if !self.executes.is_empty() && s.full_codemode(session) && !s.flatten_code_mode() {
+        if !self.executes.is_empty() && !s.flatten_code_mode() {
             for id in &self.executes {
                 s.shown_calls(id).hash(&mut h);
             }
@@ -591,17 +587,12 @@ impl Dependencies {
         } else {
             0
         };
-        let full_codemode = s.full_codemode(session);
         let flatten = s.flatten_code_mode();
-        (copied_ids, full_codemode, flatten).hash(&mut h);
-        if !self.view_code.is_empty()
-            && (flatten || (!full_codemode && self.view_code.iter().any(|(_, err)| *err)))
-        {
+        (copied_ids, flatten).hash(&mut h);
+        if !self.view_code.is_empty() && flatten {
             let _viewable_pass = crate::tools::enter_viewable_pass();
-            for (id, script_error) in &self.view_code {
-                if flatten || *script_error {
-                    s.can_view_code(session, id).hash(&mut h);
-                }
+            for (id, _) in &self.view_code {
+                s.can_view_code(session, id).hash(&mut h);
             }
         }
         h.finish()
@@ -689,10 +680,9 @@ fn resolve_in<'a>(
     let ResolveReq { key, start, group, live, after, build } = req;
     let session = &t.session;
     let end = start + group.last()?.entry as usize + 1;
-    let scripts = s.full_codemode(session);
     let flatten = s.flatten_code_mode();
     let detail = s.timeline_detail();
-    let edits = scripts && detail.placement(crate::detail::Category::Edit) != crate::detail::Placement::Hidden;
+    let edits = detail.placement(crate::detail::Category::Edit) != crate::detail::Placement::Hidden;
     let version = s.transcript_version(session);
     let start_key = t.messages.get(start).map(Message::id).filter(|id| !id.is_empty()).ok_or(start);
     let mut h = DefaultHasher::new();
@@ -702,7 +692,7 @@ fn resolve_in<'a>(
     let mut prefix = None;
     if let Some(version) = version {
         let cached = CACHE.with_borrow_mut(|cache| {
-            let ck = CacheKey { source_id: s.transcript_source_id(), version, edits, script_diffs: scripts, flatten_cm: flatten };
+            let ck = CacheKey { source_id: s.transcript_source_id(), version, edits, flatten_cm: flatten };
             with_entry(cache, t, ck, &|since| s.transcript_change_since(session, since), |entry| {
                 let e = entry.plans.0.get_mut(&id)?;
                 if end <= e.clean_end && (Rc::ptr_eq(group, &e.plan.at) || (group.digest == e.plan.at.digest && **group == *e.plan.at)) {
@@ -723,7 +713,7 @@ fn resolve_in<'a>(
         }
     }
     if !build { return None; }
-    let steps = steps_from_locs(group, t.messages.get(start..end)?, scripts)?;
+    let steps = steps_from_locs(group, t.messages.get(start..end)?)?;
     let extra = extra_after_for(&steps, after);
     let runs = prefix.as_ref().map_or(&[][..], |(plan, n)| &plan.runs[..*n]);
     let plan = Rc::new(s.new_group_plan(session, &steps, group.clone(), live, &extra, runs));
@@ -732,7 +722,7 @@ fn resolve_in<'a>(
         let generations = if live { group.iter().map(|loc| generation(t, start, loc)).collect() } else { Box::default() };
         let geometry = plan.deps.geometry_in(s, session, key);
         CACHE.with_borrow_mut(|cache| {
-            let ck = CacheKey { source_id: s.transcript_source_id(), version, edits, script_diffs: scripts, flatten_cm: flatten };
+            let ck = CacheKey { source_id: s.transcript_source_id(), version, edits, flatten_cm: flatten };
             with_entry(cache, t, ck, &|since| s.transcript_change_since(session, since), |entry| {
                 entry.plans.0.insert_or_evict(id, Entry { clean_end: end, generations, bytes, geometry, plan: plan.clone() });
             });

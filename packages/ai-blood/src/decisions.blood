@@ -1,0 +1,1996 @@
+/// Pure Sans-I/O decision (classification, scoring, and predicate) request/response codecs
+/// (`namespace ai`, prefix `aid_`). Depends only on `std` and shared `namespace ai` schema/JSON helpers
+/// (`caps: []`).
+///
+/// Protocol notes aligned with upstream `@opencode/ai` decision codecs and recordings:
+/// - `SystemOne`: `POST <base>/systemone` with `{ model, state, [assets|images|audio|videos],
+///   questions: { <name>: ... } }`, decoding `{ model, answers: { <name>: ... }, usage?, id?,
+///   provider? }`. Covers TypeSafe, Baseten, DigitalOcean, OpenCode, and OpenRouter hosts.
+/// - `OpenAi`: `POST <base>/decisions` with `{ model, input: [{ role: "user", content: [...] }],
+///   questions: [{ name, type, ... }], prompt_cache_key?, prompt_cache_options?,
+///   safety_identifier? }`, decoding `{ model, answers: [{ name, type, ... }], usage? }`.
+///   Also covers OpenAI-compatible decision gateways such as Vercel AI Gateway.
+/// - `Google`: `POST <base>/decisions` (on `*.googleapis.com`) with `{ model, input: [...],
+///   questions: { <name>: ... } }` (using `true_description`/`false_description` predicate
+///   criteria and newline-separated adjacent text blocks), decoding `{ answers: { <name>: ... },
+///   usage? }` (without a top-level `model` field).
+/// - `Cloudflare`: `POST .../ai/run` with `{ model, input: <system-one-body> }` (defaulting
+///   media placement to `Root`), decoding both direct `{ result: <system-one-response> }` and
+///   wrapped `{ result: { state: "Completed", result: <system-one-response> } }` envelopes.
+///
+/// Note on probabilities: all four upstream decision protocols return structured probabilities
+/// directly in `[0.0, 1.0]`. Decoders validate and preserve those wire probabilities verbatim;
+/// `decision_softmax` and `normalize_probabilities` are provided for callers deriving distributions from
+/// logits/log-probabilities or unnormalized non-negative weights.
+namespace ai
+
+/// Wire protocol family for a decision request or response.
+@derive(Copy, Eq, Show)
+pub enum DecisionProtocol {
+    SystemOne,
+    OpenAi,
+    Google,
+    Cloudflare,
+}
+
+/// Kind of decoded decision answer (mirrors upstream `DecisionAnswer` variants).
+@derive(Copy, Eq, Show)
+pub enum DecisionKind {
+    Choice,
+    Score,
+    Predicate,
+    Error,
+}
+
+/// Reason a single question returned no answer (mirrors upstream `DecisionErrorReason`).
+@derive(Copy, Eq, Show)
+pub enum DecisionErrorReason {
+    Refusal,
+    Unknown,
+}
+
+/// Where `SystemOne` and `Cloudflare` encoders place media parts in the request body.
+/// `Default` resolves to `Assets` for `SystemOne` and `Root` for `Cloudflare`.
+@derive(Copy, Eq, Show)
+pub enum DecisionMediaPlacement {
+    Default,
+    Assets,
+    State,
+    StateMessages,
+    Root,
+}
+
+/// Typed choice option value (`true` and `"true"` are distinct on `OpenAi`).
+@derive(Eq, Show)
+pub enum DecisionChoiceValue {
+    Str { value: str },
+    Bool { value: bool },
+}
+
+/// One candidate option on a choice question.
+@derive(Eq, Show)
+pub struct DecisionChoice {
+    pub value: DecisionChoiceValue,
+    pub description: Option<str> = .None,
+}
+
+/// One ordered ordinal level on a score question (0-indexed).
+@derive(Eq, Show)
+pub struct DecisionLevel {
+    pub label: str,
+    pub description: Option<str> = .None,
+}
+
+/// One decision question (mirrors upstream `DecisionQuestion`).
+@derive(Eq, Show)
+pub enum DecisionQuestion {
+    Predicate {
+        name: str,
+        instructions: str,
+        true_criteria: Option<str> = .None,
+        false_criteria: Option<str> = .None,
+    },
+    Choice {
+        name: str,
+        instructions: str,
+        choices: Vec<DecisionChoice>,
+    },
+    Score {
+        name: str,
+        instructions: str,
+        levels: Vec<DecisionLevel>,
+    },
+}
+
+/// One input item submitted for evaluation (mirrors upstream `DecisionPart`).
+/// For `Json`, `value_json` must be valid RFC 8259 JSON text.
+/// For `Media`, supply `data_base64` (raw base64 without the `data:` prefix), an `https://`
+/// `url`, or a provider `file_uri` according to the target protocol.
+@derive(Eq, Show)
+pub enum DecisionPart {
+    Text { text: str },
+    Json { value_json: str },
+    Media {
+        media_type: str,
+        data_base64: str = "",
+        url: str = "",
+        file_uri: str = "",
+        filename: Option<str> = .None,
+    },
+}
+
+/// One entry in a decoded choice or score probability distribution.
+/// - `Choice`: `label` holds the stringified choice value (`"true"`/`"false"` for booleans),
+///   `bool_value` distinguishes boolean choices from string choices, and `level` is `None`.
+/// - `Score`: `label` holds the level label, `level` holds the 0-based integer level index,
+///   and `bool_value` is `None`.
+@derive(Eq, Show)
+pub struct DecisionOption {
+    pub label: str,
+    pub prob: f64,
+    pub level: Option<i64> = .None,
+    pub bool_value: Option<bool> = .None,
+}
+
+/// One decoded answer for a decision question.
+/// - `Choice`: `label` and `choice_bool` identify the selected choice; `probability` and `value`
+///   hold the selected choice's probability; `distribution` lists per-choice probabilities;
+///   `confidence` holds the provider's separate confidence score.
+/// - `Score`: `value` holds the provider's numeric score (probability-weighted level index);
+///   `distribution` lists per-level probabilities; `label` and `probability` identify the highest-
+///   probability level (or `""` and `confidence` when `distribution` is empty); `confidence`
+///   holds the provider's confidence score.
+/// - `Predicate`: `probability` and `value` hold the true-probability (`noul`); `verdict` holds
+///   `Some(probability >= 0.5)`; `label` is `"true"` or `"false"`; `distribution` is empty;
+///   `confidence` is `None` (matching upstream `system-one.ts` and `openai-decisions.ts`).
+/// - `Error`: `label` is `"refusal"`, `value` and `probability` are `0.0`, `distribution` is
+///   empty, and `error_reason` / `error_message` capture the refusal.
+@derive(Eq, Show)
+pub struct DecisionAnswer {
+    pub id: str,
+    pub kind: DecisionKind,
+    pub label: str,
+    pub value: f64,
+    pub probability: f64,
+    pub distribution: Vec<DecisionOption>,
+    pub raw_json: str,
+    pub confidence: Option<f64> = .None,
+    pub verdict: Option<bool> = .None,
+    pub choice_bool: Option<bool> = .None,
+    pub error_reason: Option<DecisionErrorReason> = .None,
+    pub error_raw: Option<str> = .None,
+    pub error_message: Option<str> = .None,
+}
+
+/// Normalized decision request passed to `encode_decision_request`.
+@derive(Eq, Show)
+priv struct DecisionRequest {
+    pub model: str,
+    pub input: Vec<DecisionPart>,
+    pub questions: Vec<DecisionQuestion>,
+    pub media_placement: DecisionMediaPlacement = .Default,
+    pub media_resolution: Option<str> = .None,
+    pub prompt_cache_key: Option<str> = .None,
+    pub prompt_cache_mode: Option<str> = .None,
+    pub prompt_cache_ttl: Option<str> = .None,
+    pub safety_identifier: Option<str> = .None,
+}
+
+/// Decoded decision response returned by `decode_decision_response` and `decode_decision_auto`.
+@derive(Eq, Show)
+pub struct DecisionResponse {
+    pub protocol: DecisionProtocol,
+    pub model: Option<str>,
+    pub answers: Vec<DecisionAnswer>,
+    pub usage: Option<Usage>,
+    pub response_id: Option<str> = .None,
+    pub provider: Option<str> = .None,
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers: errors, JSON building, JSON reading, and cloning
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+priv enum AidModelPolicy {
+    Required,
+    Optional,
+}
+
+@derive(Copy, Eq)
+priv enum AidCriteriaStyle {
+    SystemOne,
+    Google,
+}
+
+@derive(Copy, Eq)
+priv enum AidFilePolicy {
+    AllowFiles,
+    NoFiles,
+}
+
+@derive(Copy, Eq)
+priv enum AidMediaKind {
+    Image,
+    Audio,
+    Video,
+    Pdf,
+    Other,
+}
+
+@derive(Copy, Eq)
+priv enum AidTextJoin {
+    First,
+    AfterText,
+}
+
+priv struct AidQuestionHint {
+    name: str,
+    kind: Option<DecisionKind>,
+    choice_keys: Vec<str>,
+    choice_bools: Vec<Option<bool>>,
+    score_labels: Vec<str>,
+}
+
+priv struct AidRankedChoice {
+    rank: u64,
+    order: u64,
+    opt: DecisionOption,
+}
+
+priv struct AidRankedScore {
+    level: i64,
+    order: u64,
+    opt: DecisionOption,
+}
+
+priv fn aid_make_option(label: str, prob: f64, level: Option<i64>, bool_value: Option<bool>) -> DecisionOption {
+    DecisionOption { label: label.clone(), prob, level, bool_value }
+}
+
+priv fn aid_clone_option(opt: DecisionOption) -> DecisionOption {
+    DecisionOption { label: opt.label.clone(), prob: opt.prob, level: opt.level, bool_value: opt.bool_value }
+}
+
+priv fn aid_empty_hint() -> AidQuestionHint {
+    AidQuestionHint { name: "", kind: .None, choice_keys: [], choice_bools: [], score_labels: [] }
+}
+
+priv fn aid_is_prob(x: f64) -> bool {
+    std.f64.is_finite(x) && x >= 0.0 && x <= 1.0
+}
+
+priv fn aid_decode_json_req(raw: str, label: str) -> std.json.Value fails { Error } {
+    try {
+        std.json.decode<std.json.Value>(raw)?
+    } catch {
+        std.json.Bad { .. } => fail ais_invalid_req("${label} is not valid JSON"),
+    }
+}
+
+priv fn aid_is_object_or_object_list(v: std.json.Value) -> bool {
+    match v {
+        .Object => true,
+        .List { items } => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                if !ais_is_object(items.get(i)) { return false }
+            }
+            true
+        }
+        .Null | .Bool | .Number | .Str => false,
+    }
+}
+
+priv fn aid_parse_i64_strict(text: str, label: str) -> i64 fails { Error } {
+    try {
+        std.num.parse_i64(text)?
+    } catch {
+        Malformed { .. } => fail ais_invalid_out("${label} must be an integer"),
+        std.Overflow { .. } => fail ais_invalid_out("${label} integer overflow"),
+    }
+}
+
+priv fn aid_parse_f64_val(v: std.json.Value, label: str) -> f64 fails { Error } {
+    let .Some(x) = ais_val_f64_strict(v, label)? else {
+        fail ais_invalid_out("${label} must be a number")
+    }
+    x
+}
+
+priv fn aid_parse_prob_val(v: std.json.Value, label: str) -> f64 fails { Error } {
+    let x: f64 = aid_parse_f64_val(v, label)?
+    if !aid_is_prob(x) {
+        fail ais_invalid_out("${label} must be in [0, 1]")
+    }
+    x
+}
+
+priv fn aid_req_f64(v: std.json.Value, key: str, label: str) -> f64 fails { Error } {
+    let .Some(fv) = json_get(v, key) else {
+        fail ais_invalid_out("missing ${label}")
+    }
+    aid_parse_f64_val(fv, label)?
+}
+
+priv fn aid_req_prob(v: std.json.Value, key: str, label: str) -> f64 fails { Error } {
+    let .Some(fv) = json_get(v, key) else {
+        fail ais_invalid_out("missing ${label}")
+    }
+    aid_parse_prob_val(fv, label)?
+}
+
+
+priv fn aid_choice_val_key(cv: DecisionChoiceValue) -> str {
+    match cv {
+        .Str { value } => value.clone(),
+        .Bool { value } => if value { "true" } else { "false" },
+    }
+}
+
+priv fn aid_choice_val_json(cv: DecisionChoiceValue) -> str {
+    match cv {
+        .Str { value } => ais_json_str(value),
+        .Bool { value } => if value { "true" } else { "false" },
+    }
+}
+
+priv fn aid_parse_choice_json_val(v: std.json.Value, label: str) -> (str, Option<bool>) fails { Error } {
+    match v {
+        .Str { value } => (value.clone(), .None),
+        .Bool { value } => (if value { "true" } else { "false" }, .Some(value)),
+        .Null | .Number | .List | .Object => {
+            fail ais_invalid_out("${label} must be a string or boolean")
+        }
+    }
+}
+
+priv fn aid_question_name(q: DecisionQuestion) -> str {
+    match q {
+        .Predicate { name, .. } => name.clone(),
+        .Choice { name, .. } => name.clone(),
+        .Score { name, .. } => name.clone(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Softmax and probability normalization
+// ---------------------------------------------------------------------------
+
+/// Computes numerically stable softmax probabilities from `logits` (or log-probabilities).
+///
+/// Rejects `NaN`, `+infinity`, and inputs containing only `-infinity` with `Error`
+/// (`kind: .InvalidOutput`). Individual `-infinity` entries map to `0.0`; an empty input
+/// returns an empty vector.
+priv fn decision_softmax(logits: Vec<f64>) -> Vec<f64> fails { Error } {
+    let n: u64 = logits.len()
+    let out: Vec<f64> = Vec.with_capacity(n)
+    if n == 0u64 { return out }
+    let has_finite: bool = false
+    let max_val: f64 = 0.0
+    for i: u64 in 0u64..n {
+        let x: f64 = logits[i]
+        if std.f64.is_nan(x) || x == std.f64.INFINITY {
+            fail ais_invalid_out("softmax logit must not be NaN or +infinity")
+        }
+        if std.f64.is_finite(x) {
+            if !has_finite || x > max_val {
+                max_val = x
+                has_finite = true
+            }
+        }
+    }
+    if !has_finite {
+        fail ais_invalid_out("softmax requires at least one finite logit")
+    }
+    let sum: f64 = 0.0
+    for i: u64 in 0u64..n {
+        let x: f64 = logits[i]
+        let w: f64 = if x == std.f64.NEG_INFINITY { 0.0 } else { std.f64.exp(x - max_val) }
+        out.push(w)
+        sum += w
+    }
+    if !std.f64.is_finite(sum) || sum <= 0.0 {
+        fail ais_invalid_out("softmax weight sum must be finite and positive")
+    }
+    for i: u64 in 0u64..n {
+        out[i] = out[i] / sum
+    }
+    out
+}
+
+/// Normalizes finite, non-negative weights so they sum to `1.0` without intermediate overflow.
+///
+/// Rejects negative, non-finite, or all-zero inputs with `Error` (`kind: .InvalidOutput`).
+/// An empty input returns an empty vector.
+priv fn normalize_probabilities(probs: Vec<f64>) -> Vec<f64> fails { Error } {
+    let n: u64 = probs.len()
+    let out: Vec<f64> = Vec.with_capacity(n)
+    if n == 0u64 { return out }
+    let max_val: f64 = 0.0
+    for i: u64 in 0u64..n {
+        let p: f64 = probs[i]
+        if !std.f64.is_finite(p) || p < 0.0 {
+            fail ais_invalid_out("probability weight must be finite and non-negative")
+        }
+        if p > max_val { max_val = p }
+    }
+    if max_val <= 0.0 {
+        fail ais_invalid_out("probability weight sum must be positive")
+    }
+    let sum: f64 = 0.0
+    for i: u64 in 0u64..n {
+        let w: f64 = probs[i] / max_val
+        out.push(w)
+        sum += w
+    }
+    if !std.f64.is_finite(sum) || sum <= 0.0 {
+        fail ais_invalid_out("probability weight sum must be finite and positive")
+    }
+    for i: u64 in 0u64..n {
+        out[i] = out[i] / sum
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Protocol detection
+// ---------------------------------------------------------------------------
+
+priv fn aid_has_google_usage_keys(root: std.json.Value) -> bool {
+    let .Some(u) = json_get(root, "usage") else { return false }
+    if !ais_is_object(u) { return false }
+    json_get(u, "total_input_tokens").is_some()
+        || json_get(u, "total_output_tokens").is_some()
+        || json_get(u, "input_tokens_by_modality").is_some()
+}
+
+priv fn aid_is_cf_response_envelope(root: std.json.Value) -> bool {
+    let .Some(res) = json_get(root, "result") else { return false }
+    if !ais_is_object(res) { return false }
+    if json_get(res, "answers").is_some() { return true }
+    if json_str(res, "state") == .Some("Completed") {
+        if json_get(res, "result") is .Some(inner) {
+            return ais_is_object(inner) && json_get(inner, "answers").is_some()
+        }
+    }
+    false
+}
+
+priv fn aid_detect_from_body(body: str, map_questions_default: DecisionProtocol) -> Option<DecisionProtocol> {
+    let .Some(root) = ais_decode_json_opt(body) else { return .None }
+    if !ais_is_object(root) { return .None }
+    if aid_is_cf_response_envelope(root) {
+        return .Some(.Cloudflare)
+    }
+    if json_get(root, "input") is .Some(inp) {
+        if ais_is_object(inp) && json_get(inp, "questions").is_some() {
+            return .Some(.Cloudflare)
+        }
+    }
+    if json_get(root, "answers") is .Some(av) {
+        if ais_is_list(av) { return .Some(.OpenAi) }
+        if ais_is_object(av) {
+            if aid_has_google_usage_keys(root) || json_str(root, "model").is_none() {
+                return .Some(.Google)
+            }
+            return .Some(.SystemOne)
+        }
+    }
+    if json_get(root, "questions") is .Some(qv) {
+        if ais_is_list(qv) { return .Some(.OpenAi) }
+        if ais_is_object(qv) {
+            if json_get(root, "state").is_some() {
+                return .Some(.SystemOne)
+            }
+            if json_get(root, "input") is .Some(inp_list) {
+                if ais_is_list(inp_list) { return .Some(.Google) }
+            }
+            return .Some(map_questions_default)
+        }
+    }
+    .None
+}
+
+/// Detects the decision wire protocol from an endpoint `url` and optional request/response JSON
+/// `body`. Identifies every upstream recording URL pattern (TypeSafe, Baseten, DigitalOcean,
+/// OpenCode, OpenRouter `/systemone`; OpenAI and gateway `/decisions`; Google `*.googleapis.com`
+/// `/decisions`; Cloudflare `/ai/run`), disambiguates custom `/decisions` hosts from `body`, and
+/// falls back to JSON body shape when `url` has no decision path.
+priv fn detect_decision_protocol(url: str, body: str) -> Option<DecisionProtocol> {
+    let (host, path): (str, str) = ais_split_url_host_path(url)
+    if path.ends_with("/ai/run") || path.contains("/ai/run/") {
+        return .Some(.Cloudflare)
+    }
+    if path.ends_with("/systemone") {
+        return .Some(.SystemOne)
+    }
+    if path.ends_with("/decisions") {
+        if ais_host_matches(host, "googleapis.com") {
+            return .Some(.Google)
+        }
+        return .Some(aid_detect_from_body(body, .Google) ?? .OpenAi)
+    }
+    aid_detect_from_body(body, .SystemOne)
+}
+
+// ---------------------------------------------------------------------------
+// Request encoding
+// ---------------------------------------------------------------------------
+
+priv fn push_unique_question_name(mut seen: std.BTreeSet<str>, name: str) fails { Error } {
+    if name.trim().len() == 0u64 {
+        fail ais_invalid_req("decision question names must not be empty")
+    }
+    if !seen.insert(name.clone()) {
+        fail ais_invalid_req("decision question names must be unique")
+    }
+}
+
+priv fn aid_validate_request_questions(questions: Vec<DecisionQuestion>) fails { Error } {
+    let n: u64 = questions.len()
+    if n == 0u64 {
+        fail ais_invalid_req("decision questions must not be empty")
+    }
+    let seen: std.BTreeSet<str> = std.BTreeSet.new<str>()
+    for i: u64 in 0u64..n {
+        push_unique_question_name(mut seen, aid_question_name(questions[i]))?
+    }
+}
+
+priv fn aid_media_kind(low_mime: str) -> AidMediaKind {
+    if low_mime.starts_with("image/") { return .Image }
+    if low_mime.starts_with("audio/") { return .Audio }
+    if low_mime.starts_with("video/") { return .Video }
+    if low_mime == "application/pdf" { return .Pdf }
+    .Other
+}
+
+priv fn aid_mime_subtype(low_mime: str, prefix_len: u64) -> str {
+    if low_mime.len() <= prefix_len { return "" }
+    low_mime[prefix_len..low_mime.len()].clone()
+}
+
+/// Matches upstream System One `audioFormats`: unlike `ais_audio_format`, keeps `mpeg` and `mp4`
+/// verbatim because OpenRouter's `input_audio` accepts those subtypes directly.
+priv fn aid_audio_format(low_mime: str) -> str {
+    if low_mime == "audio/mpeg" || low_mime == "audio/mp4" {
+        return aid_mime_subtype(low_mime, 6u64)
+    }
+    ais_audio_format(low_mime)
+}
+
+priv fn aid_require_inline_b64(data_base64: str, context: str) fails { Error } {
+    if data_base64.len() == 0u64 {
+        fail ais_invalid_req("${context} requires inline base64 media data")
+    }
+}
+
+priv fn aid_has_media_part(parts: Vec<DecisionPart>) -> bool {
+    let n: u64 = parts.len()
+    for i: u64 in 0u64..n {
+        match parts[i] {
+            .Media => return true,
+            .Text | .Json => (),
+        }
+    }
+    false
+}
+
+priv fn aid_canon_json_part(value_json: str) -> str fails { Error } {
+    let v: std.json.Value = aid_decode_json_req(value_json, "decision json input part")?
+    std.json.encode<std.json.Value>(v)
+}
+
+priv fn aid_encode_plain_part(part: DecisionPart) -> str fails { Error } {
+    match part {
+        .Text { text } => ais_json_str(text),
+        .Json { value_json } => aid_canon_json_part(value_json)?,
+        .Media => fail ais_invalid_req("unexpected media part in plain state"),
+    }
+}
+
+priv fn aid_encode_plain_state(parts: Vec<DecisionPart>) -> str fails { Error } {
+    let n: u64 = parts.len()
+    if n == 1u64 {
+        return aid_encode_plain_part(parts[0u64])?
+    }
+    let arr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    for i: u64 in 0u64..n {
+        ais_push_json_item(mut arr, aid_encode_plain_part(parts[i])?)
+    }
+    ais_wrap_array(mut arr)
+}
+
+priv fn aid_encode_s1_media_chat_part(
+    media_type: str,
+    data_base64: str,
+    filename: Option<str>,
+    file_policy: AidFilePolicy,
+) -> str fails { Error } {
+    let low: str = std.text.ascii_lower_str(media_type.trim())
+    let kind: AidMediaKind = aid_media_kind(low)
+    let is_av_or_img: bool = match kind {
+        .Image | .Audio | .Video => true,
+        .Pdf | .Other => false,
+    }
+    if file_policy == .NoFiles && !is_av_or_img {
+        fail ais_unsupported("System One state.messages takes images, audio and video; got ${media_type}")
+    }
+    aid_require_inline_b64(data_base64, "System One")?
+    let obj: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    match kind {
+        .Image => {
+            ais_push_kv_str(mut obj, "type", "image_url")
+            let inner: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+            ais_push_kv_str(mut inner, "url", ais_media_data_url(media_type, data_base64))
+            ais_push_kv(mut obj, "image_url", ais_wrap_object(mut inner))
+        }
+        .Video => {
+            ais_push_kv_str(mut obj, "type", "video_url")
+            let inner: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+            ais_push_kv_str(mut inner, "url", ais_media_data_url(media_type, data_base64))
+            ais_push_kv(mut obj, "video_url", ais_wrap_object(mut inner))
+        }
+        .Audio => {
+            ais_push_kv_str(mut obj, "type", "input_audio")
+            let inner: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+            ais_push_kv_str(mut inner, "data", data_base64)
+            ais_push_kv_str(mut inner, "format", aid_audio_format(low))
+            ais_push_kv(mut obj, "input_audio", ais_wrap_object(mut inner))
+        }
+        .Pdf | .Other => {
+            ais_push_kv_str(mut obj, "type", "file")
+            let inner: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+            ais_push_kv_str(mut inner, "file_data", ais_media_data_url(media_type, data_base64))
+            match filename {
+                .Some(fname) => ais_push_kv_str(mut inner, "filename", fname),
+                .None => (),
+            }
+            ais_push_kv(mut obj, "file", ais_wrap_object(mut inner))
+        }
+    }
+    ais_wrap_object(mut obj)
+}
+
+priv fn aid_encode_text_block(kind_name: str, text: str) -> str {
+    let obj: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len() + 32u64)
+    ais_push_kv_str(mut obj, "type", kind_name)
+    ais_push_kv_str(mut obj, "text", text)
+    ais_wrap_object(mut obj)
+}
+
+priv fn aid_encode_s1_asset_entry(format: str, data_base64: str) -> str {
+    let obj: std.bytes.Bytes = std.bytes.Bytes.with_capacity(data_base64.len() + 64u64)
+    ais_push_kv_str(mut obj, "type", "image")
+    ais_push_kv_str(mut obj, "format", format)
+    ais_push_kv_str(mut obj, "data_base64", data_base64)
+    ais_wrap_object(mut obj)
+}
+
+priv fn aid_encode_s1_predicate_criteria(
+    true_criteria: Option<str>,
+    false_criteria: Option<str>,
+    style: AidCriteriaStyle,
+) -> Option<str> {
+    if true_criteria.is_none() && false_criteria.is_none() {
+        return .None
+    }
+    let true_key: str = match style {
+        .SystemOne => "true",
+        .Google => "true_description",
+    }
+    let false_key: str = match style {
+        .SystemOne => "false",
+        .Google => "false_description",
+    }
+    let cb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    match true_criteria {
+        .Some(t) => ais_push_kv_str(mut cb, true_key, t),
+        .None => (),
+    }
+    match false_criteria {
+        .Some(f) => ais_push_kv_str(mut cb, false_key, f),
+        .None => (),
+    }
+    .Some(ais_wrap_object(mut cb))
+}
+
+priv fn aid_encode_s1_choice_criteria(qname: str, choices: Vec<DecisionChoice>) -> str fails { Error } {
+    let n: u64 = choices.len()
+    let seen: std.BTreeSet<str> = std.BTreeSet.new<str>()
+    let cb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    for i: u64 in 0u64..n {
+        let key: str = aid_choice_val_key(choices[i].value)
+        if seen.contains(key) {
+            fail ais_invalid_req("decision choice options are sent as string keys; \"${qname}\" has duplicate key \"${key}\"")
+        }
+        match choices[i].description {
+            .Some(desc) => ais_push_kv_str(mut cb, key, desc),
+            .None => ais_push_kv_str(mut cb, key, ""),
+        }
+        let _ = seen.insert(key)
+    }
+    ais_wrap_object(mut cb)
+}
+
+priv fn aid_encode_s1_level_str(level: DecisionLevel) -> str {
+    match level.description {
+        .Some(desc) => ais_json_str("${level.label}: ${desc}"),
+        .None => ais_json_str(level.label),
+    }
+}
+
+priv fn aid_encode_s1_score_criteria(levels: Vec<DecisionLevel>) -> str {
+    let n: u64 = levels.len()
+    let arr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    for i: u64 in 0u64..n {
+        ais_push_json_item(mut arr, aid_encode_s1_level_str(levels[i]))
+    }
+    ais_wrap_array(mut arr)
+}
+
+priv fn aid_encode_s1_question(q: DecisionQuestion, style: AidCriteriaStyle) -> (str, str) fails { Error } {
+    let obj: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    match q {
+        .Predicate { name, instructions, true_criteria, false_criteria } => {
+            ais_push_kv_str(mut obj, "type", "noul")
+            ais_push_kv_str(mut obj, "instructions", instructions)
+            match aid_encode_s1_predicate_criteria(true_criteria, false_criteria, style) {
+                .Some(crit) => ais_push_kv(mut obj, "criteria", crit),
+                .None => (),
+            }
+            (name.clone(), ais_wrap_object(mut obj))
+        }
+        .Choice { name, instructions, choices } => {
+            ais_push_kv_str(mut obj, "type", "choice")
+            ais_push_kv_str(mut obj, "instructions", instructions)
+            ais_push_kv(mut obj, "criteria", aid_encode_s1_choice_criteria(name, choices)?)
+            (name.clone(), ais_wrap_object(mut obj))
+        }
+        .Score { name, instructions, levels } => {
+            ais_push_kv_str(mut obj, "type", "score")
+            ais_push_kv_str(mut obj, "instructions", instructions)
+            ais_push_kv(mut obj, "criteria", aid_encode_s1_score_criteria(levels))
+            (name.clone(), ais_wrap_object(mut obj))
+        }
+    }
+}
+
+priv fn aid_encode_s1_questions(questions: Vec<DecisionQuestion>, style: AidCriteriaStyle) -> str fails { Error } {
+    let n: u64 = questions.len()
+    let qb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    for i: u64 in 0u64..n {
+        let (qname, qjson): (str, str) = aid_encode_s1_question(questions[i], style)?
+        ais_push_kv(mut qb, qname, qjson)
+    }
+    ais_wrap_object(mut qb)
+}
+
+priv fn aid_encode_s1_media_fields(
+    mut body: std.bytes.Bytes,
+    parts: Vec<DecisionPart>,
+    placement: DecisionMediaPlacement,
+    fallback: DecisionMediaPlacement,
+) fails { Error } {
+    if !aid_has_media_part(parts) {
+        ais_push_kv(mut body, "state", aid_encode_plain_state(parts)?)
+        return
+    }
+    let eff: DecisionMediaPlacement = match placement {
+        .Default => fallback,
+        .Assets | .State | .StateMessages | .Root => placement,
+    }
+    let n: u64 = parts.len()
+    if eff == .Root || eff == .Assets || eff == .Default {
+        for i: u64 in 0u64..n {
+            if parts[i] is .Media { media_type, .. } {
+                let low: str = std.text.ascii_lower_str(media_type.trim())
+                let kind = aid_media_kind(low)
+                if eff == .Root {
+                    match kind {
+                        .Image | .Audio | .Video => (),
+                        .Pdf | .Other => fail ais_unsupported("System One takes images, audio and video here; got ${media_type}"),
+                    }
+                } else if kind != .Image {
+                    fail ais_unsupported("System One takes images here; got ${media_type}")
+                }
+            }
+        }
+    }
+    match eff {
+        .State => {
+            let items: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+            for i: u64 in 0u64..n {
+                let raw: str = match parts[i] {
+                    .Text | .Json => aid_encode_plain_part(parts[i])?,
+                    .Media { media_type, data_base64, filename, .. } => {
+                        aid_encode_s1_media_chat_part(media_type, data_base64, filename, .AllowFiles)?
+                    }
+                }
+                ais_push_json_item(mut items, raw)
+            }
+            ais_push_kv(mut body, "state", ais_wrap_array(mut items))
+        }
+        .StateMessages => {
+            let content: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+            for i: u64 in 0u64..n {
+                let raw: str = match parts[i] {
+                    .Text { text } => aid_encode_text_block("text", text),
+                    .Json { value_json } => aid_encode_text_block("text", aid_canon_json_part(value_json)?),
+                    .Media { media_type, data_base64, filename, .. } => {
+                        aid_encode_s1_media_chat_part(media_type, data_base64, filename, .NoFiles)?
+                    }
+                }
+                ais_push_json_item(mut content, raw)
+            }
+            let msg: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+            ais_push_kv_str(mut msg, "role", "user")
+            ais_push_kv(mut msg, "content", ais_wrap_array(mut content))
+            let msgs: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+            ais_push_json_item(mut msgs, ais_wrap_object(mut msg))
+            let st: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+            ais_push_kv(mut st, "messages", ais_wrap_array(mut msgs))
+            ais_push_kv(mut body, "state", ais_wrap_object(mut st))
+        }
+        .Root => {
+            let plain_items: Vec<str> = []
+            let imgs: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+            let auds: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+            let vids: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+            for i: u64 in 0u64..n {
+                match parts[i] {
+                    .Text | .Json => plain_items.push(aid_encode_plain_part(parts[i])?),
+                    .Media { media_type, data_base64, .. } => {
+                        let low: str = std.text.ascii_lower_str(media_type.trim())
+                        aid_require_inline_b64(data_base64, "System One")?
+                        let url_json: str = ais_json_str(ais_media_data_url(media_type, data_base64))
+                        match aid_media_kind(low) {
+                            .Image => ais_push_json_item(mut imgs, url_json),
+                            .Audio => ais_push_json_item(mut auds, url_json),
+                            .Video => ais_push_json_item(mut vids, url_json),
+                            .Pdf | .Other => fail ais_unsupported("System One takes images, audio and video here; got ${media_type}"),
+                        }
+                    }
+                }
+            }
+            if plain_items.len() == 1u64 {
+                ais_push_kv(mut body, "state", plain_items[0u64])
+            } else {
+                let arr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+                for pi: u64 in 0u64..plain_items.len() {
+                    ais_push_json_item(mut arr, plain_items[pi])
+                }
+                ais_push_kv(mut body, "state", ais_wrap_array(mut arr))
+            }
+            if imgs.len() > 0u64 { ais_push_kv(mut body, "images", ais_wrap_array(mut imgs)) }
+            if auds.len() > 0u64 { ais_push_kv(mut body, "audio", ais_wrap_array(mut auds)) }
+            if vids.len() > 0u64 { ais_push_kv(mut body, "videos", ais_wrap_array(mut vids)) }
+        }
+        .Default | .Assets => {
+            let items: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+            let assets: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+            let img_idx: u64 = 0u64
+            for i: u64 in 0u64..n {
+                match parts[i] {
+                    .Text | .Json => ais_push_json_item(mut items, aid_encode_plain_part(parts[i])?),
+                    .Media { media_type, data_base64, .. } => {
+                        let low: str = std.text.ascii_lower_str(media_type.trim())
+                        aid_require_inline_b64(data_base64, "System One")?
+                        let fmt: str = aid_mime_subtype(low, 6u64)
+                        if fmt.len() == 0u64 {
+                            fail ais_invalid_req("System One image media_type missing subtype")
+                        }
+                        img_idx += 1u64
+                        let ref_key: str = "<image-${img_idx}>"
+                        ais_push_json_item(mut items, ais_json_str(ref_key))
+                        ais_push_kv(mut assets, ref_key, aid_encode_s1_asset_entry(fmt, data_base64))
+                    }
+                }
+            }
+            ais_push_kv(mut body, "state", ais_wrap_array(mut items))
+            if assets.len() > 0u64 {
+                ais_push_kv(mut body, "assets", ais_wrap_object(mut assets))
+            }
+        }
+    }
+}
+
+priv fn aid_encode_system_one(req: DecisionRequest) -> str fails { Error } {
+    let body: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    ais_push_kv_str(mut body, "model", req.model)
+    aid_encode_s1_media_fields(mut body, req.input, req.media_placement, .Assets)?
+    ais_push_kv(mut body, "questions", aid_encode_s1_questions(req.questions, .SystemOne)?)
+    ais_wrap_object(mut body)
+}
+
+priv fn aid_encode_cloudflare(req: DecisionRequest) -> str fails { Error } {
+    let inner: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    aid_encode_s1_media_fields(mut inner, req.input, req.media_placement, .Root)?
+    ais_push_kv(mut inner, "questions", aid_encode_s1_questions(req.questions, .SystemOne)?)
+    let outer: std.bytes.Bytes = std.bytes.Bytes.with_capacity(320u64)
+    ais_push_kv_str(mut outer, "model", req.model)
+    ais_push_kv(mut outer, "input", ais_wrap_object(mut inner))
+    ais_wrap_object(mut outer)
+}
+
+priv fn aid_encode_openai_part(part: DecisionPart) -> str fails { Error } {
+    match part {
+        .Text { text } => aid_encode_text_block("input_text", text),
+        .Json { value_json } => {
+            let v: std.json.Value = aid_decode_json_req(value_json, "decision json input part")?
+            let canon: str = std.json.encode<std.json.Value>(v)
+            if aid_is_object_or_object_list(v) {
+                let obj: std.bytes.Bytes = std.bytes.Bytes.with_capacity(canon.len() + 32u64)
+                ais_push_kv_str(mut obj, "type", "input_json")
+                ais_push_kv(mut obj, "data", canon)
+                ais_wrap_object(mut obj)
+            } else {
+                aid_encode_text_block("input_text", canon)
+            }
+        }
+        .Media { media_type, data_base64, url, .. } => {
+            let low: str = std.text.ascii_lower_str(media_type.trim())
+            if aid_media_kind(low) != .Image {
+                fail ais_unsupported("OpenAI Decisions takes images only; got ${media_type}")
+            }
+            let img_url: str = if data_base64.len() > 0u64 {
+                ais_media_data_url(media_type, data_base64)
+            } else if url.len() > 0u64 {
+                url.clone()
+            } else {
+                fail ais_invalid_req("OpenAI Decisions image input requires base64 data or url")
+            }
+            let obj: std.bytes.Bytes = std.bytes.Bytes.with_capacity(img_url.len() + 48u64)
+            ais_push_kv_str(mut obj, "type", "input_image")
+            ais_push_kv_str(mut obj, "image_url", img_url)
+            ais_wrap_object(mut obj)
+        }
+    }
+}
+
+priv fn aid_encode_openai_choice(choice: DecisionChoice) -> str {
+    let obj: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    ais_push_kv(mut obj, "value", aid_choice_val_json(choice.value))
+    match choice.description {
+        .Some(desc) => ais_push_kv_str(mut obj, "description", desc),
+        .None => ais_push_kv_str(mut obj, "description", ""),
+    }
+    ais_wrap_object(mut obj)
+}
+
+priv fn aid_encode_openai_level(level: DecisionLevel) -> str {
+    let obj: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    ais_push_kv_str(mut obj, "label", level.label)
+    match level.description {
+        .Some(desc) => ais_push_kv_str(mut obj, "description", desc),
+        .None => (),
+    }
+    ais_wrap_object(mut obj)
+}
+
+priv fn aid_encode_openai_predicate_instructions(
+    instructions: str,
+    true_criteria: Option<str>,
+    false_criteria: Option<str>,
+) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(instructions.len() + 64u64)
+    b.push_str(instructions)
+    let added: bool = false
+    match true_criteria {
+        .Some(t) => {
+            b.push_str("\n\nTrue means: ")
+            b.push_str(t)
+            added = true
+        }
+        .None => (),
+    }
+    match false_criteria {
+        .Some(f) => {
+            if added { b.push_str("\nFalse means: ") } else { b.push_str("\n\nFalse means: ") }
+            b.push_str(f)
+        }
+        .None => (),
+    }
+    b.to_str() ?? instructions.clone()
+}
+
+priv fn aid_encode_openai_question(q: DecisionQuestion) -> str {
+    let obj: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    match q {
+        .Predicate { name, instructions, true_criteria, false_criteria } => {
+            ais_push_kv_str(mut obj, "name", name)
+            ais_push_kv_str(mut obj, "type", "predicate")
+            ais_push_kv_str(
+                mut obj,
+                "instructions",
+                aid_encode_openai_predicate_instructions(instructions, true_criteria, false_criteria),
+            )
+        }
+        .Choice { name, instructions, choices } => {
+            ais_push_kv_str(mut obj, "name", name)
+            ais_push_kv_str(mut obj, "type", "choice")
+            ais_push_kv_str(mut obj, "instructions", instructions)
+            let arr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+            for i: u64 in 0u64..choices.len() {
+                ais_push_json_item(mut arr, aid_encode_openai_choice(choices[i]))
+            }
+            ais_push_kv(mut obj, "choices", ais_wrap_array(mut arr))
+        }
+        .Score { name, instructions, levels } => {
+            ais_push_kv_str(mut obj, "name", name)
+            ais_push_kv_str(mut obj, "type", "score")
+            ais_push_kv_str(mut obj, "instructions", instructions)
+            let arr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+            for i: u64 in 0u64..levels.len() {
+                ais_push_json_item(mut arr, aid_encode_openai_level(levels[i]))
+            }
+            ais_push_kv(mut obj, "levels", ais_wrap_array(mut arr))
+        }
+    }
+    ais_wrap_object(mut obj)
+}
+
+priv fn aid_encode_openai(req: DecisionRequest) -> str fails { Error } {
+    let body: std.bytes.Bytes = std.bytes.Bytes.with_capacity(320u64)
+    match req.prompt_cache_key {
+        .Some(k) => ais_push_kv_str(mut body, "prompt_cache_key", k),
+        .None => (),
+    }
+    if req.prompt_cache_mode.is_some() || req.prompt_cache_ttl.is_some() {
+        let pco: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+        match req.prompt_cache_mode {
+            .Some(m) => ais_push_kv_str(mut pco, "mode", m),
+            .None => (),
+        }
+        match req.prompt_cache_ttl {
+            .Some(t) => ais_push_kv_str(mut pco, "ttl", t),
+            .None => (),
+        }
+        ais_push_kv(mut body, "prompt_cache_options", ais_wrap_object(mut pco))
+    }
+    match req.safety_identifier {
+        .Some(sid) => ais_push_kv_str(mut body, "safety_identifier", sid),
+        .None => (),
+    }
+    ais_push_kv_str(mut body, "model", req.model)
+    let content: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    for i: u64 in 0u64..req.input.len() {
+        ais_push_json_item(mut content, aid_encode_openai_part(req.input[i])?)
+    }
+    let msg: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    ais_push_kv_str(mut msg, "role", "user")
+    ais_push_kv(mut msg, "content", ais_wrap_array(mut content))
+    let inp_arr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(160u64)
+    ais_push_json_item(mut inp_arr, ais_wrap_object(mut msg))
+    ais_push_kv(mut body, "input", ais_wrap_array(mut inp_arr))
+    let q_arr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    for qi: u64 in 0u64..req.questions.len() {
+        ais_push_json_item(mut q_arr, aid_encode_openai_question(req.questions[qi]))
+    }
+    ais_push_kv(mut body, "questions", ais_wrap_array(mut q_arr))
+    ais_wrap_object(mut body)
+}
+
+priv fn aid_encode_google_media(
+    part: DecisionPart,
+    resolution: Option<str>,
+) -> str fails { Error } {
+    match part {
+        .Media { media_type, data_base64, url, file_uri, .. } => {
+            let low = std.text.ascii_lower_str(media_type.trim())
+            let kind = aid_media_kind(low)
+            let wire_type = match kind {
+                .Image => "image",
+                .Audio => "audio",
+                .Video => "video",
+                .Pdf => "document",
+                .Other => fail ais_unsupported(
+                    "Google Decisions takes images, audio, video and PDFs; got ${media_type}",
+                ),
+            }
+            let obj = std.bytes.Bytes.with_capacity(128u64)
+            ais_push_kv_str(mut obj, "type", wire_type)
+            ais_push_kv_str(mut obj, "mime_type", low)
+            match resolution {
+                .Some(res) => {
+                    if kind == .Image || (kind == .Video && res != "ultra_high") {
+                        ais_push_kv_str(mut obj, "resolution", res)
+                    }
+                },
+                .None => (),
+            }
+            if data_base64.len() > 0u64 {
+                ais_push_kv_str(mut obj, "data", data_base64)
+            } else if url.len() > 0u64 {
+                if !std.text.ascii_lower_str(url).starts_with("https://") {
+                    fail ais_invalid_req("Google Decisions accepts public HTTPS URLs only")
+                }
+                ais_push_kv_str(mut obj, "uri", url)
+            } else if file_uri.len() > 0u64 {
+                ais_push_kv_str(mut obj, "uri", file_uri)
+            } else {
+                fail ais_invalid_req(
+                    "Google Decisions media requires inline base64 data, HTTPS url, or file_uri",
+                )
+            }
+            ais_wrap_object(mut obj)
+        },
+        .Text | .Json => fail ais_invalid_req("expected Google Decisions media part"),
+    }
+}
+
+priv fn aid_encode_google_text(text: str, join: AidTextJoin) -> str {
+    match join {
+        .AfterText => aid_encode_text_block("text", "\n${text}"),
+        .First => aid_encode_text_block("text", text),
+    }
+}
+
+priv fn aid_encode_google(req: DecisionRequest) -> str fails { Error } {
+    let body: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    ais_push_kv_str(mut body, "model", req.model)
+    let inp_arr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    let join: AidTextJoin = .First
+    for i: u64 in 0u64..req.input.len() {
+        match req.input[i] {
+            .Text { text } => {
+                ais_push_json_item(mut inp_arr, aid_encode_google_text(text, join))
+                join = .AfterText
+            }
+            .Json { value_json } => {
+                let canon: str = aid_canon_json_part(value_json)?
+                ais_push_json_item(mut inp_arr, aid_encode_google_text(canon, join))
+                join = .AfterText
+            }
+            .Media => {
+                ais_push_json_item(
+                    mut inp_arr,
+                    aid_encode_google_media(req.input[i], req.media_resolution)?,
+                )
+                join = .First
+            },
+        }
+    }
+    ais_push_kv(mut body, "input", ais_wrap_array(mut inp_arr))
+    ais_push_kv(mut body, "questions", aid_encode_s1_questions(req.questions, .Google)?)
+    ais_wrap_object(mut body)
+}
+
+/// Encodes a `DecisionRequest` into compact RFC 8259 JSON for `proto`.
+///
+/// Rejects empty question lists, empty or duplicate question names, duplicate stringified choice keys on
+/// map-keyed protocols (`SystemOne`, `Google`, `Cloudflare`), malformed `Json` input parts, and
+/// unsupported or unmaterialized media parts with `Error`.
+priv fn encode_decision_request(proto: DecisionProtocol, req: DecisionRequest) -> str fails { Error } {
+    aid_validate_request_questions(req.questions)?
+    match proto {
+        .SystemOne => aid_encode_system_one(req)?,
+        .OpenAi => aid_encode_openai(req)?,
+        .Google => aid_encode_google(req)?,
+        .Cloudflare => aid_encode_cloudflare(req)?,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Request-body hint extraction (for ordering, score labels, and validation)
+// ---------------------------------------------------------------------------
+
+priv fn aid_parse_kind_str(t: str) -> Option<DecisionKind> {
+    match t {
+        "choice" => .Some(.Choice),
+        "score" => .Some(.Score),
+        "noul" | "predicate" => .Some(.Predicate),
+        _ => .None,
+    }
+}
+
+priv fn aid_parse_s1_hint(name: str, q_val: std.json.Value) -> AidQuestionHint fails { Error } {
+    let kind: Option<DecisionKind> = match json_str(q_val, "type") {
+        .Some(t) => aid_parse_kind_str(t),
+        .None => .None,
+    }
+    let choice_keys: Vec<str> = []
+    let choice_bools: Vec<Option<bool>> = []
+    let score_labels: Vec<str> = []
+    if json_get(q_val, "criteria") is .Some(crit) {
+        match crit {
+            .Object { keys, .. } => {
+                for i: u64 in 0u64..keys.len() {
+                    let k: str = keys.get(i)
+                    choice_keys.push(k.clone())
+                    choice_bools.push(.None)
+                }
+            }
+            .List { items } => {
+                for i: u64 in 0u64..items.len() {
+                    match items.get(i) {
+                        .Str { value } => score_labels.push(value.clone()),
+                        .Null | .Bool | .Number | .List | .Object => {
+                            fail ais_invalid_req("request score criteria entry must be a string")
+                        }
+                    }
+                }
+            }
+            .Null | .Bool | .Number | .Str => (),
+        }
+    }
+    AidQuestionHint { name: name.clone(), kind, choice_keys, choice_bools, score_labels }
+}
+
+priv fn aid_parse_openai_hint(q_val: std.json.Value) -> Option<AidQuestionHint> fails { Error } {
+    if !ais_is_object(q_val) { return .None }
+    let .Some(qname) = json_str(q_val, "name") else { return .None }
+    let kind: Option<DecisionKind> = match json_str(q_val, "type") {
+        .Some(t) => aid_parse_kind_str(t),
+        .None => .None,
+    }
+    let choice_keys: Vec<str> = []
+    let choice_bools: Vec<Option<bool>> = []
+    let score_labels: Vec<str> = []
+    if json_get(q_val, "choices") is .Some(.List { items }) {
+        for i: u64 in 0u64..items.len() {
+            let item: std.json.Value = items.get(i)
+            let .Some(cv) = json_get(item, "value") else {
+                fail ais_invalid_req("request choice must be an object with a value")
+            }
+            let (ck, cb): (str, Option<bool>) = try {
+                aid_parse_choice_json_val(cv, "request choice value")?
+            } catch {
+                Error { message, .. } => fail ais_invalid_req(message),
+            }
+            choice_keys.push(ck)
+            choice_bools.push(cb)
+        }
+    }
+    if json_get(q_val, "levels") is .Some(.List { items }) {
+        for i: u64 in 0u64..items.len() {
+            let .Some(lbl) = json_str(items.get(i), "label") else {
+                fail ais_invalid_req("request score level must be an object with a string label")
+            }
+            score_labels.push(lbl)
+        }
+    }
+    .Some(AidQuestionHint { name: qname, kind, choice_keys, choice_bools, score_labels })
+}
+
+priv fn aid_parse_request_hints(proto: DecisionProtocol, req_body: str) -> Vec<AidQuestionHint> fails { Error } {
+    let hints: Vec<AidQuestionHint> = []
+    let trimmed: str = req_body.trim()
+    if trimmed.len() == 0u64 { return hints }
+    let root: std.json.Value = aid_decode_json_req(trimmed, "decision request body")?
+    if !ais_is_object(root) {
+        fail ais_invalid_req("decision request body must be a JSON object")
+    }
+    let q_parent: std.json.Value = match proto {
+        .Cloudflare => match json_get(root, "input") {
+            .Some(.Object { keys, values }) => .Object { keys, values },
+            .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.List) => root,
+        },
+        .SystemOne | .OpenAi | .Google => root,
+    }
+    let .Some(qv) = json_get(q_parent, "questions") else { return hints }
+    let seen: std.BTreeSet<str> = std.BTreeSet.new<str>()
+    match qv {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            for i: u64 in 0u64..n {
+                let k: str = keys.get(i)
+                push_unique_question_name(mut seen, k)?
+                hints.push(aid_parse_s1_hint(k, values.get(i))?)
+            }
+        }
+        .List { items } => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                match aid_parse_openai_hint(items.get(i))? {
+                    .Some(h) => {
+                        push_unique_question_name(mut seen, h.name)?
+                        hints.push(h)
+                    }
+                    .None => (),
+                }
+            }
+        }
+        .Null | .Bool | .Number | .Str => (),
+    }
+    hints
+}
+
+priv fn aid_hint_choice_rank(hint: AidQuestionHint, label: str, bval: Option<bool>) -> Option<u64> {
+    let n: u64 = hint.choice_keys.len()
+    for i: u64 in 0u64..n {
+        if hint.choice_keys[i] == label && hint.choice_bools[i] == bval {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn aid_validate_answer_against_hint(ans: DecisionAnswer, hint: AidQuestionHint) fails { Error } {
+    if ans.kind == .Error { return }
+    match hint.kind {
+        .Some(expected) => {
+            if ans.kind != expected {
+                fail ais_invalid_out("decision answer type does not match requested question")
+            }
+        }
+        .None => (),
+    }
+    match ans.kind {
+        .Choice => {
+            let expected_n: u64 = hint.choice_keys.len()
+            if expected_n > 0u64 {
+                if aid_hint_choice_rank(hint, ans.label, ans.choice_bool).is_none() {
+                    fail ais_invalid_out("decision answer selected an option that was not offered")
+                }
+                if ans.distribution.len() != expected_n {
+                    fail ais_invalid_out("decision choice probabilities do not match requested choices")
+                }
+                for i: u64 in 0u64..ans.distribution.len() {
+                    if aid_hint_choice_rank(hint, ans.distribution[i].label, ans.distribution[i].bool_value).is_none() {
+                        fail ais_invalid_out("decision choice probability contains an unexpected option")
+                    }
+                }
+            }
+        }
+        .Score => {
+            let levels_n: u64 = hint.score_labels.len()
+            if levels_n > 0u64 {
+                let max_level: i64 = (levels_n - 1u64).to_i64()
+                if ans.value < 0.0 || ans.value > max_level.to_f64() {
+                    fail ais_invalid_out("decision score is outside the requested level range")
+                }
+                if ans.distribution.len() != levels_n {
+                    fail ais_invalid_out("decision score probabilities do not match requested levels")
+                }
+                for i: u64 in 0u64..ans.distribution.len() {
+                    match ans.distribution[i].level {
+                        .Some(lv) => {
+                            if lv < 0i64 || lv > max_level {
+                                fail ais_invalid_out("decision score level is outside the requested range")
+                            }
+                        }
+                        .None => fail ais_invalid_out("decision score option missing level index"),
+                    }
+                }
+            }
+        }
+        .Predicate | .Error => (),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Usage decoding
+// ---------------------------------------------------------------------------
+
+priv fn aid_read_usage_counts(
+    uv: std.json.Value,
+    in_key: str,
+    out_key: str,
+) -> (Option<u64>, Option<u64>, Option<u64>) fails { Error } {
+    let in_opt: Option<u64> = ais_opt_u64_strict(uv, in_key, "usage.${in_key}")?
+    let out_opt: Option<u64> = ais_opt_u64_strict(uv, out_key, "usage.${out_key}")?
+    let tot_opt: Option<u64> = ais_opt_u64_strict(uv, "total_tokens", "usage.total_tokens")?
+    (in_opt, out_opt, tot_opt)
+}
+
+priv fn aid_build_usage(
+    in_opt: Option<u64>,
+    out_opt: Option<u64>,
+    tot_opt: Option<u64>,
+    cost_opt: Option<f64>,
+) -> Usage fails { Error } {
+    let input_tokens: u64 = in_opt ?? 0u64
+    let output_tokens: u64 = out_opt ?? 0u64
+    let total_tokens: u64 = match tot_opt {
+        .Some(v) => v,
+        .None => if in_opt.is_some() || out_opt.is_some() {
+            ais_checked_add(input_tokens, output_tokens, "decision usage token count")?
+        } else {
+            0u64
+        },
+    }
+    let (cost_usd, has_cost): (f64, bool) = match cost_opt {
+        .Some(c) => (c, true),
+        .None => (0.0, false),
+    }
+    Usage { input_tokens, output_tokens, total_tokens, cost_usd, has_cost }
+}
+
+priv fn aid_decode_s1_usage(doc: std.json.Value) -> Option<Usage> fails { Error } {
+    let .Some(uv) = ais_opt_obj(doc, "usage", "decision usage")? else { return .None }
+    let (in_opt, out_opt, tot_opt): (Option<u64>, Option<u64>, Option<u64>) = aid_read_usage_counts(uv, "input_tokens", "output_tokens")?
+    let cost_opt: Option<f64> = ais_opt_cost_f64(uv, "cost")
+    .Some(aid_build_usage(in_opt, out_opt, tot_opt, cost_opt)?)
+}
+
+priv fn aid_decode_google_usage(doc: std.json.Value) -> Option<Usage> fails { Error } {
+    let .Some(uv) = ais_opt_obj(doc, "usage", "google decision usage")? else { return .None }
+    let (in_opt, out_opt, tot_opt): (Option<u64>, Option<u64>, Option<u64>) = aid_read_usage_counts(uv, "total_input_tokens", "total_output_tokens")?
+    .Some(aid_build_usage(in_opt, out_opt, tot_opt, .None)?)
+}
+
+priv fn aid_decode_openai_usage(doc: std.json.Value) -> Option<Usage> fails { Error } {
+    let .Some(uv) = ais_opt_obj(doc, "usage", "openai decision usage")? else { return .None }
+    let (in_opt, out_opt, tot_opt): (Option<u64>, Option<u64>, Option<u64>) = aid_read_usage_counts(uv, "input_tokens", "output_tokens")?
+    let cost_opt: Option<f64> = ais_opt_cost_f64(uv, "cost")
+    let cache_read: u64 = 0u64
+    let cache_write: u64 = 0u64
+    match ais_opt_obj(uv, "input_tokens_details", "usage.input_tokens_details")? {
+        .Some(det) => {
+            cache_read = ais_opt_u64_strict(det, "cached_tokens", "usage.input_tokens_details.cached_tokens")? ?? 0u64
+            cache_write = ais_opt_u64_strict(det, "cache_write_tokens", "usage.input_tokens_details.cache_write_tokens")? ?? 0u64
+        }
+        .None => (),
+    }
+    let reasoning: u64 = 0u64
+    match ais_opt_obj(uv, "output_tokens_details", "usage.output_tokens_details")? {
+        .Some(odet) => {
+            reasoning = ais_opt_u64_strict(odet, "reasoning_tokens", "usage.output_tokens_details.reasoning_tokens")? ?? 0u64
+        }
+        .None => (),
+    }
+    let usage: Usage = aid_build_usage(in_opt, out_opt, tot_opt, cost_opt)?
+    usage.reasoning_tokens = reasoning
+    usage.cache_read_tokens = cache_read
+    usage.cache_write_tokens = cache_write
+    .Some(usage)
+}
+
+// ---------------------------------------------------------------------------
+// Response decoding
+// ---------------------------------------------------------------------------
+
+priv fn aid_argmax_score(dist: Vec<DecisionOption>, fallback_prob: f64) -> (str, f64) {
+    let n: u64 = dist.len()
+    if n == 0u64 { return ("", fallback_prob) }
+    let best_idx: u64 = 0u64
+    let best_prob: f64 = dist[0u64].prob
+    for i: u64 in 1u64..n {
+        if dist[i].prob > best_prob {
+            best_prob = dist[i].prob
+            best_idx = i
+        }
+    }
+    (dist[best_idx].label.clone(), best_prob)
+}
+
+priv fn aid_find_choice_prob(dist: Vec<DecisionOption>, label: str, bval: Option<bool>) -> Option<f64> {
+    let n: u64 = dist.len()
+    for i: u64 in 0u64..n {
+        if dist[i].label == label && dist[i].bool_value == bval {
+            return .Some(dist[i].prob)
+        }
+    }
+    .None
+}
+
+priv fn aid_has_level(levels: Vec<i64>, target: i64) -> bool {
+    for i: u64 in 0u64..levels.len() {
+        if levels[i] == target { return true }
+    }
+    false
+}
+
+priv fn aid_decode_s1_choice_dist(
+    probs_v: std.json.Value,
+    hint: AidQuestionHint,
+) -> Vec<DecisionOption> fails { Error } {
+    match probs_v {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            let fallback_rank: u64 = hint.choice_keys.len()
+            let seen: std.BTreeSet<str> = std.BTreeSet.new<str>()
+            let ranked: Vec<AidRankedChoice> = Vec.with_capacity(n)
+            for i: u64 in 0u64..n {
+                let k: str = keys.get(i)
+                if !seen.insert(k.clone()) {
+                    fail ais_invalid_out("duplicate choice key in probabilities")
+                }
+                let p: f64 = aid_parse_prob_val(values.get(i), "choice probability")?
+                let rank: u64 = aid_hint_choice_rank(hint, k, .None) ?? fallback_rank
+                ranked.push(AidRankedChoice {
+                    rank,
+                    order: i,
+                    opt: aid_make_option(k, p, .None, .None),
+                })
+            }
+            ranked.sort_by({ a, b =>
+                if a.rank < b.rank {
+                    std.Ordering.Less
+                } else if a.rank > b.rank {
+                    std.Ordering.Greater
+                } else {
+                    a.order.cmp(b.order)
+                }
+            })
+            let out: Vec<DecisionOption> = Vec.with_capacity(n)
+            for i: u64 in 0u64..ranked.len() {
+                out.push(aid_clone_option(ranked[i].opt))
+            }
+            out
+        }
+        .Null | .Bool | .Number | .Str | .List => {
+            fail ais_invalid_out("choice probabilities must be a JSON object")
+        }
+    }
+}
+
+priv fn aid_score_label_for(
+    key: str,
+    level_idx: i64,
+    legend_opt: Option<std.json.Value>,
+    hint: AidQuestionHint,
+) -> str {
+    match legend_opt {
+        .Some(leg) => match json_str(leg, key) {
+            .Some(lbl) => return lbl,
+            .None => (),
+        },
+        .None => (),
+    }
+    if level_idx >= 0i64 {
+        let ui: u64 = level_idx.to_u64()
+        if ui < hint.score_labels.len() {
+            return hint.score_labels[ui].clone()
+        }
+    }
+    key.clone()
+}
+
+priv fn aid_decode_s1_score_dist(
+    probs_v: std.json.Value,
+    legend_opt: Option<std.json.Value>,
+    hint: AidQuestionHint,
+) -> Vec<DecisionOption> fails { Error } {
+    match probs_v {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            let seen_levels: Vec<i64> = Vec.with_capacity(n)
+            let ranked: Vec<AidRankedScore> = Vec.with_capacity(n)
+            for i: u64 in 0u64..n {
+                let k: str = keys.get(i)
+                let lv: i64 = aid_parse_i64_strict(k, "score probability key")?
+                if aid_has_level(seen_levels, lv) {
+                    fail ais_invalid_out("duplicate score level in probabilities")
+                }
+                seen_levels.push(lv)
+                let p: f64 = aid_parse_prob_val(values.get(i), "score probability")?
+                let lbl: str = aid_score_label_for(k, lv, legend_opt, hint)
+                ranked.push(AidRankedScore {
+                    level: lv,
+                    order: i,
+                    opt: DecisionOption { label: lbl, prob: p, level: .Some(lv), bool_value: .None },
+                })
+            }
+            ranked.sort_by({ a, b =>
+                if a.level < b.level {
+                    std.Ordering.Less
+                } else if a.level > b.level {
+                    std.Ordering.Greater
+                } else {
+                    a.order.cmp(b.order)
+                }
+            })
+            let out: Vec<DecisionOption> = Vec.with_capacity(n)
+            for i: u64 in 0u64..ranked.len() {
+                out.push(aid_clone_option(ranked[i].opt))
+            }
+            out
+        }
+        .Null | .Bool | .Number | .Str | .List => {
+            fail ais_invalid_out("score probabilities must be a JSON object")
+        }
+    }
+}
+
+priv fn aid_req_probabilities(ans_v: std.json.Value) -> std.json.Value fails { Error } {
+    let .Some(probs_v) = json_get(ans_v, "probabilities") else {
+        fail ais_invalid_out("missing answer.probabilities")
+    }
+    probs_v
+}
+
+priv fn aid_decode_predicate_answer(
+    move id: str,
+    ans_v: std.json.Value,
+    prob_key: str,
+    move raw_json: str,
+) -> DecisionAnswer fails { Error } {
+    let p: f64 = aid_req_prob(ans_v, prob_key, "answer.${prob_key}")?
+    let truth: bool = p >= 0.5
+    DecisionAnswer {
+        id: move id,
+        kind: .Predicate,
+        label: if truth { "true" } else { "false" },
+        value: p,
+        probability: p,
+        distribution: [],
+        raw_json: move raw_json,
+        confidence: .None,
+        verdict: .Some(truth),
+    }
+}
+
+priv fn aid_make_choice_answer(
+    move id: str,
+    move label: str,
+    choice_bool: Option<bool>,
+    conf: f64,
+    move distribution: Vec<DecisionOption>,
+    move raw_json: str,
+) -> DecisionAnswer fails { Error } {
+    let .Some(chosen_prob) = aid_find_choice_prob(distribution, label, choice_bool) else {
+        fail ais_invalid_out("decision choice value missing from probabilities")
+    }
+    DecisionAnswer {
+        id: move id,
+        kind: .Choice,
+        label: move label,
+        value: chosen_prob,
+        probability: chosen_prob,
+        distribution: move distribution,
+        raw_json: move raw_json,
+        confidence: .Some(conf),
+        choice_bool,
+    }
+}
+
+priv fn aid_make_score_answer(
+    move id: str,
+    score: f64,
+    conf: f64,
+    move distribution: Vec<DecisionOption>,
+    move raw_json: str,
+) -> DecisionAnswer {
+    let (best_lbl, best_prob): (str, f64) = aid_argmax_score(distribution, conf)
+    DecisionAnswer {
+        id: move id,
+        kind: .Score,
+        label: best_lbl,
+        value: score,
+        probability: best_prob,
+        distribution: move distribution,
+        raw_json: move raw_json,
+        confidence: .Some(conf),
+    }
+}
+
+priv fn aid_decode_refusal_answer(
+    move id: str,
+    ans_v: std.json.Value,
+    move raw_json: str,
+) -> DecisionAnswer fails { Error } {
+    let msg: Option<str> = ais_opt_str_strict(ans_v, "message", "answer.message")?
+    DecisionAnswer {
+        id: move id,
+        kind: .Error,
+        label: "refusal",
+        value: 0.0,
+        probability: 0.0,
+        distribution: [],
+        raw_json: move raw_json,
+        error_reason: .Some(.Refusal),
+        error_message: msg,
+    }
+}
+
+priv fn aid_decode_s1_answer(
+    qname: str,
+    ans_v: std.json.Value,
+    hint: AidQuestionHint,
+) -> DecisionAnswer fails { Error } {
+    if !ais_is_object(ans_v) {
+        fail ais_invalid_out("decision answer must be a JSON object")
+    }
+    let raw_json: str = std.json.encode<std.json.Value>(ans_v)
+    let typ: str = ais_req_str(ans_v, "type", "answer.type")?
+    match typ {
+        "noul" => aid_decode_predicate_answer(qname.clone(), ans_v, "noul", move raw_json)?,
+        "choice" => {
+            let chosen: str = ais_req_str(ans_v, "choice", "answer.choice")?
+            let conf: f64 = aid_req_prob(ans_v, "confidence", "answer.confidence")?
+            let probs_v: std.json.Value = aid_req_probabilities(ans_v)?
+            let dist: Vec<DecisionOption> = aid_decode_s1_choice_dist(probs_v, hint)?
+            aid_make_choice_answer(qname.clone(), move chosen, .None, conf, move dist, move raw_json)?
+        }
+        "score" => {
+            let score: f64 = aid_req_f64(ans_v, "score", "answer.score")?
+            let conf: f64 = aid_req_prob(ans_v, "confidence", "answer.confidence")?
+            let probs_v: std.json.Value = aid_req_probabilities(ans_v)?
+            let legend_opt: Option<std.json.Value> = ais_opt_obj(ans_v, "legend", "answer.legend")?
+            let dist: Vec<DecisionOption> = aid_decode_s1_score_dist(probs_v, legend_opt, hint)?
+            aid_make_score_answer(qname.clone(), score, conf, move dist, move raw_json)
+        }
+        "refusal" => aid_decode_refusal_answer(qname.clone(), ans_v, move raw_json)?,
+        _ => fail ais_invalid_out("unsupported decision answer type"),
+    }
+}
+
+priv fn aid_decode_system_one_doc(
+    proto: DecisionProtocol,
+    doc: std.json.Value,
+    hints: Vec<AidQuestionHint>,
+    model_policy: AidModelPolicy,
+) -> DecisionResponse fails { Error } {
+    let model: Option<str> = ais_opt_str_strict(doc, "model", "model")?
+    if model_policy == .Required && model.is_none() {
+        fail ais_invalid_out("decision response missing model string")
+    }
+    let response_id: Option<str> = ais_opt_str_strict(doc, "id", "id")?
+    let provider: Option<str> = ais_opt_str_strict(doc, "provider", "provider")?
+    let .Some(ans_root) = json_get(doc, "answers") else {
+        fail ais_invalid_out("decision response missing answers object")
+    }
+    let answers: Vec<DecisionAnswer> = []
+    match ans_root {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            if n == 0u64 {
+                fail ais_invalid_out("decision response contains no answers")
+            }
+            let by_name: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>()
+            for i: u64 in 0u64..n {
+                let k: str = keys.get(i)
+                if k.trim().len() == 0u64 {
+                    fail ais_invalid_out("decision response contains empty answer key")
+                }
+                if by_name.contains(k) {
+                    fail ais_invalid_out("decision response contains duplicate answer key")
+                }
+                by_name.insert(k.clone(), i)
+            }
+            if hints.len() > 0u64 {
+                if n != hints.len() {
+                    fail ais_invalid_out("decision answers do not match the requested questions")
+                }
+                for hi: u64 in 0u64..hints.len() {
+                    let .Some(ai) = by_name.get_cloned(hints[hi].name) else {
+                        fail ais_invalid_out("decision answers do not match the requested questions")
+                    }
+                    let ans: DecisionAnswer = aid_decode_s1_answer(hints[hi].name, values.get(ai), hints[hi])?
+                    aid_validate_answer_against_hint(ans, hints[hi])?
+                    answers.push(ans)
+                }
+            } else {
+                let empty: AidQuestionHint = aid_empty_hint()
+                for i: u64 in 0u64..n {
+                    answers.push(aid_decode_s1_answer(keys.get(i), values.get(i), empty)?)
+                }
+            }
+        }
+        .Null | .Bool | .Number | .Str | .List => {
+            fail ais_invalid_out("decision answers must be a JSON object")
+        }
+    }
+    let usage: Option<Usage> = match proto {
+        .Google => aid_decode_google_usage(doc)?,
+        .SystemOne | .Cloudflare | .OpenAi => aid_decode_s1_usage(doc)?,
+    }
+    DecisionResponse { protocol: proto, model, answers, usage, response_id, provider }
+}
+
+priv fn aid_decode_openai_choice_dist(probs_v: std.json.Value) -> Vec<DecisionOption> fails { Error } {
+    match probs_v {
+        .List { items } => {
+            let n: u64 = items.len()
+            let out: Vec<DecisionOption> = Vec.with_capacity(n)
+            for i: u64 in 0u64..n {
+                let item: std.json.Value = items.get(i)
+                if !ais_is_object(item) {
+                    fail ais_invalid_out("openai choice probability entry must be a JSON object")
+                }
+                let .Some(vv) = json_get(item, "value") else {
+                    fail ais_invalid_out("openai choice probability entry missing value")
+                }
+                let (lbl, bval): (str, Option<bool>) = aid_parse_choice_json_val(vv, "choice probability value")?
+                if aid_find_choice_prob(out, lbl, bval).is_some() {
+                    fail ais_invalid_out("duplicate choice value in probabilities")
+                }
+                let p: f64 = aid_req_prob(item, "probability", "choice probability")?
+                out.push(DecisionOption { label: lbl, prob: p, level: .None, bool_value: bval })
+            }
+            out
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail ais_invalid_out("openai choice probabilities must be a JSON array")
+        }
+    }
+}
+
+priv fn aid_decode_openai_score_dist(probs_v: std.json.Value) -> Vec<DecisionOption> fails { Error } {
+    match probs_v {
+        .List { items } => {
+            let n: u64 = items.len()
+            let seen_levels: Vec<i64> = Vec.with_capacity(n)
+            let out: Vec<DecisionOption> = Vec.with_capacity(n)
+            for i: u64 in 0u64..n {
+                let item: std.json.Value = items.get(i)
+                if !ais_is_object(item) {
+                    fail ais_invalid_out("openai score probability entry must be a JSON object")
+                }
+                let lv: i64 = match json_get(item, "value") {
+                    .Some(.Number { value }) => aid_parse_i64_strict(value.text, "score probability value")?,
+                    .None | .Some(.Null) | .Some(.Bool) | .Some(.Str) | .Some(.List) | .Some(.Object) => {
+                        fail ais_invalid_out("openai score probability value must be an integer")
+                    }
+                }
+                if aid_has_level(seen_levels, lv) {
+                    fail ais_invalid_out("duplicate score level in probabilities")
+                }
+                seen_levels.push(lv)
+                let lbl: str = ais_req_str(item, "label", "score probability label")?
+                let p: f64 = aid_req_prob(item, "probability", "score probability")?
+                out.push(DecisionOption { label: lbl, prob: p, level: .Some(lv), bool_value: .None })
+            }
+            out
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail ais_invalid_out("openai score probabilities must be a JSON array")
+        }
+    }
+}
+
+priv fn aid_decode_openai_answer(ans_v: std.json.Value) -> DecisionAnswer fails { Error } {
+    if !ais_is_object(ans_v) {
+        fail ais_invalid_out("openai decision answer must be a JSON object")
+    }
+    let raw_json: str = std.json.encode<std.json.Value>(ans_v)
+    let qname: str = ais_req_str(ans_v, "name", "answer.name")?
+    let typ: str = ais_req_str(ans_v, "type", "answer.type")?
+    match typ {
+        "predicate" => aid_decode_predicate_answer(move qname, ans_v, "probability", move raw_json)?,
+        "choice" => {
+            let .Some(cv) = json_get(ans_v, "choice") else {
+                fail ais_invalid_out("missing answer.choice")
+            }
+            let (chosen_lbl, chosen_bool): (str, Option<bool>) = aid_parse_choice_json_val(cv, "answer.choice")?
+            let conf: f64 = aid_req_prob(ans_v, "confidence", "answer.confidence")?
+            let probs_v: std.json.Value = aid_req_probabilities(ans_v)?
+            let dist: Vec<DecisionOption> = aid_decode_openai_choice_dist(probs_v)?
+            aid_make_choice_answer(move qname, move chosen_lbl, chosen_bool, conf, move dist, move raw_json)?
+        }
+        "score" => {
+            let score: f64 = aid_req_f64(ans_v, "score", "answer.score")?
+            let conf: f64 = aid_req_prob(ans_v, "confidence", "answer.confidence")?
+            let probs_v: std.json.Value = aid_req_probabilities(ans_v)?
+            let dist: Vec<DecisionOption> = aid_decode_openai_score_dist(probs_v)?
+            aid_make_score_answer(move qname, score, conf, move dist, move raw_json)
+        }
+        "refusal" => aid_decode_refusal_answer(move qname, ans_v, move raw_json)?,
+        _ => fail ais_invalid_out("unsupported openai decision answer type"),
+    }
+}
+
+priv fn aid_decode_openai(root: std.json.Value, hints: Vec<AidQuestionHint>) -> DecisionResponse fails { Error } {
+    let model: str = ais_req_str(root, "model", "model")?
+    let response_id: Option<str> = ais_opt_str_strict(root, "id", "id")?
+    let .Some(ans_root) = json_get(root, "answers") else {
+        fail ais_invalid_out("openai decision response missing answers array")
+    }
+    let answers: Vec<DecisionAnswer> = []
+    match ans_root {
+        .List { items } => {
+            let n: u64 = items.len()
+            if n == 0u64 {
+                fail ais_invalid_out("decision response contains no answers")
+            }
+            let by_name: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>()
+            for i: u64 in 0u64..n {
+                let item: std.json.Value = items.get(i)
+                if !ais_is_object(item) {
+                    fail ais_invalid_out("openai decision answer must be a JSON object")
+                }
+                let qname: str = ais_req_str(item, "name", "answer.name")?
+                if qname.trim().len() == 0u64 {
+                    fail ais_invalid_out("decision response contains empty answer name")
+                }
+                if by_name.contains(qname) {
+                    fail ais_invalid_out("decision response contains duplicate answer name")
+                }
+                by_name.insert(qname, i)
+            }
+            if hints.len() > 0u64 {
+                if n != hints.len() {
+                    fail ais_invalid_out("decision answers do not match the requested questions")
+                }
+                for hi: u64 in 0u64..hints.len() {
+                    let .Some(pi) = by_name.get_cloned(hints[hi].name) else {
+                        fail ais_invalid_out("decision answers do not match the requested questions")
+                    }
+                    let ans: DecisionAnswer = aid_decode_openai_answer(items.get(pi))?
+                    aid_validate_answer_against_hint(ans, hints[hi])?
+                    answers.push(ans)
+                }
+            } else {
+                for i: u64 in 0u64..n {
+                    answers.push(aid_decode_openai_answer(items.get(i))?)
+                }
+            }
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail ais_invalid_out("openai decision answers must be a JSON array")
+        }
+    }
+    let usage: Option<Usage> = aid_decode_openai_usage(root)?
+    DecisionResponse { protocol: .OpenAi, model: .Some(model), answers, usage, response_id }
+}
+
+priv fn aid_cf_error_message(root: std.json.Value) -> Option<str> {
+    let .Some(errs) = json_get(root, "errors") else { return .None }
+    let .Some(first) = ais_opt_at(errs, 0u64) else { return .None }
+    ais_opt_nonempty_str(first, "message")
+}
+
+priv fn aid_decode_cloudflare(root: std.json.Value, hints: Vec<AidQuestionHint>) -> DecisionResponse fails { Error } {
+    if json_bool(root, "success") == .Some(false) {
+        let msg: str = aid_cf_error_message(root) ?? "cloudflare decision request failed"
+        fail ais_invalid_out(msg)
+    }
+    let res: std.json.Value = ais_req_obj(root, "result", "cloudflare decision result")?
+    if json_get(res, "answers").is_some() {
+        return aid_decode_system_one_doc(.Cloudflare, res, hints, .Required)?
+    }
+    if json_str(res, "state") == .Some("Completed") {
+        let inner: std.json.Value = ais_req_obj(res, "result", "cloudflare completed decision inner result")?
+        return aid_decode_system_one_doc(.Cloudflare, inner, hints, .Required)?
+    }
+    fail ais_invalid_out("cloudflare decision response missing completed result")
+}
+
+/// Decodes a decision response JSON payload `resp_body` under `proto`.
+///
+/// When `req_body` is non-empty, its `questions` section is parsed to restore request question
+/// order, preserve choice option order on map-keyed protocols, recover score level labels when
+/// `legend` is omitted, and verify that every answer matches the requested question names,
+/// kinds, offered choices (including boolean vs. string distinction on `OpenAi`), and score
+/// level ranges. Fails with `Error` on malformed JSON, empty answers, missing/invalid fields,
+/// non-finite or out-of-range probabilities, or request/response mismatches.
+priv fn decode_decision_response(proto: DecisionProtocol, req_body: str, resp_body: str) -> DecisionResponse fails { Error } {
+    let hints: Vec<AidQuestionHint> = aid_parse_request_hints(proto, req_body)?
+    let root: std.json.Value = ais_decode_json_obj(resp_body, "decision response")?
+    match proto {
+        .SystemOne => aid_decode_system_one_doc(.SystemOne, root, hints, .Required)?,
+        .OpenAi => aid_decode_openai(root, hints)?,
+        .Google => aid_decode_system_one_doc(.Google, root, hints, .Optional)?,
+        .Cloudflare => aid_decode_cloudflare(root, hints)?,
+    }
+}
+
+/// Detects the decision protocol from `url`, `resp_body`, and (if needed) `req_body`, then
+/// decodes the response with `decode_decision_response`. Fails with `Error` (`kind: .Unsupported`)
+/// when no protocol matches.
+priv fn decode_decision_auto(url: str, req_body: str, resp_body: str) -> DecisionResponse fails { Error } {
+    if detect_decision_protocol(url, resp_body) is .Some(proto) {
+        return decode_decision_response(proto, req_body, resp_body)?
+    }
+    if detect_decision_protocol(url, req_body) is .Some(proto) {
+        return decode_decision_response(proto, req_body, resp_body)?
+    }
+    fail ais_unsupported("unable to detect decision protocol from URL or body")
+}
+
+priv fn aid_validate_answer(a: DecisionAnswer) -> bool {
+    if !std.f64.is_finite(a.value) { return false }
+    if !aid_is_prob(a.probability) { return false }
+    match a.confidence {
+        .Some(c) => if !aid_is_prob(c) { return false },
+        .None => (),
+    }
+    for i: u64 in 0u64..a.distribution.len() {
+        if !aid_is_prob(a.distribution[i].prob) { return false }
+    }
+    true
+}
+
+/// Returns `true` iff `resp` has at least one answer, every numeric `value` is finite, and every
+/// `probability`, optional `confidence`, and `distribution` entry `prob` is finite and in `[0, 1]`.
+priv fn validate_decision_response(resp: DecisionResponse) -> bool {
+    let n: u64 = resp.answers.len()
+    if n == 0u64 { return false }
+    for i: u64 in 0u64..n {
+        if !aid_validate_answer(resp.answers[i]) { return false }
+    }
+    true
+}

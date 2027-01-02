@@ -6,6 +6,7 @@ pub mod about;
 pub mod appearance;
 pub mod chat;
 pub mod console_link;
+pub mod devices;
 pub mod experimental;
 pub mod extensions;
 pub mod general;
@@ -81,6 +82,7 @@ pub struct State {
     pub projects: projects::State,
     pub worktrees: worktrees::State,
     pub servers: servers::State,
+    pub devices: devices::State,
     /// The server the per-server pages show, and their Retry while it can't be reached.
     pub server: servers::Scope,
     /// Preferences' Timeline section.
@@ -115,6 +117,7 @@ impl State {
         self.project.name.focused = false;
         self.project.startup.focused = false;
         self.project.rename.focused = false;
+        self.devices.blur();
     }
 }
 
@@ -183,7 +186,10 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
         }
         #[cfg(target_arch = "wasm32")]
         Page::About => about::request_brush_on_open(host.waker()),
-        Page::Servers => servers::load(host),
+        Page::Link => {
+            servers::load(host);
+            devices::load(host);
+        }
         Page::Worktrees => {
             host.settings_pages_mut().worktrees.filter = worktrees::Filter::All;
             worktrees::load(host);
@@ -196,6 +202,9 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     }
     if host.settings_pages().page == Page::Providers && page != Page::Providers {
         go_usage::close(host);
+    }
+    if host.settings_pages().page == Page::Link && page != Page::Link {
+        devices::leave(host);
     }
     if host.settings_pages().page == Page::Appearance && page != Page::Appearance {
         theme_picker::dispose(host);
@@ -702,14 +711,15 @@ pub(crate) fn resolved_page(s: &dyn SettingsHost) -> Page {
 }
 
 /// Whether `page` embeds plugin-contributed surfaces whose internal revisions live outside
-/// `SettingsHost`'s tracked cells (`System`, `Servers`, `Extensions`, `Plugin`).
+/// `SettingsHost`'s tracked cells (`General`, `Link`, `Extensions`, `Plugin`).
 pub(crate) fn page_uses_plugin_surfaces(page: &Page) -> bool {
-    matches!(page, Page::General | Page::Servers | Page::Extensions | Page::Plugin(_))
+    matches!(page, Page::General | Page::Link | Page::Extensions | Page::Plugin(_))
 }
 
 #[inline(never)]
 fn unavailable_page_meta(s: &dyn SettingsHost, page: &Page) -> Option<(&'static str, &'static str, &'static str)> {
-    if !page.per_server() || servers::inventory::selected(s).availability.pages_connection().is_some() {
+    // `Page::Link` renders the unavailable state inside the server's card so every server stays reachable.
+    if !page.per_server() || *page == Page::Link || servers::inventory::selected(s).availability.pages_connection().is_some() {
         return None;
     }
     Some(match page {
@@ -742,7 +752,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         Page::Notifications => notifications::view(s, p),
         Page::Shortcuts => shortcuts::view(s, p),
         Page::Terminal => terminal::view(s, p),
-        Page::Servers => servers::view(s, p),
+        Page::Link => devices::view(s, p),
         Page::Experimental => experimental::view(s, p),
         Page::About => about::view(s, p),
         Page::Plugin(id) => plugin_page(s, p, id),

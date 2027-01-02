@@ -1902,16 +1902,18 @@ fn command_view(cx: &Rc<DialogCx>, title: &str, message: &str) -> (View, Text) {
 
 fn sync_catalog(local: &Local) -> impl Future<Output = Result<(), opencode_store::Error>> + Send + use<> {
     let usage = local.reload(Catalog::UsageLimits);
-    let reload = futures_util::future::try_join4(
+    let reload = futures_util::future::try_join3(
         local.reload(Catalog::Integration),
         local.reload(Catalog::Model),
         local.reload(Catalog::Provider),
-        async move {
-            let _ = usage.await;
-            Ok(())
-        },
     );
-    async move { reload.await.map(|_| ()) }
+    async move {
+        // Start the usage refresh only when the caller awaits the reload (after sign-in completes), without blocking it.
+        tokio::spawn(async move {
+            let _ = usage.await;
+        });
+        reload.await.map(|_| ())
+    }
 }
 
 fn notify_connected(flow: &Flow, integration: &IntegrationInfo) {

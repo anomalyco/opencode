@@ -1,42 +1,33 @@
-import { Machine, Refusal, type Transport } from "@opencode/schema/machine"
+import { Refusal, type Transport } from "@opencode/schema/machine"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { posix, win32 } from "node:path"
-import { Cause, Deferred, Duration, Effect, PlatformError, Queue, Redacted, Schema, Sink, Stream, Struct } from "effect"
+import { Cause, Deferred, Duration, Effect, PlatformError, Queue, Redacted, Schema, Sink, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Environment } from "../environment/index.js"
 import { Failed, isValidReadRange, NotFound, WrongKind, type DirEntry, type FileInfo, type StreamOptions } from "../environment/files.js"
-import { Frames } from "./frames.js"
-import { Mux } from "./mux.js"
+import { MAX_MESSAGE, ResetCode, type Bulk, type BulkChannel, type BulkError } from "./link.js"
 import {
   ListResult,
   ProcessID,
   ReadResult,
   Signal,
   StatResult,
-  Version,
-  WORKER_VERSION,
   type FileCall,
   type FromWorker,
   type Hello,
-  type PeerCall,
-  type PeerLink,
   type ToWorker,
-  type UpdateMode,
 } from "./wire.js"
 
 /** How long a start whose connection was lost waits for the worker to come back before it is reported unknown. */
 const START_GRACE = "15 seconds"
 /** How long a replaced same-instance link keeps draining in-flight RPC replies before failing them. */
 const DRAIN_GRACE = "5 seconds"
-/** How long an update waits for the worker's first answer. */
-const UPDATE_DEADLINE = "30 seconds"
 /** The worker refuses a stdin write larger than 64 KiB. */
 const MAX_STDIN_CHUNK_SIZE = 64 * 1024
-/** Files over 64 KiB (and all unbounded reads/streams) use binary `mux-v1` `bulk` channels when available. */
+/** Files over 64 KiB (and all unbounded reads/streams) use native bulk streams when available. */
 const BULK_THRESHOLD = 64 * 1024
-/** Cap whole-file buffered `files.read` over `bulk-read` (64 MiB on Node/Bun, 16 MiB on workerd's 128 MB isolates; use `stream` for larger files). */
+/** Cap whole-file buffered `files.read` over `bulk-read` (64 MiB; use `stream` for larger files). */
 const MAX_BUFFERED_BULK_READ = 64 * 1024 * 1024
-const MAX_WORKERD_BUFFERED_BULK_READ = 16 * 1024 * 1024
 const utf8 = new TextEncoder()
 
 export { Refusal }
@@ -45,10 +36,10 @@ export const describeRefusal = (refusal: Refusal) => {
   switch (refusal.type) {
     case "protocol-mismatch":
       return `worker speaks protocol ${refusal.worker}, this server needs ${refusal.server}; ${
-        refusal.worker < refusal.server ? "update opencode-worker on that machine" : "update OpenCode on this server"
+        refusal.worker < refusal.server ? "update opencode-link on that machine" : "update OpenCode on this server"
       }`
     case "protocol-error":
-      return "worker sent a first message this server can't read; update opencode-worker on that machine"
+      return "worker sent a first message this server can't read; update opencode-link on that machine"
   }
 }
 
@@ -105,55 +96,6 @@ export class ProcessLost extends Schema.TaggedError<ProcessLost>()("Machine.Proc
   }
 }
 
-/** A worker refused or could not finish a peer request. */
-export class PeerFailed extends Schema.TaggedError<PeerFailed>()("Machine.PeerFailed", {
-  machine: Environment.ID,
-  reason: Schema.String,
-}) {
-  override get message() {
-    return `${this.machine}: ${this.reason}`
-  }
-}
-
-/** A worker version that is not `major.minor.patch`. */
-export class InvalidVersion extends Schema.TaggedError<InvalidVersion>()("Machine.InvalidVersion", {
-  version: Schema.String,
-}) {
-  override get message() {
-    return `${JSON.stringify(this.version)} is not a worker version. Use major.minor.patch, such as ${WORKER_VERSION}.`
-  }
-}
-
-/** A worker refused an update for the `reason` it gave, or predates remote updates (`"unsupported"`). */
-export class UpdateFailed extends Schema.TaggedError<UpdateFailed>()("Machine.UpdateFailed", {
-  machine: Environment.ID,
-  reason: Schema.String,
-  detail: Schema.optionalKey(Schema.String),
-}) {
-  override get message() {
-    return `${this.machine}'s worker did not update: ${this.detail ?? this.reason}`
-  }
-}
-
-/** A worker gave no answer to an update in time. */
-export class UpdateTimeout extends Schema.TaggedError<UpdateTimeout>()("Machine.UpdateTimeout", {
-  machine: Environment.ID,
-}) {
-  override get message() {
-    return `${this.machine}'s worker did not answer the update within ${UPDATE_DEADLINE}.`
-  }
-}
-
-/** What a worker answered an update with: where the update is, and the work in progress it waits for. */
-export const UpdateResult = Schema.Struct(Struct.omit(Machine.UpdateResult.fields, ["machine"]))
-export type UpdateResult = typeof UpdateResult.Type
-
-export interface UpdateOptions {
-  /** The version to run; when absent, updates to `WORKER_VERSION` unless the worker already runs it or newer. */
-  readonly version?: string
-  /** `drain` when absent. */
-  readonly mode?: UpdateMode
-}
 
 /** The path rules, shell, and default path case-sensitivity of the machine that sent `hello`: Node names Windows `win32`. None is a POSIX `sh`. */
 export const rules = (hello: Partial<Pick<Hello, "os" | "shell">>) => ({
@@ -162,19 +104,8 @@ export const rules = (hello: Partial<Pick<Hello, "os" | "shell">>) => ({
   caseInsensitive: hello.os === "darwin" || hello.os === "win32",
 })
 
-/** A peer request as the home asks for it, before it is given a `req`. */
-export type PeerRequest<M = PeerCall> = M extends unknown ? Omit<M, "req"> : never
-
 /** A machine's connection now: connected with its hello, or offline and why. */
 export type Status = Offline | { readonly _tag: "Connected"; readonly hello: Hello; readonly connection?: Transport }
-
-/** What a connection asks of the home serving it, beyond the messages it carries. */
-export interface ConnectOptions {
-  /** Peer links this home ended while the worker was away, closed on it as the connection is served. */
-  readonly closeLinks?: ReadonlyArray<PeerLink>
-  /** Told as the worker reports one of those links over. */
-  readonly linkClosed?: (link: PeerLink) => void
-}
 
 /** One connection from the worker, as the endpoint that accepted it hands it over. */
 export interface Connection {
@@ -190,11 +121,11 @@ export interface Connection {
   readonly send: (message: ToWorker) => void
   /** The messages after `hello`. Ends when the connection is lost. */
   readonly messages: Stream.Stream<Exclude<FromWorker, Hello>>
-  /** Present on protocol 4 (`mux-v1`) connections for binary bulk, MCP, forward, and PTY channels. */
-  readonly mux?: Mux.Session<Exclude<FromWorker, Hello>, ToWorker>
+  /** Present on multiplexed connections (e.g. `blood-p2p`) for native binary bulk file streams. */
+  readonly bulk?: Bulk
   /**
    * Told once when the connection is served, then on every change while it is current, whether the machine has work in
-   * flight on it: a process, a file call, stdin write, peer request or update not yet answered, or a peer link up. Work in
+   * flight on it: a process, or a file call or stdin write not yet answered. Work in
    * flight lives in this home's memory alone, so an endpoint that can lose that memory with the connection still open
    * (a hibernating Durable Object) must not resume the connection without it.
    */
@@ -214,7 +145,7 @@ export interface Interface {
    * newer connection. A restarted instance fails the previous link immediately. A connection arriving after `close`
    * is not served.
    */
-  readonly connect: (connection: Connection, options?: ConnectOptions) => Effect.Effect<void>
+  readonly connect: (connection: Connection) => Effect.Effect<void>
   /**
    * Loses the current connection and fails every process still tracked with `error`, so nothing waits on a worker that
    * will not serve the machine again. The next connection serves it as usual.
@@ -231,25 +162,12 @@ export interface Interface {
   readonly connected: Effect.Effect<Hello, NotSent>
   /** Whether file paths on this machine ignore case by default (`darwin` or `win32`), from its newest hello; `undefined` before any hello. */
   readonly caseInsensitive: () => boolean | undefined
+  /** Number of currently running processes tracked on this worker. */
+  readonly runningProcesses: () => number
   readonly status: () => Status
-  /** Sends one peer request on the current connection and waits for its answer. */
-  readonly peer: (request: PeerRequest) => Effect.Effect<void, PeerFailed | NotSent | Unknown>
-  /** The peer links that are up, as the current connection's hello and messages since report them. */
-  readonly links: () => ReadonlySet<PeerLink>
-  /**
-   * Asks the worker on the current connection to update itself, and waits for its first answer. Fails with
-   * `UpdateFailed` (`reason: "unsupported"`) without sending anything when the worker reports no version in its hello
-   * (pre-0.2.0). When `options.version` is absent and the worker already reports `WORKER_VERSION` or newer, returns
-   * `up-to-date` at once without sending an update. Progress after the first answer (draining, restarting) is only
-   * logged: a worker that restarts on the new version connects again with a new hello.
-   */
-  readonly update: (
-    options?: UpdateOptions,
-  ) => Effect.Effect<UpdateResult, InvalidVersion | UpdateFailed | UpdateTimeout | NotSent | Unknown>
 }
 
-type RpcReply = Extract<FromWorker, { type: "fs" | "stdin" | "peer" | "update" }>
-type UpdateReply = Extract<FromWorker, { type: "update" }>
+type RpcReply = Extract<FromWorker, { type: "fs" | "stdin" }>
 
 interface Pending {
   readonly stdinProcess?: ProcessID
@@ -262,17 +180,14 @@ interface Link {
   readonly busy: Connection["busy"]
   readonly hello: Hello
   readonly send: Connection["send"]
-  readonly mux?: Connection["mux"]
-  /** Told as the worker reports a link over, for the home to forget what it asked it to close. */
-  readonly closed?: (link: PeerLink) => void
+  readonly bulk?: Connection["bulk"]
   /** Completed once this link is no longer current (`"drain"` on same-instance replacement, `"lost"` otherwise). */
   readonly detached: Deferred.Deferred<"lost" | "drain">
   /** Completed once a draining link has no pending RPCs remaining. */
   readonly drained: Deferred.Deferred<void>
   readonly lost: Deferred.Deferred<void>
-  /** Requests sent on this connection and not yet answered (file calls, stdin writes, peer requests, updates). */
+  /** Requests sent on this connection and not yet answered (file calls and stdin writes). */
   readonly pending: Map<number, Pending>
-  readonly links: Set<PeerLink>
   /** What `busy` was last told, so it hears only of changes. */
   told?: boolean
 }
@@ -337,9 +252,8 @@ export const make = (id: Environment.ID): Interface => {
     const busy =
       processes.size > 0 ||
       current.pending.size > 0 ||
-      current.links.size > 0 ||
       draining.size > 0 ||
-      (current.mux?.openChannels() ?? 0) > 0
+      (current.bulk?.openCount() ?? 0) > 0
     if (current.told === busy) return
     current.told = busy
     current.busy(busy)
@@ -371,13 +285,12 @@ export const make = (id: Environment.ID): Interface => {
     const error = new Unknown({ machine: id })
     current.pending.forEach((entry) => entry.fail(error))
     current.pending.clear()
-    current.links.clear()
+    current.bulk?.close(ResetCode.Superseded)
     if (wasDraining) report()
   }
 
   const drainLink = (previous: Link) => {
     draining.add(previous)
-    previous.mux?.goAway(Mux.ResetCode.Superseded, "link superseded")
     // Detach `previous` from `state` before process reconciliation runs so `processes.delete` never reports `busy` on it.
     if (link() === previous) state = disconnected
     Deferred.doneUnsafe(previous.detached, Effect.succeed("drain"))
@@ -439,7 +352,7 @@ export const make = (id: Environment.ID): Interface => {
     disconnect(error)
   }
 
-  const connect = (connection: Connection, options?: ConnectOptions) =>
+  const connect = (connection: Connection) =>
     Effect.suspend(() => {
       if (closed) return Effect.void
       const previous = link()
@@ -449,12 +362,9 @@ export const make = (id: Environment.ID): Interface => {
         for (const old of [...draining]) lose(old)
       }
       if (!restarted && previous)
-        (previous.pending.size > 0 || (previous.mux?.openChannels() ?? 0) > 0 ? drainLink : lose)(previous)
-      // Links this home ended while the worker was away are not links of this connection: they are left out before
-      // anything counts them busy, and closed once the connection is served.
-      const ended = new Set(options?.closeLinks ?? [])
+        (previous.pending.size > 0 || (previous.bulk?.openCount() ?? 0) > 0 ? drainLink : lose)(previous)
       const checkDrained = () => {
-        if (draining.has(current) && current.pending.size === 0 && (current.mux?.openChannels() ?? 0) === 0)
+        if (draining.has(current) && current.pending.size === 0 && (current.bulk?.openCount() ?? 0) === 0)
           Deferred.doneUnsafe(current.drained, Effect.void)
         report()
       }
@@ -463,16 +373,11 @@ export const make = (id: Environment.ID): Interface => {
         busy: connection.busy,
         hello: connection.hello,
         send: connection.send,
-        mux: connection.mux,
-        closed: options?.linkClosed,
+        bulk: connection.bulk,
         detached: Deferred.makeUnsafe(),
         drained: Deferred.makeUnsafe(),
         lost: Deferred.makeUnsafe(),
         pending: new Watched(checkDrained),
-        links: new WatchedSet(
-          report,
-          (connection.hello.links ?? []).filter((stale) => !ended.has(stale)),
-        ),
       }
       reported = connection.hello
       const listed = new Map(connection.hello.processes.map((entry) => [entry.id, entry]))
@@ -504,22 +409,6 @@ export const make = (id: Environment.ID): Interface => {
       }
       state = { _tag: "Connected", link: current }
       report()
-      // The worker kept links this home ended while it was away: they close here, in the same step the connection is
-      // served, so a removal or a re-pair it missed leaves no Iroh link behind. Any `peer` reply is final (a pending
-      // or absent link sends no `peer-closed`, and a worker built without Iroh replies `ok: false`), so forget it then.
-      for (const stale of ended) {
-        const closeReq = ++req
-        current.pending.set(closeReq, {
-          deliver: (message) => {
-            if (message.type !== "peer") return false
-            current.pending.delete(closeReq)
-            current.closed?.(stale)
-            return true
-          },
-          fail: () => {},
-        })
-        current.send({ type: "peer-close", req: closeReq, link: stale })
-      }
       for (const finish of lost) finish()
       Deferred.doneUnsafe(next, Effect.succeed(current))
       next = Deferred.makeUnsafe()
@@ -535,22 +424,20 @@ export const make = (id: Environment.ID): Interface => {
           ),
         ),
       )
-      const unwatchMux = current.mux?.onChannelsChange(checkDrained)
+      const unwatchBulk = current.bulk?.onCountChange(checkDrained)
       return connection.messages.pipe(
         Stream.interruptWhen(stop),
-        Stream.runForEach((message) =>
-          message.type === "update" ? updated(current, message) : Effect.sync(() => receive(current, message)),
-        ),
+        Stream.runForEach((message) => Effect.sync(() => receive(current, message))),
         Effect.ensuring(
           Effect.sync(() => {
-            unwatchMux?.()
+            unwatchBulk?.()
             lose(current)
           }),
         ),
       )
     })
 
-  // Request IDs are unique per driver instance, so on the active link a reply for an in-flight peer/update call
+  // Request IDs are unique per driver instance, so on the active link a reply for an in-flight call
   // started before make-before-break failover can also settle the entry waiting on a draining link.
   const deliverPending = (current: Link, active: boolean, requestID: number, message: RpcReply) => {
     if (current.pending.get(requestID)?.deliver(message)) return true
@@ -561,33 +448,14 @@ export const make = (id: Environment.ID): Interface => {
     return false
   }
 
-  // The first answer to an update settles its request; what follows with the same `req`, or with none, is progress.
-  const updated = (current: Link, message: UpdateReply) =>
-    Effect.suspend(() => {
-      const active = link() === current
-      if (!active && !draining.has(current)) return Effect.void
-      if (message.req !== undefined && deliverPending(current, active, message.req, message)) return Effect.void
-      if (!active) return Effect.void
-      if (!message.ok)
-        return Effect.logWarning(
-          `${id}'s worker update failed: ${message.message ?? message.reason ?? "no reason given"}`,
-        )
-      return Effect.logInfo(`${id}'s worker update is ${message.state ?? "under way"}`)
-    })
-
-  const receive = (current: Link, message: Exclude<FromWorker, Hello | UpdateReply>) => {
+  const receive = (current: Link, message: Exclude<FromWorker, Hello>) => {
     const active = link() === current
     if (!active && !draining.has(current)) return
-    if (message.type === "stdin" || message.type === "fs" || message.type === "peer") {
+    if (message.type === "stdin" || message.type === "fs") {
       deliverPending(current, active, message.req, message)
       return
     }
     if (!active) return
-    if (message.type === "peer-closed") {
-      current.links.delete(message.link)
-      current.closed?.(message.link)
-      return
-    }
     const process = processes.get(message.id)
     if (!process) return
     switch (message.type) {
@@ -701,7 +569,7 @@ export const make = (id: Environment.ID): Interface => {
         if (input.outputFile !== undefined && !current.hello.capabilities?.includes("output-file"))
           return Effect.fail(
             platform("spawn")(
-              new Error(`${id}'s worker does not support output-file; update opencode-worker on that machine`),
+              new Error(`${id}'s worker does not support output-file; update opencode-link on that machine`),
             ),
           )
         processes.set(processID, process)
@@ -933,7 +801,7 @@ export const make = (id: Environment.ID): Interface => {
       if (request.call === "read" && request.range !== undefined && !isValidReadRange(request.range)) {
         return Effect.fail(new Failed({ path, cause: new Error("Invalid read range") }))
       }
-      const maxMessage = current.mux ? Mux.MAX_CONTROL_MESSAGE : Frames.MAX_MESSAGE
+      const maxMessage = MAX_MESSAGE
       if (fsBytes(req + 1, request) > maxMessage) {
         return Effect.fail(
           new Failed({
@@ -965,128 +833,51 @@ export const make = (id: Environment.ID): Interface => {
       }),
     )
 
-  const peer = (request: PeerRequest) =>
-    Effect.suspend((): Effect.Effect<void, PeerFailed | NotSent | Unknown> => {
-      const current = link()
-      if (!current) return Effect.fail(notSent())
-      return sendRequest(
-        current,
-        (requestID) => ({ ...request, req: requestID }),
-        (msg) => {
-          if (msg.type !== "peer") return undefined
-          if (!msg.ok) return Effect.fail(new PeerFailed({ machine: id, reason: msg.message }))
-          // Update the current active link (not `current`, which may be draining after same-instance failover) before
-          // `pending.delete` runs so `busy` never dips to false. If no link is connected, the next `hello.links`
-          // carries the worker's live peer links.
-          const active = link()
-          if (request.type === "peer-accept" || request.type === "peer-connect") active?.links.add(request.link)
-          if (request.type === "peer-close") active?.links.delete(request.link)
-          return Effect.void
-        },
-      )
-    })
-
-  const update = (options: UpdateOptions = {}) =>
-    Effect.suspend(
-      (): Effect.Effect<UpdateResult, InvalidVersion | UpdateFailed | UpdateTimeout | NotSent | Unknown> => {
-        const version = options.version ?? WORKER_VERSION
-        if (!Schema.is(Version)(version)) return Effect.fail(new InvalidVersion({ version }))
-        const current = link()
-        if (!current) return Effect.fail(notSent())
-        if (current.hello.version === undefined)
-          return Effect.fail(
-            new UpdateFailed({
-              machine: id,
-              reason: "unsupported",
-              detail: "worker predates remote updates; update opencode-worker on that machine manually once",
-            }),
-          )
-        if (options.version === undefined && atLeast(current.hello.version, WORKER_VERSION))
-          return Effect.succeed({ version: current.hello.version, state: "up-to-date" })
-        return sendRequest(
-          current,
-          (requestID) => ({ type: "update", req: requestID, version, mode: options.mode ?? "drain" }),
-          (msg) => (msg.type === "update" ? Effect.succeed(msg) : undefined),
-        ).pipe(
-          Effect.timeoutOrElse({
-            duration: UPDATE_DEADLINE,
-            orElse: () => Effect.fail(new UpdateTimeout({ machine: id })),
-          }),
-          Effect.flatMap((answer) => {
-            if (!answer.ok)
-              return Effect.fail(
-                new UpdateFailed({
-                  machine: id,
-                  reason: answer.reason ?? "refused",
-                  ...(answer.message === undefined ? {} : { detail: answer.message }),
-                }),
-              )
-            return Effect.succeed({
-              version,
-              // Every update the worker takes on starts by fetching the new version.
-              state: answer.state ?? "downloading",
-              ...(answer.runningProcesses === undefined ? {} : { runningProcesses: answer.runningProcesses }),
-              ...(answer.activeForwards === undefined ? {} : { activeForwards: answer.activeForwards }),
-            })
-          }),
-        )
-      },
-    )
 
   const caseInsensitive = () => (reported ? rules(reported).caseInsensitive : undefined)
 
-  const isRelayedLink = (current: Link) => {
-    const desc = current.describe?.()
-    return desc?.type === "iroh" && desc.route?.path === "relayed"
-  }
-
-  function mapChannelError(path: string, error: Mux.ChannelError): Failed
-  function mapChannelError(path: string, error: Mux.ChannelError, read: true): NotFound | WrongKind | Failed
-  function mapChannelError(path: string, error: Mux.ChannelError, read = false): NotFound | WrongKind | Failed {
+  function mapBulkError(path: string, error: BulkError): Failed
+  function mapBulkError(path: string, error: BulkError, read: true): NotFound | WrongKind | Failed
+  function mapBulkError(path: string, error: BulkError, read = false): NotFound | WrongKind | Failed {
     const fsError = error.fsError
     if (fsError) {
       if (read && fsError.kind === "not_found") return new NotFound({ path })
       if (read && fsError.kind === "wrong_kind") return new WrongKind({ path, actual: fsError.actual })
       return new Failed({ path, cause: new Error(fsError.message) })
     }
-    const transient = error.code === Mux.ResetCode.Superseded || error.code === Mux.ResetCode.Cancel
+    const transient = error.code === ResetCode.Superseded || error.code === ResetCode.Cancel
     return new Failed({ path, cause: error, ...(transient ? { transient: true } : {}) })
   }
 
   const openBulkRead = (
-    current: Link,
-    mux: Mux.Session<Exclude<FromWorker, Hello>, ToWorker>,
+    bulk: Bulk,
     path: string,
     range?: { readonly offset: number; readonly length: number },
   ) => {
     if (range !== undefined && !isValidReadRange(range))
       return Effect.fail(new Failed({ path, cause: new Error("Invalid read range") }))
-    const credit = isRelayedLink(current) ? Mux.RELAYED_PER_CHANNEL_BULK_CREDIT : Mux.PER_CHANNEL_BULK_CREDIT
-    return mux
-      .open({ kind: "bulk-read", path, ...(range === undefined ? {} : { range }), initialCredit: credit }, "bulk")
-      .pipe(
-        Effect.mapError((error) => mapChannelError(path, error, true)),
-        Effect.flatMap((channel) => {
-          const info = channel.ack.info
-          if (!info) {
-            channel.reset(Mux.ResetCode.ProtocolError, "missing FileInfo on bulk-read ack")
-            return Effect.fail(new Failed({ path, cause: new Error("Worker omitted FileInfo on bulk-read") }))
-          }
-          return Effect.succeed({ info, channel })
-        }),
-      )
+    return bulk.open({ kind: "bulk-read", path, ...(range === undefined ? {} : { range }) }).pipe(
+      Effect.mapError((error) => mapBulkError(path, error, true)),
+      Effect.flatMap((channel) => {
+        const info = channel.ack.info
+        if (!info) {
+          channel.reset(ResetCode.ProtocolError)
+          return Effect.fail(new Failed({ path, cause: new Error("Worker omitted FileInfo on bulk-read") }))
+        }
+        return Effect.succeed({ info, channel })
+      }),
+    )
   }
 
   const bulkReadAll = (
-    current: Link,
-    mux: Mux.Session<Exclude<FromWorker, Hello>, ToWorker>,
+    bulk: Bulk,
     path: string,
     range?: { readonly offset: number; readonly length: number },
   ) =>
     Effect.acquireUseRelease(
-      openBulkRead(current, mux, path, range),
+      openBulkRead(bulk, path, range),
       ({ info, channel }) => {
-        const cap = mux.bulkBudget() <= Mux.WORKERD_BUDGETS.bulk ? MAX_WORKERD_BUFFERED_BULK_READ : MAX_BUFFERED_BULK_READ
+        const cap = MAX_BUFFERED_BULK_READ
         const expectedSize =
           range === undefined ? info.size : Math.min(Math.max(0, info.size - range.offset), range.length)
         if (expectedSize > cap)
@@ -1118,65 +909,58 @@ export const make = (id: Environment.ID): Interface => {
           offset = next
           return Effect.void
         }).pipe(
-          Effect.mapError((error) => (error instanceof Failed ? error : mapChannelError(path, error, true))),
-          Effect.map(() => ({
-            info,
-            bytes: offset === out.byteLength ? out : out.subarray(0, offset),
-          })),
+          Effect.mapError((error) => (error instanceof Failed ? error : mapBulkError(path, error, true))),
+          Effect.flatMap(() => {
+            if (info.type === "file" && offset < expectedSize)
+              return Effect.fail(
+                new Failed({
+                  path,
+                  cause: new Error(`Truncated bulk read: expected ${expectedSize} bytes, received ${offset}`),
+                  transient: true,
+                }),
+              )
+            return Effect.succeed({
+              info,
+              bytes: offset === out.byteLength ? out : out.subarray(0, offset),
+            })
+          }),
         )
       },
       ({ channel }) =>
-        // Reset is a no-op once the channel already closed cleanly on remote FIN; guarantees zero leaks on early exit/interrupt.
-        Effect.sync(() => channel.reset(Mux.ResetCode.Cancel, "Read finished")),
+        // Reset is a no-op once the stream already closed cleanly on remote FIN; guarantees zero leaks on early exit/interrupt.
+        Effect.sync(() => channel.reset(ResetCode.Cancel)),
     )
 
-  const readBulkWriteOutcome = (path: string, channel: Mux.Channel) =>
-    Stream.runCollect(channel.chunks).pipe(
-      Effect.mapError((error) => mapChannelError(path, error)),
-      Effect.flatMap((replyChunks) => {
-        const replyBytes =
-          replyChunks.length === 0
-            ? new Uint8Array(0)
-            : replyChunks.length === 1
-              ? replyChunks[0]
-              : new Uint8Array(Buffer.concat(replyChunks))
-        const decoded = Mux.decodeBulkWriteOutcome(new TextDecoder().decode(replyBytes))
-        if (decoded._tag === "None")
-          return Effect.fail(new Failed({ path, cause: new Error("Worker returned unreadable bulk-write outcome") }))
-        if (!decoded.value.ok) return Effect.fail(new Failed({ path, cause: new Error(decoded.value.error.message) }))
-        return Effect.void
-      }),
+  const readBulkWriteOutcome = (path: string, channel: BulkChannel) =>
+    channel.readOutcome.pipe(
+      Effect.mapError((error) => mapBulkError(path, error)),
+      Effect.flatMap((outcome) =>
+        outcome.ok ? Effect.void : Effect.fail(new Failed({ path, cause: new Error(outcome.error.message) })),
+      ),
     )
 
   const bulkWriteStream = <E>(
-    mux: Mux.Session<Exclude<FromWorker, Hello>, ToWorker>,
+    bulk: Bulk,
     path: string,
     mode: "write" | "append",
     chunks: Stream.Stream<Uint8Array, E>,
   ): Effect.Effect<void, E | Failed> =>
     Effect.acquireUseRelease(
-      mux
-        .open({ kind: "bulk-write", path, mode, initialCredit: 4096 }, "bulk")
-        .pipe(Effect.mapError((error) => mapChannelError(path, error))),
+      bulk.open({ kind: "bulk-write", path, mode }).pipe(Effect.mapError((error) => mapBulkError(path, error))),
       (channel) => {
         // Read outcome concurrently with sending so a mid-write disk error immediately interrupts blocked senders.
         const sendAll = Stream.runForEach(chunks, (chunk) =>
-          channel.send(chunk).pipe(Effect.mapError((error) => mapChannelError(path, error))),
-        ).pipe(
-          Effect.andThen(channel.finish().pipe(Effect.mapError((error) => mapChannelError(path, error)))),
-        )
+          channel.send(chunk).pipe(Effect.mapError((error) => mapBulkError(path, error))),
+        ).pipe(Effect.andThen(channel.finish().pipe(Effect.mapError((error) => mapBulkError(path, error)))))
         return Effect.all([sendAll, readBulkWriteOutcome(path, channel)], {
           concurrency: 2,
           discard: true,
         })
       },
-      (channel, exit) =>
-        exit._tag === "Failure"
-          ? Effect.sync(() => channel.reset(Mux.ResetCode.Cancel, "Write aborted"))
-          : Effect.void,
+      (channel, exit) => (exit._tag === "Failure" ? Effect.sync(() => channel.reset(ResetCode.Cancel)) : Effect.void),
     )
 
-  const muxStream = (
+  const bulkReadStream = (
     path: string,
     options?: StreamOptions,
   ): Stream.Stream<Uint8Array, NotFound | WrongKind | Failed> => {
@@ -1190,23 +974,46 @@ export const make = (id: Environment.ID): Interface => {
             new Failed({ path, cause, ...(cause.offline._tag === "Disconnected" ? { transient: true } : {}) }),
           )
         }
-        if (!current.mux) return Effect.fail(new Failed({ path, cause: new Error("Link does not support mux bulk") }))
+        if (!current.bulk) return Effect.fail(new Failed({ path, cause: new Error("Link does not support bulk streams") }))
         const range =
           options?.offset !== undefined || options?.bytesToRead !== undefined
             ? { offset: Math.max(0, options?.offset ?? 0), length: options?.bytesToRead ?? Number.MAX_SAFE_INTEGER }
             : undefined
-        return Effect.acquireRelease(openBulkRead(current, current.mux, path, range), ({ channel }) =>
-          Effect.sync(() => channel.reset(Mux.ResetCode.Cancel, "Stream closed")),
+        return Effect.acquireRelease(openBulkRead(current.bulk, path, range), ({ channel }) =>
+          Effect.sync(() => channel.reset(ResetCode.Cancel)),
         ).pipe(
-          Effect.map(({ channel }) =>
-            channel.chunks.pipe(Stream.mapError((error) => mapChannelError(path, error, true))),
-          ),
+          Effect.map(({ info, channel }) => {
+            const expectedSize =
+              range === undefined ? info.size : Math.min(Math.max(0, info.size - range.offset), range.length)
+            let received = 0
+            return channel.chunks.pipe(
+              Stream.mapError((error) => mapBulkError(path, error, true)),
+              Stream.tap((chunk) =>
+                Effect.sync(() => {
+                  received += chunk.byteLength
+                }),
+              ),
+              Stream.concat(
+                Stream.suspend(() =>
+                  info.type === "file" && received < expectedSize
+                    ? Stream.fail(
+                        new Failed({
+                          path,
+                          cause: new Error(`Truncated bulk read: expected ${expectedSize} bytes, received ${received}`),
+                          transient: true,
+                        }),
+                      )
+                    : Stream.empty,
+                ),
+              ),
+            )
+          }),
         )
       }),
     )
   }
 
-  const muxWriteStream = <E>(path: string, chunks: Stream.Stream<Uint8Array, E>): Effect.Effect<void, E | Failed> =>
+  const bulkWriteFileStream = <E>(path: string, chunks: Stream.Stream<Uint8Array, E>): Effect.Effect<void, E | Failed> =>
     Effect.suspend(() => {
       const current = link()
       if (!current) {
@@ -1215,21 +1022,19 @@ export const make = (id: Environment.ID): Interface => {
           new Failed({ path, cause, ...(cause.offline._tag === "Disconnected" ? { transient: true } : {}) }),
         )
       }
-      if (!current.mux) return Effect.fail(new Failed({ path, cause: new Error("Link does not support mux bulk") }))
-      return bulkWriteStream(current.mux, path, "write", chunks)
+      if (!current.bulk) return Effect.fail(new Failed({ path, cause: new Error("Link does not support bulk streams") }))
+      return bulkWriteStream(current.bulk, path, "write", chunks)
     })
   return {
     connect,
     disconnect,
     close,
-    peer,
-    update,
     refuse: (reason) => {
       if (state._tag !== "Connected") state = { _tag: "Refused", reason }
     },
     connected,
-    links: () => link()?.links ?? new Set(),
     caseInsensitive,
+    runningProcesses: () => processes.size,
     status: () => {
       if (state._tag !== "Connected") return state
       const connection = state.link.describe?.()
@@ -1250,8 +1055,8 @@ export const make = (id: Environment.ID): Interface => {
             read: (path, range) =>
               Effect.suspend(() => {
                 const current = link()
-                if (current?.mux && (range === undefined || range.length > BULK_THRESHOLD))
-                  return bulkReadAll(current, current.mux, path, range)
+                if (current?.bulk && (range === undefined || range.length > BULK_THRESHOLD))
+                  return bulkReadAll(current.bulk, path, range)
                 return call<{ info: FileInfo; bytes: Uint8Array }, NotFound | WrongKind>(path, {
                   call: "read",
                   path,
@@ -1261,22 +1066,22 @@ export const make = (id: Environment.ID): Interface => {
             write: (path, bytes) =>
               Effect.suspend(() => {
                 const current = link()
-                if (current?.mux && bytes.byteLength > BULK_THRESHOLD)
-                  return bulkWriteStream(current.mux, path, "write", Stream.succeed(bytes))
+                if (current?.bulk && bytes.byteLength > BULK_THRESHOLD)
+                  return bulkWriteStream(current.bulk, path, "write", Stream.succeed(bytes))
                 return call<void>(path, { call: "write", path, bytes })
               }),
             append: (path, bytes) =>
               Effect.suspend(() => {
                 const current = link()
-                if (current?.mux && bytes.byteLength > BULK_THRESHOLD)
-                  return bulkWriteStream(current.mux, path, "append", Stream.succeed(bytes))
+                if (current?.bulk && bytes.byteLength > BULK_THRESHOLD)
+                  return bulkWriteStream(current.bulk, path, "append", Stream.succeed(bytes))
                 return call<void>(path, { call: "append", path, bytes })
               }),
             get stream() {
-              return link()?.mux ? muxStream : undefined
+              return link()?.bulk ? bulkReadStream : undefined
             },
             get writeStream() {
-              return link()?.mux ? muxWriteStream : undefined
+              return link()?.bulk ? bulkWriteFileStream : undefined
             },
             remove: (path) => call<void>(path, { call: "remove", path }),
             mkdir: (path) => call<void>(path, { call: "mkdir", path }),
@@ -1321,46 +1126,6 @@ class Watched<K, V> extends Map<K, V> {
   }
 }
 
-/** A Set that calls `changed` after each change to what it holds. */
-class WatchedSet<T> extends Set<T> {
-  constructor(
-    private readonly changed: () => void,
-    values: Iterable<T> = [],
-  ) {
-    // Not `super(values)`, which would call `add` before `changed` is set.
-    super()
-    for (const value of values) super.add(value)
-  }
-  override add(value: T) {
-    super.add(value)
-    this.changed()
-    return this
-  }
-  override delete(value: T) {
-    const deleted = super.delete(value)
-    if (deleted) this.changed()
-    return deleted
-  }
-  override clear() {
-    super.clear()
-    this.changed()
-  }
-}
-
-const parseVersion = (version: string) => {
-  if (!Schema.is(Version)(version)) return undefined
-  const parts = version.split(".").map(Number)
-  return parts.every(Number.isSafeInteger) ? (parts as [number, number, number]) : undefined
-}
-
-const atLeast = (version: string, minimum: string) => {
-  const left = parseVersion(version)
-  const right = parseVersion(minimum)
-  if (!left || !right) return false
-  if (left[0] !== right[0]) return left[0] > right[0]
-  if (left[1] !== right[1]) return left[1] > right[1]
-  return left[2] >= right[2]
-}
 
 const reveal = (value: string | Redacted.Redacted<string>) =>
   Redacted.isRedacted(value) ? Redacted.value(value) : value

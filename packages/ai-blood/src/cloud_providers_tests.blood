@@ -1,0 +1,1496 @@
+/// Unit tests for `cloud_providers.blood`.
+namespace ai
+
+@derive(Copy, Eq, Show)
+priv enum AicldErrCheck {
+    UnexpectedOk { url_len: u64 },
+    Failed { kind: ErrorKind },
+}
+
+priv fn aicld_has_header(hs: Vec<Header>, name: str, value: str) -> bool {
+    for i: u64 in 0u64..hs.len() {
+        if hs[i].name == name && hs[i].value == value { return true }
+    }
+    false
+}
+
+priv fn aicld_has_header_name(hs: Vec<Header>, name: str) -> bool {
+    for i: u64 in 0u64..hs.len() {
+        if hs[i].name == name { return true }
+    }
+    false
+}
+
+priv fn aicld_azure_fail(cfg: AzureConfig, model: str) -> AicldErrCheck {
+    let out: AicldErrCheck = try {
+        let resolved: CloudHttpRequest = azure_build_request(cfg, model)?
+        .UnexpectedOk { url_len: resolved.url.len() }
+    } catch {
+        Error { kind, .. } => .Failed { kind },
+    }
+    out
+}
+
+priv fn aicld_azure_hdr_fail(cfg: AzureConfig) -> AicldErrCheck {
+    let out: AicldErrCheck = try {
+        let hs: Vec<Header> = azure_request_headers(cfg)?
+        .UnexpectedOk { url_len: hs.len() }
+    } catch {
+        Error { kind, .. } => .Failed { kind },
+    }
+    out
+}
+
+priv fn aicld_vertex_fail(cfg: VertexConfig, model: str) -> AicldErrCheck {
+    let out: AicldErrCheck = try {
+        let resolved: CloudHttpRequest = vertex_build_request(cfg, model)?
+        .UnexpectedOk { url_len: resolved.url.len() }
+    } catch {
+        Error { kind, .. } => .Failed { kind },
+    }
+    out
+}
+
+priv fn aicld_vertex_hdr_fail(cfg: VertexConfig) -> AicldErrCheck {
+    let out: AicldErrCheck = try {
+        let hs: Vec<Header> = vertex_request_headers(cfg)?
+        .UnexpectedOk { url_len: hs.len() }
+    } catch {
+        Error { kind, .. } => .Failed { kind },
+    }
+    out
+}
+
+priv fn aicld_mantle_fail(cfg: BedrockMantleConfig, model: str) -> AicldErrCheck {
+    let out: AicldErrCheck = try {
+        let resolved: CloudHttpRequest = bedrock_mantle_build_request(cfg, model)?
+        .UnexpectedOk { url_len: resolved.url.len() }
+    } catch {
+        Error { kind, .. } => .Failed { kind },
+    }
+    out
+}
+
+priv fn aicld_mantle_hdr_fail(cfg: BedrockMantleConfig) -> AicldErrCheck {
+    let out: AicldErrCheck = try {
+        let hs: Vec<Header> = bedrock_mantle_request_headers(cfg)?
+        .UnexpectedOk { url_len: hs.len() }
+    } catch {
+        Error { kind, .. } => .Failed { kind },
+    }
+    out
+}
+
+test "azure resolves responses, chat, deployment URLs, foundry messages, proxy URLs, and headers" {
+    let rsp_cfg = AzureConfig {
+        auth: .ApiKey { key: "sk-test" },
+        resource_name: "  test-resource  ",
+    }
+    let rsp: CloudHttpRequest = azure_build_request(rsp_cfg, "test-model")?
+    let (rsp_pcfg, _) = aicld_azure_resolve(rsp_cfg, "test-model")?
+    assert cloud_req_provider_id(rsp) == "azure"
+    assert cloud_req_protocol(rsp) == .OpenAiResponses
+    assert rsp_pcfg.base_url == "https://test-resource.openai.azure.com/openai/v1"
+    assert rsp.url == "https://test-resource.openai.azure.com/openai/v1/responses?api-version=v1"
+    assert azure_endpoint_url(rsp_cfg, "test-model")? == rsp.url
+    assert rsp.headers.len() == 2u64
+    assert aicld_has_header(rsp.headers, "Content-Type", "application/json")
+    assert aicld_has_header(rsp.headers, "api-key", "sk-test")
+    assert !aicld_has_header_name(rsp.headers, "Authorization")
+    assert !aicld_has_header_name(rsp.headers, "x-api-key")
+
+    let chat_cfg = AzureConfig {
+        auth: .ApiKey { key: "sk-test" },
+        resource_name: "test-resource",
+        protocol: .OpenAiChat,
+    }
+    let chat: CloudHttpRequest = azure_build_request(chat_cfg, "test-model")?
+    assert cloud_req_protocol(chat) == .OpenAiChat
+    assert chat.url == "https://test-resource.openai.azure.com/openai/v1/chat/completions?api-version=v1"
+    assert aicld_has_header(chat.headers, "api-key", "sk-test")
+
+    let dep_cfg = AzureConfig {
+        auth: .ApiKey { key: "sk-test" },
+        resource_name: "test-resource",
+        protocol: .OpenAiChat,
+        api_version: "2024-10-21",
+        use_deployment_based_urls: true,
+    }
+    let dep: CloudHttpRequest = azure_build_request(dep_cfg, "test-deployment")?
+    let (dep_pcfg, _) = aicld_azure_resolve(dep_cfg, "test-deployment")?
+    assert dep_pcfg.base_url == "https://test-resource.openai.azure.com/openai/deployments/test-deployment"
+    assert dep.url == "https://test-resource.openai.azure.com/openai/deployments/test-deployment/chat/completions?api-version=2024-10-21"
+
+    let foundry_chat_cfg = AzureConfig {
+        auth: .ApiKey { key: "sk-test" },
+        base_url: "https://test-resource.services.ai.azure.com/models///",
+        protocol: .OpenAiChat,
+    }
+    let foundry_chat: CloudHttpRequest = azure_build_request(foundry_chat_cfg, "test-model")?
+    let (foundry_pcfg, _) = aicld_azure_resolve(foundry_chat_cfg, "test-model")?
+    assert foundry_pcfg.base_url == "https://test-resource.services.ai.azure.com/models"
+    assert foundry_chat.url == "https://test-resource.services.ai.azure.com/models/chat/completions"
+
+    let msg_cfg = AzureConfig {
+        auth: .ApiKey { key: "sk-test" },
+        resource_name: "test-resource",
+        protocol: .Anthropic,
+    }
+    let msg: CloudHttpRequest = azure_build_request(msg_cfg, "test-model")?
+    let (msg_pcfg, _) = aicld_azure_resolve(msg_cfg, "test-model")?
+    assert cloud_req_protocol(msg) == .Anthropic
+    assert !msg_pcfg.is_native_anthropic
+    assert msg_pcfg.base_url == "https://test-resource.services.ai.azure.com/anthropic/v1"
+    assert msg.url == "https://test-resource.services.ai.azure.com/anthropic/v1/messages"
+    assert msg.headers.len() == 4u64
+    assert aicld_has_header(msg.headers, "x-api-key", "sk-test")
+    assert aicld_has_header(msg.headers, "anthropic-version", "2023-06-01")
+    assert !aicld_has_header_name(msg.headers, "api-key")
+    assert !aicld_has_header_name(msg.headers, "Authorization")
+
+    let msg_proxy = AzureConfig {
+        auth: .Keyless,
+        base_url: "https://gateway.example/anthropic/v1/",
+        protocol: .Anthropic,
+    }
+    let msg_proxy_req: CloudHttpRequest = azure_build_request(msg_proxy, "test-model")?
+    assert msg_proxy_req.url == "https://gateway.example/anthropic/v1/messages"
+    assert msg_proxy_req.headers.len() == 3u64
+    assert !aicld_has_header_name(msg_proxy_req.headers, "x-api-key")
+    assert !aicld_has_header_name(msg_proxy_req.headers, "api-key")
+    assert !aicld_has_header_name(msg_proxy_req.headers, "Authorization")
+}
+
+test "azure trims trailing slashes, handles host matching with port/case, and merges query params" {
+    let direct_base = AzureConfig {
+        auth: .ApiKey { key: "sk-test" },
+        base_url: "  HTTPS://TEST-RESOURCE.OPENAI.AZURE.COM:443/openai///  ",
+        protocol: .OpenAiResponses,
+    }
+    assert azure_endpoint_url(direct_base, "test-model")? == "HTTPS://TEST-RESOURCE.OPENAI.AZURE.COM:443/openai/v1/responses?api-version=v1"
+
+    let lookalike = AzureConfig {
+        auth: .ApiKey { key: "sk-test" },
+        base_url: "https://fakeopenai.azure.com/v1/",
+        protocol: .OpenAiChat,
+    }
+    assert azure_endpoint_url(lookalike, "test-model")? == "https://fakeopenai.azure.com/v1/chat/completions"
+
+    let apex = AzureConfig {
+        auth: .ApiKey { key: "sk-test" },
+        base_url: "https://openai.azure.com/v1/",
+        protocol: .OpenAiChat,
+    }
+    assert azure_endpoint_url(apex, "test-model")? == "https://openai.azure.com/v1/chat/completions"
+
+    let dep_proxy = AzureConfig {
+        auth: .ApiKey { key: "sk-test" },
+        base_url: "https://proxy.example/openai/",
+        protocol: .OpenAiResponses,
+        use_deployment_based_urls: true,
+        query_params: [
+            QueryParam { name: "foo", value: "a b" },
+            QueryParam { name: "api-version", value: "2025-01-01" },
+            QueryParam { name: "foo", value: "c/d" },
+        ],
+    }
+    assert azure_endpoint_url(dep_proxy, "test-deployment")? == "https://proxy.example/openai/deployments/test-deployment/responses?api-version=2025-01-01&foo=c%2Fd"
+
+    let proxy_with_query = AzureConfig {
+        auth: .ApiKey { key: "sk-test" },
+        base_url: "https://proxy.example/v1/",
+        protocol: .OpenAiChat,
+        query_params: [QueryParam { name: "tenant", value: "t1" }],
+    }
+    assert azure_endpoint_url(proxy_with_query, "test-model")? == "https://proxy.example/v1/chat/completions?tenant=t1"
+}
+
+test "vertex resolves global, regional, rep, express, tuned, openapi, and custom base URLs" {
+    let global_cfg = VertexConfig {
+        auth: .AccessToken { token: "tok-test" },
+        project: "test-project",
+    }
+    let global_req: CloudHttpRequest = vertex_build_request(global_cfg, "test-model")?
+    let (global_pcfg, _) = aicld_vertex_resolve(global_cfg, "test-model")?
+    assert cloud_req_provider_id(global_req) == "google-vertex"
+    assert cloud_req_protocol(global_req) == .Google
+    assert global_req.url == "https://aiplatform.googleapis.com/v1beta1/projects/test-project/locations/global/publishers/google/models/test-model:streamGenerateContent?alt=sse"
+    assert provider_config_endpoint_url(global_pcfg, "test-model") == global_req.url
+    assert global_req.headers.len() == 2u64
+    assert aicld_has_header(global_req.headers, "Content-Type", "application/json")
+    assert aicld_has_header(global_req.headers, "Authorization", "Bearer tok-test")
+    assert !aicld_has_header_name(global_req.headers, "x-goog-api-key")
+
+    let regional_cfg = VertexConfig {
+        auth: .AccessToken { token: "tok-test" },
+        project: "test-project",
+        r#region: "us-central1",
+    }
+    assert vertex_endpoint_url(regional_cfg, "test-model")? == "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/test-project/locations/us-central1/publishers/google/models/test-model:streamGenerateContent?alt=sse"
+
+    let eu_cfg = VertexConfig {
+        auth: .AccessToken { token: "tok-test" },
+        project: "test-project",
+        r#region: "eu",
+    }
+    assert vertex_endpoint_url(eu_cfg, "test-model")? == "https://aiplatform.eu.rep.googleapis.com/v1beta1/projects/test-project/locations/eu/publishers/google/models/test-model:streamGenerateContent?alt=sse"
+
+    let us_cfg = VertexConfig {
+        auth: .Keyless,
+        project: "test-project",
+        r#region: "us",
+    }
+    let us_req: CloudHttpRequest = vertex_build_request(us_cfg, "test-model")?
+    assert us_req.url == "https://aiplatform.us.rep.googleapis.com/v1beta1/projects/test-project/locations/us/publishers/google/models/test-model:streamGenerateContent?alt=sse"
+    assert us_req.headers.len() == 1u64
+    assert !aicld_has_header_name(us_req.headers, "Authorization")
+    assert !aicld_has_header_name(us_req.headers, "x-goog-api-key")
+
+    let tuned_req: CloudHttpRequest = vertex_build_request(regional_cfg, "endpoints/1234567890")?
+    let (tuned_pcfg, _) = aicld_vertex_resolve(regional_cfg, "endpoints/1234567890")?
+    assert tuned_pcfg.base_url == "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/test-project/locations/us-central1"
+    assert tuned_req.url == "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/test-project/locations/us-central1/endpoints/1234567890:streamGenerateContent?alt=sse"
+
+    let express_cfg = VertexConfig {
+        auth: .ApiKey { key: "sk-test" },
+    }
+    let express_req: CloudHttpRequest = vertex_build_request(express_cfg, "test-model")?
+    let (express_pcfg, _) = aicld_vertex_resolve(express_cfg, "test-model")?
+    assert express_pcfg.base_url == "https://aiplatform.googleapis.com/v1/publishers/google"
+    assert express_req.url == "https://aiplatform.googleapis.com/v1/publishers/google/models/test-model:streamGenerateContent?alt=sse"
+    assert aicld_has_header(express_req.headers, "x-goog-api-key", "sk-test")
+    assert !aicld_has_header_name(express_req.headers, "Authorization")
+
+    let chat_cfg = VertexConfig {
+        auth: .AccessToken { token: "tok-test" },
+        project: "test-project",
+        r#region: "us-central1",
+        protocol: .OpenAiChat,
+    }
+    assert vertex_endpoint_url(chat_cfg, "test-model")? == "https://aiplatform.googleapis.com/v1/projects/test-project/locations/us-central1/endpoints/openapi/chat/completions"
+
+    let rsp_cfg = VertexConfig {
+        auth: .AccessToken { token: "tok-test" },
+        project: "test-project",
+        r#region: "global",
+        protocol: .OpenAiResponses,
+    }
+    assert vertex_endpoint_url(rsp_cfg, "test-model")? == "https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/endpoints/openapi/responses"
+
+    let custom_cfg = VertexConfig {
+        auth: .ApiKey { key: "sk-test" },
+        base_url: "https://proxy.example/vertex/v1/publishers/google///",
+    }
+    assert vertex_endpoint_url(custom_cfg, "test-model")? == "https://proxy.example/vertex/v1/publishers/google/models/test-model:streamGenerateContent?alt=sse"
+}
+
+test "bedrock mantle resolves regional responses, chat, anthropic messages, custom base URL, and bearer auth" {
+    let rsp_cfg = BedrockMantleConfig {
+        api_key: "sk-test",
+    }
+    let rsp: CloudHttpRequest = bedrock_mantle_build_request(rsp_cfg, "test-model")?
+    let (rsp_pcfg, _) = aicld_mantle_resolve(rsp_cfg, "test-model")?
+    assert cloud_req_provider_id(rsp) == "amazon-bedrock"
+    assert cloud_req_protocol(rsp) == .OpenAiResponses
+    assert rsp_pcfg.base_url == "https://bedrock-mantle.us-east-1.api.aws/v1"
+    assert rsp.url == "https://bedrock-mantle.us-east-1.api.aws/v1/responses"
+    assert rsp.headers.len() == 2u64
+    assert aicld_has_header(rsp.headers, "Content-Type", "application/json")
+    assert aicld_has_header(rsp.headers, "Authorization", "Bearer sk-test")
+
+    let chat_cfg = BedrockMantleConfig {
+        api_key: "sk-test",
+        r#region: "us-west-2",
+        protocol: .OpenAiChat,
+    }
+    assert bedrock_mantle_endpoint_url(chat_cfg, "test-model")? == "https://bedrock-mantle.us-west-2.api.aws/v1/chat/completions"
+
+    let msg_cfg = BedrockMantleConfig {
+        api_key: "sk-test",
+        r#region: "us-east-1",
+        protocol: .Anthropic,
+    }
+    let msg: CloudHttpRequest = bedrock_mantle_build_request(msg_cfg, "test-model")?
+    let (msg_pcfg, _) = aicld_mantle_resolve(msg_cfg, "test-model")?
+    assert cloud_req_protocol(msg) == .Anthropic
+    assert !msg_pcfg.is_native_anthropic
+    assert msg_pcfg.base_url == "https://bedrock-mantle.us-east-1.api.aws/anthropic/v1"
+    assert msg.url == "https://bedrock-mantle.us-east-1.api.aws/anthropic/v1/messages"
+    assert msg.headers.len() == 4u64
+    assert aicld_has_header(msg.headers, "Authorization", "Bearer sk-test")
+    assert aicld_has_header(msg.headers, "anthropic-version", "2023-06-01")
+    assert !aicld_has_header_name(msg.headers, "x-api-key")
+
+    let custom_cfg = BedrockMantleConfig {
+        api_key: "sk-test",
+        base_url: "https://bedrock-mantle.us-east-1.api.aws/openai/v1///",
+        protocol: .OpenAiChat,
+    }
+    assert bedrock_mantle_endpoint_url(custom_cfg, "test-model")? == "https://bedrock-mantle.us-east-1.api.aws/openai/v1/chat/completions"
+
+    let ipv6_cfg = BedrockMantleConfig {
+        api_key: "sk-test",
+        base_url: "http://[::1]:8080/v1/",
+        protocol: .OpenAiResponses,
+    }
+    assert bedrock_mantle_endpoint_url(ipv6_cfg, "test-model")? == "http://[::1]:8080/v1/responses"
+}
+
+test "cloud configs reject empty fields, invalid URLs, and unsupported protocol or auth combinations" {
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "sk-test" } }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "   " }, resource_name: "test-resource" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "sk-test\n" }, resource_name: "test-resource" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_azure_hdr_fail(AzureConfig { auth: .ApiKey { key: "" }, resource_name: "test-resource" }) == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "sk-test" }, resource_name: "bad/res" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "sk-test" }, resource_name: ".." }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "sk-test" }, base_url: "///", resource_name: "test-resource" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "sk-test" }, base_url: "https://" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "sk-test" }, base_url: "example.com/v1" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "sk-test" }, resource_name: "test-resource", api_version: "" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "sk-test" }, resource_name: "test-resource", use_deployment_based_urls: true }, "  ") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "sk-test" }, resource_name: "test-resource", query_params: [QueryParam { name: "", value: "1" }] }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "sk-test" }, resource_name: "test-resource", protocol: .Google }, "test-model") == AicldErrCheck.Failed { kind: .Unsupported }
+
+    assert aicld_vertex_fail(VertexConfig { auth: .AccessToken { token: "tok-test" } }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .AccessToken { token: "tok-test" }, project: "test-project", r#region: "" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .AccessToken { token: "tok-test" }, project: "." }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .AccessToken { token: "tok-test" }, project: ".." }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .AccessToken { token: "tok-test" }, project: "%2e%2e" }, "test-model") == .Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .AccessToken { token: "tok-test" }, project: "%2E" }, "test-model") == .Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .AccessToken { token: "tok-test" }, project: ".%2e" }, "test-model") == .Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .AccessToken { token: "tok-test" }, project: "a%2fb" }, "test-model") == .Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .AccessToken { token: "tok-test" }, project: "a%5cb" }, "test-model") == .Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .AccessToken { token: "tok-test" }, project: "test-project", r#region: "." }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .AccessToken { token: "tok-test" }, project: "test-project", r#region: ".." }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .AccessToken { token: "" }, project: "test-project" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_vertex_hdr_fail(VertexConfig { auth: .ApiKey { key: "   " } }) == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .AccessToken { token: "tok-test" }, project: "test-project" }, "") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .AccessToken { token: "tok-test" }, project: "test-project" }, "endpoints/") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .ApiKey { key: "sk-test" } }, "endpoints/1234567890") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .ApiKey { key: "sk-test" }, project: "test-project", protocol: .OpenAiChat }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    let vx_ant_key = VertexConfig {
+        auth: .ApiKey { key: "sk-test" },
+        project: "test-project",
+        protocol: .Anthropic,
+    }
+    assert aicld_vertex_fail(vx_ant_key, "test-model") == .Failed {
+        kind: .InvalidRequest,
+    }
+
+    assert aicld_mantle_fail(BedrockMantleConfig { api_key: "" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_mantle_hdr_fail(BedrockMantleConfig { api_key: "sk-test\r" }) == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_mantle_fail(BedrockMantleConfig { api_key: "sk-test", r#region: "" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_mantle_fail(BedrockMantleConfig { api_key: "sk-test", base_url: "http://:8080/v1" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_mantle_fail(BedrockMantleConfig { api_key: "sk-test", protocol: .Google }, "test-model") == AicldErrCheck.Failed { kind: .Unsupported }
+}
+
+test "cloud configs reject base_url containing query string or fragment" {
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "sk-test" }, base_url: "https://proxy.example/v1?tenant=t1" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "sk-test" }, base_url: "https://proxy.example/v1#frag" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "sk-test" }, base_url: "https://proxy.example/v1?" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "sk-test" }, base_url: "https://proxy.example/v1?a=1///" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .AccessToken { token: "tok-test" }, base_url: "https://proxy.example/vertex/v1?k=v" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_vertex_fail(VertexConfig { auth: .AccessToken { token: "tok-test" }, base_url: "https://proxy.example/vertex/v1#sec///" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_mantle_fail(BedrockMantleConfig { api_key: "sk-test", base_url: "https://proxy.example/v1?x=1" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+    assert aicld_mantle_fail(BedrockMantleConfig { api_key: "sk-test", base_url: "https://proxy.example/v1#" }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+}
+
+test "build_post encodes requests through existing core codecs with exact cloud URL and headers" {
+    let req = Request {
+        model: "test-model",
+        messages: [Message { role: .User, parts: [.Text { text: "hello" }] }],
+    }
+    let az_cfg = AzureConfig {
+        auth: .ApiKey { key: "sk-test" },
+        resource_name: "test-resource",
+        protocol: .OpenAiChat,
+    }
+    let (az_pcfg, _) = aicld_azure_resolve(az_cfg, "test-model")?
+    let az_hdrs: Vec<Header> = azure_request_headers(az_cfg)?
+    assert az_pcfg.base_url == "https://test-resource.openai.azure.com/openai/v1"
+    assert aicld_has_header(az_hdrs, "api-key", "sk-test")
+    let az_post: HttpPost = azure_build_post(az_cfg, req)?
+    assert az_post.url == "https://test-resource.openai.azure.com/openai/v1/chat/completions?api-version=v1"
+    assert aicld_has_header(az_post.headers, "api-key", "sk-test")
+    assert az_post.body.contains("\"test-model\"")
+
+    let vx_cfg = VertexConfig {
+        auth: .AccessToken { token: "tok-test" },
+        project: "test-project",
+        r#region: "us-central1",
+    }
+    let (vx_pcfg, _) = aicld_vertex_resolve(vx_cfg, "test-model")?
+    let vx_hdrs: Vec<Header> = vertex_request_headers(vx_cfg)?
+    assert vx_pcfg.base_url == "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/test-project/locations/us-central1/publishers/google"
+    assert aicld_has_header(vx_hdrs, "Authorization", "Bearer tok-test")
+    let vx_post: HttpPost = vertex_build_post(vx_cfg, req)?
+    assert vx_post.url == "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/test-project/locations/us-central1/publishers/google/models/test-model:streamGenerateContent?alt=sse"
+    assert aicld_has_header(vx_post.headers, "Authorization", "Bearer tok-test")
+    assert vx_post.body.contains("\"hello\"")
+
+    let bm_cfg = BedrockMantleConfig {
+        api_key: "sk-test",
+        r#region: "us-east-1",
+        protocol: .Anthropic,
+    }
+    let (bm_pcfg, _) = aicld_mantle_resolve(bm_cfg, "test-model")?
+    let bm_hdrs: Vec<Header> = bedrock_mantle_request_headers(bm_cfg)?
+    assert bm_pcfg.base_url == "https://bedrock-mantle.us-east-1.api.aws/anthropic/v1"
+    assert aicld_has_header(bm_hdrs, "Authorization", "Bearer sk-test")
+    let bm_post: HttpPost = bedrock_mantle_build_post(bm_cfg, req)?
+    assert bm_post.url == "https://bedrock-mantle.us-east-1.api.aws/anthropic/v1/messages"
+    assert bm_post.body.contains("\"test-model\"")
+}
+
+priv fn bedrock_auth_err_msg(input: BedrockAuthInput) -> Option<str> {
+    try {
+        let _ = resolve_bedrock_auth(input)?
+        .None
+    } catch {
+        Error { kind, message, .. } => {
+            if kind == .InvalidRequest { .Some(message) } else { .None }
+        },
+    }
+}
+
+priv fn has_header_ci(hs: Vec<Header>, name: str) -> bool {
+    header_value_ci(hs, name).is_some()
+}
+
+test "resolve_bedrock_auth matches upstream precedence and keyless rules" {
+    let want_keyless_err = "Amazon Bedrock auth cannot be combined with apiKey: false"
+    let err_b = bedrock_auth_err_msg(BedrockAuthInput { mode: .Bearer, keyless: true })
+    let err_s = bedrock_auth_err_msg(BedrockAuthInput { mode: .SigV4, keyless: true })
+    let err_k = bedrock_auth_err_msg(BedrockAuthInput { keyless: true, api_key: "sk-test" })
+    assert err_b == .Some(want_keyless_err.clone())
+    assert err_s == .Some(want_keyless_err)
+    assert err_k == .Some("Amazon Bedrock apiKey cannot be combined with apiKey: false")
+
+    let keyless = resolve_bedrock_auth(BedrockAuthInput {
+        keyless: true,
+        env_bearer_token: "ambient-token",
+        credentials: .Some(example_aws_creds()),
+    })?
+    assert keyless is .Keyless
+
+    // SigV4 rejects api_key, requires explicit timestamp_unix_s, and ignores env_bearer_token.
+    let sig_with_key = bedrock_auth_err_msg(BedrockAuthInput {
+        mode: .SigV4,
+        api_key: "sk-test",
+        credentials: .Some(example_aws_creds()),
+        timestamp_unix_s: .Some(SIGV4_TEST_TS_2026),
+    })
+    assert sig_with_key == .Some("Amazon Bedrock SigV4 auth does not accept apiKey")
+    let sig_no_ts = bedrock_auth_err_msg(BedrockAuthInput {
+        mode: .SigV4,
+        credentials: .Some(example_aws_creds()),
+    })
+    assert sig_no_ts == .Some("Amazon Bedrock SigV4 auth requires timestamp_unix_s")
+    let sig_epoch = resolve_bedrock_auth(BedrockAuthInput {
+        mode: .SigV4,
+        credentials: .Some(example_aws_creds()),
+        timestamp_unix_s: .Some(0i64),
+    })?
+    assert match sig_epoch { .SigV4 { timestamp_unix_s, .. } => timestamp_unix_s == 0i64, _ => false, }
+    let sig_ok = resolve_bedrock_auth(BedrockAuthInput {
+        mode: .SigV4,
+        env_bearer_token: "ambient-token",
+        credentials: .Some(example_aws_creds()),
+        timestamp_unix_s: .Some(SIGV4_TEST_TS_2026),
+    })?
+    assert sig_ok is .SigV4
+
+    // Bearer prefers api_key over env_bearer_token and fails when both are absent.
+    let b_key = resolve_bedrock_auth(BedrockAuthInput {
+        mode: .Bearer,
+        api_key: "explicit",
+        env_bearer_token: "ambient",
+    })?
+    assert match b_key { .Bearer { token } => token == "explicit", _ => false, }
+    let b_env = resolve_bedrock_auth(BedrockAuthInput {
+        mode: .Bearer,
+        env_bearer_token: "ambient",
+    })?
+    assert match b_env { .Bearer { token } => token == "ambient", _ => false, }
+    assert bedrock_auth_err_msg(BedrockAuthInput { mode: .Bearer }).is_some()
+
+    // Auto prefers api_key > env_bearer_token > SigV4 credentials.
+    let a_env = resolve_bedrock_auth(BedrockAuthInput {
+        env_bearer_token: "ambient",
+        credentials: .Some(example_aws_creds()),
+    })?
+    assert match a_env { .Bearer { token } => token == "ambient", _ => false, }
+    let a_no_ts = bedrock_auth_err_msg(BedrockAuthInput {
+        credentials: .Some(example_aws_creds()),
+    })
+    assert a_no_ts == .Some("Amazon Bedrock SigV4 auth requires timestamp_unix_s")
+    let a_sig = resolve_bedrock_auth(BedrockAuthInput {
+        credentials: .Some(example_aws_creds()),
+        timestamp_unix_s: .Some(SIGV4_TEST_TS_2026),
+    })?
+    assert a_sig is .SigV4
+    assert bedrock_auth_err_msg(BedrockAuthInput {}).is_some()
+
+    // Whitespace-only api_key / env_bearer_token is treated as supplied and rejected, never skipped.
+    assert bedrock_auth_err_msg(BedrockAuthInput { keyless: true, api_key: "   " })
+        == .Some("Amazon Bedrock apiKey cannot be combined with apiKey: false")
+    assert bedrock_auth_err_msg(BedrockAuthInput {
+        mode: .SigV4,
+        api_key: "   ",
+        credentials: .Some(example_aws_creds()),
+        timestamp_unix_s: .Some(SIGV4_TEST_TS_2026),
+    }) == .Some("Amazon Bedrock SigV4 auth does not accept apiKey")
+    assert bedrock_auth_err_msg(BedrockAuthInput {
+        mode: .Bearer,
+        api_key: "   ",
+        env_bearer_token: "ambient",
+    }) == .Some("amazon-bedrock api_key must not be empty")
+    assert bedrock_auth_err_msg(BedrockAuthInput {
+        api_key: " \t ",
+        env_bearer_token: "ambient",
+        credentials: .Some(example_aws_creds()),
+        timestamp_unix_s: .Some(SIGV4_TEST_TS_2026),
+    }) == .Some("amazon-bedrock api_key must not be empty")
+    assert bedrock_auth_err_msg(BedrockAuthInput {
+        env_bearer_token: "   ",
+        credentials: .Some(example_aws_creds()),
+        timestamp_unix_s: .Some(SIGV4_TEST_TS_2026),
+    }) == .Some("amazon-bedrock api_key must not be empty")
+    let sig_blank_env = resolve_bedrock_auth(BedrockAuthInput {
+        mode: .SigV4,
+        env_bearer_token: "   ",
+        credentials: .Some(example_aws_creds()),
+        timestamp_unix_s: .Some(SIGV4_TEST_TS_2026),
+    })?
+    assert sig_blank_env is .SigV4
+}
+
+test "Bedrock Converse and Mantle support SigV4, Bearer, and Keyless auth" {
+    let body = "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"}]}]}"
+    let conv_sig = build_bedrock_converse_request(
+        BedrockConverseConfig {
+            auth: .SigV4 { creds: example_aws_creds(), timestamp_unix_s: SIGV4_TEST_TS_2026 },
+            r#region: "us-west-2",
+        },
+        "vendor.model-v1:0",
+        body,
+        true,
+    )?
+    let conv_host = "https://bedrock-runtime.us-west-2.amazonaws.com"
+    assert conv_sig.url == "${conv_host}/model/vendor.model-v1%3A0/converse-stream"
+    let want_sig = "8fc58096bb7f8099b6cefdec246c20f9dabff0681bcff13af69c4cc0ddcbb574"
+    let got_auth = header_value_ci(conv_sig.headers, "authorization") ?? ""
+    assert got_auth.ends_with("Signature=${want_sig}")
+    assert header_value_ci(conv_sig.headers, "x-amz-date") == .Some("20260115T083045Z")
+    assert !has_header_ci(conv_sig.headers, "host")
+
+    let conv_default = build_bedrock_converse_request(
+        BedrockConverseConfig { auth: .Bearer { token: "tok-b" }, r#region: "" },
+        "vendor.model-v1:0",
+        body,
+        false,
+    )?
+    let east_host = "https://bedrock-runtime.us-east-1.amazonaws.com"
+    assert conv_default.url == "${east_host}/model/vendor.model-v1%3A0/converse"
+    assert header_value_ci(conv_default.headers, "authorization") == .Some("Bearer tok-b")
+
+    let conv_keyless = build_bedrock_converse_request(
+        BedrockConverseConfig {
+            auth: .Keyless,
+            r#region: "us-west-2",
+            base_url: "http://127.0.0.1:9999/",
+            headers: [Header { name: "authorization", value: "Bearer identity-token" }],
+        },
+        "vendor.model-local",
+        body,
+        true,
+    )?
+    assert conv_keyless.url == "http://127.0.0.1:9999/model/vendor.model-local/converse-stream"
+    let kl_auth = header_value_ci(conv_keyless.headers, "authorization")
+    assert kl_auth == .Some("Bearer identity-token")
+    assert !has_header_ci(conv_keyless.headers, "x-amz-date")
+
+    let req = Request {
+        model: "test-model",
+        messages: [Message { role: .User, parts: [.Text { text: "hello" }] }],
+    }
+    let conv_req = Request {
+        model: "vendor.model-v1:0",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+    }
+    let no_model_opts = BedrockConverseOptions { include_model_id: false }
+    let conv_post_sig = bedrock_converse_build_post(BedrockConverseConfig {
+        auth: .SigV4 { creds: example_aws_creds(), timestamp_unix_s: SIGV4_TEST_TS_2026 },
+        r#region: "us-west-2",
+    }, conv_req, no_model_opts, true)?
+    assert conv_post_sig.url == conv_sig.url
+    assert conv_post_sig.body == body
+    assert (header_value_ci(conv_post_sig.headers, "authorization") ?? "") == got_auth
+    assert header_value_ci(conv_post_sig.headers, "x-amz-date") == .Some("20260115T083045Z")
+
+    let conv_post_bearer = bedrock_converse_build_post(BedrockConverseConfig {
+        auth: .Bearer { token: "tok-b" },
+        r#region: "",
+    }, conv_req, BedrockConverseOptions {}, false)?
+    assert conv_post_bearer.url == conv_default.url
+    assert conv_post_bearer.body.contains("\"modelId\":\"vendor.model-v1:0\"")
+    assert header_value_ci(conv_post_bearer.headers, "authorization") == .Some("Bearer tok-b")
+
+    let conv_post_kl = bedrock_converse_build_post(BedrockConverseConfig {
+        auth: .Keyless,
+        r#region: "us-west-2",
+        base_url: "http://127.0.0.1:9999/",
+        headers: [Header { name: "authorization", value: "Bearer identity-token" }],
+    },
+        Request {
+            model: "vendor.model-local",
+            messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        },
+        no_model_opts,
+        true,
+    )?
+    assert conv_post_kl.url == conv_keyless.url
+    assert conv_post_kl.body == body
+    assert header_value_ci(conv_post_kl.headers, "authorization") == .Some("Bearer identity-token")
+    assert !has_header_ci(conv_post_kl.headers, "x-amz-date")
+
+    let mantle_sig_cfg = BedrockMantleConfig {
+        r#region: "us-west-2",
+        protocol: .OpenAiChat,
+        auth: .Some(.SigV4 {
+            creds: example_aws_creds(),
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        }),
+    }
+    let mantle_sig = bedrock_mantle_build_post(mantle_sig_cfg, req)?
+    assert mantle_sig.url == "https://bedrock-mantle.us-west-2.api.aws/v1/chat/completions"
+    let m_auth = header_value_ci(mantle_sig.headers, "authorization") ?? ""
+    assert m_auth.contains("/20260115/us-west-2/bedrock-mantle/aws4_request,")
+    assert header_value_ci(mantle_sig.headers, "x-amz-date") == .Some("20260115T083045Z")
+    assert !has_header_ci(mantle_sig.headers, "host")
+
+    let mantle_raw_sig = build_bedrock_mantle_request(mantle_sig_cfg, req.model, mantle_sig.body)?
+    assert mantle_raw_sig.url == mantle_sig.url
+    assert mantle_raw_sig.body == mantle_sig.body
+    assert (header_value_ci(mantle_raw_sig.headers, "authorization") ?? "") == m_auth
+    let mantle_raw_bearer = build_bedrock_mantle_request(
+        BedrockMantleConfig { api_key: "sk-raw", r#region: "us-east-1", protocol: .OpenAiChat },
+        "test-model",
+        "{\"ok\":true}",
+    )?
+    assert mantle_raw_bearer.url == "https://bedrock-mantle.us-east-1.api.aws/v1/chat/completions"
+    assert mantle_raw_bearer.body == "{\"ok\":true}"
+    assert header_value_ci(mantle_raw_bearer.headers, "authorization") == .Some("Bearer sk-raw")
+
+    let mantle_kl = bedrock_mantle_build_post(BedrockMantleConfig {
+        base_url: "https://proxy.example/v1",
+        r#region: "bad/region",
+        auth: .Some(.Keyless),
+        headers: [
+            Header { name: "Authorization", value: "Bearer gw-token" },
+            Header { name: "content-type", value: "text/plain" },
+        ],
+    }, req)?
+    assert header_value_ci(mantle_kl.headers, "authorization") == .Some("Bearer gw-token")
+    assert header_value_ci(mantle_kl.headers, "content-type") == .Some("application/json")
+    assert !has_header_ci(mantle_kl.headers, "x-amz-date")
+
+    let mantle_bearer = bedrock_mantle_build_post(BedrockMantleConfig {
+        base_url: "https://proxy.example/v1",
+        r#region: "bad/region",
+        auth: .Some(.Bearer { token: "explicit-tok" }),
+        headers: [
+            Header { name: "Authorization", value: "Bearer stale" },
+            Header { name: "Content-Type", value: "text/plain" },
+        ],
+    }, req)?
+    let mb_auth = header_value_ci(mantle_bearer.headers, "authorization")
+    assert mb_auth == .Some("Bearer explicit-tok")
+    assert header_value_ci(mantle_bearer.headers, "content-type") == .Some("application/json")
+
+    let mantle_sig_bad_reg = try {
+        let _ = bedrock_mantle_build_post(BedrockMantleConfig {
+            base_url: "https://proxy.example/v1",
+            r#region: "bad/region",
+            auth: .Some(.SigV4 {
+                creds: example_aws_creds(),
+                timestamp_unix_s: SIGV4_TEST_TS_2026,
+            }),
+        }, req)?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidRequest, }
+    assert mantle_sig_bad_reg
+
+    assert aicld_mantle_fail(
+        BedrockMantleConfig { api_key: "sk-test", auth: .Some(.Keyless) },
+        "test-model",
+    ) == .Failed { kind: .InvalidRequest }
+    assert aicld_mantle_fail(
+        BedrockMantleConfig { api_key: "   ", auth: .Some(.Keyless) },
+        "test-model",
+    ) == .Failed { kind: .InvalidRequest }
+    assert aicld_mantle_fail(
+        BedrockMantleConfig { api_key: "sk-test", auth: .Some(.Bearer { token: "tok" }) },
+        "test-model",
+    ) == .Failed { kind: .InvalidRequest }
+    assert aicld_mantle_fail(
+        BedrockMantleConfig {
+            api_key: "sk-test",
+            auth: .Some(.SigV4 {
+                creds: example_aws_creds(),
+                timestamp_unix_s: SIGV4_TEST_TS_2026,
+            }),
+        },
+        "test-model",
+    ) == .Failed { kind: .InvalidRequest }
+}
+
+test "Vertex Anthropic rewrites body and routes to streamRawPredict" {
+    let raw = "{\"model\":\"m1\",\"max_tokens\":16,"
+    raw.push("\"meta\":{\"model\":\"keep\"},\"anthropic_version\":\"old\"}")
+    let rewritten = vertex_rewrite_anthropic_body(raw)?
+    let want = "{\"max_tokens\":16,\"meta\":{\"model\":\"keep\"},"
+    want.push("\"anthropic_version\":\"vertex-2023-10-16\"}")
+    assert rewritten == want
+
+    let escaped = vertex_rewrite_anthropic_body("{\"mod\\u0065l\":\"m1\"}")?
+    assert escaped == "{\"anthropic_version\":\"vertex-2023-10-16\"}"
+
+    let bad_arr = try {
+        let _ = vertex_rewrite_anthropic_body("[]")?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidRequest }
+    let bad_trail = try {
+        let _ = vertex_rewrite_anthropic_body("{} {}")?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidRequest }
+    assert bad_arr
+    assert bad_trail
+
+    let req = Request {
+        model: "vendor-model@20260101",
+        messages: [Message { role: .User, parts: [.Text { text: "hello" }] }],
+    }
+    let vx_ant = VertexConfig {
+        auth: .AccessToken { token: "tok-test" },
+        project: "test-project",
+        r#region: "eu",
+        protocol: .Anthropic,
+    }
+    let post = vertex_build_post(vx_ant, req)?
+    let prefix = "https://aiplatform.eu.rep.googleapis.com/v1/projects/test-project/locations/eu"
+    let ant_suffix = "/publishers/anthropic/models/vendor-model@20260101:streamRawPredict"
+    assert post.url == "${prefix}${ant_suffix}"
+    let enc_suffix = "/publishers/anthropic/models/a%2Fb%3Ac@1:streamRawPredict"
+    assert vertex_endpoint_url(vx_ant, "a/b:c@1")? == "${prefix}${enc_suffix}"
+    assert aicld_has_header(post.headers, "Authorization", "Bearer tok-test")
+    let parsed_vx: std.json.Value = std.json.decode<std.json.Value>(post.body)?
+    assert json_get(parsed_vx, "model").is_none()
+    assert json_str(parsed_vx, "anthropic_version") == .Some(VERTEX_ANTHROPIC_VERSION)
+    let vx_cur = std.json.Cursor.new(post.body)
+    let model_keys = 0u64
+    let version_keys = 0u64
+    while true {
+        let .Some(field) = vx_cur.next_field()? else { break }
+        if field.key_eq("model") { model_keys += 1u64 }
+        if field.key_eq("anthropic_version") { version_keys += 1u64 }
+        let _ = field.value.raw()?
+    }
+    assert vx_cur.at_end()
+    assert model_keys == 0u64
+    assert version_keys == 1u64
+
+    let vx_kl = vertex_build_request(VertexConfig {
+        auth: .Keyless,
+        project: "test-project",
+        protocol: .Anthropic,
+    }, "vendor-model")?
+    assert !has_header_ci(vx_kl.headers, "authorization")
+    assert !has_header_ci(vx_kl.headers, "x-api-key")
+}
+
+test "Azure and Vertex decision request builders match upstream routing" {
+    let body = "{\"input\":\"ok\"}"
+    let az = build_azure_decision_request(
+        AzureConfig { auth: .ApiKey { key: "azure-key" }, resource_name: "fixture" },
+        "decision-model",
+        body,
+    )?
+    assert az.url == "https://fixture.openai.azure.com/openai/v1/decisions?api-version=v1"
+    assert aicld_has_header(az.headers, "api-key", "azure-key")
+    assert az.body == body
+
+    let az_dep = build_azure_decision_request(
+        AzureConfig {
+            auth: .Keyless,
+            resource_name: "fixture",
+            api_version: "2025-01-01",
+            use_deployment_based_urls: true,
+        },
+        "dep-1",
+        body,
+    )?
+    let dep_url = "https://fixture.openai.azure.com/openai/deployments/dep-1/decisions"
+    assert az_dep.url == "${dep_url}?api-version=2025-01-01"
+    assert !has_header_ci(az_dep.headers, "api-key")
+
+    let az_proxy = build_azure_decision_request(
+        AzureConfig { auth: .ApiKey { key: "k" }, base_url: "https://proxy.example/custom/" },
+        "decision-model",
+        body,
+    )?
+    assert az_proxy.url == "https://proxy.example/custom/decisions"
+
+    let vx = build_vertex_decision_request(
+        VertexConfig { auth: .AccessToken { token: "token" }, project: "fixture", r#region: "global" },
+        body,
+    )?
+    let vx_host = "https://aiplatform.googleapis.com/v1beta1"
+    let vx_want = "${vx_host}/projects/fixture/locations/global/decisions"
+    assert vx.url == vx_want
+    assert aicld_has_header(vx.headers, "Authorization", "Bearer token")
+
+    let vx_exp = build_vertex_decision_request(
+        VertexConfig { auth: .ApiKey { key: "gk" }, r#region: "us-central1" },
+        body,
+    )?
+    let exp_host = "https://us-central1-aiplatform.googleapis.com/v1beta1"
+    let exp_want = "${exp_host}/locations/us-central1/decisions"
+    assert vx_exp.url == exp_want
+    assert aicld_has_header(vx_exp.headers, "x-goog-api-key", "gk")
+
+    let vx_kl = build_vertex_decision_request(
+        VertexConfig { auth: .Keyless, base_url: "https://proxy.example/vx/" },
+        body,
+    )?
+    assert vx_kl.url == "https://proxy.example/vx/decisions"
+    assert !has_header_ci(vx_kl.headers, "authorization")
+    assert !has_header_ci(vx_kl.headers, "x-goog-api-key")
+}
+
+test "AlibabaConfig resolves regional, workspace, and custom base URLs" {
+    let sg_cfg = AlibabaConfig { api_key: "sk-ali", r#region: "ap-southeast-1" }
+    let sg = alibaba_build_request(sg_cfg, "m")?
+    assert sg.url == "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions"
+    assert cloud_req_protocol(sg) == .OpenAiChat && cloud_req_provider_id(sg) == "alibaba"
+    assert aicld_has_header(sg.headers, "Authorization", "Bearer sk-ali")
+    let sg_pcfg = alibaba_to_config(sg_cfg, "m")?
+    assert sg_pcfg.base_url == "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+    assert !sg_pcfg.emit_strict
+    let sg_post = alibaba_build_post(sg_cfg, Request {
+        model: "m",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+    })?
+    assert sg_post.url == sg.url
+    assert aicld_has_header(sg_post.headers, "Authorization", "Bearer sk-ali")
+    assert sg_post.body.contains("\"model\":\"m\"")
+
+    let bj = alibaba_endpoint_url(AlibabaConfig { r#region: "cn-beijing", protocol: .OpenAiResponses }, "m")?
+    assert bj == "https://dashscope.aliyuncs.com/compatible-mode/v1/responses"
+    let hk_cfg = AlibabaConfig { api_key: "sk-ali", r#region: "cn-hongkong", protocol: .Anthropic }
+    let hk = alibaba_build_request(hk_cfg, "m")?
+    assert hk.url == "https://cn-hongkong.dashscope.aliyuncs.com/apps/anthropic/v1/messages"
+    assert aicld_has_header(hk.headers, "Authorization", "Bearer sk-ali")
+    assert aicld_has_header(hk.headers, "anthropic-version", "2023-06-01")
+    assert !has_header_ci(hk.headers, "anthropic-beta")
+    let hk_hdrs = alibaba_request_headers(hk_cfg)?
+    assert aicld_has_header(hk_hdrs, "Authorization", "Bearer sk-ali")
+    assert aicld_has_header(hk_hdrs, "anthropic-version", "2023-06-01")
+    assert !has_header_ci(hk_hdrs, "anthropic-beta")
+    let us = alibaba_endpoint_url(AlibabaConfig { r#region: "us-east-1" }, "m")?
+    assert us == "https://dashscope-us.aliyuncs.com/compatible-mode/v1/chat/completions"
+
+    let ws = alibaba_endpoint_url(AlibabaConfig {
+        r#region: "eu-central-1",
+        workspace_id: "ws-123",
+        protocol: .Anthropic,
+    }, "m")?
+    assert ws == "https://ws-123.eu-central-1.maas.aliyuncs.com/apps/anthropic/v1/messages"
+
+    let custom = alibaba_endpoint_url(AlibabaConfig { base_url: "https://proxy.example/ali/v1/" }, "m")?
+    assert custom == "https://proxy.example/ali/v1/chat/completions"
+
+    let missing_reg = try {
+        let _ = alibaba_build_request(AlibabaConfig {}, "m")?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidRequest }
+    let needs_ws = try {
+        let _ = alibaba_build_request(AlibabaConfig { r#region: "eu-central-1" }, "m")?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidRequest }
+    let bad_proto = try {
+        let _ = alibaba_build_request(AlibabaConfig { r#region: "us-east-1", protocol: .Google }, "m")?
+        false
+    } catch { Error { kind, .. } => kind == .Unsupported }
+    assert missing_reg
+    assert needs_ws
+    assert bad_proto
+}
+
+test "Cloudflare AI Gateway and Workers AI resolve URLs, routing, and headers" {
+    let gw_chat = CloudflareAiGatewayConfig {
+        account_id: "acct-1",
+        gateway_id: "  ",
+        api_key: "fallback",
+        gateway_api_key: "gw-key",
+        metadata_json: .Some("{\"env\":\"test\"}"),
+        cache_ttl: .Some(60u64),
+        cache_key: .Some("k1"),
+        skip_cache: .Some(true),
+        collect_log: .Some(false),
+        headers: [
+            Header { name: "cf-aig-cache-key", value: "override" },
+            Header { name: "authorization", value: "Bearer stale" },
+            Header { name: "content-type", value: "text/plain" },
+        ],
+    }
+    let chat_req = cf_gateway_build_request(gw_chat, "vendor/m")?
+    let cf_v1 = "https://api.cloudflare.com/client/v4/accounts/acct-1/ai/v1"
+    assert chat_req.url == "${cf_v1}/chat/completions"
+    assert cf_gateway_endpoint_url(gw_chat, "vendor/m")? == "${cf_v1}/chat/completions"
+    assert aicld_has_header(chat_req.headers, "Authorization", "Bearer gw-key")
+    assert aicld_has_header(chat_req.headers, "Content-Type", "application/json")
+    assert aicld_has_header(chat_req.headers, "cf-aig-gateway-id", "default")
+    assert aicld_has_header(chat_req.headers, "cf-aig-metadata", "{\"env\":\"test\"}")
+    assert aicld_has_header(chat_req.headers, "cf-aig-cache-ttl", "60")
+    assert aicld_has_header(chat_req.headers, "cf-aig-cache-key", "override")
+    assert aicld_has_header(chat_req.headers, "cf-aig-skip-cache", "true")
+    assert aicld_has_header(chat_req.headers, "cf-aig-collect-log", "false")
+    let chat_hdrs = cf_gateway_request_headers(gw_chat)?
+    assert aicld_has_header(chat_hdrs, "Authorization", "Bearer gw-key")
+    assert aicld_has_header(chat_hdrs, "Content-Type", "application/json")
+    assert aicld_has_header(chat_hdrs, "cf-aig-cache-key", "override")
+    assert cf_gateway_run_base_url(gw_chat)? == "https://api.cloudflare.com/client/v4/accounts/acct-1/ai/run"
+
+    let gw_native = CloudflareAiGatewayConfig {
+        account_id: "acct-1",
+        gateway_id: "my-gw",
+        api_key: "tok",
+        headers: [
+            Header { name: "cf-aig-authorization", value: "Bearer stale" },
+            Header { name: "Authorization", value: "Bearer upstream" },
+            Header { name: "Content-Type", value: "text/plain" },
+        ],
+    }
+    let (oai_req, oai_model) = cf_gateway_build_routed_request(gw_native, "openai/model-1")?
+    assert oai_model == "model-1"
+    assert oai_req.url == "https://gateway.ai.cloudflare.com/v1/acct-1/my-gw/openai/responses"
+    assert aicld_has_header(oai_req.headers, "cf-aig-authorization", "Bearer tok")
+    assert aicld_has_header(oai_req.headers, "Authorization", "Bearer upstream")
+    assert aicld_has_header(oai_req.headers, "Content-Type", "application/json")
+    assert !has_header_ci(oai_req.headers, "cf-aig-gateway-id")
+
+    let gw_keyless = cf_gateway_request_headers(CloudflareAiGatewayConfig {
+        account_id: "acct-1",
+        headers: [Header { name: "Authorization", value: "Bearer caller-tok" }],
+    })?
+    assert aicld_has_header(gw_keyless, "Authorization", "Bearer caller-tok")
+
+    let (ant_req, ant_model) = cf_gateway_build_routed_request(gw_native, "anthropic/model-1.5")?
+    assert ant_model == "model-1-5"
+    let ant_url = "https://gateway.ai.cloudflare.com/v1/acct-1/my-gw/anthropic/v1/messages"
+    assert ant_req.url == ant_url
+    assert aicld_has_header(ant_req.headers, "cf-aig-authorization", "Bearer tok")
+
+    let gw_chat_res = aicld_cf_gateway_resolve(gw_chat, .OpenAiChat, "vendor/m")?
+    assert !gw_chat_res.config.require_assistant_content
+    assert gw_chat_res.config.use_max_tokens
+    assert !gw_chat_res.config.emit_strict
+    let gw_rsp_res = aicld_cf_gateway_resolve(gw_native, .OpenAiResponses, "openai/model-1")?
+    assert !gw_rsp_res.config.require_assistant_content
+    assert !gw_rsp_res.config.use_max_tokens
+    assert gw_rsp_res.config.emit_strict
+    assert !aicld_cf_gateway_resolve(gw_native, .Anthropic, "anthropic/model-1.5")?.config.require_assistant_content
+    let gw_compat_post = cf_gateway_build_post(gw_chat, Request {
+        model: "vendor/m",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        tools: [ToolDef { name: "lookup", description: "d", parameters_json: "{}" }],
+        max_tokens: .Some(64u64),
+    })?
+    assert gw_compat_post.body.contains("\"max_tokens\":64")
+    assert !gw_compat_post.body.contains("max_completion_tokens")
+    assert !gw_compat_post.body.contains("\"strict\"")
+
+    let wai_route = cf_gateway_route_model(gw_native, "workers-ai/@cf/vendor/model")
+    assert wai_route.protocol == .OpenAiChat
+    assert wai_route.model == "@cf/vendor/model"
+    assert wai_route.is_workers_ai
+
+    let tool_only_req = Request {
+        model: "@cf/vendor/model",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "c1", name: "read", arguments_json: "{}" }],
+            },
+        ],
+    }
+    let (wai_routed_req, wai_routed_model) = cf_gateway_build_routed_request(gw_native, "workers-ai/@cf/vendor/model")?
+    assert wai_routed_model == "@cf/vendor/model"
+    assert cloud_req_protocol(wai_routed_req) == .OpenAiChat
+    assert aicld_cf_gateway_resolve(gw_native, .OpenAiChat, "workers-ai/@cf/vendor/model")?.config.require_assistant_content
+    let wai_routed_post = cf_gateway_build_routed_post(gw_native, Request {
+        model: "workers-ai/@cf/vendor/model",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "c1", name: "read", arguments_json: "{}" }],
+            },
+        ],
+    })?
+    assert wai_routed_post.url == wai_routed_req.url
+    assert wai_routed_post.body.contains("\"model\":\"@cf/vendor/model\"")
+    assert wai_routed_post.body.contains("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[")
+
+    let oai_routed_post = cf_gateway_build_routed_post(gw_native, Request {
+        model: "openai/model-1",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+    })?
+    assert oai_routed_post.url == oai_req.url
+    assert oai_routed_post.body.contains("\"model\":\"model-1\"")
+
+    let ant_routed_post = cf_gateway_build_routed_post(gw_native, Request {
+        model: "anthropic/claude-alpha-5.1",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { adaptive: true, display: "titles" }),
+    })?
+    assert ant_routed_post.url == ant_url
+    assert ant_routed_post.body.contains("\"model\":\"claude-alpha-5-1\"")
+    let want_routed_beta = "interleaved-thinking-2025-05-14,${ANTHROPIC_THINKING_BINDING_BETA},${ANTHROPIC_THINKING_TITLES_BETA}"
+    assert aicld_has_header(ant_routed_post.headers, "anthropic-beta", want_routed_beta)
+
+    assert aicld_cf_gateway_resolve(gw_chat, .OpenAiChat, "workers-ai/@cf/vendor/model")?.config.require_assistant_content
+    let gw_wai_post = cf_gateway_build_post(gw_chat, Request {
+        model: "workers-ai/@cf/vendor/model",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "c1", name: "read", arguments_json: "{}" }],
+            },
+        ],
+    })?
+    assert gw_wai_post.body.contains("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[")
+    let gw_other_post = cf_gateway_build_post(gw_chat, Request {
+        model: "vendor/m",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "c1", name: "read", arguments_json: "{}" }],
+            },
+        ],
+    })?
+    assert gw_other_post.body.contains("{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[")
+    let gw_rsp_wai_cfg = CloudflareAiGatewayConfig {
+        account_id: "acct-1",
+        protocol: .OpenAiResponses,
+    }
+    assert !aicld_cf_gateway_resolve(gw_rsp_wai_cfg, .OpenAiResponses, "workers-ai/m")?.config.require_assistant_content
+
+    let gw_custom = CloudflareAiGatewayConfig {
+        base_url: "https://proxy.example/ai/v1/",
+        gateway_id: "g2",
+        api_key: "tok",
+    }
+    let (cust_req, cust_model) = cf_gateway_build_routed_request(gw_custom, "openai/model-1")?
+    assert cust_model == "openai/model-1"
+    assert cust_req.url == "https://proxy.example/ai/v1/responses"
+    assert aicld_has_header(cust_req.headers, "Authorization", "Bearer tok")
+    assert aicld_has_header(cust_req.headers, "cf-aig-gateway-id", "g2")
+
+    let wai = CloudflareWorkersAiConfig { account_id: "acct-2", api_key: "wtok" }
+    let wai_req = cf_workers_build_request(wai, "@cf/vendor/model")?
+    let wai_base = "https://api.cloudflare.com/client/v4/accounts/acct-2/ai"
+    assert wai_req.url == "${wai_base}/v1/chat/completions"
+    assert cf_workers_endpoint_url(wai, "@cf/vendor/model")? == "${wai_base}/v1/chat/completions"
+    assert cloud_req_protocol(wai_req) == .OpenAiChat && cloud_req_provider_id(wai_req) == "cloudflare-workers-ai"
+    let wai_cfg = cf_workers_to_config(wai, "@cf/vendor/model")?
+    assert wai_cfg.require_assistant_content
+    assert wai_cfg.use_max_tokens
+    assert wai_cfg.emit_strict
+    let wai_compat_post = cf_workers_build_post(wai, Request {
+        model: "@cf/vendor/model",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        tools: [ToolDef { name: "lookup", description: "d", parameters_json: "{}" }],
+        max_tokens: .Some(64u64),
+    })?
+    assert wai_compat_post.body.contains("\"max_tokens\":64")
+    assert !wai_compat_post.body.contains("max_completion_tokens")
+    assert wai_compat_post.body.contains("\"strict\":false")
+    let wai_post = cf_workers_build_post(wai, tool_only_req)?
+    assert wai_post.body.contains("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[")
+    assert cf_workers_run_base_url(wai)? == "${wai_base}/run"
+    assert aicld_has_header(wai_req.headers, "Authorization", "Bearer wtok")
+    assert aicld_has_header(cf_workers_request_headers(wai)?, "Authorization", "Bearer wtok")
+
+    let bad_run = try {
+        let _ = cf_workers_run_base_url(CloudflareWorkersAiConfig { base_url: "https://proxy.example/v1" })?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidRequest }
+    let missing_acct = try {
+        let _ = cf_workers_build_request(CloudflareWorkersAiConfig {}, "m")?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidRequest }
+    let bad_wai_proto = try {
+        let _ = cf_workers_build_request(CloudflareWorkersAiConfig { account_id: "a", protocol: .Anthropic }, "m")?
+        false
+    } catch { Error { kind, .. } => kind == .Unsupported }
+    assert bad_run
+    assert missing_acct
+    assert bad_wai_proto
+}
+
+test "Cloudflare configs reject dot segments and invalid URL bytes in IDs" {
+    let bad_ids: Vec<str> = [".", "..", " .. ", "%2e%2e", "a/b", "a\\b", "a b"]
+    for bad in bad_ids {
+        let wai_bad = try {
+            let _ = cf_workers_build_request(CloudflareWorkersAiConfig { account_id: bad.clone() }, "m")?
+            false
+        } catch { Error { kind, .. } => kind == .InvalidRequest }
+        let gw_acct_bad = try {
+            let _ = cf_gateway_build_request(CloudflareAiGatewayConfig {
+                account_id: bad.clone(),
+                gateway_id: "my-gw",
+                protocol: .OpenAiResponses,
+            }, "m")?
+            false
+        } catch { Error { kind, .. } => kind == .InvalidRequest }
+        let gw_id_bad = try {
+            let _ = cf_gateway_build_request(CloudflareAiGatewayConfig {
+                account_id: "acct-1",
+                gateway_id: bad.clone(),
+                protocol: .OpenAiResponses,
+            }, "m")?
+            false
+        } catch { Error { kind, .. } => kind == .InvalidRequest }
+        let gw_chat_id_bad = try {
+            let _ = cf_gateway_build_request(CloudflareAiGatewayConfig {
+                account_id: "acct-1",
+                gateway_id: bad.clone(),
+            }, "m")?
+            false
+        } catch { Error { kind, .. } => kind == .InvalidRequest }
+        assert wai_bad
+        assert gw_acct_bad
+        assert gw_id_bad
+        assert gw_chat_id_bad
+    }
+}
+
+test "cloud build_post applies request-aware anthropic-beta on Anthropic routes" {
+    let req = Request {
+        model: "claude-alpha-5-1",
+        messages: [Message { role: .User, parts: [.Text { text: "hello" }] }],
+        reasoning: .Some(RequestReasoning { adaptive: true, display: "titles" }),
+    }
+    let base_beta = "interleaved-thinking-2025-05-14"
+    let want_beta = "${base_beta},${ANTHROPIC_THINKING_BINDING_BETA},${ANTHROPIC_THINKING_TITLES_BETA}"
+
+    let az_cfg = AzureConfig {
+        auth: .ApiKey { key: "sk-test" },
+        resource_name: "test-resource",
+        protocol: .Anthropic,
+    }
+    let az_post = azure_build_post(az_cfg, req)?
+    assert aicld_has_header(az_post.headers, "anthropic-beta", want_beta)
+    assert aicld_has_header(az_post.headers, "x-api-key", "sk-test")
+
+    let bm_cfg = BedrockMantleConfig {
+        api_key: "sk-test",
+        r#region: "us-east-1",
+        protocol: .Anthropic,
+    }
+    let bm_post = bedrock_mantle_build_post(bm_cfg, req)?
+    assert aicld_has_header(bm_post.headers, "anthropic-beta", want_beta)
+    assert aicld_has_header(bm_post.headers, "Authorization", "Bearer sk-test")
+
+    // SigV4 signs the finalized request-aware anthropic-beta header, not the base beta alone.
+    let bm_sig_cfg = BedrockMantleConfig {
+        r#region: "us-west-2",
+        protocol: .Anthropic,
+        auth: .Some(.SigV4 {
+            creds: example_aws_creds(),
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        }),
+    }
+    let bm_sig_post = bedrock_mantle_build_post(bm_sig_cfg, req)?
+    assert aicld_has_header(bm_sig_post.headers, "anthropic-beta", want_beta)
+    let bm_sig_auth = header_value_ci(bm_sig_post.headers, "authorization") ?? ""
+    assert bm_sig_auth.contains("SignedHeaders=anthropic-beta;")
+    let sign_req = SigV4Request {
+        method: "POST",
+        url: bm_sig_post.url.clone(),
+        headers: [
+            Header { name: "Content-Type", value: "application/json" },
+            Header { name: "anthropic-version", value: "2023-06-01" },
+            Header { name: "anthropic-beta", value: want_beta.clone() },
+        ],
+        body: bm_sig_post.body.clone(),
+        service: "bedrock-mantle",
+        r#region: "us-west-2",
+        timestamp_unix_s: SIGV4_TEST_TS_2026,
+    }
+    let expected_signed = sigv4_sign(sign_req, example_aws_creds())?
+    sign_req.headers[2u64].value = base_beta.clone()
+    let stale_signed = sigv4_sign(sign_req, example_aws_creds())?
+    assert bm_sig_auth == expected_signed.authorization
+    assert bm_sig_auth != stale_signed.authorization
+
+    // Anthropic routes with empty anthropic_beta opt out of request-aware beta injection.
+    let ali_cfg = AlibabaConfig {
+        api_key: "sk-ali",
+        r#region: "cn-hongkong",
+        protocol: .Anthropic,
+    }
+    assert alibaba_to_config(ali_cfg, req.model)?.anthropic_beta == ""
+    let ali_post = alibaba_build_post(ali_cfg, req)?
+    assert !aicld_has_header_name(ali_post.headers, "anthropic-beta")
+
+    let chat_cfg = AzureConfig {
+        auth: .ApiKey { key: "sk-test" },
+        resource_name: "test-resource",
+        protocol: .OpenAiChat,
+    }
+    let chat_post = azure_build_post(chat_cfg, req)?
+    assert !aicld_has_header_name(chat_post.headers, "anthropic-beta")
+
+    // Caller-supplied anthropic-beta tokens are merged, trimmed, deduplicated in order, and
+    // stripped of blanks instead of being overwritten by request-derived betas.
+    let bm_merge_cfg = BedrockMantleConfig {
+        api_key: "sk-test",
+        r#region: "us-east-1",
+        protocol: .Anthropic,
+        headers: [
+            Header {
+                name: "Anthropic-Beta",
+                value: " custom-a , ${base_beta} , , custom-a , custom-b ",
+            },
+        ],
+    }
+    let bm_merge_post = bedrock_mantle_build_post(bm_merge_cfg, req)?
+    let want_merged = "custom-a,${base_beta},custom-b,${ANTHROPIC_THINKING_BINDING_BETA},${ANTHROPIC_THINKING_TITLES_BETA}"
+    assert aicld_has_header(bm_merge_post.headers, "anthropic-beta", want_merged)
+    let beta_count = 0u64
+    for h in bm_merge_post.headers {
+        if std.text.eq_ignore_ascii_case(h.name, "anthropic-beta") { beta_count += 1u64 }
+    }
+    assert beta_count == 1u64
+
+    let bm_blank_cfg = BedrockMantleConfig {
+        api_key: "sk-test",
+        r#region: "us-east-1",
+        protocol: .Anthropic,
+        headers: [Header { name: "anthropic-beta", value: " , \t , " }],
+    }
+    let bm_blank_post = bedrock_mantle_build_post(bm_blank_cfg, req)?
+    assert aicld_has_header(bm_blank_post.headers, "anthropic-beta", want_beta)
+
+    // Duplicate caller anthropic-beta entries merge in order without duplicates.
+    let bm_dup_cfg = BedrockMantleConfig {
+        api_key: "sk-test",
+        r#region: "us-east-1",
+        protocol: .Anthropic,
+        headers: [
+            Header { name: "Anthropic-Beta", value: " custom-a , custom-b " },
+            Header { name: "anthropic-beta", value: "custom-b, , custom-c" },
+            Header { name: "ANTHROPIC-BETA", value: " , custom-a, custom-d " },
+        ],
+    }
+    let bm_dup_post = bedrock_mantle_build_post(bm_dup_cfg, req)?
+    assert aicld_has_header(bm_dup_post.headers, "anthropic-beta", "custom-a,custom-b,custom-c,custom-d,${want_beta}")
+
+    // Opted-out empty config.anthropic_beta preserves an explicit caller anthropic-beta header.
+    let opt_out_headers: Vec<Header> = [Header { name: "Anthropic-Beta", value: " custom-a , custom-b " }]
+    merge_anthropic_beta_header(mut opt_out_headers, anthropic_beta_header(alibaba_to_config(ali_cfg, req.model)?, req))
+    assert opt_out_headers.len() == 1u64
+    assert aicld_has_header(opt_out_headers, "anthropic-beta", "custom-a,custom-b")
+}
+
+test "cloud base_url validates authority ports and CloudHttpRequest exposes protocol and provider_id" {
+    let valid_urls: Vec<str> = [
+        "https://proxy.example:1/v1",
+        "https://proxy.example:443/v1",
+        "https://proxy.example:8443/v1",
+        "https://proxy.example:65535/v1",
+        "http://[::1]:8080/v1",
+        "http://[::1]/v1",
+    ]
+    for u in valid_urls {
+        let resolved = bedrock_mantle_build_request(BedrockMantleConfig {
+            api_key: "sk-test",
+            base_url: u.clone(),
+            protocol: .OpenAiResponses,
+        }, "test-model")?
+        assert resolved.url == "${u}/responses"
+        assert cloud_req_protocol(resolved) == .OpenAiResponses
+        assert cloud_req_provider_id(resolved) == "amazon-bedrock"
+    }
+
+    let az_req = azure_build_request(AzureConfig {
+        auth: .ApiKey { key: "sk-test" },
+        resource_name: "test-resource",
+        protocol: .Anthropic,
+    }, "test-model")?
+    assert cloud_req_protocol(az_req) == .Anthropic
+    assert cloud_req_provider_id(az_req) == "azure"
+
+    let invalid_urls: Vec<str> = [
+        "https://proxy.example:0/v1",
+        "https://proxy.example:65536/v1",
+        "https://proxy.example:99999/v1",
+        "https://proxy.example:abc/v1",
+        "https://proxy.example:/v1",
+        "https://proxy.example:",
+        "https://proxy.example:080/v1",
+        "https://proxy.example:0443/v1",
+        "https://proxy.example:000080/v1",
+        "http://[::1]:0/v1",
+        "http://[::1]:65536/v1",
+        "http://[::1]:abc/v1",
+        "http://[::1]:/v1",
+    ]
+    for u in invalid_urls {
+        assert aicld_mantle_fail(
+            BedrockMantleConfig { api_key: "sk-test", base_url: u.clone() },
+            "test-model",
+        ) == AicldErrCheck.Failed { kind: .InvalidRequest }
+    }
+}
+
+priv fn aicld_vertex_url_fail(config: VertexConfig, model: str) -> AicldErrCheck {
+    try {
+        let url: str = vertex_endpoint_url(config, model)?
+        .UnexpectedOk { url_len: url.len() }
+    } catch {
+        Error { kind, .. } => .Failed { kind },
+    }
+}
+
+priv fn aicld_vertex_post_fail(config: VertexConfig, model: str) -> AicldErrCheck {
+    let req = Request {
+        model: model.clone(),
+        messages: [Message { role: .User, parts: [.Text { text: "hello" }] }],
+    }
+    try {
+        let post: HttpPost = vertex_build_post(config, req)?
+        .UnexpectedOk { url_len: post.url.len() }
+    } catch {
+        Error { kind, .. } => .Failed { kind },
+    }
+}
+
+test "vertex tuned endpoints and single-segment model routes reject traversal and invalid segments" {
+    let vx = VertexConfig {
+        auth: .AccessToken { token: "tok-test" },
+        project: "test-project",
+        r#region: "us-central1",
+    }
+    let want_url = "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/test-project/locations/us-central1/endpoints/123:streamGenerateContent?alt=sse"
+    assert vertex_endpoint_url(vx, "endpoints/123")? == want_url
+    let ok_post = vertex_build_post(vx, Request {
+        model: "endpoints/123",
+        messages: [Message { role: .User, parts: [.Text { text: "hello" }] }],
+    })?
+    assert ok_post.url == want_url
+    let vx_base = "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/test-project/locations/us-central1"
+    assert vertex_endpoint_url(vx, "endpoints/123:x")? == "${vx_base}/endpoints/123%3Ax:streamGenerateContent?alt=sse"
+    assert vertex_endpoint_url(vx, "endpoints/%2e%2e")? == "${vx_base}/endpoints/%252e%252e:streamGenerateContent?alt=sse"
+
+    let bad_tuned: Vec<str> = [
+        "endpoints/",
+        "endpoints/.",
+        "endpoints/..",
+        "endpoints/../x",
+        "endpoints/a/b",
+        "endpoints/123?x=1",
+        "endpoints/123#x",
+        "endpoints/123\\x",
+        "endpoints/ 123",
+        ".",
+        "..",
+        "a/b",
+    ]
+    for bad in bad_tuned {
+        assert aicld_vertex_url_fail(vx, bad) == AicldErrCheck.Failed { kind: .InvalidRequest }
+        assert aicld_vertex_post_fail(vx, bad) == AicldErrCheck.Failed { kind: .InvalidRequest }
+    }
+
+    let vx_ant = VertexConfig {
+        auth: .AccessToken { token: "tok-test" },
+        project: "test-project",
+        r#region: "us-central1",
+        protocol: .Anthropic,
+    }
+    let bad_multi: Vec<str> = [".", "..", "../x", "a/../b", "a//b", "/a", "a/"]
+    for bad in bad_multi {
+        assert aicld_vertex_url_fail(vx_ant, bad) == AicldErrCheck.Failed { kind: .InvalidRequest }
+    }
+
+    let az_dep = AzureConfig {
+        auth: .ApiKey { key: "sk-test" },
+        resource_name: "test-resource",
+        use_deployment_based_urls: true,
+    }
+    let bad_dep: Vec<str> = [".", "..", "../x", "a/b"]
+    for bad in bad_dep {
+        assert aicld_azure_fail(az_dep, bad) == AicldErrCheck.Failed { kind: .InvalidRequest }
+    }
+    let az_base = "https://test-resource.openai.azure.com/openai/deployments"
+    assert azure_endpoint_url(az_dep, "%2e%2e")? == "${az_base}/%252e%252e/responses?api-version=v1"
+    assert azure_endpoint_url(az_dep, ".%2E")? == "${az_base}/.%252E/responses?api-version=v1"
+    assert azure_endpoint_url(az_dep, "%2e.")? == "${az_base}/%252e./responses?api-version=v1"
+    assert azure_endpoint_url(az_dep, "a%2fb")? == "${az_base}/a%252fb/responses?api-version=v1"
+}
+
+test "cloud configs validate bracketed IPv6 host literals strictly" {
+    let valid_v6: Vec<str> = [
+        "http://[::1]/v1",
+        "http://[::1]:8080/v1",
+        "http://[::]/v1",
+        "http://[2001:db8::1]/v1",
+        "http://[::ffff:127.0.0.1]/v1",
+        "http://[2001:db8:0:0:0:0:0:1]/v1",
+    ]
+    for u in valid_v6 {
+        let resolved = bedrock_mantle_build_request(BedrockMantleConfig {
+            api_key: "sk-test",
+            base_url: u.clone(),
+            protocol: .OpenAiResponses,
+        }, "test-model")?
+        assert resolved.url == "${u}/responses"
+    }
+
+    let invalid_v6: Vec<str> = [
+        "http://[]/v1",
+        "http://[not-ipv6]/v1",
+        "http://[:::1]/v1",
+        "http://[1::2::3]/v1",
+        "http://[12345::1]/v1",
+        "http://[1:2:3:4:5:6:7]/v1",
+        "http://[1:2:3:4:5:6:7:8:9]/v1",
+        "http://[::ffff:01.2.3.4]/v1",
+        "http://[::1]junk/v1",
+        "http://[::1junk]/v1",
+        "http://example.com]/v1",
+        "http://foo]bar/v1",
+        "http://example.com]:8080/v1",
+        "http://]example.com/v1",
+        "http://foo[bar/v1",
+        "http://[v1.fe80::a]/v1",
+        "https://evil.com\\@x.openai.azure.com/v1",
+        "https://user:pass@x.openai.azure.com/v1",
+        "https://@x.openai.azure.com/v1",
+        "http://foo<bar/v1",
+        "http://foo|bar/v1",
+        "http://foo\\bar/v1",
+    ]
+    for u in invalid_v6 {
+        assert aicld_mantle_fail(
+            BedrockMantleConfig { api_key: "sk-test", base_url: u.clone() },
+            "test-model",
+        ) == AicldErrCheck.Failed { kind: .InvalidRequest }
+    }
+    let spoof = "https://evil.com\\@x.openai.azure.com/v1"
+    assert !aicld_is_azure_openai_url(spoof)
+    assert !aicld_is_azure_openai_url("https://user:pass@x.openai.azure.com/v1")
+    assert aicld_azure_fail(AzureConfig { auth: .ApiKey { key: "sk-test" }, base_url: spoof }, "test-model") == AicldErrCheck.Failed { kind: .InvalidRequest }
+}

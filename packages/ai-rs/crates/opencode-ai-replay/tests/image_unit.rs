@@ -79,11 +79,11 @@ fn resp_with_headers(
     body: impl Into<Bytes>,
 ) -> HttpResponse {
     let bytes = body.into();
-    HttpResponse {
+    HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
-    }
+        Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
+    )
 }
 
 fn json_resp(status: u16, value: Value) -> HttpResponse {
@@ -332,10 +332,9 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
                     .image("flux-schnell"),
                 "A lighthouse",
             )
-            .native(opencode_ai::providers::openai::OpenAiImageOptions {
-                response_format: Some("url".into()),
-                ..Default::default()
-            }),
+            .native(
+                opencode_ai::providers::openai::OpenAiImageOptions::new().response_format("url"),
+            ),
         )
         .await
         .unwrap();
@@ -820,11 +819,12 @@ async fn google_images_inputs_options_candidates_thoughts_safety_and_declines() 
                 )
                 .aspect("16:9")
                 .resolution("0.5K")
-                .native(opencode_ai::providers::google::GoogleImageOptions {
-                    seed: Some(42),
-                    thinking_level: Some("HIGH".into()),
-                    include_thoughts: Some(true),
-                })
+                .native(
+                    opencode_ai::providers::google::GoogleImageOptions::new()
+                        .seed(42)
+                        .thinking_level("HIGH")
+                        .include_thoughts(true),
+                )
                 .http(
                     HttpOptions::default()
                         .body(json!({ "generationConfig": { "futureOption": true } })),
@@ -1146,14 +1146,14 @@ async fn alibaba_images_workspace_regions_errors_and_validation() {
                 .image(MediaAsset::from_url("https://example.test/clock.png"))
                 .image(MediaAsset::from_bytes(vec![1, 2, 3], "image/png"))
                 .n(NonZeroU32::new(2).unwrap())
-                .native(opencode_ai::providers::alibaba::AlibabaImageOptions {
-                    size: Some("1024*768".into()),
-                    seed: Some(7),
-                    negative_prompt: Some("blurry".into()),
-                    watermark: Some(false),
-                    thinking_mode: Some(true),
-                    ..Default::default()
-                })
+                .native(
+                    opencode_ai::providers::alibaba::AlibabaImageOptions::new()
+                        .size("1024*768")
+                        .seed(7)
+                        .negative_prompt("blurry")
+                        .watermark(false)
+                        .thinking_mode(true),
+                )
                 .http(HttpOptions::default().body(json!({
                     "parameters": {
                         "watermark": true,
@@ -1317,14 +1317,7 @@ async fn cloudflare_workers_ai_run_url_json_multipart_and_limits() {
                 "A red apple",
             )
             .native(
-                opencode_ai::providers::cloudflare_workers_ai::CloudflareWorkersAiImageOptions {
-                    width: Some(512),
-                    height: Some(256),
-                    seed: Some(7),
-                    steps: Some(4),
-                    guidance: Some(3.0),
-                    ..Default::default()
-                },
+                opencode_ai::providers::cloudflare_workers_ai::CloudflareWorkersAiImageOptions::new().width(512).height(256).seed(7).steps(4).guidance(3.0),
             )
             .http(HttpOptions::default().body(json!({ "guidance": 5 }))),
         )
@@ -1551,12 +1544,11 @@ async fn deepinfra_azure_digitalocean_vertex_and_meta_image_wiring() {
         .image("muse-image-1.0");
     let meta_err = client
         .image()
-        .generate(ImageRequest::new(meta_m, "x").aspect("16:9").native(
-            opencode_ai::providers::meta::MetaImageOptions {
-                size: Some("512x512".into()),
-                ..Default::default()
-            },
-        ))
+        .generate(
+            ImageRequest::new(meta_m, "x")
+                .aspect("16:9")
+                .native(opencode_ai::providers::meta::MetaImageOptions::new().size("512x512")),
+        )
         .await
         .unwrap_err();
     assert!(matches!(
@@ -1599,12 +1591,12 @@ async fn minimax_images_presets_limits_and_status_code_mapping() {
                 .n(NonZeroU32::new(2).unwrap())
                 .aspect("16:9")
                 .image(MediaAsset::from_url("https://example.test/face.jpg"))
-                .native(opencode_ai::providers::minimax::MiniMaxImageOptions {
-                    response_format: Some("base64".into()),
-                    prompt_optimizer: Some(true),
-                    seed: Some(7),
-                    ..Default::default()
-                }),
+                .native(
+                    opencode_ai::providers::minimax::MiniMaxImageOptions::new()
+                        .response_format("base64")
+                        .prompt_optimizer(true)
+                        .seed(7),
+                ),
         )
         .await
         .unwrap();
@@ -1773,11 +1765,11 @@ async fn zai_images_precedence_expiry_and_invalid_structures() {
         .image()
         .generate(
             ImageRequest::new(model.clone(), "A red circle")
-                .native(opencode_ai::providers::zai::ZaiImageOptions {
-                    quality: Some("hd".into()),
-                    user_id: Some("raw-user".into()),
-                    ..Default::default()
-                })
+                .native(
+                    opencode_ai::providers::zai::ZaiImageOptions::new()
+                        .quality("hd")
+                        .user_id("raw-user"),
+                )
                 .http(
                     HttpOptions::default()
                         .header("x-request", "yes")

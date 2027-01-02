@@ -326,10 +326,10 @@ const layer = Layer.effect(
       input: AssertInput,
       assertOptions?: AssertOptions,
     ): Effect.fn.Return<PermissionPolicy.EvaluateOptions["aliases"]> {
-      if (input.action !== "read" && input.action !== "edit") return undefined
       if (assertOptions?.aliases !== undefined) return exactAliases(assertOptions.aliases)
+      if (input.action !== "read" && input.action !== "edit") return undefined
       const directory = assertOptions?.directory ?? (yield* resolveDirectory)
-      const crossEnvironment = (yield* flags.enabled("machines")) && environment.id === Environment.localID
+      const crossEnvironment = (yield* flags.enabled("devices")) && environment.id === Environment.localID
       return pathAliases(environment.path, directory, crossEnvironment)
     })
 

@@ -1,0 +1,113 @@
+/// Recorded-fixture replay tests for `cassette.blood` (requires `fixtures/recordings` or `BLOOD_AI_RECORDINGS_DIR`).
+namespace ai_replay
+
+test "replays answers stream identically at 1 and 65536 byte chunks and matches recorded request" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let text: str = air_read_fixture("opencode/answers-over-chat-completions.json")?
+        let c: Cassette = air_load_cassette(text)?
+        assert c.interactions.len() == 1
+        let body: str = c.interactions[0].resp_body.clone()
+        let ev1: Vec<ai.StreamEvent> = air_replay_sse(body, .Fixed(1u64))?
+        let ev2: Vec<ai.StreamEvent> = air_replay_sse(body, .Fixed(65536u64))?
+        let s1: AirSummary = air_analyze(ev1)
+        let s2: AirSummary = air_analyze(ev2)
+        assert air_same(s1, s2)
+        assert s1.reasoning.starts_with("We")
+        assert s1.text == "hello"
+        assert s1.finish == .Some(.Stop)
+        assert s1.raw_finish == "stop"
+        assert s1.usage.input_tokens == 37
+        assert s1.usage.output_tokens == 14
+        assert s1.usage.reasoning_tokens == 11
+        assert s1.usage.has_cost
+        assert s1.saw_step_finish
+
+        let parts: Vec<ai.Part> = [.Text { text: "Reply with exactly one word: hello" }]
+        let msgs: Vec<ai.Message> = [ai.Message { role: .User, parts }]
+        let model = ai.opencode(auth: .Keyless, protocol: .Some(.OpenAiChat)).model("deepseek-v4.1-flash")
+        let creq = ai.codec.encode_request(model, msgs, max_tokens: .Some(1024u64))?
+        let encoded: str = airo_client_body_str(creq.body)
+        let want_v: std.json.Value = std.json.decode<std.json.Value>(c.interactions[0].req_body.clone())?
+        let got_v: std.json.Value = std.json.decode<std.json.Value>(encoded)?
+        assert got_v == want_v
+    }
+}
+
+test "replays google protocol fixture identically at 1-byte and whole-body chunks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let text: str = air_read_fixture("google-vertex/calls-a-tool.json")?
+        let c: Cassette = air_load_cassette(text)?
+        assert c.interactions.len() == 1
+        let body: str = c.interactions[0].resp_body.clone()
+        assert body.len() > 1
+        let s_one: AirSummary = air_analyze(replay_protocol(.Google, body, .Fixed(1u64))?)
+        let s_all: AirSummary = air_analyze(replay_protocol(.Google, body, .WholeBody)?)
+        assert air_same(s_one, s_all)
+        assert s_one.tool_names.len() == 1
+        assert s_one.tool_names[0] == "lookup_weather"
+        assert s_one.tool_has_sig.len() == 1 && s_one.tool_has_sig[0]
+        assert s_one.finish == .Some(.ToolCalls)
+        assert s_one.saw_step_start && s_one.saw_step_finish
+    }
+}
+
+test "replays together ai tool call stream with valid JSON arguments" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let text: str = air_read_fixture("openai-compatible-chat/togetherai-streams-tool-call.json")?
+        let c: Cassette = air_load_cassette(text)?
+        assert c.interactions.len() == 1
+        let body: str = c.interactions[0].resp_body.clone()
+        let ev: Vec<ai.StreamEvent> = air_replay_sse(body, .Fixed(7u64))?
+        let s: AirSummary = air_analyze(ev)
+        assert s.tool_ids.len() == 1
+        assert s.tool_ids[0].len() > 0
+        assert s.tool_names[0] == "get_weather"
+        let args_v: std.json.Value = std.json.decode<std.json.Value>(s.tool_args[0].clone())?
+        assert json_str(args_v, "city") == .Some("Paris")
+        assert s.finish == .Some(.ToolCalls)
+    }
+}
+
+test "replays gemini parallel tool calls preserving thought signatures" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let text: str = air_read_fixture("openai-compatible-chat/gemini-parallel-tool-signatures.json")?
+        let c: Cassette = air_load_cassette(text)?
+        assert c.interactions.len() == 2
+        let body: str = c.interactions[0].resp_body.clone()
+        let ev: Vec<ai.StreamEvent> = air_replay_sse(body, .Fixed(5u64))?
+        let s: AirSummary = air_analyze(ev)
+        assert s.tool_ids.len() == 2
+        assert s.tool_names.len() == 2
+        assert s.tool_args.len() == 2
+        assert s.tool_has_sig.len() == 2
+        assert s.tool_ids[0] != s.tool_ids[1]
+        assert s.tool_names[0] == "get_weather"
+        assert s.tool_names[1] == "get_weather"
+        assert s.tool_args[0].contains("Paris")
+        assert s.tool_args[1].contains("Tokyo")
+        assert s.tool_has_sig[0]
+        assert s.raw_finish == "stop"
+        assert s.finish == .Some(.ToolCalls)
+    }
+}
+
+test "replays cerebras tool loop interactions with reasoning and text" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let text: str = air_read_fixture("cerebras-chat/cerebras-gpt-oss-120b-tool-loop.json")?
+        let c: Cassette = air_load_cassette(text)?
+        assert c.interactions.len() == 2
+        let body0: str = c.interactions[0].resp_body.clone()
+        let ev0: Vec<ai.StreamEvent> = air_replay_sse(body0, .Fixed(4u64))?
+        let s0: AirSummary = air_analyze(ev0)
+        assert s0.reasoning.starts_with("The")
+        assert s0.tool_ids.len() == 1
+        assert s0.tool_names[0] == "get_weather"
+        assert s0.finish == .Some(.ToolCalls)
+        let body1: str = c.interactions[1].resp_body.clone()
+        let ev1: Vec<ai.StreamEvent> = air_replay_sse(body1, .Fixed(4u64))?
+        let s1: AirSummary = air_analyze(ev1)
+        assert s1.text == "Paris is sunny."
+        assert s1.tool_ids.len() == 0
+        assert s1.finish == .Some(.Stop)
+    }
+}

@@ -66,9 +66,10 @@ export function watchReq(state, req, fallback) {
   state.reqs.push(req);
   req.onerror = (ev) => {
     req.onerror = null;
-    if (!state.has) {
+    const e = reqError(req, ev);
+    if (!state.has || (state.err?.name === 'AbortError' && e && e.name !== 'AbortError')) {
       state.has = true;
-      state.err = reqError(req, ev);
+      state.err = e;
       state.fallback = fallback;
     }
   };
@@ -110,7 +111,13 @@ export function attachTx(tx, slot, onDone) {
   tx.onabort = () => {
     if (settled) return;
     settled = true;
-    const err = (slot && slot.has ? slot.err : (hasErr ? firstErr : null)) ?? tx.error ?? null;
+    const captured = slot && slot.has ? slot.err : (hasErr ? firstErr : null);
+    const txErr = tx.error ?? null;
+    // Aborting a transaction fires AbortError on pending requests before tx.onabort;
+    // prefer a more specific tx.error (such as UnknownError or QuotaExceededError).
+    const err = (!captured || (captured.name === 'AbortError' && txErr && txErr.name !== 'AbortError'))
+      ? (txErr ?? captured)
+      : captured;
     const fb = slot && slot.has ? slot.fallback : null;
     cleanup();
     onDone(false, err, fb);

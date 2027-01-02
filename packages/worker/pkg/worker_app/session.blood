@@ -1,0 +1,163 @@
+/// Worker RPC session dispatcher shared by `blood-p2p`, WebSocket, and `stdio` modes.
+namespace worker_app
+
+pub const DEFAULT_RELAY_URL: str = "wss://p2p.anoma.ly/ws"
+
+pub fn platform_os() -> str {
+    match std.os.target() {
+        .MacOs => "darwin",
+        .Windows => "win32",
+        .Linux => "linux",
+        _ => "linux",
+    }
+}
+
+pub fn platform_arch() -> str {
+    match std.os.host_cpu() {
+        .Aarch64 => "arm64",
+        .X86_64 => "x64",
+    }
+}
+
+pub fn platform_name() -> str {
+    "${platform_os()}/${platform_arch()}"
+}
+
+pub fn platform_home() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        if std.sys.Env.var("USERPROFILE") is .Some(p) && !p.is_empty() { return p }
+        if std.sys.Env.var("HOME") is .Some(h) && !h.is_empty() { return h }
+        return "C:\\"
+    }
+    std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "/")
+}
+
+priv fn find_on_path(exe: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(raw) = std.sys.Env.var("PATH") else { return false }
+    let dirs = std.path.split_paths(raw)
+    let flavor = std.path.host_flavor()
+    for i: u64 in 0u64..dirs.len() {
+        if dirs[i].is_empty() { continue }
+        let candidate = std.path.join_in(flavor, dirs[i], exe)
+        let ok = try { std.sys.Fs.exists(candidate)? } catch { std.sys.IoError { .. } => false }
+        if ok { return true }
+    }
+    false
+}
+
+/// Reports the default shell for `hello.shell` on Windows so the home server does not fall back to
+/// POSIX `sh`. Returns `.None` on POSIX (preserving the server's `sh` default).
+pub fn platform_shell() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if !(std.os.target() is .Windows) { return .None }
+    if find_on_path("pwsh.exe") { return .Some("pwsh.exe") }
+    if find_on_path("powershell.exe") { return .Some("powershell.exe") }
+    if std.sys.Env.var("COMSPEC") is .Some(cs) && !cs.is_empty() { return .Some(cs) }
+    .Some("cmd.exe")
+}
+
+/// Escapes `s` as a JSON string literal including surrounding quotes.
+pub fn json_quote(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    out.push_byte(34u8)
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 34u8 { out.push_str("\\\"") }
+        else if c == 92u8 { out.push_str("\\\\") }
+        else if c == 10u8 { out.push_str("\\n") }
+        else if c == 13u8 { out.push_str("\\r") }
+        else if c == 9u8 { out.push_str("\\t") }
+        else if c < 32u8 { out.push_byte(32u8) }
+        else { out.push_byte(c) }
+    }
+    out.push_byte(34u8)
+    out.to_str() catch { std.Malformed { .. } => "\"\"" }
+}
+
+/// Resolves the machine's hostname (Linux `/proc/sys/kernel/hostname`, `hostname` command,
+/// or `HOSTNAME`/`COMPUTERNAME` env fallback).
+pub fn system_hostname() -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if std.os.target() is .Linux {
+        let proc_h: Option<str> = try {
+            let txt = std.sys.Fs.read_text("/proc/sys/kernel/hostname")?
+            let t = txt.trim()
+            if t.is_empty() { .None } else { .Some(t) }
+        } catch {
+            std.sys.IoError { .. } => .None
+            std.Malformed { .. } => .None
+        }
+        if proc_h is .Some(h) { return h }
+    }
+    let cmd_h: Option<str> = try {
+        let out = std.sys.Process.run(std.sys.command("hostname"))?
+        let t = out.stdout.trim()
+        if t.is_empty() { .None } else { .Some(t) }
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.sys.Nonzero { .. } => .None
+    }
+    if cmd_h is .Some(h) { return h }
+    let host = std.sys.Env.var("HOSTNAME") ?? (std.sys.Env.var("COMPUTERNAME") ?? "worker")
+    if host.is_empty() { "worker" } else { host }
+}
+
+pub fn proposed_device_name(override_name: Option<str>) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if override_name is .Some(n) {
+        if !n.is_empty() { return n.clone() }
+    }
+    system_hostname()
+}
+
+pub fn build_hello(
+    pm: worker_engine.ProcessManager,
+    instance: str,
+    protocol: u32,
+) -> worker_proto.FromWorker needs { std.sys.Env, std.sys.Fs } {
+    let caps = Vec.new<str>()
+    caps.push("blood-p2p")
+    caps.push("output-file")
+    worker_proto.FromWorker.Hello {
+        hello: worker_proto.Hello {
+            protocol,
+            os: platform_os(),
+            arch: platform_arch(),
+            home: platform_home(),
+            shell: platform_shell(),
+            instance: instance.clone(),
+            processes: pm.snapshot(),
+            version: .Some(worker_proto.WORKER_VERSION),
+            capabilities: caps,
+        }
+    }
+}
+
+pub fn dispatch_to_worker(
+    mut pm: worker_engine.ProcessManager,
+    msg: worker_proto.ToWorker,
+    max_message: u64,
+) -> Vec<worker_proto.FromWorker> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let out = Vec.new<worker_proto.FromWorker>()
+    match msg {
+        .Start { id, argv, cwd, env, stdin, output_file } => {
+            out.push(pm.start(id, argv, cwd, env, stdin, output_file))
+        }
+        .Stdin { id, req, data } => {
+            let replies = pm.write_stdin(id, req, data)
+            for r in move replies { out.push(move r) }
+        }
+        .Attach { id, from } => {
+            let replayed = pm.attach(id, from)
+            for ev in move replayed { out.push(move ev) }
+        }
+        .Kill { id, signal } => {
+            if pm.kill(id, signal) is .Some(ev) { out.push(ev) }
+        }
+        .Release { id } => {
+            pm.release(id)
+        }
+        .Fs { req, call } => {
+            out.push(worker_engine.execute_fs_reply(req, call, max_message))
+        }
+        .HelloRefused { .. } => (),
+    }
+    out
+}

@@ -29,6 +29,7 @@ const FORMATS: &[&str] = &["mp3", "opus", "aac", "flac", "wav", "pcm"];
 
 /// Typed provider-native options for OpenAI Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenAiSpeechOptions {
     /// Stream format.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -36,6 +37,11 @@ pub struct OpenAiSpeechOptions {
 }
 
 impl OpenAiSpeechOptions {
+    /// Create a new `OpenAiSpeechOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Set stream format.
     pub fn stream_format(mut self, format: impl Into<String>) -> Self {
         self.stream_format = Some(format.into());

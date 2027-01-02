@@ -171,10 +171,6 @@ impl session_view::TimelineHost for App {
     fn turn_diffs(&self) -> bool {
         self.settings.turn_diffs
     }
-    fn full_codemode(&self, session: &str) -> bool {
-        let _paused = rune::tracked::Paused::new();
-        crate::session::meta::flags::full_codemode(self, session)
-    }
     #[cfg(not(target_arch = "wasm32"))]
     fn mcp_apps_enabled(&self, session: &str) -> bool {
         let _paused = rune::tracked::Paused::new();

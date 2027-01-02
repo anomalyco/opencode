@@ -87,11 +87,11 @@ where
 fn static_response(status: u16, content_type: &str, body: Vec<u8>) -> HttpResponse {
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), content_type.into());
-    HttpResponse {
+    HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::iter([Ok(Bytes::from(body))])),
-    }
+        Box::pin(futures_util::stream::iter([Ok(Bytes::from(body))])),
+    )
 }
 
 fn chunked_response(status: u16, content_type: &str, chunks: Vec<Vec<u8>>) -> HttpResponse {
@@ -99,11 +99,7 @@ fn chunked_response(status: u16, content_type: &str, chunks: Vec<Vec<u8>>) -> Ht
     headers.insert("content-type".into(), content_type.into());
     let items: Vec<std::result::Result<Bytes, TransportError>> =
         chunks.into_iter().map(|c| Ok(Bytes::from(c))).collect();
-    HttpResponse {
-        status,
-        headers,
-        body: Box::pin(futures_util::stream::iter(items)),
-    }
+    HttpResponse::new(status, headers, Box::pin(futures_util::stream::iter(items)))
 }
 
 fn sse_body(frames: &[String]) -> Vec<u8> {
@@ -699,25 +695,25 @@ async fn always_gives_headerless_deepgram_pcm_a_sample_rate() {
 
     let requested = client
         .speech()
-        .generate(SpeechRequest::new(model.clone(), "Hi").native(
-            opencode_ai::providers::deepgram::DeepgramSpeechOptions {
-                encoding: Some("mulaw".into()),
-                container: Some("none".into()),
-                sample_rate: Some(16000),
-                ..Default::default()
-            },
-        ))
+        .generate(
+            SpeechRequest::new(model.clone(), "Hi").native(
+                opencode_ai::providers::deepgram::DeepgramSpeechOptions::new()
+                    .encoding("mulaw")
+                    .container("none")
+                    .sample_rate(16000),
+            ),
+        )
         .await
         .unwrap();
     let defaulted = client
         .speech()
-        .generate(SpeechRequest::new(model, "Hi").native(
-            opencode_ai::providers::deepgram::DeepgramSpeechOptions {
-                encoding: Some("alaw".into()),
-                container: Some("none".into()),
-                ..Default::default()
-            },
-        ))
+        .generate(
+            SpeechRequest::new(model, "Hi").native(
+                opencode_ai::providers::deepgram::DeepgramSpeechOptions::new()
+                    .encoding("alaw")
+                    .container("none"),
+            ),
+        )
         .await
         .unwrap();
 
@@ -1532,10 +1528,7 @@ async fn xai_speech_speaks_through_tts_with_voice_language_and_codec() {
                 .voice("rex")
                 .format("wav")
                 .speed(opencode_ai::SpeechSpeed::new(1.2).unwrap())
-                .native(xai::XaiSpeechOptions {
-                    text_normalization: Some(true),
-                    ..Default::default()
-                }),
+                .native(xai::XaiSpeechOptions::new().text_normalization(true)),
         )
         .await
         .unwrap();

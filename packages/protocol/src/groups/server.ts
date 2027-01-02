@@ -18,12 +18,29 @@ export const ServerInfo = Schema.Struct({
       persistentPty: Schema.optional(Schema.Boolean),
     }),
   ),
+  experimental: Schema.optional(
+    Schema.Struct({
+      devices: Schema.optional(
+        Schema.Struct({
+          management: Schema.optional(Schema.Boolean),
+          p2pPairing: Schema.optional(Schema.Boolean),
+          relays: Schema.optional(Schema.Array(Schema.String)),
+        }),
+      ),
+    }),
+  ),
 }).annotate({ identifier: "ServerInfo" })
 export type ServerInfo = typeof ServerInfo.Type
 
 export const PairingCode = Schema.Struct({
   code: Schema.String,
   expires_in: Schema.Int,
+  experimental: Schema.optional(
+    Schema.Struct({
+      id: Schema.optional(Schema.String),
+      p2pPublished: Schema.optional(Schema.Boolean),
+    }),
+  ),
 }).annotate({ identifier: "PairingCode" })
 export type PairingCode = typeof PairingCode.Type
 
@@ -67,6 +84,11 @@ export const ServerGroup = HttpApiGroup.make("server.server")
   .add(
     HttpApiEndpoint.get("server.connect", PAIRING_CONNECT_PATH, {
       params: { code: Schema.String },
+      query: Schema.Struct({
+        name: Schema.optional(Schema.String).annotateKey({
+          description: "Optional display name to store on the paired client device.",
+        }),
+      }),
       success: PairingSession,
       error: [UnauthorizedError, ForbiddenError],
     }).annotateMerge(
@@ -74,7 +96,7 @@ export const ServerGroup = HttpApiGroup.make("server.server")
         identifier: "server.connect",
         summary: "Redeem pairing code",
         description:
-          "Redeem a pairing code. Browsers receive a session cookie and a redirect to the web app; requests that accept JSON receive a session token to use as the password.",
+          "Redeem a pairing code. Browsers receive a redirect to the web app with the pairing token in the #pair= URL fragment; requests that accept JSON receive a token to use as the password.",
       }),
     ),
   )

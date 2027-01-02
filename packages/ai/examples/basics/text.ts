@@ -19,7 +19,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
 
 export async function docsExample() {
   // #region docs
-  const model = openai().model("gpt-4.1-mini")
+  const model = openai().model("gpt-6-luna")
 
   const answer = await ai.text({
     model,

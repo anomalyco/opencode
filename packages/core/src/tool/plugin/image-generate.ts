@@ -159,18 +159,8 @@ export const Plugin = {
           })
         : yield* Effect.gen(function* () {
             const target = yield* access.authorizeRead(source, context)
-            const info = yield* target.environment.files
-              .stat(target.absolute)
-              .pipe(
-                Effect.catchTag(
-                  "Environment.NotFound",
-                  () => new ToolFailure({ message: `File not found: ${source}` }),
-                ),
-              )
-            if (info.size > MAX_INPUT_BYTES)
-              return yield* new ToolFailure({ message: `${source} is larger than 20 MiB.` })
             return {
-              bytes: (yield* target.environment.files.read(target.absolute)).bytes,
+              bytes: yield* MediaModel.readFileBytes(target.environment.files, target.absolute, source, MAX_INPUT_BYTES),
               name: target.environment.path.basename(target.absolute),
             }
           })
@@ -218,9 +208,13 @@ export const Plugin = {
     yield* ctx.tool
       .transform((editor) => {
         if (!enabled() || imageGenerate(loaded.entries) === false) return
+        editor.namespace({
+          name: "generate",
+          description: "Generate text, or generate and edit images and videos",
+        })
         editor.add({
-          name,
-          options: { codemode: { pinned: true } },
+          name: "image",
+          options: { namespace: "generate", codemode: { pinned: true } },
           description,
           input: Input,
           output: Output,

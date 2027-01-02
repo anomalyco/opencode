@@ -165,7 +165,7 @@ export const DirectOffers = Context.Reference<((id: string) => boolean) | undefi
 
 /**
  * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `file` global,
- * `agents` (`codemode_agents`) adds agent() and llm().
+ * `agents` (`codemode_agents`) adds agent() and agent.start().
  */
 export type Mode = {
   readonly full: boolean
@@ -718,7 +718,7 @@ export const create = (options: {
   readonly services?: Context.Context<Services>
   /** What `opencode://` fetch sends requests through. Without it, `opencode://` fails as unavailable. */
   readonly api?: Context.Context<Api>
-  /** What runs agent() and llm() with `mode.agents`. */
+  /** What runs agent() and agent.start() with `mode.agents`. */
   readonly agents?: CodeModeAgents.Interface
   /** The registry's runner for durable tools; without it, calling one fails. */
   readonly durable?: Durable
@@ -1269,7 +1269,6 @@ function progressHooks(
           return start(call, { tool: call.name, status: "running", input: CodeModeFetch.display(call.args) })
         case "agent":
         case "agent.start":
-        case "llm":
           return start(call, {
             tool: call.name,
             status: "running",
@@ -1342,22 +1341,27 @@ function renderCatalog(root: CatalogNode): ReadonlyArray<CodeModeCatalog.Tool | 
 // once per inventory and shared by its catalog and every execution.
 const runtimes = new WeakMap<Inventory, CodeMode.Runtime<RunServices>>()
 
+/** Pre-namespace flat paths kept callable (hidden from the catalog and search) for saved scripts and automations. */
+export const legacyPaths: ReadonlySet<string> = new Set(["generate_image", "generate_video"])
+
 function unlisted(inventory: Inventory): ((path: string) => CodeMode.Unlisted<Run> | undefined) | undefined {
   const registry = inventory.registry
-  if (registry === undefined) return undefined
+  const hasLegacy = Array.from(legacyPaths).some((path) => inventory.tools.has(path))
+  if (registry === undefined && !hasLegacy) return undefined
   const cache = new Map<string, CodeMode.Unlisted<Run>>()
   return (path) => {
     const id = path.replaceAll(".", "_")
-    const registration = registry.get(id)
-    if (!registration || inventory.tools.has(id)) return undefined
+    const legacy = legacyPaths.has(path) ? inventory.tools.get(path) : undefined
+    const registration = legacy ?? (inventory.tools.has(id) ? undefined : registry?.get(id))
+    if (!registration) return undefined
     if (path !== id && path !== qualifiedName(registration)) return undefined
-    let entry = cache.get(id)
+    let entry = cache.get(path)
     if (entry === undefined) {
       entry = {
         tool: adaptTool(inventory, id, registration),
-        offered: Run.use((run) => Effect.succeed(run.offers(id))),
+        offered: legacy ? Effect.succeed(true) : Run.use((run) => Effect.succeed(run.offers(id))),
       }
-      cache.set(id, entry)
+      cache.set(path, entry)
     }
     return entry
   }
@@ -1405,6 +1409,7 @@ export const check = (
   }
   return CodeMode.make({
     tools: inventoryTools(inventory),
+    unlisted: unlisted(inventory),
     extensions,
     hooks: runHooks,
     limits: input.limits,

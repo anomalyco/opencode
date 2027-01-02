@@ -1,0 +1,2156 @@
+/// OpenAI Chat Completions wire codec (`namespace ai`, prefix `oac_`).
+/// Implements `openai_chat_encode_request`, `ChatStreamState`, `openai_chat_feed_data`, and `openai_chat_finish`.
+namespace ai
+
+@derive(Copy, Eq)
+priv enum OacArgsState {
+    Absent,
+    Empty,
+    Present,
+}
+
+priv enum OacArgsFrag {
+    Absent,
+    Empty,
+    Text { value: str },
+}
+
+priv struct PendingTool {
+    priv index: u64,
+    priv id: str,
+    priv name: str,
+    priv args: std.bytes.Bytes,
+    priv args_state: OacArgsState = .Absent,
+    priv thought_signature: Option<str> = .None,
+    priv started: bool = false,
+    priv ended: bool = false,
+}
+
+priv const OAC_ENC_MARKER: str = "__ENCRYPTED_REASONING__"
+priv const OAC_ENC_MARKER_LEN: u64 = 23u64
+
+@derive(Copy, Eq)
+priv struct ToolIndexAlias {
+    priv wire_index: u64,
+    priv target_index: u64,
+}
+
+priv fn ToolIndexAlias.lookup(aliases: Vec<ToolIndexAlias>, wire_index: u64) -> Option<u64> {
+    for entry in aliases {
+        if entry.wire_index == wire_index { return .Some(entry.target_index) }
+    }
+    .None
+}
+
+priv fn ToolIndexAlias.upsert(mut aliases: Vec<ToolIndexAlias>, next: ToolIndexAlias) {
+    for entry in mut aliases {
+        if entry.wire_index == next.wire_index {
+            entry.target_index = next.target_index
+            return
+        }
+    }
+    aliases.push(next)
+}
+
+priv struct ChatStreamState {
+    priv step_started: bool = false,
+    priv text_open: bool = false,
+    priv reasoning_open: bool = false,
+    priv reasoning_field: Option<str> = .None,
+    priv reasoning_text_observed: bool = false,
+    priv reasoning_details_json: Vec<str> = [],
+    priv reasoning_opaque: Option<str> = .None,
+    priv reasoning_signature: Option<str> = .None,
+    priv pending_reasoning_sig: Option<str> = .None,
+    priv pending_reasoning_field: Option<str> = .None,
+    priv reasoning_raw: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv reasoning_pending: str = "",
+    priv reasoning_encrypted: bool = false,
+    priv reasoning_encrypted_dirty: bool = false,
+    priv message_thought_signature: Option<str> = .None,
+    priv tools: Vec<PendingTool> = [],
+    priv latest_tool_index: Option<u64> = .None,
+    priv next_tool_index: u64 = 0,
+    priv tool_index_aliases: Vec<ToolIndexAlias> = [],
+    priv refused: bool = false,
+    priv finish_reason: Option<FinishReason> = .None,
+    priv raw_finish: str = "",
+    priv raw_input_tokens: Option<u64> = .None,
+    priv raw_completion_tokens: Option<u64> = .None,
+    priv raw_reasoning_tokens: Option<u64> = .None,
+    priv explicit_total_tokens: Option<u64> = .None,
+    priv reasoning_separate: bool = false,
+    priv usage: Usage = Usage {},
+    priv done_sealed: bool = false,
+    priv failed_error: Option<Error> = .None,
+    priv finished: bool = false,
+}
+
+priv fn chat_stream_state_new() -> ChatStreamState { ChatStreamState {} }
+
+@derive(std.Json)
+priv struct OacSimpleMsgJson {
+    role: str,
+    content: str,
+}
+
+@derive(std.Json)
+priv struct OacToolFnJson {
+    name: str,
+    arguments: str,
+}
+
+@derive(std.Json)
+priv struct OacGoogleExtraJson {
+    thought_signature: str,
+}
+
+@derive(std.Json)
+priv struct OacExtraContentJson {
+    google: OacGoogleExtraJson,
+}
+
+@derive(std.Json)
+priv struct OacToolCallJson {
+    id: str,
+    @std.Json(rename: "type") kind: str,
+    function: OacToolFnJson,
+    @std.Json(omit_empty: true) extra_content: Option<OacExtraContentJson>,
+    @std.Json(omit_empty: true) thought_signature: Option<str>,
+}
+
+@derive(std.Json)
+priv struct OacToolMsgJson {
+    role: str,
+    tool_call_id: str,
+    content: str,
+}
+
+@derive(std.Json)
+priv struct OacRawMsgJson {
+    role: str,
+    @std.Json(raw: true) content: str,
+}
+
+@derive(std.Json)
+priv struct OacTextPartJson {
+    @std.Json(rename: "type") kind: str,
+    text: str,
+}
+
+@derive(std.Json)
+priv struct OacImageUrlInnerJson {
+    url: str,
+    @std.Json(omit_empty: true) detail: str,
+}
+
+@derive(std.Json)
+priv struct OacImageUrlPartJson {
+    @std.Json(rename: "type") kind: str,
+    image_url: OacImageUrlInnerJson,
+}
+
+@derive(std.Json)
+priv struct OacInputAudioInnerJson {
+    data: str,
+    format: str,
+}
+
+@derive(std.Json)
+priv struct OacInputAudioPartJson {
+    @std.Json(rename: "type") kind: str,
+    input_audio: OacInputAudioInnerJson,
+}
+
+@derive(std.Json)
+priv struct OacFileInnerJson {
+    @std.Json(omit_empty: true) filename: str,
+    @std.Json(omit_empty: true) file_data: str,
+    @std.Json(omit_empty: true) file_id: str,
+}
+
+@derive(std.Json)
+priv struct OacFilePartJson {
+    @std.Json(rename: "type") kind: str,
+    file: OacFileInnerJson,
+}
+
+@derive(std.Json)
+priv struct OacToolDefFnJson {
+    name: str,
+    description: str,
+    @std.Json(raw: true) parameters: str,
+    @std.Json(omit_empty: true) strict: Option<bool>,
+}
+
+@derive(std.Json)
+priv struct OacToolDefJson {
+    @std.Json(rename: "type") kind: str,
+    function: OacToolDefFnJson,
+}
+
+@derive(std.Json)
+priv struct OacNamedFnJson {
+    name: str,
+}
+
+@derive(std.Json)
+priv struct OacNamedChoiceJson {
+    @std.Json(rename: "type") kind: str,
+    function: OacNamedFnJson,
+}
+
+@derive(std.Json, Copy)
+priv struct OacStreamOptsJson {
+    include_usage: bool,
+}
+
+@derive(std.Json)
+priv struct OacThinkingJson {
+    @std.Json(rename: "type") kind: str,
+}
+
+@derive(std.Json)
+priv struct OacReasoningJson {
+    @std.Json(omit_empty: true) enabled: Option<bool> = .None,
+    @std.Json(omit_empty: true) effort: str = "",
+    @std.Json(omit_empty: true) max_tokens: Option<u64> = .None,
+}
+
+@derive(std.Json)
+priv struct OacMetadataJson {
+    user_id: str,
+}
+
+@derive(std.Json)
+priv struct OacRequestJson {
+    model: str,
+    @std.Json(raw: true) messages: str,
+    @std.Json(omit_empty: true) tools: Option<Vec<OacToolDefJson>>,
+    @std.Json(raw: true, omit_empty: true) tool_choice: str,
+    stream: bool,
+    @std.Json(omit_empty: true) stream_options: Option<OacStreamOptsJson>,
+    @std.Json(omit_empty: true) max_tokens: Option<u64>,
+    @std.Json(omit_empty: true) max_completion_tokens: Option<u64>,
+    @std.Json(raw: true, omit_empty: true) temperature: str,
+    @std.Json(raw: true, omit_empty: true) top_p: str,
+    @std.Json(raw: true, omit_empty: true) frequency_penalty: str,
+    @std.Json(raw: true, omit_empty: true) presence_penalty: str,
+    @std.Json(omit_empty: true) seed: Option<u64>,
+    @std.Json(omit_empty: true) stop: Vec<str>,
+    @std.Json(omit_empty: true) store: Option<bool>,
+    @std.Json(omit_empty: true) prompt_cache_key: str,
+    @std.Json(omit_empty: true) reasoning_effort: str,
+    @std.Json(omit_empty: true) service_tier: str,
+    @std.Json(omit_empty: true) parallel_tool_calls: Option<bool>,
+    @std.Json(omit_empty: true) metadata: Option<OacMetadataJson>,
+    @std.Json(omit_empty: true) thinking: Option<OacThinkingJson>,
+    @std.Json(omit_empty: true) reasoning: Option<OacReasoningJson>,
+}
+
+priv fn oac_opt_ne_str_3(v: std.json.DocNode, k1: str, k2: str, k3: str) -> Option<str> {
+    let .Some(a) = v.get(k1) else { return .None }
+    let .Some(b) = a.get(k2) else { return .None }
+    let .Some(c) = b.get(k3) else { return .None }
+    if c.is_str() && c.len() > 0 { c.as_str() } else { .None }
+}
+
+priv fn oac_has_ne_str_3(v: std.json.DocNode, k1: str, k2: str, k3: str) -> bool {
+    let .Some(a) = v.get(k1) else { return false }
+    let .Some(b) = a.get(k2) else { return false }
+    let .Some(c) = b.get(k3) else { return false }
+    c.is_str() && c.len() > 0
+}
+
+priv fn oac_opt_ne_str(v: std.json.DocNode, key: str) -> Option<std.json.DocNode> from { v } {
+    let .Some(fv) = v.get(key) else { return .None }
+    if fv.is_str() && fv.len() > 0 { .Some(fv) } else { .None }
+}
+
+priv fn oac_opt_u64_2(v: std.json.DocNode, k1: str, k2: str) -> Option<u64> {
+    let .Some(inner) = v.get(k1) else { return .None }
+    ais_doc_opt_u64(inner, k2)
+}
+
+priv fn oac_opt_u64_3(v: std.json.DocNode, k1: str, k2: str, k3: str) -> Option<u64> {
+    let .Some(a) = v.get(k1) else { return .None }
+    let .Some(b) = a.get(k2) else { return .None }
+    ais_doc_opt_u64(b, k3)
+}
+
+priv fn oac_pick_u64(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    if a.is_some() { a } else { b }
+}
+
+priv fn oac_checked_add(a: u64, b: u64) -> Option<u64> {
+    if a > std.u64.MAX - b { .None } else { .Some(a + b) }
+}
+
+priv fn oac_apply_cost_opt(mut st: ChatStreamState, cost_opt: Option<f64>) {
+    if cost_opt is .Some(c) {
+        st.usage.cost_usd = c
+        st.usage.has_cost = true
+    }
+}
+
+priv fn oac_extract_thought_signature(obj: std.json.DocNode, label: str) -> Option<str> fails { Error } {
+    let direct_sig: Option<std.json.DocNode> = ais_doc_opt_ne_str_node(obj, "thought_signature", label)?
+    let nested_sig: Option<str> = oac_opt_ne_str_3(obj, "extra_content", "google", "thought_signature")
+    if nested_sig.is_some() { return nested_sig }
+    match direct_sig {
+        .Some(d) => d.as_str(),
+        .None => .None,
+    }
+}
+
+priv fn oac_parse_opt_ident(v: std.json.DocNode, key: str, label: str) -> Option<str> fails { Error } {
+    let .Some(fv) = ais_doc_opt_str_node(v, key, label)? else { return .None }
+    let .Some(b) = fv.as_str_bytes() else { return .None }
+    if b.len() == 0u64 { return .None }
+    let (lo, hi): (u64, u64) = ais_bytes_trim_bounds(b)
+    if lo == hi {
+        fail ais_invalid_out("blank ${label}")
+    }
+    fv.as_str()
+}
+
+priv fn oac_parse_args_frag(fobj: std.json.DocNode) -> OacArgsFrag fails { Error } {
+    match fobj.get("arguments") {
+        .None => .Absent,
+        .Some(fv) => match fv.kind() {
+            .Null => .Absent,
+            .Str => if fv.len() == 0u64 {
+                .Empty
+            } else {
+                match fv.as_str() {
+                    .Some(value) => .Text { value },
+                    .None => .Empty,
+                }
+            },
+            .Bool | .Number | .Array | .Object => {
+                fail ais_invalid_out("tool_call function.arguments must be a string")
+            }
+        },
+    }
+}
+
+priv fn oac_parse_choice0(choices: std.json.DocNode, mut choice_idx: u64) -> Option<std.json.DocNode> from { choices } fails { Error } {
+    match choices.kind() {
+        .Null => .None,
+        .Array => {
+            let explicit_zero: Option<u64> = .None
+            let implicit_zero: Option<u64> = .None
+            let it: std.json.DocElems = choices.elems()
+            let next_ci: u64 = 0u64
+            while it.next(choices) is .Some(ch) {
+                let ci: u64 = next_ci
+                next_ci += 1u64
+                if ch.is_null() { continue }
+                if !ch.is_object() {
+                    fail ais_invalid_out("choice must be an object")
+                }
+                match ais_doc_opt_u64_strict(ch, "index", "choice index")? {
+                    .Some(idx) => {
+                        if idx == 0 && explicit_zero.is_none() {
+                            explicit_zero = .Some(ci)
+                        }
+                    }
+                    .None => {
+                        if ci == 0 && implicit_zero.is_none() {
+                            implicit_zero = .Some(ci)
+                        }
+                    }
+                }
+            }
+            let chosen: Option<u64> = if explicit_zero.is_some() { explicit_zero } else { implicit_zero }
+            match chosen {
+                .Some(ci) => {
+                    choice_idx = ci
+                    choices.at(ci)
+                }
+                .None => .None,
+            }
+        }
+        .Bool | .Number | .Str | .Object => {
+            fail ais_invalid_out("choices must be an array")
+        }
+    }
+}
+
+priv fn oac_parse_usage(root: std.json.DocNode, ch: std.json.DocNode) -> Option<std.json.DocNode> from { root, ch } fails { Error } {
+    if ais_doc_opt_obj(root, "usage", "usage")? is .Some(u) {
+        return .Some(u)
+    }
+    ais_doc_opt_obj(ch, "usage", "choice.usage")?
+}
+
+priv fn oac_parse_finish_reason(ch: std.json.DocNode) -> Option<str> fails { Error } {
+    match ch.get("finish_reason") {
+        .None => .None,
+        .Some(fv) => match fv.kind() {
+            .Null => .None,
+            .Str => ais_doc_trim_str(fv),
+            .Bool | .Number | .Array | .Object => {
+                fail ais_invalid_out("invalid finish_reason type")
+            }
+        },
+    }
+}
+
+priv fn oac_apply_usage(mut st: ChatStreamState, u: std.json.DocNode, frame_cost: Option<f64>) {
+    let counts_changed: bool = false
+    let inp_opt: Option<u64> = oac_pick_u64(ais_doc_opt_u64(u, "prompt_tokens"), oac_opt_u64_3(u, "opencode", "tokens", "input"))
+    if inp_opt is .Some(x) {
+        if st.raw_input_tokens != .Some(x) { counts_changed = true }
+        st.raw_input_tokens = .Some(x)
+        st.usage.input_tokens = x
+    }
+
+    let outp_opt: Option<u64> = oac_pick_u64(ais_doc_opt_u64(u, "completion_tokens"), oac_opt_u64_3(u, "opencode", "tokens", "output"))
+    if outp_opt is .Some(x) {
+        if st.raw_completion_tokens != .Some(x) { counts_changed = true }
+        st.raw_completion_tokens = .Some(x)
+    }
+
+    let c0: Option<u64> = ais_doc_opt_u64(u, "cached_tokens")
+    let c1: Option<u64> = oac_opt_u64_2(u, "prompt_tokens_details", "cached_tokens")
+    let c2: Option<u64> = ais_doc_opt_u64(u, "prompt_cache_hit_tokens")
+    let c3: Option<u64> = ais_doc_opt_u64(u, "cache_read_input_tokens")
+    let c4: Option<u64> = oac_opt_u64_3(u, "opencode", "tokens", "cache_read")
+    let cached_opt: Option<u64> = oac_pick_u64(oac_pick_u64(c0, c1), oac_pick_u64(oac_pick_u64(c2, c3), c4))
+    if cached_opt is .Some(x) { st.usage.cache_read_tokens = x }
+
+    let w0: Option<u64> = oac_opt_u64_2(u, "prompt_tokens_details", "cache_write_tokens")
+    let w1: Option<u64> = ais_doc_opt_u64(u, "cache_created_input_tokens")
+    let w2: Option<u64> = oac_opt_u64_3(u, "opencode", "tokens", "cache_write")
+    let w3: Option<u64> = oac_opt_u64_3(u, "opencode", "tokens", "cache_write_5m")
+    let w4: Option<u64> = oac_opt_u64_3(u, "opencode", "tokens", "cache_write_1h")
+    let wsum: Option<u64> = match w3 {
+        .Some(a) => match w4 {
+            .Some(b) => .Some(std.u64.saturating_add(a, b)),
+            .None => .Some(a),
+        },
+        .None => w4,
+    }
+    let cw_opt: Option<u64> = oac_pick_u64(oac_pick_u64(w0, w1), oac_pick_u64(w2, wsum))
+    if cw_opt is .Some(x) { st.usage.cache_write_tokens = x }
+
+    let r0: Option<u64> = ais_doc_opt_u64(u, "reasoning_tokens")
+    let r1: Option<u64> = oac_opt_u64_2(u, "completion_tokens_details", "reasoning_tokens")
+    let r2: Option<u64> = oac_opt_u64_3(u, "opencode", "tokens", "reasoning")
+    let r_opt: Option<u64> = oac_pick_u64(oac_pick_u64(r0, r1), r2)
+    if r_opt is .Some(x) {
+        if st.reasoning_separate && st.raw_reasoning_tokens != .Some(x) {
+            counts_changed = true
+        }
+        st.raw_reasoning_tokens = .Some(x)
+        st.usage.reasoning_tokens = x
+    }
+
+    let tot_opt: Option<u64> = ais_doc_opt_u64(u, "total_tokens")
+    if tot_opt is .Some(tv) {
+        st.explicit_total_tokens = .Some(tv)
+    } else if counts_changed {
+        st.explicit_total_tokens = .None
+    }
+
+    // Some hosts count reasoning_tokens beside completion_tokens rather than inside it; total_tokens tells which.
+    if st.raw_completion_tokens is .Some(comp) {
+        if st.raw_reasoning_tokens is .Some(reas) {
+            if reas > 0 {
+                if st.explicit_total_tokens is .Some(wtot) {
+                    let inp_val: u64 = st.raw_input_tokens ?? 0
+                    let is_sep: bool = false
+                    if oac_checked_add(inp_val, comp) is .Some(ic) {
+                        if oac_checked_add(ic, reas) is .Some(icr) {
+                            is_sep = icr == wtot
+                        }
+                    }
+                    st.reasoning_separate = is_sep
+                }
+            }
+        }
+        st.usage.output_tokens = if st.reasoning_separate {
+            std.u64.saturating_add(comp, st.raw_reasoning_tokens ?? 0)
+        } else {
+            comp
+        }
+    }
+
+    if st.explicit_total_tokens is .Some(tv) {
+        st.usage.total_tokens = tv
+    } else if st.raw_input_tokens.is_some() || st.raw_completion_tokens.is_some() {
+        st.usage.total_tokens = std.u64.saturating_add(st.usage.input_tokens, st.usage.output_tokens)
+    }
+
+    // Accept only finite nonnegative reported charges; never treat list_cost as billed cost.
+    if ais_doc_opt_cost_f64(u, "cost") is .Some(c) {
+        oac_apply_cost_opt(mut st, .Some(c))
+    } else {
+        oac_apply_cost_opt(mut st, frame_cost)
+    }
+}
+
+priv fn oac_apply_frame_usage(mut st: ChatStreamState, usage_opt: Option<std.json.DocNode>, frame_cost: Option<f64>) {
+    match usage_opt {
+        .Some(u) => oac_apply_usage(mut st, u, frame_cost),
+        .None => oac_apply_cost_opt(mut st, frame_cost),
+    }
+}
+
+/// Decodes a single non-streaming chat completion `Usage` from `root` (preferring `root.usage`,
+/// then `choices[0].usage`), sharing `oac_apply_usage` with zero changes to the SSE hot path.
+priv fn oac_decode_chat_usage(root: std.json.DocNode) -> Usage fails { Error } {
+    let frame_cost: Option<f64> = ais_doc_opt_copilot_cost(root)
+    let st: ChatStreamState = ChatStreamState {}
+    if ais_doc_opt_obj(root, "usage", "usage")? is .Some(u) {
+        oac_apply_usage(mut st, u, frame_cost)
+        return st.usage
+    }
+    if root.get("choices") is .Some(choices) {
+        if choices.is_array() {
+            if choices.at(0u64) is .Some(ch0) {
+                let usage_opt: Option<std.json.DocNode> = ais_doc_opt_obj(ch0, "usage", "choice.usage")?
+                oac_apply_frame_usage(mut st, usage_opt, frame_cost)
+                return st.usage
+            }
+        }
+    }
+    oac_apply_cost_opt(mut st, frame_cost)
+    st.usage
+}
+
+priv fn oac_has_media_part(parts: Vec<Part>) -> bool {
+    for i: u64 in 0u64..parts.len() {
+        if parts[i] is .Media { return true }
+    }
+    false
+}
+
+priv struct OacEncodedMedia {
+    json: str,
+    is_file: bool,
+}
+
+priv fn oac_encode_media_part(media: MediaPart) -> Option<OacEncodedMedia> {
+    let inline_mt: str = ""
+    let inline_b64: str = ""
+    let inline_src: AisInlineMedia = ais_media_inline(media)
+    match inline_src {
+        .Inline { media_type, data_base64, .. } => {
+            inline_mt = media_type
+            inline_b64 = data_base64
+        }
+        .Invalid => return .None,
+        .Absent => (),
+    }
+    let eff_mt: str = if inline_b64.len() > 0u64 { inline_mt } else { media.media_type.clone() }
+    let base: str = ais_media_base_type(eff_mt)
+    if base.starts_with("image/") {
+        let img_url: str = if inline_b64.len() > 0u64 {
+            ais_media_data_url(eff_mt, inline_b64)
+        } else {
+            ais_media_http_url(media)
+        }
+        if img_url.len() == 0u64 { return .None }
+        let item = OacImageUrlPartJson {
+            kind: "image_url",
+            image_url: OacImageUrlInnerJson {
+                url: img_url,
+                detail: ais_opt_str_or_empty(media.detail),
+            },
+        }
+        return .Some(OacEncodedMedia { json: std.json.encode<OacImageUrlPartJson>(item), is_file: false })
+    }
+    if base.starts_with("audio/") {
+        if inline_b64.len() == 0u64 { return .None }
+        let fmt: str = ais_audio_format(base)
+        if fmt.len() == 0u64 { return .None }
+        let item = OacInputAudioPartJson {
+            kind: "input_audio",
+            input_audio: OacInputAudioInnerJson {
+                data: inline_b64,
+                format: fmt,
+            },
+        }
+        return .Some(OacEncodedMedia { json: std.json.encode<OacInputAudioPartJson>(item), is_file: false })
+    }
+    if base.len() > 0u64 && !base.starts_with("video/") {
+        if inline_b64.len() > 0u64 {
+            let raw_fname: str = ais_opt_str_or_empty(media.filename)
+            let fname: str = if raw_fname.len() > 0u64 {
+                raw_fname
+            } else if base == "application/pdf" {
+                "document.pdf"
+            } else {
+                "file"
+            }
+            let item = OacFilePartJson {
+                kind: "file",
+                file: OacFileInnerJson {
+                    filename: fname,
+                    file_data: ais_media_data_url(eff_mt, inline_b64),
+                    file_id: "",
+                },
+            }
+            return .Some(OacEncodedMedia { json: std.json.encode<OacFilePartJson>(item), is_file: true })
+        }
+        let fid: str = ais_media_file_id(media)
+        if fid.len() > 0u64 {
+            // OpenAI treats `filename` as mutually exclusive with `file_id`; emit it only on inline `file_data`.
+            let item = OacFilePartJson {
+                kind: "file",
+                file: OacFileInnerJson {
+                    filename: "",
+                    file_data: "",
+                    file_id: fid,
+                },
+            }
+            return .Some(OacEncodedMedia { json: std.json.encode<OacFilePartJson>(item), is_file: true })
+        }
+    }
+    .None
+}
+
+@derive(Copy, Eq)
+priv enum PendingUserKind {
+    Empty,
+    Text,
+    Parts,
+}
+
+priv struct ChatMsgBuf {
+    priv out: std.bytes.Bytes,
+    priv strict: bool,
+    priv last_was_tool: bool = false,
+    priv user_kind: PendingUserKind = .Empty,
+    priv user_text: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv user_parts: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+priv fn ChatMsgBuf.flush_user(mut buf: ChatMsgBuf) {
+    match buf.user_kind {
+        .Empty => (),
+        .Text => {
+            let text = buf.user_text.to_str() ?? ""
+            buf.user_text.clear()
+            buf.user_kind = .Empty
+            let msg = OacSimpleMsgJson { role: "user", content: text }
+            ais_push_json_item(mut buf.out, std.json.encode<OacSimpleMsgJson>(msg))
+        },
+        .Parts => {
+            let content = ais_wrap_array(mut buf.user_parts)
+            buf.user_parts.clear()
+            buf.user_kind = .Empty
+            let msg = OacRawMsgJson { role: "user", content }
+            ais_push_json_item(mut buf.out, std.json.encode<OacRawMsgJson>(msg))
+        },
+    }
+}
+
+priv fn ChatMsgBuf.bridge_tools(mut buf: ChatMsgBuf) {
+    if buf.strict && buf.last_was_tool {
+        let msg = OacSimpleMsgJson { role: "assistant", content: "Done." }
+        ais_push_json_item(mut buf.out, std.json.encode<OacSimpleMsgJson>(msg))
+        buf.last_was_tool = false
+    }
+}
+
+priv fn ChatMsgBuf.append_parts(mut buf: ChatMsgBuf, parts: std.bytes.Bytes) {
+    let raw = parts.view_of()
+    let n = raw.len()
+    if n <= 1u64 { return }
+    if buf.user_parts.len() == 0u64 {
+        buf.user_parts.push_bytes(raw)
+        return
+    }
+    buf.user_parts.push_byte(',')
+    buf.user_parts.push_bytes(raw[1u64..n])
+}
+
+priv fn ChatMsgBuf.push_user_text(mut buf: ChatMsgBuf, move text: str) {
+    if !buf.strict {
+        let msg = OacSimpleMsgJson { role: "user", content: text }
+        ais_push_json_item(mut buf.out, std.json.encode<OacSimpleMsgJson>(msg))
+        return
+    }
+    buf.bridge_tools()
+    match buf.user_kind {
+        .Empty => {
+            buf.user_text.push_str(text)
+            buf.user_kind = .Text
+        },
+        .Text => {
+            buf.user_text.push_byte('\n')
+            buf.user_text.push_str(text)
+        },
+        .Parts => {
+            let part = OacTextPartJson { kind: "text", text }
+            ais_push_json_item(mut buf.user_parts, std.json.encode<OacTextPartJson>(part))
+        },
+    }
+}
+
+priv fn ChatMsgBuf.push_user_parts(mut buf: ChatMsgBuf, mut parts: std.bytes.Bytes) {
+    if !buf.strict {
+        let msg = OacRawMsgJson { role: "user", content: ais_wrap_array(mut parts) }
+        ais_push_json_item(mut buf.out, std.json.encode<OacRawMsgJson>(msg))
+        return
+    }
+    buf.bridge_tools()
+    match buf.user_kind {
+        .Empty => {
+            buf.append_parts(parts)
+            buf.user_kind = .Parts
+        },
+        .Text => {
+            let prev = buf.user_text.to_str() ?? ""
+            buf.user_text.clear()
+            let part = OacTextPartJson { kind: "text", text: prev }
+            ais_push_json_item(mut buf.user_parts, std.json.encode<OacTextPartJson>(part))
+            buf.append_parts(parts)
+            buf.user_kind = .Parts
+        },
+        .Parts => buf.append_parts(parts),
+    }
+}
+
+priv fn ChatMsgBuf.push_system(mut buf: ChatMsgBuf, raw_json: str) {
+    if buf.strict {
+        buf.flush_user()
+        buf.bridge_tools()
+    }
+    ais_push_json_item(mut buf.out, raw_json)
+}
+
+priv fn ChatMsgBuf.push_assistant(mut buf: ChatMsgBuf, raw_json: str) {
+    if buf.strict {
+        buf.flush_user()
+        buf.last_was_tool = false
+    }
+    ais_push_json_item(mut buf.out, raw_json)
+}
+
+priv fn ChatMsgBuf.push_tool(mut buf: ChatMsgBuf, raw_json: str) {
+    if buf.strict {
+        buf.flush_user()
+        buf.last_was_tool = true
+    }
+    ais_push_json_item(mut buf.out, raw_json)
+}
+
+priv fn ChatMsgBuf.finish(mut buf: ChatMsgBuf) -> str {
+    if buf.strict {
+        buf.flush_user()
+    }
+    ais_wrap_array(mut buf.out)
+}
+
+priv fn oac_flush_deferred(
+    mut msgs: ChatMsgBuf,
+    mut media_b: std.bytes.Bytes,
+    mut sys_msgs: Vec<str>,
+) {
+    if media_b.len() > 0u64 {
+        msgs.push_user_parts(mut media_b)
+        media_b.clear()
+    }
+    if sys_msgs.len() > 0u64 {
+        for msg in sys_msgs {
+            if msgs.strict {
+                let text = msg.clone()
+                msgs.push_user_text(move text)
+            } else {
+                msgs.push_system(msg)
+            }
+        }
+        sys_msgs.clear()
+    }
+}
+
+priv fn oac_encode_tool_msg(call_id: str, content: str, parts: Vec<ToolResultPart>, mut pending_media: std.bytes.Bytes) -> str {
+    // OpenAI Chat Completions accepts only text content inside `role: "tool"`; keep tool
+    // messages textual and defer encoded media to one `user` turn after contiguous tool replies.
+    for rpi: u64 in 0u64..parts.len() {
+        if parts[rpi] is .Media { media } {
+            if oac_encode_media_part(media) is .Some(enc) {
+                // Image and audio parts have no wire filename field; `file` parts carry `file.filename`.
+                let fname: str = ais_opt_str_or_empty(media.filename)
+                if fname.len() > 0u64 && !enc.is_file {
+                    ais_push_json_item(mut pending_media, std.json.encode<OacTextPartJson>(OacTextPartJson { kind: "text", text: fname }))
+                }
+                ais_push_json_item(mut pending_media, enc.json)
+            }
+        }
+    }
+    std.json.encode<OacToolMsgJson>(OacToolMsgJson {
+        role: "tool",
+        tool_call_id: call_id.clone(),
+        content: ais_tool_result_text(content, parts),
+    })
+}
+
+priv fn openai_chat_encode_request(req: Request, config: ProviderConfig) -> str {
+    let msgs = ChatMsgBuf {
+        out: std.bytes.Bytes.with_capacity(256),
+        strict: config.require_assistant_after_tool,
+    }
+    if req.system.len() > 0 {
+        let sys_role = if config.send_developer_role { "developer" } else { "system" }
+        let sys_msg = OacSimpleMsgJson { role: sys_role, content: req.system.clone() }
+        msgs.push_system(std.json.encode<OacSimpleMsgJson>(sys_msg))
+    }
+    let has_history_tools: bool = false
+    let is_venice: bool = config.id == "venice"
+    let pending_media = std.bytes.Bytes.new()
+    let pending_system: Vec<str> = []
+    let in_tool_run: bool = false
+    let saw_non_system = false
+    for mi in 0..req.messages.len() {
+        let role: Role = req.messages[mi].role
+        if role != .System {
+            saw_non_system = true
+        }
+        if role != .Tool && role != .System {
+            oac_flush_deferred(mut msgs, mut pending_media, mut pending_system)
+            in_tool_run = false
+        }
+        match role {
+            .System | .User => {
+                if role == .User && oac_has_media_part(req.messages[mi].parts) {
+                    let content_b = std.bytes.Bytes.with_capacity(128)
+                    let text_b = std.bytes.Bytes.new()
+                    let encoded_media: bool = false
+                    for pi in 0..req.messages[mi].parts.len() {
+                        match req.messages[mi].parts[pi] {
+                            .Text { text, .. } => {
+                                text_b.push_str(text)
+                                if text.len() > 0 {
+                                    ais_push_json_item(mut content_b, std.json.encode<OacTextPartJson>(OacTextPartJson { kind: "text", text: text.clone() }))
+                                }
+                            }
+                            .Media { media } => {
+                                if oac_encode_media_part(media) is .Some(enc) {
+                                    ais_push_json_item(mut content_b, enc.json)
+                                    encoded_media = true
+                                }
+                            }
+                            .Reasoning | .ToolCall | .ToolResult => (),
+                        }
+                    }
+                    if encoded_media {
+                        msgs.push_user_parts(mut content_b)
+                    } else {
+                        let text_s = text_b.to_str() ?? ""
+                        msgs.push_user_text(move text_s)
+                    }
+                } else if role == .System && msgs.strict && saw_non_system {
+                    let wrapped = ais_wrap_system_update(req.messages[mi].parts)
+                    if wrapped.len() > 0u64 {
+                        if in_tool_run {
+                            // Hold wrapped system updates until the tool run and media flush.
+                            pending_system.push(wrapped)
+                        } else {
+                            msgs.push_user_text(move wrapped)
+                        }
+                    }
+                } else {
+                    let text_b = std.bytes.Bytes.new()
+                    for pi in 0..req.messages[mi].parts.len() {
+                        let part: Part = req.messages[mi].parts[pi].clone()
+                        match part {
+                            .Text { text, .. } => text_b.push_str(text),
+                            .Reasoning | .ToolCall | .ToolResult | .Media => (),
+                        }
+                    }
+                    let text_s = text_b.to_str() ?? ""
+                    if role == .System {
+                        let role_s = if config.send_developer_role { "developer" } else { "system" }
+                        let msg = OacSimpleMsgJson { role: role_s, content: text_s }
+                        let msg_json = std.json.encode<OacSimpleMsgJson>(msg)
+                        if in_tool_run {
+                            // Hold system updates and deferred tool media until the next turn.
+                            pending_system.push(msg_json)
+                        } else {
+                            msgs.push_system(msg_json)
+                        }
+                    } else {
+                        msgs.push_user_text(move text_s)
+                    }
+                }
+            }
+            .Assistant => {
+                let text_b = std.bytes.Bytes.new()
+                let reason_b = std.bytes.Bytes.new()
+                let tool_calls: Vec<OacToolCallJson> = []
+                let rfield_opt: Option<str> = .None
+                let ropaque_opt: Option<str> = .None
+                let renc_opt: Option<str> = .None
+                let msg_sig_opt: Option<str> = .None
+                for pi in 0..req.messages[mi].parts.len() {
+                    let part: Part = req.messages[mi].parts[pi].clone()
+                    match part {
+                        .Text { text, thought_signature } => {
+                            text_b.push_str(text)
+                            if msg_sig_opt.is_none() {
+                                if thought_signature is .Some(msig) {
+                                    if msig.len() > 0 { msg_sig_opt = .Some(msig) }
+                                }
+                            }
+                        }
+                        .Reasoning { text, field, signature, .. } => {
+                            reason_b.push_str(text)
+                            if field == "reasoning_opaque" {
+                                if signature is .Some(op) {
+                                    if op.len() > 0 { ropaque_opt = .Some(op) }
+                                }
+                            } else {
+                                if signature is .Some(rsig) {
+                                    if rsig.contains(OAC_ENC_MARKER) { renc_opt = .Some(rsig) }
+                                }
+                                if field.len() > 0 && field != "reasoning_content" && field != "reasoning_details" {
+                                    rfield_opt = .Some(field)
+                                }
+                            }
+                        }
+                        .ToolCall { id, name, arguments_json, thought_signature } => {
+                            has_history_tools = true
+                            let extra_content: Option<OacExtraContentJson> = .None
+                            let direct_sig: Option<str> = .None
+                            if thought_signature is .Some(sig) {
+                                if sig.len() > 0 {
+                                    if is_venice {
+                                        direct_sig = .Some(sig)
+                                    } else {
+                                        extra_content = .Some(OacExtraContentJson { google: OacGoogleExtraJson { thought_signature: sig } })
+                                    }
+                                }
+                            }
+                            tool_calls.push(OacToolCallJson {
+                                id,
+                                kind: "function",
+                                function: OacToolFnJson { name, arguments: arguments_json },
+                                extra_content,
+                                thought_signature: direct_sig,
+                            })
+                        }
+                        .ToolResult => {
+                            has_history_tools = true
+                        }
+                        .Media => (),
+                    }
+                }
+                let text_s: str = text_b.to_str() ?? ""
+                let reason_s: str = match renc_opt {
+                    .Some(raw) => raw,
+                    .None => reason_b.to_str() ?? "",
+                }
+                let blank_text = text_s.trim().len() == 0
+                let has_extra = reason_s.len() > 0 || ropaque_opt.is_some() || msg_sig_opt.is_some()
+                if !(blank_text && tool_calls.len() == 0 && (msgs.strict || !has_extra)) {
+                    // Assistant message preserves a dynamic reasoning key name (e.g. `reasoning_content` or custom).
+                    let ab = std.bytes.Bytes.with_capacity(128)
+                    ais_push_kv_str(mut ab, "role", "assistant")
+                    if text_s.len() == 0 && tool_calls.len() > 0 {
+                        ais_push_kv(mut ab, "content", if config.require_assistant_content { "\"\"" } else { "null" })
+                    } else {
+                        ais_push_kv_str(mut ab, "content", text_s)
+                    }
+                    if reason_s.len() > 0 {
+                        match rfield_opt {
+                            .Some(rf) => ais_push_kv_str(mut ab, rf, reason_s),
+                            .None => ais_push_kv_str(mut ab, config.reasoning_field, reason_s),
+                        }
+                    }
+                    if ropaque_opt is .Some(op) {
+                        ais_push_kv_str(mut ab, "reasoning_opaque", op)
+                    }
+                    if msg_sig_opt is .Some(msig) {
+                        ais_push_kv_str(mut ab, "thought_signature", msig)
+                    }
+                    if tool_calls.len() > 0 {
+                        ais_push_kv(mut ab, "tool_calls", std.json.encode<Vec<OacToolCallJson>>(tool_calls))
+                        in_tool_run = true
+                    }
+                    msgs.push_assistant(ais_wrap_object(mut ab))
+                }
+            }
+            .Tool => {
+                in_tool_run = true
+                for pi in 0..req.messages[mi].parts.len() {
+                    match req.messages[mi].parts[pi] {
+                        .ToolResult { call_id, content, parts, .. } => {
+                            has_history_tools = true
+                            let tool_json = oac_encode_tool_msg(
+                                call_id,
+                                content,
+                                parts,
+                                mut pending_media,
+                            )
+                            msgs.push_tool(tool_json)
+                        },
+                        .Text | .Reasoning | .ToolCall | .Media => (),
+                    }
+                }
+            }
+        }
+    }
+    oac_flush_deferred(mut msgs, mut pending_media, mut pending_system)
+    let tools: Option<Vec<OacToolDefJson>> = .None
+    let tool_choice: str = ""
+    if req.tools.len() > 0 {
+        let defs: Vec<OacToolDefJson> = []
+        for ti in 0..req.tools.len() {
+            defs.push(OacToolDefJson {
+                kind: "function",
+                function: OacToolDefFnJson {
+                    name: req.tools[ti].name.clone(),
+                    description: req.tools[ti].description.clone(),
+                    parameters: ais_raw_json_object(req.tools[ti].parameters_json),
+                    strict: if config.emit_strict { .Some(false) } else { .None },
+                },
+            })
+        }
+        tools = .Some(defs)
+        let tc_opt: Option<ToolChoice> = req.tool_choice.clone()
+        tool_choice = match tc_opt {
+            .Some(.Auto) => "\"auto\"",
+            .Some(.Disabled) => "\"none\"",
+            .Some(.Required) => "\"required\"",
+            .Some(.Named { name }) => std.json.encode<OacNamedChoiceJson>(OacNamedChoiceJson { kind: "function", function: OacNamedFnJson { name } }),
+            .None => "",
+        }
+    } else if has_history_tools {
+        tools = .Some([])
+    }
+    let stream_options: Option<OacStreamOptsJson> = if config.include_stream_usage {
+        .Some(OacStreamOptsJson { include_usage: true })
+    } else {
+        .None
+    }
+    let max_tokens: Option<u64> = if config.use_max_tokens { req.max_tokens } else { .None }
+    let max_completion_tokens: Option<u64> = if config.use_max_tokens { .None } else { req.max_tokens }
+    let temperature: str = ais_opt_raw_num(req.temperature_raw)
+    let reasoning_effort: str = ""
+    let thinking: Option<OacThinkingJson> = .None
+    let reasoning: Option<OacReasoningJson> = .None
+    if req.reasoning is .Some(r) {
+        match r.wire {
+            .Auto | .OpenAiEffort => {
+                if r.enabled && r.effort.len() > 0u64 {
+                    reasoning_effort = r.effort.clone()
+                }
+            }
+            .DeepSeekThinking => {
+                thinking = .Some(OacThinkingJson { kind: if r.enabled { "enabled" } else { "disabled" } })
+                if r.enabled && r.effort.len() > 0u64 {
+                    reasoning_effort = r.effort.clone()
+                }
+            }
+            .OpenRouter => {
+                reasoning = if !r.enabled {
+                    .Some(OacReasoningJson { enabled: .Some(false) })
+                } else if r.effort.len() > 0u64 {
+                    .Some(OacReasoningJson { effort: r.effort.clone() })
+                } else if r.budget_tokens is .Some(tokens) {
+                    .Some(OacReasoningJson { max_tokens: .Some(fit_thinking_budget(tokens, req.max_tokens, ANTHROPIC_MIN_THINKING_BUDGET)) })
+                } else {
+                    .Some(OacReasoningJson { enabled: .Some(true) })
+                }
+            }
+        }
+    }
+    // OpenAI rejects `parallel_tool_calls` unless active tools are present.
+    let parallel_tool_calls: Option<bool> = if req.tools.len() > 0u64 && req.disable_parallel_tool_use {
+        .Some(false)
+    } else {
+        .None
+    }
+    let metadata: Option<OacMetadataJson> = if req.metadata_user_id.len() > 0u64 {
+        .Some(OacMetadataJson { user_id: req.metadata_user_id.clone() })
+    } else {
+        .None
+    }
+    std.json.encode<OacRequestJson>(OacRequestJson {
+        model: req.model.clone(),
+        messages: msgs.finish(),
+        tools,
+        tool_choice,
+        stream: true,
+        stream_options,
+        max_tokens,
+        max_completion_tokens,
+        temperature,
+        top_p: ais_opt_raw_num(req.top_p_raw),
+        frequency_penalty: ais_opt_raw_num(req.frequency_penalty_raw),
+        presence_penalty: ais_opt_raw_num(req.presence_penalty_raw),
+        seed: req.seed,
+        stop: req.stop_sequences.clone(),
+        store: req.store,
+        prompt_cache_key: ais_prompt_cache_key(req),
+        reasoning_effort,
+        service_tier: req.service_tier.clone(),
+        parallel_tool_calls,
+        metadata,
+        thinking,
+        reasoning,
+    })
+}
+
+priv fn oac_marker_pending_len(text: str) -> u64 {
+    let tlen: u64 = text.len()
+    let max_k: u64 = if tlen < OAC_ENC_MARKER_LEN - 1u64 { tlen } else { OAC_ENC_MARKER_LEN - 1u64 }
+    let k: u64 = max_k
+    while k > 0u64 {
+        let start: u64 = tlen - k
+        let matched = for i in 0u64..k {
+            if text.byte(start + i) != OAC_ENC_MARKER.byte(i) {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched { return k }
+        k -= 1u64
+    }
+    0u64
+}
+
+priv fn oac_filter_scalar_reasoning(mut st: ChatStreamState, s_node: std.json.DocNode) -> str {
+    if st.reasoning_encrypted {
+        if s_node.as_str_bytes() is .Some(sb) {
+            st.reasoning_raw.push_bytes(sb)
+        }
+        st.reasoning_encrypted_dirty = true
+        return ""
+    }
+    let .Some(s) = s_node.as_str() else { return "" }
+    st.reasoning_raw.push_str(s)
+    let combined: str = if st.reasoning_pending.len() > 0u64 {
+        "${st.reasoning_pending}${s}"
+    } else {
+        s
+    }
+    if ais_find_from(combined, OAC_ENC_MARKER, 0u64) is .Some(at) {
+        st.reasoning_pending = ""
+        st.reasoning_encrypted = true
+        st.reasoning_encrypted_dirty = true
+        if at > 0u64 { return combined[0u64..at].clone() }
+        return ""
+    }
+    let plen: u64 = oac_marker_pending_len(combined)
+    let keep: u64 = combined.len() - plen
+    st.reasoning_pending = if plen > 0u64 { combined[keep..combined.len()].clone() } else { "" }
+    if keep == 0u64 {
+        ""
+    } else if plen == 0u64 {
+        combined
+    } else {
+        combined[0u64..keep].clone()
+    }
+}
+
+priv fn oac_close_text(mut st: ChatStreamState, mut out: Vec<StreamEvent>) {
+    if st.text_open {
+        let ts: Option<str> = st.message_thought_signature.clone()
+        st.message_thought_signature = .None
+        out.push(StreamEvent.TextEnd { id: "t_0", thought_signature: ts })
+        st.text_open = false
+    }
+}
+
+priv fn oac_flush_message_sig(mut st: ChatStreamState, mut out: Vec<StreamEvent>) {
+    if st.text_open { return }
+    let trailing: Option<str> = st.message_thought_signature.clone()
+    if trailing is .Some(sig) {
+        st.message_thought_signature = .None
+        if sig.len() > 0u64 {
+            out.push(StreamEvent.TextStart { id: "t_0" })
+            out.push(StreamEvent.TextEnd { id: "t_0", thought_signature: .Some(sig) })
+        }
+    }
+}
+
+priv fn oac_emit_reasoning(mut st: ChatStreamState, move text: str, mut out: Vec<StreamEvent>) {
+    if text.len() == 0u64 { return }
+    let active_field: str = match st.reasoning_field {
+        .Some(rf) => rf.clone(),
+        .None => "reasoning_details",
+    }
+    if !st.reasoning_open {
+        out.push(StreamEvent.ReasoningStart { id: "r_0", field: active_field.clone() })
+        st.reasoning_open = true
+    }
+    out.push(StreamEvent.ReasoningDelta { id: "r_0", text: move text, field: active_field })
+}
+
+priv fn oac_close_reasoning(mut st: ChatStreamState, mut out: Vec<StreamEvent>) {
+    if !st.reasoning_encrypted && st.reasoning_pending.len() > 0u64 {
+        let rem: str = st.reasoning_pending.clone()
+        st.reasoning_pending = ""
+        oac_emit_reasoning(mut st, move rem, mut out)
+    }
+    if st.reasoning_open {
+        st.reasoning_open = false
+        let sig: Option<str> = if st.reasoning_encrypted && st.reasoning_encrypted_dirty {
+            st.reasoning_encrypted_dirty = false
+            .Some(st.reasoning_raw.to_str() ?? "")
+        } else {
+            st.pending_reasoning_sig.clone()
+        }
+        st.pending_reasoning_sig = .None
+        st.pending_reasoning_field = .None
+        out.push(StreamEvent.ReasoningEnd { id: "r_0", signature: sig })
+    }
+}
+
+priv fn oac_flush_reasoning_meta(mut st: ChatStreamState, mut out: Vec<StreamEvent>) {
+    if st.reasoning_encrypted && st.reasoning_encrypted_dirty {
+        st.reasoning_encrypted_dirty = false
+        let raw: str = st.reasoning_raw.to_str() ?? ""
+        let field: str = match st.reasoning_field {
+            .Some(rf) => rf.clone(),
+            .None => "reasoning_content",
+        }
+        st.pending_reasoning_sig = .None
+        st.pending_reasoning_field = .None
+        out.push(StreamEvent.ReasoningStart { id: "r_0", field })
+        out.push(StreamEvent.ReasoningEnd { id: "r_0", signature: .Some(raw) })
+        return
+    }
+    if st.pending_reasoning_sig.is_some() {
+        let sig: Option<str> = st.pending_reasoning_sig.clone()
+        let field: str = match st.reasoning_field {
+            .Some(rf) => rf.clone(),
+            .None => match st.pending_reasoning_field {
+                .Some(pf) => pf.clone(),
+                .None => "reasoning_details",
+            },
+        }
+        st.pending_reasoning_sig = .None
+        st.pending_reasoning_field = .None
+        out.push(StreamEvent.ReasoningStart { id: "r_0", field })
+        out.push(StreamEvent.ReasoningEnd { id: "r_0", signature: sig })
+    }
+}
+
+priv fn oac_record_reasoning_sig(mut st: ChatStreamState, sig: std.json.DocNode) {
+    if st.reasoning_signature.is_none() {
+        if sig.as_str() is .Some(s) {
+            st.reasoning_signature = .Some(s)
+        }
+    }
+    if st.pending_reasoning_sig.is_none() {
+        if sig.as_str() is .Some(s) {
+            st.pending_reasoning_sig = .Some(s)
+        }
+        if st.pending_reasoning_field.is_none() {
+            st.pending_reasoning_field = .Some("reasoning_details")
+        }
+    }
+}
+
+priv fn oac_record_reasoning_opaque(mut st: ChatStreamState, op: std.json.DocNode) {
+    if op.as_str() is .Some(s) {
+        st.reasoning_opaque = .Some(s)
+    }
+    if st.reasoning_signature.is_none() {
+        if op.as_str() is .Some(s) {
+            st.pending_reasoning_sig = .Some(s)
+        }
+        st.pending_reasoning_field = .Some("reasoning_opaque")
+    }
+}
+
+priv fn oac_record_reasoning_encrypted(mut st: ChatStreamState, enc: std.json.DocNode) {
+    if st.reasoning_signature.is_none() && st.reasoning_opaque.is_none() && st.pending_reasoning_sig.is_none() {
+        if enc.as_str() is .Some(s) {
+            st.pending_reasoning_sig = .Some(s)
+        }
+        if st.pending_reasoning_field.is_none() {
+            st.pending_reasoning_field = .Some("reasoning_details")
+        }
+    }
+}
+
+priv fn oac_encode_detail_from_value(lr: std.json.Value, choice_idx: u64, detail_idx: u64) -> Option<str> {
+    let .Some(choices) = lr.get_view("choices") else { return .None }
+    let .Some(ch) = choices.at_view(choice_idx) else { return .None }
+    let .Some(delta) = ch.get_view("delta") else { return .None }
+    let .Some(rv) = delta.get_view("reasoning_details") else { return .None }
+    let .Some(item) = rv.at_view(detail_idx) else { return .None }
+    .Some(item.encode())
+}
+
+priv fn oac_push_reasoning_detail_lossless(
+    mut st: ChatStreamState,
+    item: std.json.DocNode,
+    trimmed: str,
+    choice_idx: u64,
+    detail_idx: u64,
+    mut lossless_root: Option<std.json.Value>,
+) fails { Error } {
+    if !ais_doc_may_have_float(item) {
+        st.reasoning_details_json.push(item.encode())
+        return
+    }
+    if lossless_root.is_none() {
+        lossless_root = ais_decode_lossless_frame(trimmed)
+    }
+    let encoded: Option<str> = match lossless_root {
+        .Some(lr) => oac_encode_detail_from_value(lr, choice_idx, detail_idx),
+        .None => .None,
+    }
+    let .Some(s) = encoded else {
+        fail ais_invalid_out("invalid SSE JSON")
+    }
+    st.reasoning_details_json.push(s)
+}
+
+priv fn oac_apply_reasoning_detail_item(
+    mut st: ChatStreamState,
+    item: std.json.DocNode,
+    dtype: [u8],
+    trimmed: str,
+    choice_idx: u64,
+    detail_idx: u64,
+    mut lossless_root: Option<std.json.Value>,
+    mut text_b: std.bytes.Bytes,
+) fails { Error } {
+    if std.bytes.eq(dtype, "reasoning.text") {
+        if oac_opt_ne_str(item, "text") is .Some(t) {
+            if t.as_str_bytes() is .Some(tb) { text_b.push_bytes(tb) }
+        }
+        if oac_opt_ne_str(item, "signature") is .Some(sig) { oac_record_reasoning_sig(mut st, sig) }
+    } else if std.bytes.eq(dtype, "reasoning.summary") {
+        if oac_opt_ne_str(item, "summary") is .Some(s) {
+            if s.as_str_bytes() is .Some(sb) { text_b.push_bytes(sb) }
+        }
+        if oac_opt_ne_str(item, "signature") is .Some(sig) { oac_record_reasoning_sig(mut st, sig) }
+    } else if std.bytes.eq(dtype, "reasoning.encrypted") {
+        if oac_opt_ne_str(item, "data") is .Some(enc) {
+            oac_record_reasoning_encrypted(mut st, enc)
+        }
+        if oac_opt_ne_str(item, "signature") is .Some(sig) { oac_record_reasoning_sig(mut st, sig) }
+    } else if std.bytes.eq(dtype, "summary") {
+        if oac_opt_ne_str(item, "summary") is .Some(s) {
+            if !st.reasoning_text_observed {
+                if s.as_str_bytes() is .Some(sb) { text_b.push_bytes(sb) }
+            }
+        }
+    } else if std.bytes.eq(dtype, "encrypted") {
+        if oac_opt_ne_str(item, "encrypted") is .Some(enc) {
+            oac_record_reasoning_encrypted(mut st, enc)
+        }
+    }
+    if oac_detail_is_retained(item, dtype) {
+        oac_push_reasoning_detail_lossless(mut st, item, trimmed, choice_idx, detail_idx, mut lossless_root)?
+    }
+}
+
+priv fn oac_detail_is_retained(item: std.json.DocNode, dtype: [u8]) -> bool {
+    if std.bytes.eq(dtype, "reasoning.text") || std.bytes.eq(dtype, "reasoning.summary") {
+        true
+    } else if std.bytes.eq(dtype, "reasoning.encrypted") {
+        oac_opt_ne_str(item, "data").is_some()
+    } else if std.bytes.eq(dtype, "summary") {
+        oac_opt_ne_str(item, "summary").is_some()
+    } else if std.bytes.eq(dtype, "encrypted") {
+        oac_opt_ne_str(item, "encrypted").is_some()
+    } else {
+        false
+    }
+}
+
+priv fn oac_detail_needs_lossless(item: std.json.DocNode, dtype: [u8]) -> bool {
+    oac_detail_is_retained(item, dtype) && ais_doc_may_have_float(item)
+}
+
+priv fn oac_validate_reasoning_details(
+    rv: std.json.DocNode,
+    trimmed: str,
+    choice_idx: u64,
+    mut lossless_root: Option<std.json.Value>,
+) fails { Error } {
+    let it: std.json.DocElems = rv.elems()
+    let next_di: u64 = 0u64
+    while it.next(rv) is .Some(item) {
+        let di: u64 = next_di
+        next_di += 1u64
+        if item.get("type") is .Some(tn) {
+            if tn.as_str_bytes() is .Some(dtype) {
+                if oac_detail_needs_lossless(item, dtype) {
+                    if lossless_root.is_none() {
+                        lossless_root = ais_decode_lossless_frame(trimmed)
+                    }
+                    let encoded: Option<str> = match lossless_root {
+                        .Some(lr) => oac_encode_detail_from_value(lr, choice_idx, di),
+                        .None => .None,
+                    }
+                    if encoded.is_none() {
+                        fail ais_invalid_out("invalid SSE JSON")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn oac_apply_reasoning_details(
+    mut st: ChatStreamState,
+    rv: std.json.DocNode,
+    trimmed: str,
+    choice_idx: u64,
+    mut lossless_root: Option<std.json.Value>,
+) -> str fails { Error } {
+    let text_b = std.bytes.Bytes.new()
+    let it: std.json.DocElems = rv.elems()
+    let next_di: u64 = 0u64
+    while it.next(rv) is .Some(item) {
+        let di: u64 = next_di
+        next_di += 1u64
+        if item.get("type") is .Some(tn) {
+            if tn.as_str_bytes() is .Some(dtype) {
+                oac_apply_reasoning_detail_item(mut st, item, dtype, trimmed, choice_idx, di, mut lossless_root, mut text_b)?
+            }
+        }
+    }
+    text_b.to_str() ?? ""
+}
+
+priv fn oac_emit_text(mut st: ChatStreamState, move text: str, mut out: Vec<StreamEvent>) {
+    if !st.text_open {
+        out.push(StreamEvent.TextStart { id: "t_0" })
+        st.text_open = true
+    }
+    out.push(StreamEvent.TextDelta { id: "t_0", text: move text })
+}
+
+priv struct OacParsedToolCall {
+    wire_idx: Option<u64>,
+    id_str: str,
+    name_str: str,
+    args_frag: OacArgsFrag,
+    sig_opt: Option<str>,
+}
+
+priv fn oac_find_tool_by_index(tools: Vec<PendingTool>, idx: u64) -> Option<u64> {
+    for ti in 0..tools.len() {
+        if tools[ti].index == idx { return .Some(ti) }
+    }
+    .None
+}
+
+priv fn oac_find_tool_index_by_id(tools: Vec<PendingTool>, id_str: str) -> Option<u64> {
+    if id_str.len() == 0 { return .None }
+    for ti in 0..tools.len() {
+        if tools[ti].id == id_str { return .Some(tools[ti].index) }
+    }
+    .None
+}
+
+priv fn oac_alloc_tool_index(tools: Vec<PendingTool>, start: u64) -> u64 {
+    let cand: u64 = start
+    while oac_find_tool_by_index(tools, cand).is_some() {
+        cand = cand.wrapping_add(1)
+    }
+    cand
+}
+
+priv fn oac_slot_id_differs(tools: Vec<PendingTool>, idx: u64, id_str: str) -> bool {
+    if id_str.len() == 0 { return false }
+    match oac_find_tool_by_index(tools, idx) {
+        .Some(si) => tools[si].id.len() > 0 && tools[si].id != id_str,
+        .None => false,
+    }
+}
+
+priv fn oac_parse_tool_call(tc: std.json.DocNode) -> OacParsedToolCall fails { Error } {
+    if !tc.is_object() {
+        fail ais_invalid_out("tool_call entry must be an object")
+    }
+    let wire_idx: Option<u64> = ais_doc_opt_u64_strict(tc, "index", "tool_call index")?
+    let id_str: str = oac_parse_opt_ident(tc, "id", "tool_call id")? ?? ""
+    let name_opt: Option<str> = .None
+    let args_frag: OacArgsFrag = .Absent
+    if ais_doc_opt_obj(tc, "function", "tool_call function")? is .Some(fobj) {
+        name_opt = oac_parse_opt_ident(fobj, "name", "tool_call function.name")?
+        args_frag = oac_parse_args_frag(fobj)?
+    }
+    let name_str: str = name_opt ?? ""
+    let sig_opt: Option<str> = oac_extract_thought_signature(tc, "tool_call thought_signature")?
+    OacParsedToolCall { wire_idx, id_str, name_str, args_frag, sig_opt }
+}
+
+priv fn oac_parse_tool_calls(tcv: std.json.DocNode) -> Vec<OacParsedToolCall> fails { Error } {
+    let calls: Vec<OacParsedToolCall> = []
+    let it: std.json.DocElems = tcv.elems()
+    while it.next(tcv) is .Some(tc) {
+        calls.push(oac_parse_tool_call(tc)?)
+    }
+    calls
+}
+
+/// Resolves and applies one `delta.tool_calls` entry using the `openai-chat.ts` rule:
+/// prefer durable `id`, alias a reused wire `index` to the newest call, and fall back to
+/// batch position for parallel deltas or the latest call index for sparse chunks.
+priv fn oac_apply_tool_call(
+    mut st: ChatStreamState,
+    move call: OacParsedToolCall,
+    pos: u64,
+    batch_len: u64,
+    mut out: Vec<StreamEvent>,
+) {
+    let OacParsedToolCall { wire_idx, id_str, name_str, args_frag, sig_opt } = call
+    let matched: Option<u64> = oac_find_tool_index_by_id(st.tools, id_str)
+    let wire: Option<u64> = match wire_idx {
+        .Some(w) => .Some(ToolIndexAlias.lookup(st.tool_index_aliases, w) ?? w),
+        .None => .None,
+    }
+    let reused: bool = match wire {
+        .Some(w) => oac_slot_id_differs(st.tools, w, id_str),
+        .None => false,
+    }
+    let fallback: u64 = if batch_len > 1u64 { pos } else { st.latest_tool_index ?? pos }
+    let index: u64 = if reused {
+        matched ?? oac_alloc_tool_index(st.tools, st.next_tool_index)
+    } else if wire is .Some(w) {
+        w
+    } else if matched is .Some(m) {
+        m
+    } else if oac_slot_id_differs(st.tools, fallback, id_str) {
+        oac_alloc_tool_index(st.tools, st.next_tool_index)
+    } else {
+        fallback
+    }
+    if reused {
+        if wire_idx is .Some(w) {
+            ToolIndexAlias.upsert(mut st.tool_index_aliases, ToolIndexAlias { wire_index: w, target_index: index })
+        }
+    }
+    let at: u64 = match oac_find_tool_by_index(st.tools, index) {
+        .Some(si) => si,
+        .None => {
+            st.tools.push(PendingTool {
+                index,
+                id: "",
+                name: "",
+                args: std.bytes.Bytes.new(),
+            })
+            st.tools.len() - 1
+        },
+    }
+    st.latest_tool_index = .Some(index)
+    if index >= st.next_tool_index {
+        st.next_tool_index = index.wrapping_add(1)
+    }
+    if id_str.len() > 0 && st.tools[at].id.len() == 0 {
+        st.tools[at].id = id_str
+    }
+    if name_str.len() > 0 && st.tools[at].name.len() == 0 {
+        st.tools[at].name = name_str
+    }
+    if sig_opt is .Some(sig) {
+        if st.tools[at].thought_signature.is_none() {
+            st.tools[at].thought_signature = .Some(sig)
+        }
+    }
+    let args_str: str = match args_frag {
+        .Absent => "",
+        .Empty => {
+            if st.tools[at].args_state is .Absent {
+                st.tools[at].args_state = .Empty
+            }
+            ""
+        }
+        .Text { value } => {
+            st.tools[at].args_state = .Present
+            value
+        }
+    }
+    let args_nonempty: bool = args_str.len() > 0
+    if !st.tools[at].started {
+        if args_nonempty {
+            st.tools[at].args.push_str(args_str)
+        }
+        if st.tools[at].id.len() > 0 && st.tools[at].name.len() > 0 {
+            st.tools[at].started = true
+            let tid: str = st.tools[at].id.clone()
+            let tname: str = st.tools[at].name.clone()
+            out.push(StreamEvent.ToolInputStart { id: tid.clone(), name: tname.clone() })
+            if st.tools[at].args.len() > 0 {
+                let accumulated: str = st.tools[at].args.to_str() ?? ""
+                if accumulated.len() > 0 {
+                    out.push(StreamEvent.ToolInputDelta { id: tid, name: tname, text: accumulated })
+                }
+            }
+        }
+    } else if args_nonempty {
+        st.tools[at].args.push_str(args_str)
+        let tid: str = st.tools[at].id.clone()
+        let tname: str = st.tools[at].name.clone()
+        out.push(StreamEvent.ToolInputDelta { id: tid, name: tname, text: args_str })
+    }
+}
+
+priv fn oac_reject_fatal_finish(raw: str) fails { Error } {
+    if raw == "error" {
+        fail Error { kind: .ProviderUnknown, message: "provider stream error", retryable: true }
+    }
+    if raw == "network_error" {
+        fail Error { kind: .ProviderInternal, message: "provider network error", retryable: true }
+    }
+    if raw == "function_call" {
+        fail ais_invalid_out("legacy function_call finish_reason is not supported")
+    }
+}
+
+priv fn oac_map_finish_reason(raw: str, refused: bool) -> FinishReason {
+    let base_mapped: FinishReason = match raw {
+        "stop" | "end" => .Stop,
+        "length" | "model_context_window_exceeded" => .Length,
+        "content_filter" | "sensitive" => .ContentFilter,
+        "tool_calls" => .ToolCalls,
+        _ => .Unknown,
+    }
+    if refused { .ContentFilter } else { base_mapped }
+}
+
+priv fn oac_all_tools_named(st: ChatStreamState) -> bool {
+    for ti in 0..st.tools.len() {
+        if st.tools[ti].name.len() == 0 { return false }
+    }
+    true
+}
+
+priv fn oac_require_tools_named(all_named: bool) fails { Error } {
+    if !all_named {
+        fail ais_invalid_out("tool_call missing function name")
+    }
+}
+
+priv fn oac_require_named_for_finish(st: ChatStreamState, mapped: FinishReason) fails { Error } {
+    if ais_reason_allows_tools(.Some(mapped)) {
+        oac_require_tools_named(oac_all_tools_named(st))?
+    }
+}
+
+priv fn oac_apply_finish_reason(mut st: ChatStreamState, raw: str, native_raw: Option<str>) fails { Error } {
+    oac_reject_fatal_finish(raw)?
+    let mapped: FinishReason = oac_map_finish_reason(raw, st.refused)
+    oac_require_named_for_finish(st, mapped)?
+    st.raw_finish = match native_raw {
+        .Some(nr) => nr.clone(),
+        .None => raw.clone(),
+    }
+    st.finish_reason = .Some(mapped)
+}
+
+priv fn oac_validate_content_array(cv: std.json.DocNode) fails { Error } {
+    let it: std.json.DocElems = cv.elems()
+    while it.next(cv) is .Some(part) {
+        if !part.is_object() {
+            fail ais_invalid_out("delta.content part must be an object")
+        }
+        let .Some(ptype) = ais_doc_opt_ne_str_node(part, "type", "delta.content part type")? else {
+            fail ais_invalid_out("invalid delta.content part type")
+        }
+        if ais_doc_str_eq(ptype, "thinking") {
+            match part.get("thinking") {
+                .None => (),
+                .Some(tv) => match tv.kind() {
+                    .Null | .Str => (),
+                    .Array => {
+                        let tit: std.json.DocElems = tv.elems()
+                        while tit.next(tv) is .Some(unit) {
+                            if !unit.is_object() {
+                                fail ais_invalid_out("delta.content thinking item must be an object")
+                            }
+                            let _ = ais_doc_opt_ne_str_node(unit, "type", "delta.content thinking item type")?
+                            let _ = ais_doc_opt_ne_str_node(unit, "text", "delta.content thinking item text")?
+                        }
+                    }
+                    .Bool | .Number | .Object => {
+                        fail ais_invalid_out("invalid delta.content thinking type")
+                    }
+                },
+            }
+        } else if ais_doc_str_eq(ptype, "text") {
+            let _ = ais_doc_opt_ne_str_node(part, "text", "delta.content part text")?
+        }
+    }
+}
+
+priv fn oac_delta_has_content(delta: std.json.DocNode) -> bool fails { Error } {
+    match delta.kind() {
+        .Null => return false,
+        .Object => (),
+        .Bool | .Number | .Str | .Array => {
+            fail ais_invalid_out("delta must be an object")
+        }
+    }
+    if delta.get("function_call") is .Some(fcv) {
+        if !fcv.is_null() { return true }
+    }
+    match delta.get("content") {
+        .None => (),
+        .Some(cv) => match cv.kind() {
+            .Null => (),
+            .Str | .Array => if cv.len() > 0 { return true },
+            .Bool | .Number | .Object => {
+                fail ais_invalid_out("invalid delta.content type")
+            }
+        },
+    }
+    if ais_doc_opt_ne_str_node(delta, "refusal", "delta.refusal")? is .Some(_) { return true }
+    if ais_doc_opt_ne_str_node(delta, "reasoning_content", "delta.reasoning_content")? is .Some(_) { return true }
+    if ais_doc_opt_ne_str_node(delta, "reasoning", "delta.reasoning")? is .Some(_) { return true }
+    if ais_doc_opt_ne_str_node(delta, "reasoning_text", "delta.reasoning_text")? is .Some(_) { return true }
+    if ais_doc_opt_ne_str_node(delta, "reasoning_opaque", "delta.reasoning_opaque")? is .Some(_) { return true }
+    if delta.get("reasoning_details") is .Some(rv) {
+        if rv.is_array() && rv.len() > 0 { return true }
+    }
+    match delta.get("tool_calls") {
+        .None => (),
+        .Some(tcv) => match tcv.kind() {
+            .Null => (),
+            .Array => if tcv.len() > 0 { return true },
+            .Bool | .Number | .Str | .Object => {
+                fail ais_invalid_out("delta.tool_calls must be an array")
+            }
+        },
+    }
+    if ais_doc_opt_ne_str_node(delta, "thought_signature", "delta.thought_signature")? is .Some(_) { return true }
+    if oac_has_ne_str_3(delta, "extra_content", "google", "thought_signature") { return true }
+    false
+}
+
+priv fn oac_validate_post_terminal(st: ChatStreamState, ch: std.json.DocNode) fails { Error } {
+    let fr_opt: Option<str> = oac_parse_finish_reason(ch)?
+    if fr_opt is .Some(raw) {
+        oac_reject_fatal_finish(raw)?
+        let native_opt: Option<str> = ais_doc_opt_str_strict(ch, "native_finish_reason", "native_finish_reason")?
+        let effective: str = native_opt ?? raw
+        if effective != st.raw_finish {
+            fail ais_invalid_out("conflicting finish_reason after terminal finish")
+        }
+    }
+    if ch.get("delta") is .Some(delta) {
+        if oac_delta_has_content(delta)? {
+            fail ais_invalid_out("unexpected content after terminal finish")
+        }
+    }
+}
+
+priv fn oac_apply_thinking_part(mut st: ChatStreamState, part: std.json.DocNode, mut out: Vec<StreamEvent>) fails { Error } {
+    match part.get("thinking") {
+        .None => (),
+        .Some(tv) => match tv.kind() {
+            .Null => (),
+            .Str => if tv.len() > 0u64 {
+                if tv.as_str() is .Some(owned) {
+                    st.reasoning_text_observed = true
+                    if st.reasoning_field.is_none() {
+                        st.reasoning_field = .Some("reasoning_content")
+                    }
+                    oac_emit_reasoning(mut st, move owned, mut out)
+                }
+            },
+            .Array => {
+                let it: std.json.DocElems = tv.elems()
+                while it.next(tv) is .Some(unit) {
+                    if !unit.is_object() {
+                        fail ais_invalid_out("delta.content thinking item must be an object")
+                    }
+                    let utype_is_text: bool = match ais_doc_opt_ne_str_node(unit, "type", "delta.content thinking item type")? {
+                        .Some(ut) => ais_doc_str_eq(ut, "text"),
+                        .None => false,
+                    }
+                    let utext_opt: Option<std.json.DocNode> = ais_doc_opt_ne_str_node(unit, "text", "delta.content thinking item text")?
+                    if utype_is_text {
+                        if utext_opt is .Some(utext) {
+                            if utext.as_str() is .Some(owned) {
+                                st.reasoning_text_observed = true
+                                if st.reasoning_field.is_none() {
+                                    st.reasoning_field = .Some("reasoning_content")
+                                }
+                                oac_emit_reasoning(mut st, move owned, mut out)
+                            }
+                        }
+                    }
+                }
+            }
+            .Bool | .Number | .Object => {
+                fail ais_invalid_out("invalid delta.content thinking type")
+            }
+        },
+    }
+}
+
+priv fn oac_apply_content(mut st: ChatStreamState, cv: std.json.DocNode, mut out: Vec<StreamEvent>) fails { Error } {
+    match cv.kind() {
+        .Null => (),
+        .Str => if cv.len() > 0u64 {
+            if cv.as_str() is .Some(owned) {
+                oac_emit_text(mut st, move owned, mut out)
+            }
+        },
+        .Array => {
+            let it: std.json.DocElems = cv.elems()
+            while it.next(cv) is .Some(part) {
+                if !part.is_object() {
+                    fail ais_invalid_out("delta.content part must be an object")
+                }
+                let .Some(ptype) = ais_doc_opt_ne_str_node(part, "type", "delta.content part type")? else {
+                    fail ais_invalid_out("invalid delta.content part type")
+                }
+                if ais_doc_str_eq(ptype, "thinking") {
+                    oac_apply_thinking_part(mut st, part, mut out)?
+                } else if ais_doc_str_eq(ptype, "text") {
+                    if ais_doc_opt_ne_str_strict(part, "text", "delta.content part text")? is .Some(ttext) {
+                        oac_emit_text(mut st, move ttext, mut out)
+                    }
+                } else {
+                    oac_close_reasoning(mut st, mut out)
+                    oac_close_text(mut st, mut out)
+                }
+            }
+        }
+        .Bool | .Number | .Object => {
+            fail ais_invalid_out("invalid delta.content type")
+        }
+    }
+}
+
+priv fn oac_commit_step_and_usage(
+    mut st: ChatStreamState,
+    usage_opt: Option<std.json.DocNode>,
+    frame_cost: Option<f64>,
+    mut out: Vec<StreamEvent>,
+) {
+    stream_ensure_step(mut st.step_started, mut out)
+    oac_apply_frame_usage(mut st, usage_opt, frame_cost)
+}
+
+priv fn oac_feed_with_choice(
+    mut st: ChatStreamState,
+    root: std.json.DocNode,
+    ch_opt: Option<std.json.DocNode>,
+    usage_opt: Option<std.json.DocNode>,
+    choice_idx: u64,
+    trimmed: str,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    let frame_cost: Option<f64> = ais_doc_opt_copilot_cost(root)
+    if st.finish_reason.is_some() {
+        if ch_opt is .Some(ch) {
+            oac_validate_post_terminal(st, ch)?
+        }
+        oac_apply_frame_usage(mut st, usage_opt, frame_cost)
+        return
+    }
+    let .Some(ch) = ch_opt else {
+        oac_commit_step_and_usage(mut st, usage_opt, frame_cost, mut out)
+        return
+    }
+    let fr_opt: Option<str> = oac_parse_finish_reason(ch)?
+    let native_finish_opt: Option<str> = ais_doc_opt_str_strict(ch, "native_finish_reason", "native_finish_reason")?
+    let raw_finish_str: str = fr_opt ?? ""
+    if raw_finish_str.len() > 0 {
+        oac_reject_fatal_finish(raw_finish_str)?
+    }
+    let delta_obj_opt: Option<std.json.DocNode> = ais_doc_opt_obj(ch, "delta", "delta")?
+    let .Some(delta) = delta_obj_opt else {
+        if raw_finish_str.len() > 0 {
+            oac_require_named_for_finish(st, oac_map_finish_reason(raw_finish_str, st.refused))?
+        }
+        oac_commit_step_and_usage(mut st, usage_opt, frame_cost, mut out)
+        if raw_finish_str.len() > 0 {
+            oac_apply_finish_reason(mut st, raw_finish_str, native_finish_opt)?
+        }
+        return
+    }
+
+    // Validate the entire choice and nested delta parts before committing step, usage, or events.
+    if delta.get("function_call") is .Some(fcv) {
+        if !fcv.is_null() {
+            fail ais_invalid_out("legacy delta.function_call is not supported")
+        }
+    }
+    let r0: Option<std.json.DocNode> = ais_doc_opt_ne_str_node(delta, "reasoning_content", "delta.reasoning_content")?
+    let r1: Option<std.json.DocNode> = ais_doc_opt_ne_str_node(delta, "reasoning", "delta.reasoning")?
+    let r2: Option<std.json.DocNode> = ais_doc_opt_ne_str_node(delta, "reasoning_text", "delta.reasoning_text")?
+    let rd_opt: Option<std.json.DocNode> = match delta.get("reasoning_details") {
+        .Some(rv) => if rv.is_array() && rv.len() > 0 { .Some(rv) } else { .None },
+        .None => .None,
+    }
+    let lossless_root: Option<std.json.Value> = .None
+    if rd_opt is .Some(rv) {
+        oac_validate_reasoning_details(rv, trimmed, choice_idx, mut lossless_root)?
+    }
+    let op_opt: Option<std.json.DocNode> = ais_doc_opt_ne_str_node(delta, "reasoning_opaque", "delta.reasoning_opaque")?
+    let direct_sig: Option<std.json.DocNode> = ais_doc_opt_ne_str_node(delta, "thought_signature", "delta.thought_signature")?
+    let content_opt: Option<std.json.DocNode> = match delta.get("content") {
+        .None => .None,
+        .Some(cv) => match cv.kind() {
+            .Null => .None,
+            .Str => .Some(cv),
+            .Array => {
+                oac_validate_content_array(cv)?
+                .Some(cv)
+            }
+            .Bool | .Number | .Object => {
+                fail ais_invalid_out("invalid delta.content type")
+            }
+        },
+    }
+    let refusal_opt: Option<std.json.DocNode> = ais_doc_opt_ne_str_node(delta, "refusal", "delta.refusal")?
+    let parsed_calls: Vec<OacParsedToolCall> = match delta.get("tool_calls") {
+        .None => [],
+        .Some(tcv) => match tcv.kind() {
+            .Null => [],
+            .Array => if tcv.len() > 0 { oac_parse_tool_calls(tcv)? } else { [] },
+            .Bool | .Number | .Str | .Object => {
+                fail ais_invalid_out("delta.tool_calls must be an array")
+            }
+        },
+    }
+
+    oac_commit_step_and_usage(mut st, usage_opt, frame_cost, mut out)
+
+    let scalar_field: str = ""
+    let scalar_text: Option<std.json.DocNode> = if r0 is .Some(_) {
+        scalar_field = "reasoning_content"
+        r0
+    } else if r1 is .Some(_) {
+        scalar_field = "reasoning"
+        r1
+    } else if r2 is .Some(_) {
+        scalar_field = "reasoning_text"
+        r2
+    } else {
+        .None
+    }
+    if scalar_text is .Some(_) {
+        st.reasoning_text_observed = true
+        if st.reasoning_field.is_none() {
+            st.reasoning_field = .Some(scalar_field)
+        }
+    }
+    let detail_text: str = match rd_opt {
+        .Some(rv) => oac_apply_reasoning_details(mut st, rv, trimmed, choice_idx, mut lossless_root)?,
+        .None => "",
+    }
+    if op_opt is .Some(op) {
+        oac_record_reasoning_opaque(mut st, op)
+    }
+    let nested_sig: Option<str> = oac_opt_ne_str_3(delta, "extra_content", "google", "thought_signature")
+    if nested_sig is .Some(ns) {
+        st.message_thought_signature = .Some(ns)
+    } else if direct_sig is .Some(ds) {
+        if ds.as_str() is .Some(msig) {
+            st.message_thought_signature = .Some(msig)
+        }
+    }
+    let emit_rtext: str = match scalar_text {
+        .Some(s) => oac_filter_scalar_reasoning(mut st, s),
+        .None => detail_text,
+    }
+    if emit_rtext.len() > 0 {
+        oac_emit_reasoning(mut st, move emit_rtext, mut out)
+    }
+    if content_opt is .Some(cv) {
+        oac_apply_content(mut st, cv, mut out)?
+    }
+    if refusal_opt is .Some(rv) {
+        if rv.as_str() is .Some(refusal_text) {
+            st.refused = true
+            oac_emit_text(mut st, move refusal_text, mut out)
+        }
+    }
+    let batch_len: u64 = parsed_calls.len()
+    let tc_pos: u64 = 0u64
+    for call in move parsed_calls {
+        oac_apply_tool_call(mut st, move call, tc_pos, batch_len, mut out)
+        tc_pos += 1u64
+    }
+    if raw_finish_str.len() > 0 {
+        oac_apply_finish_reason(mut st, raw_finish_str, native_finish_opt)?
+    }
+}
+
+priv fn oac_feed_data_inner(mut st: ChatStreamState, root: std.json.DocNode, trimmed: str, mut out: Vec<StreamEvent>) fails { Error } {
+    if !root.is_object() {
+        fail ais_invalid_out("SSE frame must be a JSON object")
+    }
+    let err_msg: Option<str> = match root.get("error") {
+        .None => .None,
+        .Some(errv) => match errv.kind() {
+            .Null => .None,
+            .Str => errv.as_str(),
+            .Bool | .Number | .Array | .Object => .Some(ais_doc_opt_str(errv, "message") ?? "provider error"),
+        },
+    }
+    if err_msg is .Some(emsg) {
+        fail ais_classify_sse_error(root.to_value(), trimmed, emsg)
+    }
+    let choice_idx: u64 = 0u64
+    if root.get("choices") is .Some(choices) {
+        if oac_parse_choice0(choices, mut choice_idx)? is .Some(ch) {
+            let usage_opt: Option<std.json.DocNode> = oac_parse_usage(root, ch)?
+            oac_feed_with_choice(mut st, root, .Some(ch), usage_opt, choice_idx, trimmed, mut out)?
+            return
+        }
+    }
+    let usage_opt: Option<std.json.DocNode> = ais_doc_opt_obj(root, "usage", "usage")?
+    oac_feed_with_choice(mut st, root, .None, usage_opt, choice_idx, trimmed, mut out)?
+}
+
+priv fn openai_chat_feed_data(mut st: ChatStreamState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
+    let trimmed: view str = data.trim_view()
+    if trimmed.len() == 0 { return }
+    if st.failed_error is .Some(prev) {
+        fail ais_copy_error(prev)
+    }
+    if st.finished {
+        fail ais_invalid_out("stream already finished")
+    }
+    if trimmed == "[DONE]" {
+        st.done_sealed = true
+        return
+    }
+    if st.done_sealed {
+        let done_err: Error = ais_invalid_out("unexpected data after [DONE]")
+        st.failed_error = .Some(ais_copy_error(done_err))
+        fail done_err
+    }
+    let doc: std.json.Doc = try {
+        std.json.Doc.parse(trimmed)?
+    } catch {
+        std.json.Bad { .. } => {
+            let bad_err: Error = ais_invalid_out("invalid SSE JSON")
+            st.failed_error = .Some(ais_copy_error(bad_err))
+            fail bad_err
+        }
+    }
+    let root: std.json.DocNode = doc.root()
+    let err_opt: Option<Error> = try {
+        oac_feed_data_inner(mut st, root, trimmed, mut out)?
+        .None
+    } catch {
+        e => .Some(e)
+    }
+    if err_opt is .Some(e) {
+        st.failed_error = .Some(ais_copy_error(e))
+        fail e
+    }
+}
+
+priv fn openai_chat_finish(mut st: ChatStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
+    if st.finished { return }
+    let require_reason: bool = mode is .RequireReason
+    if require_reason {
+        if st.failed_error is .Some(prev) {
+            fail ais_copy_error(prev)
+        }
+        if st.finish_reason.is_none() {
+            fail Error { kind: .IncompleteStream, message: "missing finish_reason", retryable: true }
+        }
+    }
+    let failed: bool = st.failed_error.is_some()
+    let allow_tools: bool = !failed && !st.refused && require_reason && ais_reason_allows_tools(st.finish_reason)
+    st.finished = true
+    oac_close_reasoning(mut st, mut out)
+    if !failed {
+        oac_flush_reasoning_meta(mut st, mut out)
+    }
+    oac_close_text(mut st, mut out)
+    if !failed {
+        oac_flush_message_sig(mut st, mut out)
+    }
+    if allow_tools {
+        let used_ids: std.BTreeSet<str> = std.BTreeSet.new<str>()
+        for ti in 0..st.tools.len() {
+            if st.tools[ti].id.len() > 0 {
+                let _ = used_ids.insert(st.tools[ti].id.clone())
+            }
+        }
+        let reserved_ids: std.BTreeSet<str> = std.BTreeSet.new<str>()
+        for t in mut st.tools {
+            let tid = if t.id.len() > 0 {
+                t.id.clone()
+            } else {
+                stream_alloc_fallback_id(mut used_ids, reserved_ids, t.index)
+            }
+            let tname = t.name.clone()
+            let args_s = t.args.to_str() ?? ""
+            if !t.started {
+                out.push(.ToolInputStart { id: tid.clone(), name: tname.clone() })
+                if args_s.len() > 0 {
+                    out.push(.ToolInputDelta {
+                        id: tid.clone(),
+                        name: tname.clone(),
+                        text: args_s.clone(),
+                    })
+                }
+                t.started = true
+            }
+            out.push(.ToolInputEnd { id: tid.clone(), name: tname.clone() })
+            t.ended = true
+            let is_blank = match t.args_state {
+                .Absent | .Empty => true,
+                .Present => ais_is_ascii_ws_only(t.args.view_of()),
+            }
+            if is_blank {
+                let sig = t.thought_signature.clone()
+                out.push(.ToolCall {
+                    id: tid,
+                    name: tname,
+                    arguments_json: "{}",
+                    thought_signature: sig,
+                })
+            } else if ais_is_valid_json_bytes(t.args.view_of()) {
+                let sig = t.thought_signature.clone()
+                out.push(.ToolCall {
+                    id: tid,
+                    name: tname,
+                    arguments_json: args_s,
+                    thought_signature: sig,
+                })
+            } else {
+                out.push(.ToolInputError {
+                    id: tid,
+                    name: tname,
+                    raw_input: args_s,
+                    error: "invalid tool_call arguments JSON",
+                })
+            }
+        }
+    } else {
+        for ti in 0..st.tools.len() {
+            if st.tools[ti].started && !st.tools[ti].ended {
+                out.push(StreamEvent.ToolInputEnd { id: st.tools[ti].id.clone(), name: st.tools[ti].name.clone() })
+                st.tools[ti].ended = true
+            }
+        }
+    }
+    let base_reason: FinishReason = if failed {
+        .Error
+    } else if st.refused {
+        .ContentFilter
+    } else {
+        st.finish_reason ?? .Stop
+    }
+    let reason: FinishReason = if allow_tools && st.tools.len() > 0 && base_reason == .Stop {
+        .ToolCalls
+    } else {
+        base_reason
+    }
+    if !failed && st.finish_reason.is_some() {
+        st.finish_reason = .Some(reason)
+    }
+    if st.step_started {
+        out.push(StreamEvent.StepFinish { index: 0, reason, raw_reason: st.raw_finish.clone(), usage: st.usage })
+    }
+    out.push(StreamEvent.Finish { reason, raw_reason: st.raw_finish.clone(), usage: st.usage })
+}

@@ -74,8 +74,8 @@ export interface Loaded {
   readonly messageSeqs?: ReadonlyMap<string, number>
   readonly tools: Tool.Snapshot
   readonly added?: ReadonlyArray<ToolDefinition>
-  /** Where pasted attachments are stored, for the request to name; see {@link Interface.attachmentPaths}. */
-  readonly attachmentPaths?: AttachmentPaths
+  /** Where pasted attachments are stored, for the request to name; paired with `messages` by `SessionContext`. */
+  readonly attachmentPaths: AttachmentPaths | undefined
 }
 
 /**
@@ -95,10 +95,18 @@ export interface Interface {
   /** Resolves the model and active history for that selection. */
   readonly load: (selection: Selection) => Effect.Effect<Loaded, SessionRunnerModel.Error>
   /**
-   * Where the stored file of each pasted attachment in `messages` is, while `media_blob` is on. Every request built
-   * from the same history names the same files, so the runner, compaction and generate share a cacheable prefix.
+   * Resolves the model and settled history without admitting instruction updates, keeping `messages`, `messageSeqs`,
+   * and `attachmentPaths` paired from one decode so callers share a cacheable prefix with `load`.
    */
-  readonly attachmentPaths: (messages: ReadonlyArray<SessionMessage.Info>) => Effect.Effect<AttachmentPaths | undefined>
+  readonly preview: (
+    selection: Selection,
+    kind: "compaction" | "generate",
+  ) => Effect.Effect<
+    { readonly loaded: Loaded; readonly instructionUpdate: string },
+    SessionRunnerModel.Error | Instructions.InitializationBlocked
+  >
+  /** Re-reads `loaded`'s messages from the warm runner history cache, refreshing `messageSeqs` and `attachmentPaths`. */
+  readonly refresh: (loaded: Loaded) => Effect.Effect<Loaded>
   readonly resolveModel: (
     session: SessionSchema.Info,
     request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
@@ -216,22 +224,21 @@ const layer = Layer.effect(
       const agent = yield* selectAgent(session)
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
-      const [selected, hasWebSearch, fullCodeMode, replFlag, agentsFlag, agentsImplementation] = yield* Effect.all(
+      const [selected, hasWebSearch, replFlag, agentsFlag, agentsImplementation] = yield* Effect.all(
         [
           models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
           websearch.available(),
-          flags.enabled("full_codemode"),
           flags.enabled("codemode_repl"),
           flags.enabled("codemode_agents"),
           agentRunner.current,
         ],
         { concurrency: "unbounded" },
       )
-      // The flag alone isn't enough: the plugin that runs agent() and llm() registers only if it was on at startup.
+      // The flag alone isn't enough: the plugin that runs agent() registers only if it was on at startup.
       const codeModeAgents = agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
-      const full = fullCodeMode && Tool.codeModeAvailable(policy)
+      const full = (yield* flags.fullCodeMode(policyModel)) && Tool.codeModeAvailable(policy)
       const mode = {
         full,
         agents: codeModeAgents,
@@ -309,6 +316,17 @@ const layer = Layer.effect(
       return SessionBlob.attachmentPaths(blobs, messages)
     })
 
+    const fromEntries = Effect.fnUntraced(function* (
+      entries: ReadonlyArray<{ readonly message: SessionMessage.Info; readonly seq: number }>,
+    ) {
+      const messages = entries.map((entry) => entry.message)
+      return {
+        messages,
+        messageSeqs: new Map<string, number>(entries.map((entry) => [entry.message.id, entry.seq])),
+        attachmentPaths: yield* attachmentPaths(messages),
+      }
+    })
+
     const primary = Effect.fnUntraced(function* (
       session: SessionSchema.Info,
       agent: Selection["agent"],
@@ -316,15 +334,7 @@ const layer = Layer.effect(
     ) {
       const model = yield* resolveModel(session, { kind: "primary", agent: agent.id })
       const history = yield* SessionHistory.entriesForRunner(db, session.id, instructions, model)
-      const messages = history.entries.map((entry) => entry.message)
-      const messageSeqs = new Map<string, number>(history.entries.map((entry) => [entry.message.id, entry.seq]))
-      return {
-        model,
-        initial: history.initial,
-        messages,
-        messageSeqs,
-        attachmentPaths: yield* attachmentPaths(messages),
-      }
+      return { model, initial: history.initial, ...(yield* fromEntries(history.entries)) }
     })
 
     const replay = Effect.fn("SessionContext.replay")(function* (
@@ -348,7 +358,34 @@ const layer = Layer.effect(
       }
     })
 
-    return Service.of({ select, load, replay, attachmentPaths, resolveModel, selectTitle, request })
+    const preview = Effect.fn("SessionContext.preview")(function* (
+      selection: Selection,
+      kind: "compaction" | "generate",
+    ) {
+      const model = yield* resolveModel(selection.session, { kind, agent: selection.agent.id })
+      const history = yield* SessionHistory.preview(db, selection.session.id, selection.instructions, model)
+      return {
+        loaded: {
+          session: selection.session,
+          agent: selection.agent,
+          tools: selection.tools,
+          added: selection.added,
+          model,
+          initial: history.initial,
+          messages: history.messages,
+          messageSeqs: history.messageSeqs,
+          attachmentPaths: yield* attachmentPaths(history.messages),
+        },
+        instructionUpdate: history.instructionUpdate,
+      }
+    })
+
+    const refresh = Effect.fn("SessionContext.refresh")(function* (loaded: Loaded) {
+      const history = yield* SessionHistory.entriesForRunner(db, loaded.session.id, undefined, loaded.model)
+      return { ...loaded, ...(yield* fromEntries(history.entries)) }
+    })
+
+    return Service.of({ select, load, preview, refresh, replay, resolveModel, selectTitle, request })
   }),
 )
 

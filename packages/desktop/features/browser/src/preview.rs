@@ -30,7 +30,7 @@ pub use fetch::{
     bind_preview_tab, bind_preview_tab_for, has_pending_preview_work, pump_preview_fetches,
     revoke_preview_binding,
 };
-pub use reload::{PreviewReload, plan_preview_reload};
+pub use reload::{PreviewReload, can_navigate_preview_in_place, plan_preview_reload, preview_spec_display_url};
 
 use super::activity::mark_browser_tab_unseen;
 use super::host::{BrowserPaneTarget, BrowserSurfaceHost, browser_panel_key};

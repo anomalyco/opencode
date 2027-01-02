@@ -40,6 +40,8 @@ const LOOPBACK_REFUSAL: &str =
     "Remote server loopback URLs only work in the in-app browser. Pass browser: \"in-app\".";
 const FILE_URL_REFUSAL: &str =
     "Remote server file:// URLs only work in the in-app browser. Pass browser: \"in-app\".";
+const ARTIFACT_URL_REFUSAL: &str =
+    "Remote server artifact:// URLs only work in the in-app browser. Pass browser: \"in-app\".";
 const UPLOAD_PATH_REFUSAL: &str =
     "Uploading files by local path is not supported on remote servers because paths refer to the remote host. Pass inline files as { name, data } with base64 data instead.";
 
@@ -436,7 +438,7 @@ fn check_inbound_object(
         }
     }
     let url = args.get("url").and_then(Value::as_str)?;
-    let refusal = external_nav_refusal(url)?;
+    let (refusal, auto_routes_in_app) = external_nav_refusal(url)?;
 
     let caller_sid = params
         .get("_meta")
@@ -448,8 +450,17 @@ fn check_inbound_object(
         is_in_app_browser_name(browser)
     } else if let Some(tab_key) = args.get("tab").and_then(tab_arg_key) {
         is_existing_tab_in_app(&tab_key, caller_sid, tab_browsers)
+    } else if args.get("windowOf").is_some_and(|v| !v.is_null()) {
+        // `windowOf` routes beside an existing tab before the relay checks `file:`/`artifact:`
+        // auto-routing, and `in-app` does not support `windowOf`.
+        false
+    } else if auto_routes_in_app {
+        // The relay auto-routes omitted-browser `file:` and `artifact:` URLs to the caller's
+        // `in-app` pane even when an external browser is default. Require `in-app` to be visible
+        // to this caller so an unopened session cannot fall through to a shared external browser.
+        caller_sid.is_some() && in_app_status(caller_sid).is_some_and(|s| s.has_in_app)
     } else {
-        is_in_app_default(caller_sid)
+        in_app_status(caller_sid).is_some_and(|s| s.in_app_is_default)
     };
 
     if allowed {
@@ -534,12 +545,9 @@ fn is_existing_tab_in_app(
     found.is_some_and(|b| is_in_app_browser_name(&b))
 }
 
-fn is_in_app_default(session_id: Option<&str>) -> bool {
-    let Some(token) = read_relay_token() else { return false };
-    let Ok(status) = fetch_extension_status_for(resolve_relay_port(), &token, true, session_id) else {
-        return false;
-    };
-    status.in_app_is_default
+fn in_app_status(session_id: Option<&str>) -> Option<super::paths::ExtensionStatus> {
+    let token = read_relay_token()?;
+    fetch_extension_status_for(resolve_relay_port(), &token, true, session_id).ok()
 }
 
 fn observe_tool_response(
@@ -607,7 +615,7 @@ fn parse_nav_url(raw: &str) -> Option<Url> {
         return None;
     }
     if let Ok(url) = Url::parse(trimmed)
-        && (matches!(url.scheme(), "http" | "https" | "file" | "ws" | "wss" | "about")
+        && (matches!(url.scheme(), "http" | "https" | "file" | "artifact" | "ws" | "wss" | "about")
             || url.host().is_some())
     {
         return Some(url);
@@ -615,21 +623,26 @@ fn parse_nav_url(raw: &str) -> Option<Url> {
     Url::parse(&format!("http://{trimmed}")).ok()
 }
 
-/// Returns the refusal message when a remote server's navigation URL may only open in `in-app`
-/// (loopback/unspecified hosts, `file:` URLs, or non-`http(s)` / unparseable URLs).
-fn external_nav_refusal(raw: &str) -> Option<&'static str> {
+/// Returns `(refusal_message, auto_routes_in_app)` when a remote server's navigation URL may only
+/// open in `in-app` (loopback/unspecified hosts, `file:`/`artifact:` URLs, or non-`http(s)` /
+/// unparseable URLs). `auto_routes_in_app` is true for `file:` and `artifact:`, matching the
+/// `browse` relay's `local_scheme` routing when `browser` is omitted.
+fn external_nav_refusal(raw: &str) -> Option<(&'static str, bool)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
         return None;
     }
     let Some(url) = parse_nav_url(trimmed) else {
-        return Some(LOOPBACK_REFUSAL);
+        return Some((LOOPBACK_REFUSAL, false));
     };
     if url.scheme() == "file" {
-        return Some(FILE_URL_REFUSAL);
+        return Some((FILE_URL_REFUSAL, true));
+    }
+    if url.scheme() == "artifact" {
+        return Some((ARTIFACT_URL_REFUSAL, true));
     }
     if !matches!(url.scheme(), "http" | "https") || is_loopback_host(&url) {
-        return Some(LOOPBACK_REFUSAL);
+        return Some((LOOPBACK_REFUSAL, false));
     }
     None
 }

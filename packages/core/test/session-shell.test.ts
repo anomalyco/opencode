@@ -14,6 +14,7 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRunCoordinator } from "@opencode/core/session/run-coordinator"
 import { Shell } from "@opencode/core/shell"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { withEnv } from "./fixture/env"
 import { location } from "./fixture/location"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -347,20 +348,43 @@ describe("Session.shell", () => {
     )
   }
 
-  it.live("names the session, a truncated command and the exit on shell spans outside any turn", () =>
+  it.live("names the session and exit on shell spans outside any turn, omitting the command by default", () =>
     Effect.gen(function* () {
-      const { spans, tracer } = recordSpans()
       const fixture = yield* setup
       // The emoji's two UTF-16 units sit at indexes 199 and 200, across the 200-unit cut.
       const command = `exit 3 # ${"x".repeat(190)}😀${"x".repeat(100)}`
       const truncated = `exit 3 # ${"x".repeat(190)}\uFFFD…`
-      yield* fixture.session.shell({ sessionID: fixture.created.id, command }).pipe(Effect.withTracer(tracer))
+      expect(truncated.isWellFormed()).toBe(true)
 
-      const create = spans.find((span) => span.name === "Shell.create")
-      const result = spans.find((span) => span.name === "Shell.result")
+      const omitted = recordSpans()
+      yield* withEnv({ OTEL_LOG_TOOL_DETAILS: undefined }, () =>
+        fixture.session.shell({ sessionID: fixture.created.id, command }).pipe(Effect.withTracer(omitted.tracer)),
+      )
+      const omittedCreate = omitted.spans.find((span) => span.name === "Shell.create")
+      const omittedResult = omitted.spans.find((span) => span.name === "Shell.result")
+      const omittedID = omittedCreate?.attributes.get("opencode.shell.id")
+      expect(omittedID).toBeString()
+      expect(Object.fromEntries(omittedCreate?.attributes ?? [])).toEqual({
+        "opencode.shell.id": omittedID,
+        "session.id": fixture.created.id,
+        "opencode.shell.background": true,
+      })
+      expect(Object.fromEntries(omittedResult?.attributes ?? [])).toEqual({
+        "opencode.shell.id": omittedID,
+        "session.id": fixture.created.id,
+        "opencode.shell.background": true,
+        "opencode.shell.status": "exited",
+        "process.exit.code": 3,
+      })
+
+      const detailed = recordSpans()
+      yield* withEnv({ OTEL_LOG_TOOL_DETAILS: "1" }, () =>
+        fixture.session.shell({ sessionID: fixture.created.id, command }).pipe(Effect.withTracer(detailed.tracer)),
+      )
+      const create = detailed.spans.find((span) => span.name === "Shell.create")
+      const result = detailed.spans.find((span) => span.name === "Shell.result")
       const shellID = create?.attributes.get("opencode.shell.id")
       expect(shellID).toBeString()
-      expect(truncated.isWellFormed()).toBe(true)
       expect(Object.fromEntries(create?.attributes ?? [])).toEqual({
         "opencode.shell.id": shellID,
         "opencode.shell.command": truncated,

@@ -212,7 +212,7 @@ export const dict = {
   "go.faq.a5.gptRetention":
     "Logi do monitorowania nadużyć powstają przy każdym użyciu funkcji API i są przechowywane przez maksymalnie 30 dni.",
   "go.faq.a5.learnMore": "Dowiedz się więcej",
-  "go.faq.a5.deepseekRetention": "Umowa ZDR jest odnawiana co miesiąc. Obecna umowa obowiązuje do 31 grudnia 2026 r.",
+  "go.faq.a5.deepseekRetention": "Umowa ZDR jest odnawiana co miesiąc. Obecna umowa obowiązuje do 31 stycznia 2027 r.",
   "go.faq.q6": "Czy mogę doładować środki?",
   "go.faq.a6": "Jeśli potrzebujesz większego limitu, doładuj środki na koncie.",
   "go.faq.q7": "Czy mogę anulować?",
@@ -362,6 +362,7 @@ export const dict = {
   "docs.version.label": "Wersja dokumentacji",
   "docs.version.latest": "(najnowsza)",
   "docs.version.latestDocs": "Najnowsza dokumentacja",
+  "docs.version.latestName": "Najnowsza",
   "docs.version.v1Docs": "Dokumentacja V1",
   "docs.version.switch": "{{version}}, zmień wersję dokumentacji",
   "docs.version.notice": "Przeglądasz poprzednią wersję dokumentacji.",

@@ -6,6 +6,7 @@ use crate::schema::options::{CacheHint, FreeformFormat};
 /// Freeform (non-JSON) wire input format for a tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum Freeform {
     /// Text variant.
     Text {
@@ -88,6 +89,7 @@ impl Freeform {
 /// Rich content block inside a `ToolResultValue::Content`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum ToolResultContentPart {
     /// Text variant.
     Text {
@@ -113,6 +115,7 @@ pub enum ToolResultContentPart {
 /// Value returned by a tool invocation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum ToolResultValue {
     /// Arbitrary JSON value result.
     Json {
@@ -319,6 +322,10 @@ impl ToolDefinition {
 
 /// Mid-conversation tool declaration additions and removals carried by a system message.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct ToolChanges {
     /// Add.
     #[serde(default)]
@@ -358,6 +365,7 @@ impl ToolChanges {
 
 /// Grouped namespace of tools.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolNamespace {
     /// Item or tool name.
     pub name: String,
@@ -391,6 +399,7 @@ impl ToolNamespace {
 /// Entry in a request's `tools` list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum ToolEntry {
     /// Tool variant.
     Tool(Box<ToolDefinition>),

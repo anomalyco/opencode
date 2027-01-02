@@ -248,6 +248,7 @@ pub(crate) fn toggle(s: &mut App, tx: &mut Tx) {
     if !s.side_open() && !is_active_untracked(s) {
         return;
     }
+    if !is_active_untracked(s) && let Some(st) = s.kernel.slots.try_untracked(&FOCUS_MODE) { st.record_before_full(PanelLayout::Split); }
     let sidebar_was_open = *s.sidebar_open && s.shows_sidebar();
     dispatch(s, Event::Toggle { sidebar_was_open }, tx);
 }
@@ -328,6 +329,11 @@ fn apply_effects(s: &mut App, fx: state::Effects, mut tx: Option<&mut Tx>) {
     }
 }
 
+/// Dismisses the hover layout tray while open (suppressing it until the pointer leaves).
+pub(crate) fn dismiss_tray(s: &mut App, tx: &mut Tx) {
+    if s.kernel.slots.try_untracked(&FOCUS_MODE).is_some_and(|st| st.tray.is_open()) { dispatch(s, Event::TrayDismiss, tx); }
+}
+
 /// Clears Focus Mode when the side panel closes so the window never goes blank.
 pub(crate) fn on_side_closed(s: &mut App, tx: &mut Tx) {
     if s.kernel.slots.try_untracked(&FOCUS_MODE).is_some_and(FocusState::is_active) {
@@ -399,34 +405,40 @@ pub(crate) fn current_layout(s: &App) -> PanelLayout {
     }
 }
 
+/// Toggles `Closed <-> Split`, expands to `Expanded` on Alt-click, and returns from `Expanded` to the prior layout.
+pub(crate) fn toggle_last_layout(s: &mut App, from_toggle: bool, tx: &mut Tx) -> bool {
+    if !Tracked::untracked(&s.settings).full_panel() { return false; }
+    let (cur, m) = (current_layout(s), tx.mods());
+    let expand = from_toggle && m.alt && !m.cmd && !m.ctrl && !m.shift;
+    let before = s.kernel.slots.try_untracked(&FOCUS_MODE).map(|st| st.before_full.get()).unwrap_or_default();
+    set_panel_layout_inner(s, before.toggle_target(cur, expand), from_toggle, tx);
+    true
+}
+
 /// Transitions idempotently to `target` (`Closed`, `Split`, or `Expanded`) and dismisses the hover tray.
 pub(crate) fn set_panel_layout(s: &mut App, target: PanelLayout, tx: &mut Tx) {
+    set_panel_layout_inner(s, target, false, tx);
+}
+
+fn set_panel_layout_inner(s: &mut App, target: PanelLayout, from_toggle: bool, tx: &mut Tx) {
     dispatch(s, Event::TrayDismiss, tx);
-    if s.narrow() || s.settings_open() || !matches!(&*s.route, Route::Session { .. }) {
-        return;
-    }
+    if s.narrow() || s.settings_open() || !matches!(&*s.route, Route::Session { .. }) { return; }
+    let cur = current_layout(s);
+    if target == PanelLayout::Expanded && let Some(st) = s.kernel.slots.try_untracked(&FOCUS_MODE) { st.record_before_full(cur); }
     match target {
         PanelLayout::Closed => {
-            crate::panels::set_side_region_open(s, false, false, tx);
-            if is_active_untracked(s) {
-                dispatch(s, Event::Exit, tx);
-            }
+            crate::panels::set_side_region_open(s, false, from_toggle, tx);
+            if is_active_untracked(s) { dispatch(s, Event::Exit, tx); }
         }
         PanelLayout::Split => {
-            if is_active_untracked(s) {
-                dispatch(s, Event::Exit, tx);
-            }
+            if is_active_untracked(s) { dispatch(s, Event::Exit, tx); }
             crate::panels::set_side_region_open(s, true, true, tx);
         }
         PanelLayout::Expanded => {
             crate::panels::set_side_region_open(s, true, true, tx);
             if s.side_open() && !is_active_untracked(s) {
                 let sidebar_was_open = *s.sidebar_open && s.shows_sidebar();
-                dispatch(
-                    s,
-                    Event::Enter { restore_sidebar: sidebar_was_open, phase: OverlayPhase::Reel },
-                    tx,
-                );
+                dispatch(s, Event::Enter { restore_sidebar: sidebar_was_open, phase: OverlayPhase::Reel }, tx);
             }
         }
     }

@@ -145,9 +145,9 @@ const readLayer = (imageLayer: Layer.Layer<Image.Service>) =>
     config,
     imageLayer,
   )
-const noFlagOverrides = Layer.succeed(Flag.Overrides, undefined)
+const noFlagOverrides = Layer.succeed(Flag.Overrides, "-full_codemode")
 const it = testEffect(readLayer(imageLayer).pipe(Layer.provide(noFlagOverrides)))
-const codeModeIt = testEffect(readLayer(imageLayer).pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
+const directRead = { tools: { direct: new Set(["read"]) } }
 // Real-file tests provide their own layer per temp folder.
 const live = testEffect(noFlagOverrides)
 // Reads through the real filesystem with the location at `directory`.
@@ -203,14 +203,14 @@ describe("ReadTool", () => {
     Effect.gen(function* () {
       const registry = yield* Tool.Service
 
-      const direct = yield* toolDefinitions(registry)
+      const direct = yield* toolDefinitions(registry, undefined, directRead)
       expect(direct.map((tool) => tool.name)).toEqual(["read", "execute"])
       expect(direct[0]?.description).toContain("Each text line is prefixed by its 1-based line number")
       expect(direct[0]?.inputSchema.properties).toMatchObject({
         limit: { type: "integer", exclusiveMinimum: 0 },
       })
       expect(
-        (yield* toolDefinitions(registry, [{ action: "read", resource: "*", effect: "deny" }])).map(
+        (yield* toolDefinitions(registry, [{ action: "read", resource: "*", effect: "deny" }], directRead)).map(
           (tool) => tool.name,
         ),
       ).toEqual(["execute"])
@@ -230,7 +230,7 @@ describe("ReadTool", () => {
     }),
   )
 
-  codeModeIt.effect("places read in Code Mode with full_codemode unless demoted to direct", () =>
+  it.effect("places read in Code Mode unless demoted to direct", () =>
     Effect.gen(function* () {
       const registry = yield* Tool.Service
       const inCodeMode = yield* registry.snapshot()
@@ -252,11 +252,15 @@ describe("ReadTool", () => {
   it.effect("rejects a zero limit before reading", () =>
     Effect.gen(function* () {
       const registry = yield* Tool.Service
-      const result = yield* executeTool(registry, {
-        sessionID,
-        ...toolIdentity,
-        call: { type: "tool-call", id: "call-zero-limit", name: "read", input: { path: "README.md", limit: 0 } },
-      })
+      const result = yield* executeTool(
+        registry,
+        {
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-zero-limit", name: "read", input: { path: "README.md", limit: 0 } },
+        },
+        directRead,
+      )
       expect(result).toMatchObject({
         status: "error",
         error: {

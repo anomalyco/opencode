@@ -4,6 +4,7 @@
  */
 import { NodeHttpServerRequest } from "@effect/platform-node"
 import { type WebSocket, WebSocketServer } from "@effect/platform-node-shared/NodeWS"
+import { Devices } from "@opencode/core/device"
 import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel/index"
 import { ForbiddenError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import {
@@ -12,12 +13,17 @@ import {
   BROWSER_TUNNEL_PROTOCOL_VERSION,
   BROWSER_TUNNEL_TICKET_HEADER,
 } from "@opencode/protocol/groups/experimental/browser-tunnel"
-import { isWebSocketUpgrade } from "@opencode/protocol/groups/machine"
+import { isWebSocketUpgrade } from "@opencode/protocol/groups/device"
 import { PTY_CONNECT_TOKEN_HEADER, PTY_CONNECT_TOKEN_HEADER_VALUE } from "@opencode/protocol/groups/pty"
 import { Effect, Option, Scope } from "effect"
 import { HttpMiddleware, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { IncomingMessage } from "node:http"
+import { ServerAuth } from "../../auth"
 import { CorsConfig, isAllowedRequestOrigin } from "../../cors"
+import { resolvePrincipal, validateTicketPrincipal } from "../../middleware/authorization"
+import { RemoteAccess } from "../../remote-access"
+import { DeviceStreamTracker } from "../../stream-tracker"
+import { devicesEnabled } from "../device"
 
 const STOPPING = "1 second"
 const CLOSING = "5 seconds"
@@ -125,7 +131,24 @@ const upgradeSocket = (sockets: WebSocketServer, incoming: IncomingMessage) =>
 export const makeBrowserTunnel = Effect.gen(function* () {
   const gateway = yield* BrowserTunnelGateway.Service
   const cors = yield* CorsConfig
+  const auth = yield* ServerAuth.Config
+  const devices = Option.getOrUndefined(yield* Effect.serviceOption(Devices.Service))
+  const streamTracker = Option.getOrUndefined(yield* Effect.serviceOption(DeviceStreamTracker.Service))
+  const enabled = yield* devicesEnabled
+  const policyDenied = yield* RemoteAccess.make
   const scope = yield* Effect.scope
+
+  const requirePrincipalId = Effect.fnUntraced(function* (request: HttpServerRequest.HttpServerRequest) {
+    if (!ServerAuth.required(auth)) return undefined
+    const principal = yield* resolvePrincipal(request, auth, devices, enabled)
+    if (!principal) {
+      return yield* new ForbiddenError({ message: "Authentication required" })
+    }
+    return ServerAuth.principalId(principal)
+  })
+
+  const validatePrincipal = (principalId: string | undefined) =>
+    validateTicketPrincipal(principalId, { auth, devices, policyDenied, devicesEnabled: enabled })
 
   const server = yield* Effect.cached(
     Effect.acquireRelease(
@@ -160,12 +183,20 @@ export const makeBrowserTunnel = Effect.gen(function* () {
     ) {
       return yield* new ForbiddenError({ message: "Invalid browser tunnel token request" })
     }
+    const principalId = yield* requirePrincipalId(request)
     return yield* gateway
-      .issueTicket({ connectionID: payload.connectionID, protocol: payload.protocol })
+      .issueTicket({
+        connectionID: payload.connectionID,
+        protocol: payload.protocol,
+        ...(principalId !== undefined ? { principalId } : {}),
+      })
       .pipe(
-        Effect.catchTag("BrowserTunnelGateway.CapacityError", (error) =>
-          Effect.fail(new ServiceUnavailableError({ message: error.message, service: "browser-tunnel" })),
-        ),
+        Effect.catchTags({
+          "BrowserTunnelGateway.CapacityError": (error) =>
+            Effect.fail(new ServiceUnavailableError({ message: error.message, service: "browser-tunnel" })),
+          "BrowserTunnelGateway.ConnectionOwnedError": (error) =>
+            Effect.fail(new ForbiddenError({ message: error.message })),
+        }),
       )
   })
 
@@ -180,11 +211,13 @@ export const makeBrowserTunnel = Effect.gen(function* () {
     if (!isAllowedRequestOrigin(request.headers.origin, request.headers.host, cors)) {
       return yield* new ForbiddenError({ message: "Invalid browser tunnel grant request" })
     }
+    const principalId = yield* requirePrincipalId(request)
     yield* gateway
       .grant({
         connectionID: payload.connectionID,
         target: payload.target,
         ports: payload.ports,
+        ...(principalId !== undefined ? { principalId } : {}),
       })
       .pipe(
         Effect.catchTags({
@@ -232,12 +265,34 @@ export const makeBrowserTunnel = Effect.gen(function* () {
     }
 
     return yield* Effect.gen(function* () {
+      const rejected = yield* validatePrincipal(binding.principalId)
+      if (rejected !== undefined) {
+        if (rejected === 401 || rejected === 403) {
+          yield* gateway.revokeConnection(binding.connectionID)
+        }
+        return HttpServerResponse.empty({ status: rejected })
+      }
       if (Option.isNone(yield* Effect.option(request.upgrade))) {
         return HttpServerResponse.empty({ status: 400 })
       }
       const sockets = yield* server
       const ws = yield* upgradeSocket(sockets, incoming)
       yield* HttpMiddleware.withLoggerDisabled(Effect.void)
+      if (streamTracker && binding.principalId !== undefined) {
+        yield* streamTracker.track(binding.principalId, {
+          close: () => {
+            Effect.runFork(gateway.revokeConnection(binding.connectionID))
+            ws.terminate()
+          },
+        })
+      }
+      // Re-check after the async upgrade and tracker registration to close the revocation race window.
+      const postRejected = yield* validatePrincipal(binding.principalId)
+      if (postRejected !== undefined) {
+        yield* gateway.revokeConnection(binding.connectionID)
+        ws.terminate()
+        return HttpServerResponse.empty()
+      }
       yield* binding.attach(adaptWebSocket(ws))
       return HttpServerResponse.empty()
     }).pipe(

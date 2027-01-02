@@ -28,6 +28,7 @@ pub const PATH: &str = "/v1/text-to-speech";
 
 /// Typed provider-native options for ElevenLabs Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ElevenLabsSpeechOptions {
     /// Output format.
     #[serde(rename = "outputFormat", skip_serializing_if = "Option::is_none")]
@@ -44,9 +45,32 @@ pub struct ElevenLabsSpeechOptions {
 }
 
 impl ElevenLabsSpeechOptions {
+    /// Create a new `ElevenLabsSpeechOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Set output format.
     pub fn output_format(mut self, format: impl Into<String>) -> Self {
         self.output_format = Some(format.into());
+        self
+    }
+
+    /// Set voice settings.
+    pub fn voice_settings(mut self, voice_settings: Value) -> Self {
+        self.voice_settings = Some(voice_settings);
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set apply text normalization.
+    pub fn apply_text_normalization(mut self, apply_text_normalization: impl Into<String>) -> Self {
+        self.apply_text_normalization = Some(apply_text_normalization.into());
         self
     }
 }

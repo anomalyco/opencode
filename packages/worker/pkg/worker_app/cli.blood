@@ -1,0 +1,220 @@
+/// CLI parsing and command dispatch for pure-Blood `opencode-link`.
+namespace worker_app
+
+@derive(std.Eq, std.Show)
+pub enum CliCmd {
+    Join {
+        input: Option<str>,
+        install: bool,
+        name: Option<str>,
+        relay: str,
+        server: Option<str>,
+    },
+    RemoveServer {
+        pub_hex: Option<str>,
+        name: Option<str>,
+        server: Option<str>,
+        reload: bool,
+        json: bool,
+    },
+    Run {
+        no_udp: bool,
+        stun: str,
+    },
+    Start {
+        no_udp: bool,
+        stun: str,
+    },
+    Stop,
+    Status,
+    Install,
+    Uninstall,
+    Version { json: bool },
+    Help,
+}
+
+@derive(std.Eq, std.Show)
+pub struct ParsedCli {
+    pub state: Option<str>,
+    pub cmd: CliCmd,
+}
+
+@derive(std.Eq, std.Show)
+pub enum CliError {
+    BadArgs { message: str },
+}
+
+pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
+    let state: Option<str> = .None
+    let install = true // default --install per Dax Dec 24; --no-install opts out
+    let reload = true // default reload running daemon on remove-server
+    let json = false
+    let want_version = false
+    let no_udp = false
+    let name: Option<str> = .None
+    let pub_hex: Option<str> = .None
+    let relay = DEFAULT_RELAY_URL
+    let relay_set = false
+    let server: Option<str> = .None
+    let stun = DEFAULT_STUN_ADDR
+    let pos = Vec.new<str>()
+
+    let i: u64 = 0u64
+    while i < args.len {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            return ParsedCli { state, cmd: CliCmd.Help }
+        }
+        if a == "-V" || a == "--version" {
+            want_version = true
+            i += 1u64
+            continue
+        }
+        if a == "--json" { json = true; i += 1u64; continue }
+        if a == "--install" { install = true; i += 1u64; continue }
+        if a == "--no-install" { install = false; i += 1u64; continue }
+        if a == "--reload" { reload = true; i += 1u64; continue }
+        if a == "--no-reload" { reload = false; i += 1u64; continue }
+        if a == "--no-udp" { no_udp = true; i += 1u64; continue }
+        if a == "--state" {
+            if i + 1u64 >= args.len { fail CliError.BadArgs { message: "--state requires a path" } }
+            state = .Some(args[i + 1u64].clone())
+            i += 2u64
+            continue
+        }
+        if a == "--name" {
+            if i + 1u64 >= args.len { fail CliError.BadArgs { message: "--name requires a value" } }
+            name = .Some(args[i + 1u64].clone())
+            i += 2u64
+            continue
+        }
+        if a == "--pub" {
+            if i + 1u64 >= args.len { fail CliError.BadArgs { message: "--pub requires a 64-char hex public key" } }
+            pub_hex = .Some(args[i + 1u64].clone())
+            i += 2u64
+            continue
+        }
+        if a == "--relay" {
+            if i + 1u64 >= args.len { fail CliError.BadArgs { message: "--relay requires a URL" } }
+            relay = args[i + 1u64].clone()
+            relay_set = true
+            i += 2u64
+            continue
+        }
+        if a == "--server" {
+            if i + 1u64 >= args.len { fail CliError.BadArgs { message: "--server requires a URL" } }
+            server = .Some(normalize_server_url(args[i + 1u64])?)
+            i += 2u64
+            continue
+        }
+        if a == "--stun" {
+            if i + 1u64 >= args.len { fail CliError.BadArgs { message: "--stun requires host:port" } }
+            stun = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if a == "--" {
+            i += 1u64
+            while i < args.len {
+                pos.push(args[i].clone())
+                i += 1u64
+            }
+            break
+        }
+        if a.starts_with("-") {
+            // Unpadded base64url pairing tokens can start with '-' (1/64) or '--' (1/4096).
+            if pos.len() == 1u64 && pos[0] == "join" && a.len() == p2p_pair.MP_TOKEN_LEN {
+                let b = try { p2p_pair.mp_parse_token(a)? } catch {
+                    _ => {
+                        let msg = if looks_like_token(a) { "unknown option (redacted)" } else { "unknown option: ${a}" }
+                        fail CliError.BadArgs { message: msg }
+                    }
+                }
+                std.mem.volatile_zero(mut b)
+            } else if looks_like_token(a) {
+                fail CliError.BadArgs { message: "unknown option (redacted)" }
+            } else {
+                fail CliError.BadArgs { message: "unknown option: ${a}" }
+            }
+        }
+        pos.push(a.clone())
+        i += 1u64
+    }
+
+    if want_version { return ParsedCli { state, cmd: CliCmd.Version { json } } }
+    if pos.is_empty() { return ParsedCli { state, cmd: CliCmd.Help } }
+    let sub = pos[0]
+    if sub == "help" { return ParsedCli { state, cmd: CliCmd.Help } }
+    if sub == "version" { return ParsedCli { state, cmd: CliCmd.Version { json } } }
+    if sub == "run" || sub == "serve" { return ParsedCli { state, cmd: CliCmd.Run { no_udp, stun } } }
+    if sub == "start" { return ParsedCli { state, cmd: CliCmd.Start { no_udp, stun } } }
+    if sub == "stop" { return ParsedCli { state, cmd: CliCmd.Stop } }
+    if sub == "status" { return ParsedCli { state, cmd: CliCmd.Status } }
+    if sub == "install" { return ParsedCli { state, cmd: CliCmd.Install } }
+    if sub == "uninstall" { return ParsedCli { state, cmd: CliCmd.Uninstall } }
+    if sub == "remove-server" {
+        if pub_hex is .None && name is .None && server is .None {
+            fail CliError.BadArgs { message: "remove-server requires --pub <64-hex>, --name <name>, or --server <url>" }
+        }
+        return ParsedCli {
+            state,
+            cmd: CliCmd.RemoveServer {
+                pub_hex,
+                name,
+                server,
+                reload,
+                json,
+            },
+        }
+    }
+    if sub == "join" {
+        if server is .Some(_) && relay_set {
+            fail CliError.BadArgs { message: "--server cannot be combined with --relay" }
+        }
+        let input: Option<str> = if pos.len() == 1u64 {
+            .None
+        } else if pos.len() == 2u64 {
+            .Some(pos[1].clone())
+        } else {
+            fail CliError.BadArgs { message: "join accepts at most one pairing code" }
+        }
+        return ParsedCli { state, cmd: CliCmd.Join { input, install, name, relay, server } }
+    }
+    if looks_like_token(sub) {
+        fail CliError.BadArgs { message: "unknown subcommand (redacted; did you mean `opencode-link join <code>`?)" }
+    }
+    fail CliError.BadArgs { message: "unknown subcommand: ${sub}" }
+}
+
+priv fn looks_like_token(s: str) -> bool {
+    if s.starts_with("ocjoin_") || s.contains("/pair#") || s.contains("/link#") {
+        return true
+    }
+    if s.len() != p2p_pair.MP_TOKEN_LEN { return false }
+    let has_token_char = false
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        let is_lower = c >= 97u8 && c <= 122u8
+        let is_upper = c >= 65u8 && c <= 90u8
+        let is_digit = c >= 48u8 && c <= 57u8
+        if !is_lower && !is_upper && !is_digit && c != 45u8 && c != 95u8 {
+            return false
+        }
+        if is_upper || is_digit || c == 95u8 {
+            has_token_char = true
+        }
+    }
+    if has_token_char { return true }
+    let res: Result<(), p2p_pair.PairErr> = try {
+        let b = p2p_pair.mp_parse_token(s)?
+        std.mem.volatile_zero(mut b)
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    res is .Ok(())
+}
+
+pub fn help_text() -> str {
+    "opencode-link ${worker_proto.WORKER_VERSION} (pure Blood + blood-p2p)\n\nUsage:\n  opencode-link [--state <dir>] <command>\n\nCommands:\n  join [<code>] [--install|--no-install] [--name <name>] [--relay <url> | --server <url>]\n  remove-server Remove a server (--pub <64-hex> | --name <name> | --server <url>) [--reload|--no-reload]\n  run|serve   Run daemon in foreground [--no-udp] [--stun <host:port>]\n  start       Start daemon in background [--no-udp] [--stun <host:port>]\n  stop        Stop running background daemon\n  status      Show pairing and service status\n  install     Install login background service\n  uninstall   Remove login background service\n  version     Print version (--json)\n"
+}

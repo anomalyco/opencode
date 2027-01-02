@@ -93,6 +93,7 @@ pub(crate) struct SourceSummary<'a> {
 #[derive(Clone, Copy)]
 pub(crate) struct SharedStampCells {
     pub(super) tabs: CellVer,
+    pub(super) pins: CellVer,
     pub(super) route: CellVer,
     pub(super) settings: CellVer,
     pub(super) new_worktree: CellVer,
@@ -254,6 +255,7 @@ pub(crate) trait ServerRuntimeHost {
     fn project_at(&self, dir: &str) -> Option<&Project>;
     fn has_open_tab_untracked(&self, server: &ServerKey, id: &str) -> bool;
     fn tabs_cell(&self) -> CellVer;
+    fn pins_cell(&self) -> CellVer;
     fn link_of(&self, server: &str) -> Link;
 
     // ── Session lookup & routing ──────────────────────────────────────────────

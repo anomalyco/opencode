@@ -147,7 +147,6 @@ pub(super) struct CacheKey {
     pub(super) source_id: u64,
     pub(super) version: u64,
     pub(super) edits: bool,
-    pub(super) script_diffs: bool,
     pub(super) flatten_cm: bool,
 }
 
@@ -159,14 +158,13 @@ fn sync_entry(
     change_since: &dyn Fn(u64) -> Option<(usize, usize)>,
 ) {
     let same_flags = entry.edits == key.edits
-        && entry.script_diffs == key.script_diffs
         && entry.flatten_cm == key.flatten_cm;
     if !(same_flags && entry.version == key.version && entry.same_shape(t)) {
         if same_flags {
             match change_since(entry.version) {
                 Some((0, usize::MAX)) if entry.same_shape(t) => entry.version = key.version,
                 Some((0, usize::MAX)) => {
-                    entry.reset(key.version, key.edits, key.script_diffs, key.flatten_cm, t);
+                    entry.reset(key.version, key.edits, key.flatten_cm, t);
                 }
                 Some((by, dirty))
                     if super::super::lru::prepend_matches(
@@ -186,10 +184,10 @@ fn sync_entry(
                 {
                     entry.invalidate_from(at, key.version, t);
                 }
-                _ => entry.reset(key.version, key.edits, key.script_diffs, key.flatten_cm, t),
+                _ => entry.reset(key.version, key.edits, key.flatten_cm, t),
             }
         } else {
-            entry.reset(key.version, key.edits, key.script_diffs, key.flatten_cm, t);
+            entry.reset(key.version, key.edits, key.flatten_cm, t);
         }
     }
 }
@@ -209,7 +207,7 @@ pub(super) fn with_entry<R>(
     super::super::lru::ensure_rest_hook();
     let entry = cache.insert_or_evict(
         OwnedSessionKey(key.source_id, t.session.clone()),
-        SessionCache::new(key.version, key.edits, key.script_diffs, key.flatten_cm, t),
+        SessionCache::new(key.version, key.edits, key.flatten_cm, t),
     );
     f(entry)
 }
@@ -221,10 +219,9 @@ pub(super) fn of(
     range: Range<usize>,
     group: bool,
     detail: &Detail,
-    script_diffs: bool,
     flatten_cm: bool,
 ) -> u64 {
-    let edits = script_diffs && detail.placement(Category::Edit) != Placement::Hidden;
+    let edits = detail.placement(Category::Edit) != Placement::Hidden;
     // Stop changes foreground ownership before any part changes. Keep this bit
     // outside the transcript cache; a closed step already hashes its completion.
     let executing = group
@@ -239,7 +236,6 @@ pub(super) fn of(
             source_id: s.transcript_source_id(),
             version,
             edits,
-            script_diffs,
             flatten_cm,
         };
         with_entry(
@@ -289,10 +285,9 @@ pub(super) fn detail_of(
     t: &Transcript,
     range: Range<usize>,
     detail: &Detail,
-    script_diffs: bool,
     flatten_cm: bool,
 ) -> u64 {
-    let edits = script_diffs && detail.placement(Category::Edit) != Placement::Hidden;
+    let edits = detail.placement(Category::Edit) != Placement::Hidden;
     let Some(version) = s.transcript_version(&t.session) else {
         let mut h = DefaultHasher::new();
         range.len().hash(&mut h);
@@ -306,7 +301,6 @@ pub(super) fn detail_of(
             source_id: s.transcript_source_id(),
             version,
             edits,
-            script_diffs,
             flatten_cm,
         };
         with_entry(
@@ -472,7 +466,7 @@ pub(super) fn calls_aux_stamp(s: &dyn Host, session: &str, steps: &[Step<'_>]) -
         if let Some(t) = st.tool_ref() {
             s.tool_row_action_version(t.id).hash(&mut h);
             s.job_stamp(t.name, t.payload).hash(&mut h);
-            has_images |= !t.files.is_empty();
+            has_images |= crate::images::shows_tool(t.name, t.payload, t.files);
             if t.name == "shell" || t.name == "bash" {
                 let call = crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload);
                 if let Some((id, _)) = crate::tools::shell_follow(&call, |_| false) {
@@ -518,7 +512,6 @@ pub(super) fn events_tile_stamp(
     open: bool,
     locs: &[turns::Loc],
     messages: &[Message],
-    script_diffs: bool,
 ) -> Option<u64> {
     let mut h = DefaultHasher::new();
     let expanded = s.expanded();
@@ -530,7 +523,7 @@ pub(super) fn events_tile_stamp(
     if open || any_sub {
         s.copied_stamp().hash(&mut h);
     }
-    if let Some(steps) = steps_from_locs(locs, messages, script_diffs) {
+    if let Some(steps) = steps_from_locs(locs, messages) {
         let is_solo =
             s.timeline_tiles() && crate::timeline::steps_render_solo(&steps, row_key.contains(":events:"));
         let sub_prefix = if is_solo { ":solo:" } else { ":item-" };

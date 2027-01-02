@@ -218,11 +218,11 @@ fn json_response(status: u16, body: Value) -> Result<HttpResponse, TransportErro
     let bytes = Bytes::from(serde_json::to_vec(&body).unwrap());
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), "application/json".into());
-    Ok(HttpResponse {
+    Ok(HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::iter(vec![Ok(bytes)])),
-    })
+        Box::pin(futures_util::stream::iter(vec![Ok(bytes)])),
+    ))
 }
 
 fn raw_response(
@@ -232,11 +232,11 @@ fn raw_response(
 ) -> Result<HttpResponse, TransportError> {
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), content_type.into());
-    Ok(HttpResponse {
+    Ok(HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(body))])),
-    })
+        Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(body))])),
+    ))
 }
 
 fn parse_req_body(req: &HttpRequest) -> Value {
@@ -679,15 +679,13 @@ async fn sends_lone_input_object_as_system_one_state_and_maps_boolean_choices_ba
     }
     assert_eq!(
         response.usage,
-        Some(Usage {
-            input_tokens: Some(10),
-            output_tokens: Some(2),
-            total_tokens: Some(12),
-            cost: Some(UsageCost {
-                usd: 0.0004,
-                source: UsageCostSource::Provider,
-            }),
-            ..Default::default()
+        Some({
+            let mut v = Usage::default();
+            v.input_tokens = Some(10);
+            v.output_tokens = Some(2);
+            v.total_tokens = Some(12);
+            v.cost = Some(UsageCost::new(0.0004, UsageCostSource::Provider));
+            v
         })
     );
     assert_eq!(
@@ -1080,11 +1078,11 @@ async fn decides_through_openai_decisions() {
                 ],
                 unit_questions(),
             )
-            .native(opencode_ai::providers::openai::OpenAiDecisionOptions {
-                safety_identifier: Some("user-1".into()),
-                prompt_cache_key: Some("support-v1".into()),
-                ..Default::default()
-            }),
+            .native(
+                opencode_ai::providers::openai::OpenAiDecisionOptions::new()
+                    .safety_identifier("user-1")
+                    .prompt_cache_key("support-v1"),
+            ),
         )
         .await
         .unwrap();
@@ -1278,9 +1276,10 @@ async fn decides_through_google_decisions_with_every_media_kind() {
                 ],
                 qs,
             )
-            .native(opencode_ai::providers::google::GoogleDecisionOptions {
-                media_resolution: Some("low".into()),
-            })
+            .native(
+                opencode_ai::providers::google::GoogleDecisionOptions::new()
+                    .media_resolution("low"),
+            )
             .http(HttpOptions::default().body(json!({ "labels": { "team": "support" } }))),
         )
         .await
@@ -1289,11 +1288,12 @@ async fn decides_through_google_decisions_with_every_media_kind() {
     assert_eq!(response.answers, expected_unit_answers());
     assert_eq!(
         response.usage,
-        Some(Usage {
-            input_tokens: Some(147),
-            output_tokens: Some(0),
-            total_tokens: Some(147),
-            ..Default::default()
+        Some({
+            let mut v = Usage::default();
+            v.input_tokens = Some(147);
+            v.output_tokens = Some(0);
+            v.total_tokens = Some(147);
+            v
         })
     );
     assert_eq!(
@@ -1343,9 +1343,10 @@ async fn sends_ultra_high_resolution_to_google_decisions_images_but_not_video() 
                     "Does the clip match the image?",
                 )],
             )
-            .native(opencode_ai::providers::google::GoogleDecisionOptions {
-                media_resolution: Some("ultra_high".into()),
-            }),
+            .native(
+                opencode_ai::providers::google::GoogleDecisionOptions::new()
+                    .media_resolution("ultra_high"),
+            ),
         )
         .await
         .unwrap();
@@ -1955,10 +1956,9 @@ async fn enforces_fake_clock_headers_timeout_on_decide() {
                 "hi",
                 [DecisionQuestion::predicate("ok", "OK?")],
             )
-            .http(HttpOptions::default().timeout(TimeoutOptions {
-                headers: Some(Timeout::Duration(Duration::from_millis(25))),
-                ..Default::default()
-            })),
+            .http(HttpOptions::default().timeout(
+                TimeoutOptions::new().headers(Timeout::Duration(Duration::from_millis(25))),
+            )),
         )
         .await
         .unwrap_err();

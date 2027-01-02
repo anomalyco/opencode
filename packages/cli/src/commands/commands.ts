@@ -70,6 +70,27 @@ const LoginParams = {
   ),
 }
 
+const LinkParams = {
+  name: Flag.String("name").pipe(
+    Flag.withDescription("Add a worker device with this name and print only its one-time code"),
+    Flag.optional,
+  ),
+  url: serverURLFlag("Use an external HTTP(S) server URL in pairing URLs"),
+  remote: Flag.Boolean("remote").pipe(
+    Flag.withDescription(
+      "Link through the OpenTunnel remote address, enabling remote access if needed (exposes the server to the internet)",
+    ),
+    Flag.withDefault(false),
+  ),
+  yes: Flag.Boolean("yes").pipe(
+    Flag.withAlias("y"),
+    Flag.withDescription(
+      "Accept exposing the server to the internet when --remote enables remote access for the first time (required without an interactive terminal)",
+    ),
+    Flag.withDefault(false),
+  ),
+}
+
 const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME : "opencode", {
   description: "OpenCode command line interface",
   params: {
@@ -187,11 +208,11 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       ],
     }),
     Spec.make("auth", {
-      description: "manage integrations and credentials",
+      description: "Manage integrations and credentials",
       globalFlags: ServerFlags,
       commands: [
         Spec.make("list", {
-          description: "list integrations and credentials",
+          description: "List integrations and credentials",
           params: {
             format: Flag.Literals("format", ["default", "json"]).pipe(
               Flag.withDescription("Output format"),
@@ -200,11 +221,11 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           },
         }),
         Spec.make("login", {
-          description: "connect an integration",
+          description: "Connect an integration",
           params: LoginParams,
         }),
         Spec.make("logout", {
-          description: "log out of a saved account",
+          description: "Log out of a saved account",
           params: {
             target: Argument.String("target").pipe(
               Argument.withDescription("Integration ID or name"),
@@ -217,7 +238,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           },
         }),
         Spec.make("export", {
-          description: "print stored credentials, including secrets, as JSON",
+          description: "Print stored credentials, including secrets, as JSON",
           params: {
             target: Argument.String("target").pipe(
               Argument.withDescription("Integration ID or name (exports every integration when omitted)"),
@@ -226,7 +247,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           },
         }),
         Spec.make("import", {
-          description: "import credentials exported by auth export",
+          description: "Import credentials exported by auth export",
           params: {
             file: Argument.String("file").pipe(
               Argument.withDescription("JSON file to import (reads stdin when omitted)"),
@@ -235,7 +256,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           },
         }),
         Spec.make("switch", {
-          description: "switch the active account for an integration",
+          description: "Switch the active account for an integration",
           params: {
             target: Argument.String("target").pipe(
               Argument.withDescription("Integration ID or name"),
@@ -564,47 +585,21 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       description: "Reload configuration",
       globalFlags: ServerFlags,
     }),
-    Spec.make("machine", {
-      description: "Manage remote machines",
+    Spec.make("link", {
+      description: "Link a device or manage linked devices",
       globalFlags: ServerFlags,
+      params: LinkParams,
       commands: [
-        Spec.make("add", {
-          description: "Add a machine and print a one-time join string",
-          params: {
-            name: Argument.String("name").pipe(Argument.withDescription("Name of the machine")),
-            url: serverURLFlag("Use an external HTTP(S) server URL in the join string"),
-            replace: Flag.Boolean("replace").pipe(
-              Flag.withDescription("Replace the key of an already-paired machine"),
-              Flag.withDefault(false),
-            ),
-          },
-        }),
         Spec.make("list", {
-          description: "List machines",
+          description: "List linked devices",
         }),
         Spec.make("remove", {
-          description: "Remove a machine",
+          description: "Remove a linked device",
           params: {
-            name: Argument.String("name").pipe(Argument.withDescription("Name of the machine")),
-          },
-        }),
-        Spec.make("update", {
-          description: "Update a machine's worker",
-          params: {
-            name: Argument.String("name").pipe(Argument.withDescription("Name of the machine"), Argument.optional),
-            all: Flag.Boolean("all").pipe(Flag.withDescription("Update every online machine"), Flag.withDefault(false)),
-            to: Flag.String("to").pipe(
-              Flag.withDescription(
-                "Worker version to update to, such as 0.2.0 (default: the one this server recommends)",
-              ),
-              Flag.optional,
-            ),
-            force: Flag.Boolean("force").pipe(
-              Flag.withDescription("Stop running commands and port forwards instead of waiting for them"),
-              Flag.withDefault(false),
-            ),
-            wait: Flag.Boolean("wait").pipe(
-              Flag.withDescription("Wait until each machine reconnects on the new version"),
+            id: Argument.String("id").pipe(Argument.withDescription("ID of the device to remove")),
+            yes: Flag.Boolean("yes").pipe(
+              Flag.withAlias("y"),
+              Flag.withDescription("Skip the confirmation prompt"),
               Flag.withDefault(false),
             ),
           },
@@ -612,23 +607,10 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       ],
     }),
     Spec.make("pair", {
-      description: "Print one-time links to connect a browser or app",
-      params: {
-        url: serverURLFlag("Use an external HTTP(S) server URL in pairing links"),
-        remote: Flag.Boolean("remote").pipe(
-          Flag.withDescription(
-            "Pair through the OpenTunnel remote address, enabling remote access if needed (exposes the server to the internet)",
-          ),
-          Flag.withDefault(false),
-        ),
-        yes: Flag.Boolean("yes").pipe(
-          Flag.withAlias("y"),
-          Flag.withDescription(
-            "Accept exposing the server to the internet when --remote enables remote access for the first time (required without an interactive terminal)",
-          ),
-          Flag.withDefault(false),
-        ),
-      },
+      description: "Link a device (deprecated alias for link)",
+      hidden: true,
+      globalFlags: ServerFlags,
+      params: LinkParams,
     }),
     Spec.make("serve", {
       description: "Start the v2 API and web server",

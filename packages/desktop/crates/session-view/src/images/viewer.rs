@@ -352,7 +352,7 @@ fn push_attachments<'a>(
 fn find_tool_files<'a>(
     messages: &'a [opencode_kit::model::Message],
     tool_id: &str,
-) -> Option<&'a [Attachment]> {
+) -> Option<std::borrow::Cow<'a, [Attachment]>> {
     messages.iter().find_map(|m| {
         let step = match m {
             opencode_kit::model::Message::Assistant(a) => Some(a),
@@ -360,7 +360,9 @@ fn find_tool_files<'a>(
             _ => None,
         };
         step?.parts.iter().find_map(|part| match part {
-            opencode_kit::model::Part::Tool(t) if &*t.id == tool_id => Some(t.files()),
+            opencode_kit::model::Part::Tool(t) if &*t.id == tool_id => {
+                Some(super::shown_tool_files(&t.name, &t.payload, t.files()))
+            }
             _ => None,
         })
     })

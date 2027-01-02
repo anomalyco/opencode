@@ -22,8 +22,9 @@ use super::BrowseHost;
 use super::relay::global_hub;
 use crate::host::BrowserSurfaceHost;
 use crate::preview::{
-    PreviewTarget, browser_session_directory_for, resolve_preview_target_for,
-    resolve_workspace_file_target_with_suffix, session_server_is_local_for,
+    PreviewTarget, browser_session_directory_for, can_navigate_preview_in_place, home_dir_opt,
+    resolve_preview_target_for, resolve_workspace_file_target_with_suffix,
+    session_server_is_local_for,
 };
 
 const REOPEN_PROBE_INTERVAL: Duration = Duration::from_millis(50);
@@ -31,6 +32,31 @@ const REOPEN_PROBE_INTERVAL: Duration = Duration::from_millis(50);
 pub(super) enum ClassifiedNav {
     Web(String),
     Preview { display_url: String, spec: PreviewSpec },
+}
+
+/// Navigates an already-open, healthy preview tab in place when `spec` stays inside its current
+/// grant, preserving back/forward history. Returns the engine `request_id` when dispatched.
+pub(super) fn try_navigate_preview_in_place(
+    app: &mut dyn BrowseHost,
+    tab_id: u64,
+    hibernated: bool,
+    spec: &PreviewSpec,
+) -> Option<u64> {
+    if hibernated || app.use_mock_browser() {
+        return None;
+    }
+    let home = home_dir_opt(app);
+    let ok = app.browser_untracked().host.tab(tab_id).is_some_and(|t| {
+        t.has_engine_tab()
+            && t.engine_confirmed()
+            && t.refusal.is_none()
+            && t.load_error.is_none()
+            && t.preview_spec.as_ref().is_some_and(|cur| can_navigate_preview_in_place(cur, spec, home))
+    });
+    if !ok {
+        return None;
+    }
+    app.browser_mut().host.navigate_preview_in_place(tab_id, spec.clone()).ok()
 }
 
 /// Root-session CDP domains enabled by `browse-cdp` on an owned tab, replayed after a
@@ -696,15 +722,30 @@ impl BeyondViewportShot {
         let hub = global_hub();
         match res {
             Ok(val) => hub.reply_ok(rpc_id, val),
-            Err(err) => {
-                let msg = err
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| err.to_string());
-                hub.reply_err(rpc_id, "protocol", &msg);
-            }
+            Err(err) => hub.reply_err(rpc_id, "protocol", &cdp_error_message(&err)),
         }
         true
     }
+}
+
+/// Extracts a CDP error message and maps `frame_authority`'s evicted-handle errors to Chromium's
+/// standard stale CDP text so `browse-cdp` drops cached worlds/refs and retries after a reload.
+pub(super) fn cdp_error_message(err: &Value) -> std::borrow::Cow<'_, str> {
+    let raw = match err.get("message").and_then(Value::as_str).or_else(|| err.as_str()) {
+        Some(s) => s,
+        None => return std::borrow::Cow::Owned(err.to_string()),
+    };
+    let mapped = match raw {
+        "TypedCdpCall objectId was not produced by an engine-verified call."
+        | "TypedCdpCall objectId was not produced by an engine-verified DOM.resolveNode."
+        | "TypedCdpCall argument objectId was not produced by an engine-verified call." => {
+            "Could not find object with given id"
+        }
+        "TypedCdpCall contextId is not an engine-verified execution context."
+        | "TypedCdpCall executionContextId is not an engine-verified execution context." => {
+            "Cannot find context with specified id"
+        }
+        other => other,
+    };
+    std::borrow::Cow::Borrowed(mapped)
 }

@@ -127,7 +127,7 @@ pub struct Loc {
 }
 
 impl Loc {
-    pub fn step<'a>(self, messages: &'a [opencode_kit::model::Message], script_diffs: bool) -> Option<Step<'a>> {
+    pub fn step<'a>(self, messages: &'a [opencode_kit::model::Message]) -> Option<Step<'a>> {
         use opencode_kit::model::Message;
         let m = messages.get(self.entry as usize)?;
         if self.kind == LocKind::Notice {
@@ -148,10 +148,10 @@ impl Loc {
                 Step::Change { msg: &a.id, script: &t.id, index: idx as usize, file: rules::script_change_summary_at(&t.name, &t.status, t.payload.summary(), idx as usize)?, payload: &t.payload }
             }
             (Part::Tool(t), LocKind::FlattenedCall(idx)) => {
-                Step::Synthetic(codemode::resolve_shared_part(&t.id, &t.status, &t.payload, t.files(), Some(idx), script_diffs)?)
+                Step::Synthetic(codemode::resolve_shared_part(&t.id, &t.status, &t.payload, t.files(), Some(idx))?)
             }
             (Part::Tool(t), LocKind::FlattenedError) => {
-                Step::Synthetic(codemode::resolve_shared_part(&t.id, &t.status, &t.payload, t.files(), None, script_diffs)?)
+                Step::Synthetic(codemode::resolve_shared_part(&t.id, &t.status, &t.payload, t.files(), None)?)
             }
             (Part::Tool(t), _) => Step::Tool { id: &t.id, name: &t.name, status: &t.status, files: t.files(), payload: &t.payload },
             _ => return None,
@@ -410,21 +410,20 @@ fn launched(group: &[Step], e: &events::Event) -> bool {
 /// A turn's `entries` as rows, by `detail`. `live`: the last step is still streaming. A block's
 /// `msg` is its entry's index.
 pub fn fold_with<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail) -> Vec<Block<'a>> {
-    fold_with_flags(("", 0), entries, live, detail, false, false)
+    fold_with_flags(("", 0), entries, live, detail, false)
 }
 
-/// Like [`fold_with`], scoped to `(session, entry_base)` and gated by `script_diffs` (the server's
-/// `full_codemode` flag, `opencode#66509`) and `flatten_code_mode` (`opencode#67515`): with
-/// `flatten_code_mode`, scripts flatten into native rows while `script_diffs` keeps script file diff cards active.
+/// Like [`fold_with`], scoped to `(session, entry_base)` and gated by `flatten_code_mode`
+/// (`opencode#67515`): with `flatten_code_mode`, scripts flatten into native rows while script
+/// file diff cards remain active.
 pub fn fold_with_flags<'a>(
     scope: (&str, usize),
     entries: &[Entry<'a>],
     live: bool,
     detail: &Detail,
-    script_diffs: bool,
     flatten_code_mode: bool,
 ) -> Vec<Block<'a>> {
-    fold_turn(scope, entries, Phase::of(entries, live, false), detail, script_diffs, flatten_code_mode)
+    fold_turn(scope, entries, Phase::of(entries, live, false), detail, flatten_code_mode)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -445,10 +444,10 @@ fn aborted(entries: &[Entry]) -> bool {
 
 pub(crate) fn fold_turn<'a>(
     scope: (&str, usize), entries: &[Entry<'a>], phase: Phase, detail: &Detail,
-    script_diffs: bool, flatten_code_mode: bool,
+    flatten_code_mode: bool,
 ) -> Vec<Block<'a>> {
     let live = phase == Phase::Live;
-    let execute_block = script_diffs && !flatten_code_mode;
+    let execute_block = !flatten_code_mode;
     let commentary = commentary(entries, phase == Phase::Settled);
     let mut acc = GroupAccum::new(scope, detail);
     let last = entries.iter().rposition(|e| matches!(e, Entry::Step(_)));
@@ -566,7 +565,7 @@ pub(crate) fn fold_turn<'a>(
                 }
                 Part::Tool(t) => {
                     let (id, name, status, files, payload) = (&*t.id, t.name.as_str(), &t.status, t.files(), &t.payload);
-                    if name == "execute" && let Some(flat_parts) = codemode::shared_execute_parts(id, status, payload, files, script_diffs, execute_block) {
+                    if name == "execute" && let Some(flat_parts) = codemode::shared_execute_parts(id, status, payload, files, execute_block) {
                         ends_on_thought = false;
                         for p in flat_parts.iter() {
                             let loc_kind = p.id.rsplit_once(":call:").and_then(|(_, s)| s.parse().ok())
@@ -575,7 +574,7 @@ pub(crate) fn fold_turn<'a>(
                             let seed = flat_parts.get(1).filter(|_| loc_kind == LocKind::FlattenedError).map(|call| call.id.as_str());
                             acc.place_tool((mi, pi), Step::Synthetic(p.clone()), loc_kind, seed);
                         }
-                        if script_diffs { acc.place_changes((mi, pi), (&a.id, id, name, status, payload)); }
+                        acc.place_changes((mi, pi), (&a.id, id, name, status, payload));
                         continue;
                     }
                     let sum = payload.summary();
@@ -588,7 +587,7 @@ pub(crate) fn fold_turn<'a>(
                         {
                             acc.key = Some(prefixed_step_key("c-", id, scope, Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct }));
                         }
-                        if script_diffs { acc.place_changes((mi, pi), (&a.id, id, name, status, payload)); }
+                        acc.place_changes((mi, pi), (&a.id, id, name, status, payload));
                         continue;
                     }
                     ends_on_thought = false;
@@ -600,7 +599,7 @@ pub(crate) fn fold_turn<'a>(
                         continue;
                     }
                     acc.place_tool((mi, pi), Step::Tool { id, name, status, files, payload }, LocKind::Direct, None);
-                    if script_diffs { acc.place_changes((mi, pi), (&a.id, id, name, status, payload)); }
+                    acc.place_changes((mi, pi), (&a.id, id, name, status, payload));
                 }
             }
         }
@@ -736,6 +735,11 @@ pub fn tool_title(name: &str) -> &str {
         "patch" | "apply_patch" => t!("ui.tool.patch"),
         "question" => t!("ui.tool.questions"),
         "skill" => t!("ui.tool.skill"),
+        "generate_text" => t!("rune.generateTool.text"),
+        "generate_image" => t!("rune.mediaTool.image"),
+        "generate_video" => t!("rune.mediaTool.video"),
+        "generate_speech" => t!("rune.mediaTool.speech"),
+        "classify" => t!("rune.classifyTool.title"),
         _ => name,
     }
 }
@@ -759,12 +763,11 @@ fn call<'a>(st: &'a Step<'a>) -> Option<crate::tools::Call<'a>> {
     Some(crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload))
 }
 
-/// Plain read sharing a line (`facts.ts:220-225`, `opencode#67341`): not failed, not image, no loaded instructions, not repeated.
+/// Plain read sharing a line (`facts.ts:220-225`, `opencode#67341`): not failed, no loaded instructions, not repeated.
 fn grouped_read(st: &Step) -> bool {
     let Some(t) = st.tool_ref().filter(|t| t.name == "read") else { return false };
     let sum = t.summary();
-    let image = crate::images::shows(t.files) || sum.input.path().is_some_and(crate::media::parse::has_image_suffix);
-    *t.status != ToolStatus::Error && !image && sum.loaded().is_empty() && sum.repeat_count().is_none()
+    *t.status != ToolStatus::Error && sum.loaded().is_empty() && sum.repeat_count().is_none()
 }
 
 /// An edit, write or patch that didn't fail: it joins the file card of the steps beside it.
