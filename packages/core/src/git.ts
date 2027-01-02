@@ -661,6 +661,32 @@ const layer = Layer.effect(
         : []
       const skip = new Set(skipped)
       const added = candidates.filter((item) => !excluded.has(item) && !skip.has(item))
+      // Git cannot open sockets or devices (a Windows AF_UNIX socket lists as a file, and even
+      // statting it is permission-denied there); one such path aborts the whole update-index
+      // call, so positively identified special files are left out. Paths that no longer stat
+      // are kept: tracked deletions still need recording.
+      const special = new Set(
+        (
+          yield* Effect.forEach(
+            added,
+            (item) =>
+              fs.stat(path.join(input.repository.worktree, item)).pipe(
+                Effect.map((info) =>
+                  info.type === "File" || info.type === "Directory" || info.type === "SymbolicLink"
+                    ? undefined
+                    : item,
+                ),
+                Effect.catchIf(
+                  (error) => FSUtil.isAccessDenied(error),
+                  () => Effect.succeed(item),
+                ),
+                Effect.orElseSucceed(() => undefined),
+              ),
+            { concurrency: 8 },
+          )
+        ).filter((item): item is RelativePath => item !== undefined),
+      )
+      const writable = added.filter((item) => !special.has(item))
       // Untracked paths are not in the index, so only tracked paths that are now ignored need removing.
       const removed = input.changes.tracked.filter((item) => excluded.has(item))
       // update-index takes literal paths, so large lists avoid add's quadratic pathspec matching.
@@ -679,13 +705,13 @@ const layer = Layer.effect(
             .pipe(Effect.map((found) => (found ? item : undefined))),
         { concurrency: 8 },
       )).filter((item): item is RelativePath => item !== undefined)
-      if (added.length)
+      if (writable.length)
         yield* retryConcurrentObjectWrite(
           repositoryOperation(
             "refresh",
             input.repository,
             ["update-index", "--add", "--remove", "--replace", "-z", "--stdin"],
-            { stdin: [...added, ...embedded].join("\0") + "\0", index: input.index },
+            { stdin: [...writable, ...embedded].join("\0") + "\0", index: input.index },
           ),
         )
       return { skipped }
