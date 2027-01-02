@@ -50,6 +50,27 @@ test("returns to the MCP server list after OAuth completes", async () => {
   }
 })
 
+test("signs in again with the saved account of an MCP server requiring authentication", async () => {
+  using _openSpy = spyOn(Open, "openUrl").mockResolvedValue(undefined as never)
+  const fixture = await renderMcp({ complete: true, account: "work" })
+
+  try {
+    await fixture.app.waitForFrame((frame) => frame.includes("Sign in required"))
+    fixture.app.mockInput.pressEnter()
+    await fixture.app.waitForFrame((frame) => /work +Sign in required/.test(frame))
+    fixture.app.mockInput.pressArrow("down")
+    fixture.app.mockInput.pressEnter()
+    await fixture.app.waitForFrame((frame) => frame.includes("Waiting for authorization"))
+    expect(fixture.oauthBody).toMatchObject({ label: "work" })
+    expect(fixture.removed).toEqual([])
+
+    await fixture.app.waitForFrame((frame) => frame.includes("MCP servers"))
+    expect(fixture.removed).toEqual(["/api/credential/cred_saved"])
+  } finally {
+    fixture.app.renderer.destroy()
+  }
+})
+
 test("opens an investigation draft for a failed MCP server at its originating location", async () => {
   const location = { directory: "/projects/example", workspaceID: "workspace_example" }
   const fixture = await renderMcp({ failed: true, location })
@@ -81,14 +102,17 @@ test("opens an investigation draft for a failed MCP server at its originating lo
 async function renderMcp(options?: {
   failed?: boolean
   complete?: boolean
+  account?: string
   location?: { directory: string; workspaceID?: string }
 }) {
   const events = createEventStream()
   let oauth = 0
   let connect = 0
   let polls = 0
+  let oauthBody: unknown
+  const removed: string[] = []
   let route!: ReturnType<typeof useRoute>
-  const calls = createFetch((url, request) => {
+  const calls = createFetch(async (url, request) => {
     const location = {
       ...(options?.location ?? { directory: process.cwd() }),
       project: { id: "proj_test", directory: process.cwd(), canonical: process.cwd() },
@@ -115,12 +139,15 @@ async function renderMcp(options?: {
             id: "mcp_linear",
             name: "linear",
             methods: [{ type: "oauth", id: "mcp_linear", label: "linear" }],
-            connections: [],
+            connections: options?.account
+              ? [{ type: "credential", id: "cred_saved", label: options.account, method: "oauth" }]
+              : [],
           },
         ],
       })
     if (url.pathname === "/api/integration/mcp_linear/connect/oauth" && request.method === "POST") {
       oauth++
+      oauthBody = await request.json()
       return json({
         location,
         data: {
@@ -135,6 +162,10 @@ async function renderMcp(options?: {
       if (request.method === "DELETE") return new Response(null, { status: 204 })
       polls++
       return json({ location, data: { status: options?.complete && polls > 1 ? "complete" : "pending" } })
+    }
+    if (url.pathname.startsWith("/api/credential/") && request.method === "DELETE") {
+      removed.push(url.pathname)
+      return new Response(null, { status: 204 })
     }
     if (url.pathname === "/api/experimental/mcp/linear/connect" && request.method === "POST") {
       connect++
@@ -189,6 +220,10 @@ async function renderMcp(options?: {
     app,
     get route() {
       return route
+    },
+    removed,
+    get oauthBody() {
+      return oauthBody
     },
     get oauth() {
       return oauth
