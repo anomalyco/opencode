@@ -5,6 +5,7 @@ import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { isRecord } from "@opencode/util/record"
 import { McpResilience } from "@opencode/core/mcp/resilience"
 import { Deferred, Effect, Fiber, Layer } from "effect"
+import { FetchHttpClient } from "effect/http"
 import { TestClock } from "effect/testing"
 import { fakeStdio } from "./fixture/fake-stdio"
 import { tmpdirScoped } from "../fixture/tmpdir"
@@ -440,6 +441,43 @@ describe("MCP reconnect", () => {
       expect(catalog.resources.length).toBeGreaterThan(0)
       expect(yield* place.status("fixture")).toEqual({ status: "connected" })
       expect(server.seen.initializations).toBe(2)
+    }),
+  )
+
+  it.effect("revives a pooled remote server after a Bun startup outage without poisoning the pool", () =>
+    Effect.gen(function* () {
+      const state = { down: true }
+      const flaky: typeof fetch = Object.assign(
+        (...args: Parameters<typeof fetch>) =>
+          state.down
+            ? Promise.reject(
+                Object.assign(new Error("Unable to connect. Is the computer able to access the url?"), {
+                  code: "ConnectionRefused",
+                }),
+              )
+            : fetch(...args),
+        { preconnect: fetch.preconnect },
+      )
+      yield* Effect.gen(function* () {
+        const server = yield* serve({ era: "modern" })
+        const places = yield* world
+        const shared = remote(server.url, { pool: true })
+        const firstPlace = yield* places.open({ directory: DIRECTORIES[0], servers: { fixture: shared } })
+        yield* drain
+        expect((yield* firstPlace.settled("fixture")).status).toBe("failed")
+        expect(yield* firstPlace.mcp.tools()).toEqual([])
+
+        state.down = false
+        yield* TestClock.adjust("2 seconds")
+        yield* firstPlace.mcpTool.flush
+        yield* until("the revived remote server", firstPlace.status("fixture"), (status) => status?.status === "connected")
+        expect((yield* firstPlace.mcp.tools()).map((tool) => tool.name)).toContain("echo")
+
+        const secondPlace = yield* places.open({ directory: DIRECTORIES[1], servers: { fixture: shared } })
+        expect(yield* secondPlace.settled("fixture")).toEqual({ status: "connected" })
+        expect((yield* secondPlace.mcp.tools()).map((tool) => tool.name)).toContain("echo")
+        expect(server.seen.lists).toBe(1)
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, flaky))
     }),
   )
 })
