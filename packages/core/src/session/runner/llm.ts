@@ -42,6 +42,7 @@ import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
+import { SessionSide } from "../side.js"
 
 const MAX_MEDIA_RECOVERIES = 4
 
@@ -53,6 +54,9 @@ const CONTINUE_AFTER_OUTPUT_LIMIT =
 
 const CONTINUE_AFTER_EMPTY_RESPONSE =
   "Your previous response had no visible output. Continue and produce a visible response."
+
+const CONTINUE_AFTER_RELOAD =
+  "The location reloaded while you were working. The user did not stop the turn or reject the tool use. Continue from where you left off without repeating completed work."
 
 const hasVisibleAssistantOutput = (message: SessionMessage.Assistant) =>
   message.content.some((part) => part.type === "tool" || (part.type === "text" && part.text.trim() !== ""))
@@ -179,6 +183,7 @@ const layer = Layer.effect(
                         model,
                         initial: history.initial,
                         messages: history.messages,
+                        messageSeqs: history.messageSeqs,
                       },
                     })
                     if (result.status === "completed") mediaLimits.clearSession(sessionID)
@@ -355,10 +360,10 @@ const layer = Layer.effect(
         const transcript = SessionModelRequest.baseTranscript({
           agent: loaded.agent.info,
           model: loaded.model,
-          tools: loaded.tools,
           initial: loaded.initial,
           messages: loaded.messages,
           attachmentPaths: loaded.attachmentPaths,
+          ...(loaded.added ? { added: { tools: loaded.added, at: SessionSide.ownStart(loaded.messages) } } : {}),
         })
         const prepared = yield* context.request
           .primary({
@@ -366,6 +371,7 @@ const layer = Layer.effect(
             agent: loaded.agent.id,
             model: loaded.model,
             tools: loaded.tools,
+            added: loaded.added,
             system: transcript.system,
             messages: stepLimitReached
               ? [
@@ -377,6 +383,7 @@ const layer = Layer.effect(
                   ),
                 ]
               : transcript.messages,
+            messageSeqs: loaded.messageSeqs,
             webSocket: "session",
             inputTokens: estimate,
           })
@@ -398,8 +405,7 @@ const layer = Layer.effect(
             isLocationClosed: lifecycle.isClosed,
             interruption,
             stopReason,
-            // Flag off sees exactly the daemon ticket, as on dev.
-            handoffPrepared: () => pty.handoffPrepared() || (flags.current().full_codemode.enabled && handoff.active()),
+            handoffPrepared: () => pty.handoffPrepared() || handoff.active(),
             sessionID,
             assistantMessageID,
             agent: loaded.agent.id,
@@ -411,6 +417,7 @@ const layer = Layer.effect(
             },
             ...(endsTurnTool === undefined ? {} : { endsTurnTool }),
             ...(stepLimitReached ? { lastStep: true } : {}),
+            hasBackgroundWork: (yield* SessionBackground.outstanding(jobs, store, sessionID)).length > 0,
             retryAttempt,
             retry: (cause, error, proposed) =>
               retry.decide({
@@ -452,11 +459,29 @@ const layer = Layer.effect(
         const completed = yield* SessionStep.Outcome.$match(outcome, {
           Completed: Effect.fnUntraced(function* (outcome) {
             // The Session is about to go idle, which leaves the background summary time to finish.
-            if (!outcome.needsContinuation)
+            if (!outcome.needsContinuation && loaded.model.compaction?.type !== "native")
               yield* compaction.precompute(
-                store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
+                // Reuse the warm runner history cache (evicted on drain exit) instead of reloading from SQLite,
+                // and refresh attachmentPaths so newly decoded FileAttachment instances stay mapped.
+                SessionHistory.entriesForRunner(db, sessionID, undefined, loaded.model).pipe(
+                  Effect.flatMap(({ entries }) => {
+                    const messages = entries.map((entry) => entry.message)
+                    return context
+                      .attachmentPaths(messages)
+                      .pipe(Effect.map((attachmentPaths) => ({ ...loaded, messages, attachmentPaths })))
+                  }),
+                ),
               )
             return outcome.needsContinuation
+          }),
+          Reloaded: Effect.fn("SessionRunner.continueReload")(function* () {
+            yield* bus.publish(SessionEvent.Synthetic, {
+              sessionID,
+              text: CONTINUE_AFTER_RELOAD,
+              description: "Continuing after reload",
+              metadata: { notice: "reload" },
+            })
+            return true
           }),
           Retry: Effect.fnUntraced(function* (outcome) {
             retryAttempt = outcome.decision.attempt
@@ -515,7 +540,9 @@ const layer = Layer.effect(
               recent.length === 3 &&
               recent.every(
                 (message) =>
-                  message.type === "assistant" && message.finish === "stop" && !hasVisibleAssistantOutput(message),
+                  message.type === "assistant" &&
+                  (message.finish === "stop" || message.finish === "tool-calls") &&
+                  !hasVisibleAssistantOutput(message),
               )
             if (exhausted)
               return yield* new StepFailedError({
@@ -604,7 +631,15 @@ const layer = Layer.effect(
     })
 
     return Service.of({
-      drain: (input) => drain(input).pipe(Effect.annotateSpans("session.id", input.sessionID)),
+      drain: (input) =>
+        drain(input).pipe(
+          // Stopping the Session stops its background summary too, which would otherwise keep retrying the provider.
+          Effect.onInterrupt(() =>
+            input.interruption?.() === "user" ? compaction.cancel(input.sessionID) : Effect.void,
+          ),
+          Effect.ensuring(SessionHistory.evict(db, input.sessionID)),
+          Effect.annotateSpans("session.id", input.sessionID),
+        ),
     })
   }),
 )

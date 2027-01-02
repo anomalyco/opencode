@@ -24,6 +24,7 @@ rune-theme-opencode.workspace = true
 serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
 rustc-hash = "2"
+unicode-normalization = "0.1"
 unicode-segmentation = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -33,7 +34,7 @@ rune = { workspace = true, features = ["bmp", "gif", "icc", "ico", "jpeg", "png"
 wasm-bindgen = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-rune = { workspace = true, features = ["accessibility", "dbus", "metal-backend", "svg", "x11"] }
+rune = { workspace = true, features = ["accessibility", "dbus", "dx12-backend", "metal-backend", "svg", "x11"] }
 rune-knobs = { workspace = true, features = ["panel"] }
 
 [features]

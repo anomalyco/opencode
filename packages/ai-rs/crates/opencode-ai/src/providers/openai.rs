@@ -30,11 +30,12 @@ pub use crate::protocols::openai_responses::{
 pub use crate::protocols::openai_speech::OpenAiSpeechOptions;
 #[cfg(feature = "transcription")]
 pub use crate::protocols::openai_transcription::OpenAiTranscriptionOptions;
-pub use crate::schema::provider_options::OpenAiChatOptions;
+pub use crate::schema::native_options::OpenAiChatOptions;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
 define_provider_handle! {
+    @without_base_url
     /// Typed OpenAI provider handle serving Responses (default), Chat Completions, images,
     /// embeddings, decisions, speech, and transcription with the bundled models.dev catalog.
     pub struct OpenAi;
@@ -70,6 +71,15 @@ impl OpenAi {
     /// Start configuring an OpenAI provider (`organization`, `project`, `query_param`, `base_url`, ...).
     pub fn builder() -> OpenAiBuilder {
         OpenAiBuilder::default()
+    }
+
+    /// Return a modified copy overriding `base_url` across every API served by this provider.
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        let base_url = base_url.into();
+        #[cfg(feature = "image")]
+        self.inner.replace_api(image_api_for(&base_url));
+        self.inner = self.inner.base_url(base_url);
+        self
     }
 
     /// Attach an `OpenAI-Organization` header to this OpenAI provider.
@@ -161,7 +171,7 @@ impl OpenAiBuilder {
         };
         let base_url = self.base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_owned());
         #[cfg(feature = "image")]
-        let is_chatgpt_backend = base_url.starts_with("https://chatgpt.com/");
+        let image_api = image_api_for(&base_url);
         let mut pb = Provider::builder("openai")
             .base_url(base_url)
             .auth(auth)
@@ -185,15 +195,6 @@ impl OpenAiBuilder {
 
         #[cfg(feature = "image")]
         {
-            let image_api = if is_chatgpt_backend {
-                crate::protocols::openai_images::variant(
-                    None,
-                    crate::protocols::openai_images::OpenAiImageInput::JsonEdits,
-                    crate::protocols::openai_images::OpenAiImageField::ImageArray,
-                )
-            } else {
-                crate::protocols::openai_images::api()
-            };
             pb = pb.api(image_api);
         }
         #[cfg(feature = "embedding")]
@@ -214,7 +215,7 @@ impl OpenAiBuilder {
         }
         #[cfg(feature = "catalog")]
         {
-            pb = pb.catalog(crate::catalog::openai().clone());
+            pb = pb.catalog(crate::catalog::openai());
         }
 
         if let Some(org) = self.organization {
@@ -234,8 +235,22 @@ impl OpenAiBuilder {
     }
 }
 
+#[cfg(feature = "image")]
+fn image_api_for(base_url: &str) -> crate::api::Api {
+    if base_url.starts_with("https://chatgpt.com/") {
+        crate::protocols::openai_images::variant(
+            None,
+            crate::protocols::openai_images::OpenAiImageInput::JsonEdits,
+            crate::protocols::openai_images::OpenAiImageField::ImageArray,
+        )
+    } else {
+        crate::protocols::openai_images::api()
+    }
+}
+
 /// Options for OpenAI's hosted `image_generation` tool in Responses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ImageGenerationOptions {
     /// Action.
     pub action: Option<String>,
@@ -371,7 +386,7 @@ fn catalog_reasoning_supported(model_id: &str) -> Option<bool> {
     #[cfg(feature = "catalog")]
     {
         crate::catalog::openai()
-            .lookup(model_id)
+            .lookup_for_apis(["responses", "chat-completions"], model_id)
             .and_then(|(_, entry)| entry.capabilities.reasoning.as_ref())
             .and_then(|r| r.supported)
     }
@@ -385,7 +400,7 @@ fn catalog_reasoning_supported(model_id: &str) -> Option<bool> {
 #[cfg(all(test, feature = "catalog"))]
 mod tests {
     use super::*;
-    use crate::schema::request::Request;
+    use crate::schema::request::TextRequest;
 
     #[test]
     fn skips_default_reasoning_effort_when_catalog_marks_reasoning_unsupported() {
@@ -401,10 +416,41 @@ mod tests {
                 .and_then(|r| r.supported),
             Some(false)
         );
-        let req = Request::prompt(model, "Latest news?");
+        let req = TextRequest::prompt(model, "Latest news?");
         let body = crate::client::compile_request_standalone(&req)
             .expect("compiled")
             .body;
         assert!(body.get("reasoning_effort").is_none());
+    }
+
+    #[cfg(feature = "image")]
+    #[test]
+    fn post_build_base_url_updates_image_edit_mode() {
+        use crate::api::ApiImpl;
+        use crate::media::image::ImageRequest;
+        use crate::media::protocol::{MediaBody, MediaMode};
+        use crate::schema::media::MediaAsset;
+
+        let encode = |provider: &OpenAi| {
+            let model = provider.image("gpt-image-1");
+            let ApiImpl::Image(proto) = &model.api().implementation else {
+                panic!("expected image protocol");
+            };
+            let req = ImageRequest::new(model.clone(), "edit")
+                .images([MediaAsset::from_bytes(vec![1_u8, 2, 3], "image/png")]);
+            proto.encode_request(&req, MediaMode::Generate).unwrap()
+        };
+
+        let to_chatgpt = OpenAi::from_env()
+            .api_key("test")
+            .base_url("https://chatgpt.com/backend-api/v1");
+        assert!(matches!(encode(&to_chatgpt), MediaBody::Json { .. }));
+
+        let back_to_api = OpenAi::builder()
+            .api_key("test")
+            .base_url("https://chatgpt.com/backend-api/v1")
+            .build()
+            .base_url("https://api.openai.com/v1");
+        assert!(matches!(encode(&back_to_api), MediaBody::Multipart { .. }));
     }
 }

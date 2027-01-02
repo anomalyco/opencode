@@ -219,7 +219,7 @@ function mainView(env, v, m) {
         },
     };
     if (pb.width !== null && pb.width !== undefined) {
-        primaryProps.w = pb.width;
+        primaryProps.minW = pb.width;
     }
     const primary = ui.button(primaryProps);
     const cancel = ui.button({
@@ -298,7 +298,7 @@ function catalogView(env, v, m) {
         variant: installing ? "neutral" : "contrast",
         loading: installing,
         disabled: !installing && (m.busy || m.catalogTarget == null),
-        w: 99,
+        minW: 99,
         onPress: () => {
             const now = c.model();
             c.dispatch({ type: "catalog.install.requested", distro: now.catalogTarget, busy: now.busy });
@@ -326,8 +326,9 @@ function setupCard(env, v, state, err, isInstallable, busy) {
         description = env.I18n.T("onboarding.wslUnavailable.description");
     }
     const message = [
-        // dialog.tsx fills it #DBDBDB in either theme.
-        ui.icon("warning", { size: 24, color: ui.hex("#DBDBDB") }),
+        // Use icon-weak instead of dialog.tsx's hardcoded #DBDBDB (1.33:1 on light #fafafa),
+        // matching other plugin empty/status cards.
+        ui.icon("warning", { size: 24, color: "icon-weak" }),
         ui.text(title, {
             size: 15,
             weight: "medium",

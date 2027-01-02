@@ -100,6 +100,10 @@ describe("docs routes", () => {
     expect(route("/docs/sdk")).toEqual({ type: "redirect", location: "/docs/build/sdk/", status: 301 })
     expect(route("/docs/server/")).toEqual({ type: "redirect", location: "/docs/build/api", status: 301 })
     expect(route("/zh/docs/go")).toEqual({ type: "redirect", location: "/zh/docs/console/go/", status: 301 })
+    expect(route("/docs/build/ai/effect/")).toEqual({ type: "redirect", location: "/docs/build/ai/?lang=effect", status: 301 })
+    expect(route("/docs/build/ai/rust")).toEqual({ type: "redirect", location: "/docs/build/ai/?lang=rust", status: 301 })
+    expect(route("/docs/build/ai/rust/")).toEqual({ type: "redirect", location: "/docs/build/ai/?lang=rust", status: 301 })
+    expect(route("/zh/docs/build/ai/rust")).toEqual({ type: "redirect", location: "/zh/docs/build/ai/?lang=rust", status: 301 })
   })
 
   test("leave the docs' own files to the assets, never to the V1 docs", () => {

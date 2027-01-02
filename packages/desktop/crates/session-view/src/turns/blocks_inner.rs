@@ -81,21 +81,22 @@ pub(in super::super) fn prepare_work_group(key: &str, steps: &[Step]) -> WorkGro
 
 #[inline(never)]
 pub(in super::super) fn with_apps_in(
-    mut row: El,
+    row: El,
     steps: &[Step],
-    render: &dyn Fn(&Call<'_>) -> Option<El>,
+    render: &dyn Fn(&[Call<'_>]) -> Option<El>,
 ) -> El {
-    let mut added = false;
-    for st in steps {
-        if let Some(c) = call(st)
-            && c.summary().has_mcp_app()
-            && let Some(app) = render(&c)
-        {
-            added = true;
-            row = row.child(app);
-        }
+    let calls: Vec<Call<'_>> = steps
+        .iter()
+        .filter_map(call)
+        .filter(|c| c.summary().has_mcp_app())
+        .collect();
+    if calls.is_empty() {
+        return row;
     }
-    if added { row.pb(TRIGGER_INSET) } else { row }
+    match render(&calls) {
+        Some(app) => row.child(app).pb(TRIGGER_INSET),
+        None => row,
+    }
 }
 
 /// Whether disclosure `key` is open (matching [`crate::disclosure::is_open`]) without touching `<S>`.
@@ -386,7 +387,9 @@ pub(super) fn calls_foot_in(
             let Some(first) = steps.first() else {
                 return TRIGGER_INSET;
             };
-            let has_images = first.tool_ref().is_some_and(|t| !t.files.is_empty());
+            let has_images = first
+                .tool_ref()
+                .is_some_and(|t| crate::images::shows_tool(t.name, t.payload, t.files));
             if has_images
                 || first
                     .tool_ref()
@@ -515,14 +518,16 @@ pub(super) fn calls_in(kind: Calls, steps: &[Step], hooks: &CallsHooks<'_>) -> E
             Calls::Reads => prefixed_full_col("reads-", first.id, (hooks.reads)(calls)),
             Calls::Files => col(),
             Calls::One => {
-                let files = steps[0].tool_ref().map_or(&[][..], |t| t.files);
+                let files = steps[0].tool_ref().map_or(std::borrow::Cow::Borrowed(&[][..]), |t| {
+                    crate::images::shown_tool_files(t.name, t.payload, t.files)
+                });
                 let skip_files =
                     crate::tools::media::own_media(first.name, first.status, first.payload);
                 let gal = if files.is_empty() || skip_files {
                     None
                 } else {
                     with_key(format_args!("step-images-{}", first.id), |k| {
-                        (hooks.gallery)(first.id, k, files)
+                        (hooks.gallery)(first.id, k, &files)
                     })
                 };
                 let body = (hooks.one_body)(first);

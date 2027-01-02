@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 
 use rune::time::Instant;
 
-use super::host::{BrowserRpcHost, BrowserSurfaceHost, CoreHostCells, VisHostCells};
+use super::host::{BrowserSurfaceHost, CoreHostCells, VisHostCells};
 
 /// Shared O(1) structural inputs read by browser visibility, openers, and dependency version stamps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +40,6 @@ pub(crate) type OpenersStamp = CoreBrowserStamp;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TranscriptBusyKey {
     browser: (u64, u64),
-    rpc: (u64, u64),
     stops: (u64, u64),
     running: (u64, u64),
     inboxes: (u64, u64),
@@ -238,7 +237,7 @@ pub(crate) fn openers_stamp(app: &dyn BrowserSurfaceHost) -> OpenersStamp {
     core_stamp(app)
 }
 
-fn transcript_busy_hash(app: &dyn BrowserRpcHost, busy_key: TranscriptBusyKey) -> u64 {
+fn transcript_busy_hash(app: &dyn BrowserSurfaceHost, busy_key: TranscriptBusyKey) -> u64 {
     let browser = app.browser_untracked();
     let cache = &browser.visibility.cache.residency_transcript_busy;
     let transcripts_cell = app.transcripts_cell();
@@ -258,10 +257,8 @@ fn transcript_busy_hash(app: &dyn BrowserRpcHost, busy_key: TranscriptBusyKey) -
         if prev_t.0 == transcripts_cell.0
             && let Some(ids) = app.edited_transcript_sessions(transcripts_cell.0, prev_t.1, transcripts_cell.1)
         {
-            let rpc = app.rpc_untracked();
             let touches_inactive = ids.iter().any(|&sid| {
                 browser.tabs_for(active_srv, sid).is_some_and(|tids| tids.iter().copied().any(tab_inactive))
-                    || rpc.has_wire_tab_for(active_srv, sid, tab_inactive)
             });
             if !touches_inactive {
                 cache.set(Some((busy_key, transcripts_cell, true, prev_hash)));
@@ -285,25 +282,22 @@ fn transcript_busy_hash(app: &dyn BrowserRpcHost, busy_key: TranscriptBusyKey) -
             && if srv == active_srv {
                 app.session_busy(sid)
             } else {
-                super::rpc::reconcile::session_busy_on(app, srv, sid)
-                    || super::rpc::reconcile::parked_session_busy(app, srv, sid)
+                app.parked_session_busy(srv, sid)
             }
         {
             owner_xor ^= hash_one((srv.as_str(), sid.as_str()));
             owner_cnt = owner_cnt.wrapping_add(1);
         }
     }
-    let (rpc_xor, rpc_cnt) = app.rpc_untracked().busy_wire_summary(app, tab_inactive);
-    let out = hash_one((owner_xor, owner_cnt, rpc_xor, rpc_cnt));
+    let out = hash_one((owner_xor, owner_cnt));
     cache.set(Some((busy_key, transcripts_cell, true, out)));
     out
 }
 
-pub(crate) fn residency_wake_stamp(app: &dyn BrowserRpcHost, connected: bool) -> ResidencyWakeStamp {
+pub(crate) fn residency_wake_stamp(app: &dyn BrowserSurfaceHost, connected: bool) -> ResidencyWakeStamp {
     let cells = app.residency_host_cells();
     let busy_key = TranscriptBusyKey {
         browser: effective_browser_cell(app),
-        rpc: app.rpc_cell(),
         stops: cells.stops,
         running: cells.running,
         inboxes: cells.inboxes,
@@ -343,7 +337,7 @@ pub fn browser_version_stamp(app: &dyn BrowserSurfaceHost, github_pr_gen: u64, b
 /// queues/overlays/devtools/cookie jobs/extension events/previews exist, settled visibility,
 /// openers, prompt-UI, viewport, focus, and residency stamps match, and `poll_wake` already
 /// covers the earliest pending deadline.
-pub fn is_browser_poll_quiet(app: &dyn BrowserRpcHost, now: Instant, now_clock: f64) -> bool {
+pub fn is_browser_poll_quiet(app: &dyn BrowserSurfaceHost, now: Instant, now_clock: f64) -> bool {
     let b = app.browser_untracked();
     let host = &b.host;
     let (quiet, connected, ready) = host.quiet_snapshot(now);
@@ -463,7 +457,7 @@ fn empty_prompts_and_wake_settled(
 }
 
 fn is_live_tabs_poll_quiet(
-    app: &dyn BrowserRpcHost,
+    app: &dyn BrowserSurfaceHost,
     b: &super::BrowserPane,
     now: Instant,
     now_clock: f64,

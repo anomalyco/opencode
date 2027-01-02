@@ -307,8 +307,8 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
     let shelf_entries = build_entries(shelf_list, &cmp_started);
 
     let mut specs = vec![
-        Spec { id: "drafts".into(), kind: SectionKind::Drafts, heading: None, entries: SpecEntries::Drafts(draft_rows) },
         Spec::sessions("pinned", SectionKind::Pinned, None, pinned_entries),
+        Spec { id: "drafts".into(), kind: SectionKind::Drafts, heading: None, entries: SpecEntries::Drafts(draft_rows) },
     ];
 
     // A person's own sections sit right under the pins, above the automatic ones; a session in one
@@ -338,13 +338,15 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             build_entries(body_sessions, &cmp_recent),
         )),
         GroupBy::Status => {
-            // Unread: waiting on an approval or answer, failed, or finished and not looked at yet.
+            // Unread: waiting on an approval or answer, and (unless `needs_attention_only` is on)
+            // failed or finished and not looked at yet.
             let (mut needs, mut run, mut idle) = (Vec::new(), Vec::new(), Vec::new());
             for idx in body_sessions {
                 match status_of(idx, &input.sessions[idx]) {
-                    Status::Approval | Status::Question | Status::Failed | Status::Unread => needs.push(idx),
+                    Status::Approval | Status::Question => needs.push(idx),
+                    Status::Failed | Status::Unread if !settings.needs_attention_only => needs.push(idx),
                     Status::Working => run.push(idx),
-                    Status::Idle => idle.push(idx),
+                    Status::Failed | Status::Unread | Status::Idle => idle.push(idx),
                 }
             }
             // Questions, then approvals, then failed and unread, each newest first.
@@ -358,7 +360,12 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                 (None, Some(_)) => Ordering::Greater,
                 (None, None) => cmp_recent(&a, &b),
             });
-            specs.push(Spec::sessions("status:needs-you", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::NeedsYou)), flatten.flatten_roots(needs)));
+            let needs_bucket = if settings.needs_attention_only {
+                StatusBucket::NeedsAttention
+            } else {
+                StatusBucket::NeedsYou
+            };
+            specs.push(Spec::sessions("status:needs-you", SectionKind::Group, Some(SectionHeading::Status(needs_bucket)), flatten.flatten_roots(needs)));
             specs.push(Spec::sessions("status:running", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Running)), build_entries(run, &cmp_started)));
             specs.push(Spec::sessions("status:idle", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Idle)), build_entries(idle, &cmp_recent)));
         }
@@ -656,18 +663,18 @@ fn build_draft_rows(drafts: &[NavDraft]) -> Vec<DraftRow> {
         .collect()
 }
 
-/// Fast-path draft update for [`ListView`] when only `ViewInput.drafts` changed. Replaces section 0
-/// (`SectionKind::Drafts`) while sharing `sections[1..]`, and reuses `order`, `lines_inline`, and
-/// `lines_shelf` in O(1) whenever draft row UIDs and virtual keys stay identical (e.g. typing on
-/// line 1 of an active draft). Returns `None` when the `Drafts` section appears, disappears, or
-/// breaks layout invariants so callers fall back cleanly to full [`project`].
+/// Fast-path draft update for [`ListView`] when only `ViewInput.drafts` changed. Replaces the
+/// `SectionKind::Drafts` section while sharing the remaining sections, and reuses `order`,
+/// `lines_inline`, and `lines_shelf` in O(1) whenever draft row UIDs and virtual keys stay
+/// identical (e.g. typing on line 1 of an active draft). Returns `None` when the `Drafts` section
+/// appears, disappears, or breaks layout invariants so callers fall back cleanly to full [`project`].
 pub(super) fn try_patch_drafts(prev_list: &ListView, next_drafts: &[NavDraft]) -> Option<ListView> {
     if prev_list.empty || next_drafts.is_empty() {
         return None;
     }
-    let prev_sec = prev_list.sections.first()?;
-    if prev_sec.kind != SectionKind::Drafts
-        || prev_sec.id != "drafts"
+    let draft_idx = prev_list.sections.iter().position(|sec| sec.kind == SectionKind::Drafts)?;
+    let prev_sec = &prev_list.sections[draft_idx];
+    if prev_sec.id != "drafts"
         || prev_sec.heading.is_some()
         || prev_sec.collapsed
         || prev_sec.rows.is_empty()
@@ -684,9 +691,14 @@ pub(super) fn try_patch_drafts(prev_list: &ListView, next_drafts: &[NavDraft]) -
             .iter()
             .zip(&next_rows)
             .all(|(old, new)| matches!(old, Row::Draft(d) if d.uid == new.uid && d.vkey == new.vkey));
-    let tail = if same_slots { None } else { Some(prev_list.order.get(prev_sec.rows.len()..)?) };
+    let (prefix, tail) = if same_slots {
+        (None, None)
+    } else {
+        let prefix_len: usize = prev_list.sections[..draft_idx].iter().map(|sec| sec.rows.len()).sum();
+        (Some(prev_list.order.get(..prefix_len)?), Some(prev_list.order.get(prefix_len + prev_sec.rows.len()..)?))
+    };
     let mut sections = prev_list.sections.clone();
-    sections[0] = Rc::new(Section {
+    sections[draft_idx] = Rc::new(Section {
         id: prev_sec.id.clone(),
         vhdr_key: prev_sec.vhdr_key.clone(),
         kind: SectionKind::Drafts,
@@ -700,9 +712,10 @@ pub(super) fn try_patch_drafts(prev_list: &ListView, next_drafts: &[NavDraft]) -
         read: Rc::clone(&prev_sec.read),
         running: 0,
     });
-    let (order, lines_inline, lines_shelf) = if let Some(tail) = tail {
-        let mut next_order = Vec::with_capacity(sections[0].rows.len() + tail.len());
-        next_order.extend(sections[0].rows.iter().map(|r| r.uid().to_owned()));
+    let (order, lines_inline, lines_shelf) = if let (Some(prefix), Some(tail)) = (prefix, tail) {
+        let mut next_order = Vec::with_capacity(prefix.len() + sections[draft_idx].rows.len() + tail.len());
+        next_order.extend(prefix.iter().cloned());
+        next_order.extend(sections[draft_idx].rows.iter().map(|r| r.uid().to_owned()));
         next_order.extend(tail.iter().cloned());
         let inline = build_lines(&sections, false);
         let shelf = if prev_list.shelf_idx.is_some() {

@@ -168,6 +168,7 @@ fn fallback_button(p: &Pal, key: &str, label: Cow<'_, str>, primary: bool) -> El
         .press(p.pressed)
         .focusable(true)
         .focus_inset(p)
+        .preserve_focus_on_press(true)
         .child(text_el)
 }
 
@@ -298,7 +299,7 @@ fn fallback_view<S: ToastHost>(s: &S, p: &Pal, stale: bool) -> Option<El> {
     let width = s.viewport_width();
     let narrow = width > 0.0 && width <= 600.0;
     let w = if narrow { (width - 32.0).max(0.0) } else { 320.0 };
-    let bottom = if narrow { 16.0 } else { 48.0 };
+    let bottom = if narrow { 16.0 } else { 32.0 };
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
     let stack = col().key(STACK).role("region").label_static("Notifications").w(w).gap(8.0).children(cards);
     let pinned = if narrow {

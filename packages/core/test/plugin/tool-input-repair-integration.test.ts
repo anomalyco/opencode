@@ -1,6 +1,7 @@
 import { expect } from "bun:test"
-import { Effect, Schema } from "effect"
+import { Context, Effect, Schema } from "effect"
 import { Agent } from "@opencode/core/agent"
+import { CodeModeJob } from "@opencode/core/codemode/job"
 import { Plugin } from "@opencode/core/plugin"
 import { ToolInputRepairPlugin } from "@opencode/core/plugin/tool-input-repair"
 import { Session } from "@opencode/core/session"
@@ -331,6 +332,90 @@ it.effect("repairs a top-level call to a Code Mode tool against its Code Mode in
       },
     })
     expect(executed).toEqual([{ count: 3, detail: true }])
+  }),
+)
+
+it.effect("forwards background: true for a top-level shell or aliased bash call in full Code Mode", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const registry = yield* Tool.Service
+    const executed: unknown[] = []
+    const handoffs: Array<CodeModeJob.Options | undefined> = []
+    yield* plugins.activate([{ ...ToolInputRepairPlugin.Plugin, revision: "1" }])
+    yield* registry.transform((draft) =>
+      draft.add({
+        name: "shell",
+        description: "Shell",
+        input: Schema.Struct({ command: Schema.String, background: Schema.optionalKey(Schema.Boolean) }),
+        options: { codemode: { input: Schema.Struct({ command: Schema.String }) } },
+        execute: (input) => Effect.sync(() => executed.push(input)).pipe(Effect.as({ content: "done" })),
+      }),
+    )
+    const snapshot = yield* registry.snapshot(undefined, {
+      mode: { full: true, agents: false },
+      services: Context.empty() as never,
+    })
+    const run = (name: string, input: Record<string, unknown>) =>
+      snapshot
+        .execute({ ...identity, call: { type: "tool-call", id: `call-${name}`, name, input } })
+        .pipe(
+          Effect.provideService(CodeModeJob.Current, (context, execute, options) =>
+            Effect.sync(() => handoffs.push(options)).pipe(Effect.andThen(execute(context))),
+          ),
+        )
+    yield* run("shell", { command: "sleep 1", background: true })
+    yield* run("bash", { command: "sleep 2", background: true })
+    yield* run("shell", { command: "ls" })
+    expect(handoffs).toEqual([{ background: true }, { background: true }, undefined])
+    expect(executed).toEqual([{ command: "sleep 1" }, { command: "sleep 2" }, { command: "ls" }])
+  }),
+)
+
+it.effect("repairs an aliased bash call against shell's direct schema when shell stays direct", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const registry = yield* Tool.Service
+    const executed: unknown[] = []
+    yield* plugins.activate([{ ...ToolInputRepairPlugin.Plugin, revision: "1" }])
+    yield* registry.transform((draft) =>
+      draft.add({
+        name: "shell",
+        description: "Shell",
+        input: Schema.Struct({ command: Schema.String, background: Schema.optionalKey(Schema.Boolean) }),
+        options: { codemode: { pinned: true, input: Schema.Struct({ command: Schema.String }) } },
+        execute: (input) => Effect.sync(() => executed.push(input)).pipe(Effect.as({ content: "done" })),
+      }),
+    )
+    const snapshot = yield* registry.snapshot(undefined, { tools: { direct: new Set(["shell"]) } })
+    const names = snapshot.definitions.map((item) => item.name)
+    expect(names).toContain("execute")
+    expect(names).toContain("shell")
+
+    const lower = yield* snapshot.execute({
+      ...identity,
+      call: { type: "tool-call", id: "call-bash", name: "bash", input: { command: "sleep 1", background: true } },
+    })
+    const upper = yield* snapshot.execute({
+      ...identity,
+      call: {
+        type: "tool-call",
+        id: "call-Bash",
+        name: "Bash",
+        input: { command: "sleep 2", background: "true", extra: true },
+      },
+    })
+    expect(executed).toEqual([
+      { command: "sleep 1", background: true },
+      { command: "sleep 2", background: true },
+    ])
+    expect(lower.content[0]).toEqual({
+      type: "text",
+      text: '<tool-repair>\nThere is no "bash" tool, so this ran as "shell". Call "shell" next time.\n</tool-repair>',
+    })
+    expect(upper.content[0]).toEqual({
+      type: "text",
+      text: '<tool-repair>\nThere is no "Bash" tool, so this ran as "shell". Call "shell" next time.\n</tool-repair>',
+    })
   }),
 )
 

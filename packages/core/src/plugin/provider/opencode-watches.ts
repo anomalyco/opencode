@@ -36,8 +36,8 @@ const POLL_RETRY_WEBSOCKET = Duration.minutes(10)
 export const SETTLE = Duration.seconds(15)
 export const MAX_SETTLE = Duration.seconds(30)
 /** Wakes in 10 minutes, and since the user's last prompt, before updates wait for a person, so agents can't loop. */
-export const WINDOW_LIMIT = 5
-export const PROMPT_LIMIT = 20
+const WINDOW_LIMIT = 5
+const PROMPT_LIMIT = 20
 /** What the agent reads with the last update that wakes it before the limits, and with each one held. */
 const PAUSED =
   "Further updates won't wake this session until the user's next prompt. If you're waiting on one, tell the user."
@@ -564,18 +564,18 @@ function stream(hub: Hub) {
         ),
       ),
       Effect.forever,
-      Effect.catch((error) => {
-        const code =
-          error instanceof Socket.SocketError && error.reason._tag === "SocketCloseError"
-            ? error.reason.code
-            : undefined
-        if (code === LEASE_CLOSE_CODE) return Effect.succeed("lease" as const)
-        if (code === OVERSIZED_CLOSE_CODE)
+      Effect.catch((error) =>
+        error instanceof Socket.SocketError ? Effect.fail(error) : Effect.succeed("closed" as const),
+      ),
+      Effect.catchReason("SocketError", "SocketCloseError", (reason) => {
+        if (reason.code === LEASE_CLOSE_CODE) return Effect.succeed("lease" as const)
+        if (reason.code === OVERSIZED_CLOSE_CODE)
           return Effect.logWarning("Console closed the event stream: a message this client sent was too long").pipe(
             Effect.as("closed" as const),
           )
         return Effect.succeed("closed" as const)
       }),
+      Effect.orElseSucceed(() => "closed" as const),
     )
   }).pipe(Effect.scoped, Effect.provide(WebSocketConstructor.layer))
 }
@@ -781,17 +781,28 @@ export function shellTarget(command: string, shell: typeof ShellOutput.Type) {
   }
   if (!/(?:^|[\s;&|(])git\s+(?:-C\s+\S+\s+)?push\b/.test(command)) return undefined
   // Git doesn't print the full SHA a commit watch needs, so the push watches its branch.
+  // Git pads sideband lines with spaces, or clears to end of line on a terminal; strip that once before parsing.
+  const output = shell.output.replace(/(?:[ \t]|\x1b\[K)+$/gm, "")
+  // GitHub's transfer notice points at the canonical repository; the To line still shows the legacy one.
+  const moved = new Set(
+    Array.from(
+      output.matchAll(
+        /^remote: This repository moved\. Please use the new location:\r?\nremote:[ \t]+(?:https:\/\/github\.com\/|(?:ssh:\/\/)?(?:git@)?github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/gm,
+      ),
+      (match) => match[1].toLowerCase(),
+    ),
+  )
   const remotes = Array.from(
-    shell.output.matchAll(
+    output.matchAll(
       /^To (?:https:\/\/github\.com\/|(?:ssh:\/\/)?(?:git@)?github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/gm,
     ),
   )
   const branches = Array.from(
-    shell.output.matchAll(/^\s*[+*]?\s*(?:[0-9a-f]+\.\.\.?[0-9a-f]+|\[new branch\])\s+\S+\s+->\s+(\S+)/gm),
+    output.matchAll(/^\s*[+*]?\s*(?:[0-9a-f]+\.\.\.?[0-9a-f]+|\[new branch\])\s+\S+\s+->\s+(\S+)/gm),
   )
-  const repo = remotes[0]?.[1]
+  const repo = [...moved][0] ?? remotes[0]?.[1]
   const branch = branches[0]?.[1]
-  if (remotes.length !== 1 || branches.length !== 1 || !repo || !branch) return undefined
+  if (moved.size > 1 || remotes.length !== 1 || branches.length !== 1 || !repo || !branch) return undefined
   return { _tag: "GitHubBranch", repo: repo.toLowerCase(), branch }
 }
 

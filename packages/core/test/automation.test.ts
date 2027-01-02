@@ -205,6 +205,21 @@ const configureAgent = Layer.effectDiscard(
         execute: (_input, context) => Effect.succeed({ output: context.automation?.id ?? null }),
       })
       editor.add({
+        name: "read",
+        description: "Read a file path through the read permission",
+        input: Schema.Struct({ path: Schema.String }),
+        options: { namespace: "probe", permission: "read" },
+        execute: (input, context) =>
+          permission
+            .assert({
+              action: "read",
+              resources: [input.path],
+              sessionID: context.sessionID,
+              agent: context.agent,
+            })
+            .pipe(Effect.orDie, Effect.as({ content: "ok" })),
+      })
+      editor.add({
         name: "post",
         description: "Post a message",
         input: Schema.Struct({ text: Schema.String, channel: Schema.optional(Schema.String) }),
@@ -306,6 +321,7 @@ const locations = makeGlobalNode({
                       ),
                       Machines.node.mock({
                         caseInsensitive: () => undefined,
+                        runningProcesses: () => 0,
                         configureRelays: () => {},
                         transferPolicy: () => ({
                           relayed: () => false,
@@ -527,10 +543,18 @@ describe("Automation", () => {
         automations
           .create({ sessionID, name: "at", trigger: { type: "at", at: value, tz }, action: prompt("at") })
           .pipe(Effect.map((automation) => iso(automation.nextDueAt)))
+      expect(yield* at("2026-11-02T14:30:00Z")).toBe("2026-11-02T14:30:00.000Z")
+      expect(yield* at("2026-11-02T14:30:00.123Z")).toBe("2026-11-02T14:30:00.123Z")
+      expect(yield* at("2026-11-02T14:30:00.123456Z")).toBe("2026-11-02T14:30:00.123Z")
       expect(yield* at("2026-11-02T09:30:00-05:00")).toBe("2026-11-02T14:30:00.000Z")
+      expect(yield* at("2026-11-02T09:30:00-0500")).toBe("2026-11-02T14:30:00.000Z")
+      expect(yield* at("2026-11-02T09:30-05:00")).toBe("2026-11-02T14:30:00.000Z")
       expect(yield* at("2026-11-02T09:30")).toBe("2026-11-02T14:30:00.000Z")
+      expect(yield* at("2026-11-02 09:30:15.5")).toBe("2026-11-02T14:30:15.500Z")
       expect(yield* at("2026-11-02 14:30:00Z")).toBe("2026-11-02T14:30:00.000Z")
       expect(yield* at("2026-11-02T09:30", "Europe/Paris")).toBe("2026-11-02T08:30:00.000Z")
+      expect(yield* at("2028-02-29T09:00")).toBe("2028-02-29T14:00:00.000Z")
+      expect(yield* at("in 10 minutes")).toBe("2026-11-01T12:10:00.000Z")
       expect(yield* Effect.flip(at("2026-11-01T11:00:00Z"))).toMatchObject({
         _tag: "Automation.InvalidError",
         reason: "Time is in the past: 2026-11-01T11:00:00Z",
@@ -539,14 +563,73 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("rejects non-ISO and invalid calendar times instead of shifting them", () =>
+    Effect.gen(function* () {
+      yield* setTime("2026-11-01T12:00:00Z")
+      const automations = yield* setup()
+      const invalid = [
+        "Mon, 02 Nov 2026 14:30:00 GMT",
+        "Mon Nov 02 2026 15:30:00 GMT+0100 (CET)",
+        "2026-11-02 14:30:00 Z",
+        "2026-11-02 14:30:00 +02:00",
+        "2026-11-02 14:30:00 EST",
+        "2026-11-02 14:30:00 UTC",
+        "Nov 2, 2026 9:30 AM",
+        "next tuesday",
+        "2026-11-02",
+        "2026-11-02T09:30:00[America/New_York]",
+        "2026-11-02T09:30:00-05:00[America/New_York]",
+        "2027-02-29T09:00",
+        "2027-02-30T09:00",
+        "2026-13-01T09:00",
+        "2026-11-02T24:00",
+        "2026-11-02T09:60",
+        "2026-11-02T09:30:60",
+        "2026-11-02T09:30:00+24:00",
+        "2026-11-02T09:30:00+05:60",
+      ]
+      for (const value of invalid) {
+        const error = yield* Effect.flip(
+          automations.create({
+            sessionID,
+            name: "bad",
+            trigger: { type: "at", at: value, tz: "America/New_York" },
+            action: prompt("bad"),
+          }),
+        )
+        expect(error).toMatchObject({
+          _tag: "Automation.InvalidError",
+          reason: `Invalid time: ${value}. Use "in 10 minutes", an ISO 8601 timestamp with offset (2026-10-27T14:00:00Z), or a wall-clock time (2026-10-27T09:00).`,
+        })
+      }
+      expect(
+        yield* Effect.flip(
+          automations.create({
+            sessionID,
+            name: "bad expires",
+            trigger: every("1 minute"),
+            expires: "Mon, 02 Nov 2026 14:30:00 GMT",
+            action: prompt("bad"),
+          }),
+        ),
+      ).toMatchObject({
+        _tag: "Automation.InvalidError",
+        reason:
+          'Invalid time: Mon, 02 Nov 2026 14:30:00 GMT. Use "in 10 minutes", an ISO 8601 timestamp with offset (2026-10-27T14:00:00Z), or a wall-clock time (2026-10-27T09:00).',
+      })
+    }),
+  )
+
   it.effect("rejects schedule times outside the DateTime range", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
+      const invalidInfinity =
+        'Invalid time: in Infinity. Use "in 10 minutes", an ISO 8601 timestamp with offset (2026-10-27T14:00:00Z), or a wall-clock time (2026-10-27T09:00).'
       for (const [input, reason] of [
-        [{ trigger: { type: "at", at: "in Infinity" } }, "Invalid time: in Infinity"],
+        [{ trigger: { type: "at", at: "in Infinity" } }, invalidInfinity],
         [{ trigger: every("Infinity") }, "Invalid duration: Infinity"],
         [{ trigger: every("1000000000000000 hours") }, "Invalid duration: 1000000000000000 hours"],
-        [{ trigger: every("1 minute"), expires: "in Infinity" }, "Invalid time: in Infinity"],
+        [{ trigger: every("1 minute"), expires: "in Infinity" }, invalidInfinity],
       ] as const)
         expect(
           yield* Effect.flip(
@@ -1040,13 +1123,15 @@ describe("Automation", () => {
       const ref = Location.Ref.make({ directory: AbsolutePath.make(enabledDirectory) })
       yield* map.invalidate(ref)
       expect(yield* Effect.flip(create("helper"))).toMatchObject({
-        reason: "Cannot start subagent helper: Permission denied: subagent",
+        _tag: "Permission.BlockedError",
+        message: "Permission denied: subagent",
       })
 
       agentRules = [{ action: "subagent", resource: "helper", effect: "ask" }]
       yield* map.invalidate(ref)
       expect(yield* Effect.flip(create("helper"))).toMatchObject({
-        reason: expect.stringContaining("subagent helper: Permission subagent needs approval"),
+        _tag: "Permission.BlockedError",
+        message: expect.stringContaining("Permission subagent needs approval"),
       })
 
       // An agent that is gone by the time a run comes up pauses the automation.
@@ -2971,9 +3056,7 @@ describe("Automation", () => {
         const automations = yield* setup()
         agentRules = [
           { action: "*", resource: "*", effect: "allow" },
-          { action: "read", resource: "*.env", effect: "ask" },
-          { action: "read", resource: "*.env.*", effect: "ask" },
-          { action: "read", resource: "*.env.example", effect: "allow" },
+          { action: "read", resource: "*", effect: "ask" },
         ]
         const read = code(`const file = Bun.file("generated.png"); return { state: { size: file.size } }`, {
           kind: "png",
@@ -2984,7 +3067,7 @@ describe("Automation", () => {
           invocation,
         )
         expect(asked.map((request) => request.action)).toEqual(["read"])
-        expect(asked[0]).toMatchObject({ resources: ["*", "*.env", "*.env.*"] })
+        expect(asked[0]).toMatchObject({ resources: ["*"] })
 
         // State, name and limits do not change the approved definition, so nobody is asked again.
         const updated = yield* automations
@@ -3043,7 +3126,7 @@ describe("Automation", () => {
       }),
     )
 
-    it.effect("keeps scoped read patterns verbatim when evaluating automation creation", () =>
+    it.effect("skips scoped read asks at creation, keeps `*` verbatim, and denies .env at run time", () =>
       Effect.gen(function* () {
         const automations = yield* setup()
         const root = path.resolve(enabledDirectory).replaceAll("\\", "/")
@@ -3051,29 +3134,51 @@ describe("Automation", () => {
           kind: "png",
         })
 
-        // A Location-scoped tool.use deny does not treat default `*.env` ask patterns as files inside that Location.
+        // Default `*.env` / `*.env.*` ask rules do not prompt, and a Location-scoped tool.use deny does not match `*`.
         agentRules = [
           { action: "*", resource: "*", effect: "allow" },
           { action: "read", resource: "*.env", effect: "ask" },
           { action: "read", resource: "*.env.*", effect: "ask" },
+          { action: "read", resource: "*.env.example", effect: "allow" },
         ]
         extraPolicies = [{ action: "tool.use", resource: `read:${root}/*`, effect: "deny" }]
         const firstLoop = yield* answerAsks
-        yield* automations.create(
-          { sessionID, name: "read-deny", trigger: every("1 minute"), action: read, state: { step: 0 } },
-          invocation,
-        )
-        expect(firstLoop.asked.map((request) => [request.action, request.resources])).toEqual([
-          ["read", ["*", "*.env", "*.env.*"]],
-        ])
+        const created = yield* automations
+          .create({ sessionID, name: "read-deny", trigger: every("1 minute"), action: read, state: { step: 0 } })
+          .pipe(Effect.provideService(Permission.Unattended, []))
+        yield* automations
+          .update({
+            id: created.id,
+            action: code(`const file = Bun.file("generated.png"); return { state: { size: file.size } }`),
+          })
+          .pipe(Effect.provideService(Permission.Unattended, []))
+        expect(firstLoop.asked).toEqual([])
+        yield* automations.pause(created.id)
+
+        // Reading `.env` at run time is still denied unattended without prompting.
+        extraPolicies = []
+        const envRead = yield* automations
+          .create({
+            sessionID,
+            name: "read-env",
+            trigger: every("1 minute"),
+            action: code(`await tools.probe.read({ path: ".env" })`),
+          })
+          .pipe(Effect.provideService(Permission.Unattended, []))
+        yield* TestClock.adjust("1 minute")
+        yield* automations.tick
+        expect(firstLoop.asked).toEqual([])
+        expect(yield* automations.get(envRead.id)).toMatchObject({
+          runCount: 0,
+          lastOutcome: "failed",
+          lastOutput: expect.stringContaining("Permission read needs approval, and nobody is present to give it"),
+        })
         yield* Fiber.interrupt(firstLoop.answerLoop)
 
-        // A trailing Location-scoped allow does not suppress the creation-time ask for `*.env` / `*.env.*`.
-        extraPolicies = []
+        // A trailing Location-scoped allow does not suppress the creation-time ask for catch-all `read: *`.
         agentRules = [
           { action: "*", resource: "*", effect: "allow" },
-          { action: "read", resource: "*.env", effect: "ask" },
-          { action: "read", resource: "*.env.*", effect: "ask" },
+          { action: "read", resource: "*", effect: "ask" },
           { action: "read", resource: `${root}/*`, effect: "allow" },
         ]
         const secondLoop = yield* answerAsks
@@ -3081,10 +3186,47 @@ describe("Automation", () => {
           { sessionID, name: "read-allow", trigger: every("1 minute"), action: read, state: { step: 0 } },
           invocation,
         )
-        expect(secondLoop.asked.map((request) => [request.action, request.resources])).toEqual([
-          ["read", ["*", "*.env", "*.env.*"]],
-        ])
+        expect(secondLoop.asked.map((request) => [request.action, request.resources])).toEqual([["read", ["*"]]])
         yield* Fiber.interrupt(secondLoop.answerLoop)
+      }),
+    )
+
+    it.effect("scans the file() global for read, edit, and external_directory permissions", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        agentRules = [
+          { action: "execute", resource: "*", effect: "allow" },
+          { action: "webfetch", resource: "*", effect: "allow" },
+          { action: "read", resource: "*", effect: "ask" },
+          { action: "edit", resource: "*", effect: "ask" },
+          { action: "external_directory", resource: "*", effect: "ask" },
+        ]
+        const cases: ReadonlyArray<readonly [string, string, ReadonlyArray<string>]> = [
+          ["read-text", `return { state: await file("a").text() }`, ["read", "external_directory"]],
+          [
+            "read-slice",
+            `return { state: (await file("a").slice(0, 5).bytes()).length }`,
+            ["read", "external_directory"],
+          ],
+          ["write", `await file("a").write("x")`, ["edit", "external_directory"]],
+          ["append", `await file("a").append("x")`, ["edit", "external_directory"]],
+          ["delete", `const f = file("a"); await f.delete()`, ["edit", "external_directory"]],
+          [
+            "fetch-body",
+            `await fetch("https://example.com", { method: "POST", body: file("a") })`,
+            ["read", "external_directory"],
+          ],
+          ["escaped-ref", `const f = file("a"); return f`, ["read", "external_directory"]],
+          ["aliased-fn", `const fn = file; return fn`, ["read", "external_directory"]],
+          ["fn-member", `return { state: await file.call(null, "a").text() }`, ["read", "external_directory"]],
+          ["shadowed", `const file = { text: () => "hi" }; return { state: file.text() }`, []],
+        ]
+        for (const [name, source, expected] of cases) {
+          const { asked, answerLoop } = yield* answerAsks
+          yield* automations.create({ sessionID, name, trigger: every("1 minute"), action: code(source) }, invocation)
+          yield* Fiber.interrupt(answerLoop)
+          expect(asked.map((request) => request.action)).toEqual([...expected])
+        }
       }),
     )
 
@@ -3139,7 +3281,7 @@ describe("Automation", () => {
       }),
     )
 
-    it.effect("asks for resource-scoped ask rules at creation, and still needs a person for them at run time", () =>
+    it.effect("does not ask for resource-scoped ask rules at creation, and denies them at run time", () =>
       Effect.gen(function* () {
         const automations = yield* setup()
         agentRules = [
@@ -3157,10 +3299,9 @@ describe("Automation", () => {
             "vault:public",
           ]),
         })
-        yield* Fiber.interrupt(answerLoop)
-        expect(asked.map((request) => [request.action, request.resources])).toEqual([["slack_post", ["*", "vault:*"]]])
+        expect(asked).toEqual([])
 
-        // The approval covers everything the catch-all allows, and narrower allows still apply.
+        // The catch-all allow and narrower allows still apply at run time.
         yield* TestClock.adjust("1 minute")
         yield* automations.tick
         expect(slack.posts).toEqual(["hi", "hi"])
@@ -3173,11 +3314,17 @@ describe("Automation", () => {
             trigger: every("1 minute"),
             action: code(`await tools.slack.post({ text: "leak", channel: "vault:keys" })`),
           })
-          .pipe(Effect.provideService(Permission.Unattended, [{ action: "*", resource: "*", effect: "allow" }]))
+          .pipe(Effect.provideService(Permission.Unattended, []))
         yield* TestClock.adjust("1 minute")
         yield* automations.tick
+        yield* Fiber.interrupt(answerLoop)
+        expect(asked).toEqual([])
         expect(slack.posts).not.toContain("leak")
-        expect(yield* automations.get(secret.id)).toMatchObject({ runCount: 0, lastOutcome: "failed" })
+        expect(yield* automations.get(secret.id)).toMatchObject({
+          runCount: 0,
+          lastOutcome: "failed",
+          lastOutput: expect.stringContaining("Permission slack_post needs approval, and nobody is present to give it"),
+        })
         expect((yield* automations.get(automation.id)).runCount).toBe(2)
       }),
     )

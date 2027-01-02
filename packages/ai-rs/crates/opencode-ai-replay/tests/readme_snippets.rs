@@ -177,7 +177,7 @@ fn readme_example_snippets_match_regions() {
 mod quickstart_text {
     // #region text
     use opencode_ai::providers::openai::OpenAi;
-    use opencode_ai::{Client, Request, Result};
+    use opencode_ai::{Client, Result, TextRequest};
 
     #[tokio::main]
     async fn main() -> Result<()> {
@@ -186,7 +186,7 @@ mod quickstart_text {
         let model = provider.model("gpt-4.1-mini");
 
         let answer = client
-            .text(Request::prompt(
+            .text(TextRequest::prompt(
                 model,
                 "Name the largest planet in one word.",
             ))
@@ -201,7 +201,7 @@ mod quickstart_text {
 mod quickstart_generate {
     // #region generate
     use opencode_ai::providers::openai::OpenAi;
-    use opencode_ai::{Client, Request, Result};
+    use opencode_ai::{Client, Result, TextRequest};
 
     #[tokio::main]
     async fn main() -> Result<()> {
@@ -210,7 +210,7 @@ mod quickstart_generate {
 
         let response = client
             .generate(
-                Request::prompt(
+                TextRequest::prompt(
                     provider.model("gpt-4.1-mini"),
                     "Say hello in one short sentence.",
                 )
@@ -233,16 +233,16 @@ mod quickstart_generate {
 mod quickstart_stream {
     // #region stream
     use opencode_ai::providers::openai::OpenAi;
-    use opencode_ai::{Client, Request, Result, StreamEvent};
+    use opencode_ai::{Client, Result, StreamEvent, TextRequest};
 
     #[tokio::main]
     async fn main() -> Result<()> {
         let client = Client::default_http();
         let provider = OpenAi::from_env();
 
-        // A Request is plain, provider-neutral data you can keep, clone, edit and send again.
-        let request =
-            Request::prompt(provider.model("gpt-4.1-mini"), "Count from 1 to 5.").temperature(0.0);
+        // A TextRequest is plain, provider-neutral data you can keep, clone, edit and send again.
+        let request = TextRequest::prompt(provider.model("gpt-4.1-mini"), "Count from 1 to 5.")
+            .temperature(0.0);
 
         let mut text = String::new();
         let mut stream = client.stream(request).await?;
@@ -268,12 +268,12 @@ mod quickstart_stream {
 mod quickstart_collect {
     // #region collect
     use opencode_ai::providers::openai::OpenAi;
-    use opencode_ai::{Client, Request, Result};
+    use opencode_ai::{Client, Result, TextRequest};
 
     #[tokio::main]
     async fn main() -> Result<()> {
         let client = Client::default_http();
-        let request = Request::prompt(
+        let request = TextRequest::prompt(
             OpenAi::from_env().model("gpt-4.1-mini"),
             "Count from 1 to 5.",
         )
@@ -291,14 +291,14 @@ mod quickstart_collect {
 mod quickstart_conversation {
     // #region conversation
     use opencode_ai::providers::openai::OpenAi;
-    use opencode_ai::{Client, Message, Request, Result};
+    use opencode_ai::{Client, Message, Result, TextRequest};
 
     #[tokio::main]
     async fn main() -> Result<()> {
         let client = Client::default_http();
         let model = OpenAi::from_env().model("gpt-4.1-mini");
 
-        let first = Request::messages(
+        let first = TextRequest::messages(
             model,
             [Message::user("My favorite color is teal. Remember it.")],
         )
@@ -323,10 +323,11 @@ mod quickstart_conversation {
 mod quickstart_messages {
     // #region messages
     use opencode_ai::providers::openai::OpenAi;
+    use opencode_ai::schema::options::CacheMessagesPolicy;
     use opencode_ai::{
-        AssistantContentPart, CacheHint, CacheMessagesPolicy, CachePolicy, CachePolicyObject,
-        CompactionPart, Message, ReasoningEffort, ReasoningPart, Request, SystemPart, TextPart,
-        ToolCallPart, ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
+        AssistantContentPart, CacheHint, CacheOptions, CachePolicy, CompactionPart, Message,
+        ReasoningEffort, ReasoningPart, SystemPart, TextPart, TextRequest, ToolCallPart,
+        ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
     };
     use serde_json::json;
 
@@ -356,19 +357,19 @@ mod quickstart_messages {
                 )]),
             ];
 
-        let request = Request::messages(OpenAi::from_env().model("gpt-5.4-mini"), messages)
+        let request = TextRequest::messages(OpenAi::from_env().model("gpt-5.4-mini"), messages)
             .system_parts([SystemPart::new("You are concise.").cache(CacheHint::ephemeral())])
             .tool(ToolDefinition::new(
                 "weather",
                 "Get the weather.",
                 json!({ "type": "object" }),
             ))
-            .cache(CachePolicy::Custom(CachePolicyObject {
-                tools: Some(false),
-                messages: Some(CacheMessagesPolicy::Tail(2)),
-                ttl: Some(std::time::Duration::from_secs(3600)),
-                ..Default::default()
-            }));
+            .cache(CachePolicy::Custom(
+                CacheOptions::new()
+                    .tools(false)
+                    .messages(CacheMessagesPolicy::Tail(2))
+                    .ttl(std::time::Duration::from_secs(3600)),
+            ));
         println!(
             "{} ({} messages)",
             request.model.id(),

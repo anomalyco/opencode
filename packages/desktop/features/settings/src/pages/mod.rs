@@ -4,7 +4,9 @@
 
 pub mod about;
 pub mod appearance;
+pub mod chat;
 pub mod console_link;
+pub mod devices;
 pub mod experimental;
 pub mod extensions;
 pub mod general;
@@ -21,6 +23,8 @@ mod route;
 pub mod servers;
 pub mod shortcuts;
 pub mod sidebar_nav;
+pub(crate) mod subtabs;
+pub mod terminal;
 pub mod theme_picker;
 
 pub mod timeline;
@@ -78,6 +82,7 @@ pub struct State {
     pub projects: projects::State,
     pub worktrees: worktrees::State,
     pub servers: servers::State,
+    pub devices: devices::State,
     /// The server the per-server pages show, and their Retry while it can't be reached.
     pub server: servers::Scope,
     /// Preferences' Timeline section.
@@ -85,7 +90,9 @@ pub struct State {
     /// A project's own pages.
     pub project: project::State,
     /// Explicit save state machine for the server-backed Settings › Experimental › MCP Apps toggle.
-    pub mcp_apps: experimental::McpAppsState,
+    pub mcp_apps: experimental::ServerFlagState,
+    /// Explicit save state machine for the server-backed Settings › Extensions › Allow remote plugins toggle.
+    pub remote_gui_plugins: experimental::ServerFlagState,
 }
 
 impl State {
@@ -94,7 +101,8 @@ impl State {
     pub fn has_background_work(&self) -> bool {
         self.worktrees.has_pending_work()
             || matches!(self.server.wait, servers::unavailable::Wait::Armed { .. })
-            || matches!(self.mcp_apps, experimental::McpAppsState::Saving { .. })
+            || matches!(self.mcp_apps, experimental::ServerFlagState::Saving { .. })
+            || matches!(self.remote_gui_plugins, experimental::ServerFlagState::Saving { .. })
     }
 
     /// Takes focus out of every field on the pages.
@@ -109,6 +117,7 @@ impl State {
         self.project.name.focused = false;
         self.project.startup.focused = false;
         self.project.rename.focused = false;
+        self.devices.blur();
     }
 }
 
@@ -130,7 +139,7 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     } else {
         page
     };
-    if host.settings_pages().page == Page::Appearance {
+    if matches!(host.settings_pages().page, Page::Appearance | Page::Terminal) {
         appearance::commit_terminal_font_on_leave(host);
     }
     let was_confirm = matches!(host.settings_pages().accounts, providers::Accounts::Confirm(_));
@@ -170,9 +179,15 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
             #[cfg(target_arch = "wasm32")]
             opencode_ui::themes::retry_load();
         }
+        Page::Terminal => {
+            let fields = appearance::Fields::from(host.settings());
+            host.settings_pages_mut().fonts = fields;
+            servers::load(host);
+        }
         #[cfg(target_arch = "wasm32")]
         Page::About => about::request_brush_on_open(host.waker()),
         Page::Servers => servers::load(host),
+        Page::Devices => devices::load(host),
         Page::Worktrees => {
             host.settings_pages_mut().worktrees.filter = worktrees::Filter::All;
             worktrees::load(host);
@@ -185,6 +200,9 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     }
     if host.settings_pages().page == Page::Providers && page != Page::Providers {
         go_usage::close(host);
+    }
+    if host.settings_pages().page == Page::Devices && page != Page::Devices {
+        devices::leave(host);
     }
     if host.settings_pages().page == Page::Appearance && page != Page::Appearance {
         theme_picker::dispose(host);
@@ -691,7 +709,7 @@ pub(crate) fn resolved_page(s: &dyn SettingsHost) -> Page {
 }
 
 /// Whether `page` embeds plugin-contributed surfaces whose internal revisions live outside
-/// `SettingsHost`'s tracked cells (`General`, `Servers`, `Extensions`, `Plugin`).
+/// `SettingsHost`'s tracked cells (`System`, `Servers`, `Extensions`, `Plugin`).
 pub(crate) fn page_uses_plugin_surfaces(page: &Page) -> bool {
     matches!(page, Page::General | Page::Servers | Page::Extensions | Page::Plugin(_))
 }
@@ -707,6 +725,7 @@ fn unavailable_page_meta(s: &dyn SettingsHost, page: &Page) -> Option<(&'static 
         Page::Roles => ("settings-roles-page", t!("settings.roles.title"), t!("settings.roles.description")),
         Page::Extensions => ("settings-extensions-page", t!("settings.tab.extensions"), t!("settings.extensions.description")),
         Page::Worktrees => ("settings-workspaces-page", t!("settings.tab.workspaces"), t!("settings.workspaces.description")),
+        Page::Devices => ("settings-devices-page", t!("rune.settings.tab.devices"), t!("rune.settings.devices.description")),
         _ => ("settings-projects-page", t!("settings.projects.title"), t!("settings.projects.description")),
     })
 }
@@ -727,9 +746,12 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         Page::Worktrees => worktrees::view(s, p),
         Page::General => general::view(s, p),
         Page::Appearance => appearance::view(s, p),
+        Page::Chat => chat::view(s, p),
         Page::Notifications => notifications::view(s, p),
         Page::Shortcuts => shortcuts::view(s, p),
+        Page::Terminal => terminal::view(s, p),
         Page::Servers => servers::view(s, p),
+        Page::Devices => devices::view(s, p),
         Page::Experimental => experimental::view(s, p),
         Page::About => about::view(s, p),
         Page::Plugin(id) => plugin_page(s, p, id),

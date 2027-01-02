@@ -24,11 +24,11 @@ pub(super) struct RowCtxInputs<'a> {
     pub(super) tiles: bool,
     pub(super) source_id: u64,
     pub(super) detail: crate::detail::Detail,
-    pub(super) script_diffs: bool,
     pub(super) flatten_cm: bool,
     pub(super) wrap_code: bool,
     pub(super) fold_user: bool,
     pub(super) assistive: bool,
+    pub(super) screen_reader: bool,
     pub(super) springing: bool,
     pub(super) transcript_media: bool,
     pub(super) sources_enabled: bool,
@@ -89,7 +89,6 @@ pub(super) fn build_row_ctx(
     };
     let working_shimmer_knobs = crate::knobs::working_shimmer_knobs(k);
     let turn_flags = [
-        inp.script_diffs,
         inp.flatten_cm,
         inp.wrap_code,
         inp.reduced_motion,
@@ -117,7 +116,6 @@ pub(super) fn build_row_ctx(
         fold,
         fold_bounce_bits,
         [
-            inp.script_diffs,
             inp.flatten_cm,
             inp.wrap_code,
             inp.reduced_motion,
@@ -129,6 +127,7 @@ pub(super) fn build_row_ctx(
         [
             inp.fold_user,
             inp.assistive,
+            inp.screen_reader,
             sources_enabled,
             sources_icons,
             narrow,
@@ -144,7 +143,6 @@ pub(super) fn build_row_ctx(
         look,
         geom,
         detail: inp.detail,
-        script_diffs: inp.script_diffs,
         flatten_cm: inp.flatten_cm,
         fold,
         fold_bounce_bits,
@@ -158,6 +156,7 @@ pub(super) fn build_row_ctx(
         reduced_motion: inp.reduced_motion,
         software_decorative_reduced,
         assistive: inp.assistive,
+        screen_reader: inp.screen_reader,
         wrap_code: inp.wrap_code,
         springing: inp.springing,
         sources_enabled,
@@ -711,7 +710,7 @@ pub(super) fn user_mentions_hash(s: &dyn SigHashOps, id: &str, text: &ProseText)
     let mut h = DefaultHasher::new();
     mentions.len().hash(&mut h);
     for m in mentions.iter() {
-        (m.range.start, m.range.end, m.kind).hash(&mut h);
+        (m.range.start, m.range.end, &m.kind).hash(&mut h);
     }
     if has_ses {
         s.can_open_session().hash(&mut h);

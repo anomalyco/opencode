@@ -45,6 +45,8 @@ model edits src/api.ts
 step finishes ────── snapshot B ── changed: src/api.ts
 ```
 
+A step that runs no tools while no background work is active records no changed files.
+
 Capture is best effort. If either snapshot is unavailable, the conversation continues, but that step may not have file
 changes available to restore.
 

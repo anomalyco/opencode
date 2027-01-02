@@ -1,6 +1,6 @@
 ---
 name: unit-tests
-description: Use when writing, reviewing, speeding up, or fixing a flaky `bun test` unit test in any TypeScript package (core, cli, server, ai, codemode, util, client, sdk, plugin, plugin-browser, http-recorder, merman, ui, latex, ...), except OpenTUI renderer tests (see tui-tests). Also use when a test "timed out after 5000ms" on Windows CI, fails only on Windows, when the unit job is slow, when adding cli subprocess or service tests, or when adding a package's test task to turbo.json. Covers controlling time instead of sleeping, per-test timeouts, process and git spawn cost on Windows, Windows-only failures, temp dirs and process state, leaks between files, and reading CI timeouts.
+description: Use when writing, reviewing, speeding up, or fixing a flaky `bun test` unit test in any TypeScript package (core, cli, server, ai, codemode, util, client, sdk, plugin, http-recorder, merman, ui, latex, ...), except OpenTUI renderer tests (see tui-tests). Also use when a test "timed out after 5000ms" on Windows CI, fails only on Windows, when the unit job is slow, when adding cli subprocess or service tests, or when adding a package's test task to turbo.json. Covers controlling time instead of sleeping, per-test timeouts, process and git spawn cost on Windows, Windows-only failures, temp dirs and process state, leaks between files, and reading CI timeouts.
 ---
 
 # Fast, Reliable Unit Tests
@@ -19,7 +19,7 @@ Sibling skill: `tui-tests` (OpenTUI renderer tests in tui and cli). This skill o
 
 - Bun's default per-test timeout is 5000ms. Check the package's `test` script:
   - 30s: ai, cli, http-recorder, latex, merman, simulation, theme and tui pass `--timeout 30000`; core's `script/test.ts` passes `--timeout=30000`.
-  - 5s: client, httpapi-codegen and sdk pass `--timeout 5000`; codemode, plugin, plugin-browser, script, server, ui and util use the default.
+  - 5s: client, httpapi-codegen and sdk pass `--timeout 5000`; codemode, plugin, script, server, ui and util use the default.
 - Size Windows risk by counting spawns, not by local wall time.
   - npm.test.ts "installs a Git package from an npm ::path: subdirectory at a branch" takes 0.4s locally and hit 5000ms on Windows CI. Each Npm.add Git case makes about 75 git process events: 3 `clone --recurse-submodules`, which run the git-submodule shell script.
   - Assume roughly 40ms per Git-for-Windows spawn (estimated from an earlier git.test run on Windows CI: ~24s for 564 spawns). Some core file groups run 5-9x slower on Windows than locally.

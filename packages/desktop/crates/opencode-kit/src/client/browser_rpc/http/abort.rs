@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 pub(super) struct AgentKey {
     pub is_loopback: bool,
     pub is_http: bool,
+    pub is_p2p: bool,
     pub reuse: bool,
 }
 

@@ -18,7 +18,7 @@ import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { SessionMediaMessageResponse } from "@opencode/protocol/groups/message"
 import { SessionMediaInboxResponse } from "@opencode/protocol/groups/session"
 import { Api } from "../api"
-import { wantsMediaRefs } from "../media-uri"
+import { MEDIA_VARY_HEADERS, wantsMediaRefs } from "../media-uri"
 import {
   ConflictError,
   CommandExecutionError,
@@ -36,6 +36,9 @@ import {
 import { AbsolutePath } from "@opencode/core/schema"
 import { locationErrors } from "../location"
 import { failedMessageDecode, failedSnapshot, missingMessage, missingSession, skillLoadFailed } from "./session-error"
+
+const respondInbox = HttpServerResponse.schemaJson(SessionMediaInboxResponse)
+const respondMessage = HttpServerResponse.schemaJson(SessionMediaMessageResponse)
 
 const promptErrors = {
   "Session.AttachmentError": (error: Session.AttachmentError) =>
@@ -272,6 +275,42 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               ),
             ),
           }
+        }),
+      )
+      .handle(
+        "session.side.create",
+        Effect.fnUntraced(function* (ctx) {
+          return {
+            data: yield* session.createSide({ sessionID: ctx.params.sessionID, question: ctx.payload.question }).pipe(
+              Effect.catchIf(
+                (error) => error._tag !== "Session.NotFoundError",
+                (error) =>
+                  new InvalidRequestError({
+                    message: error.message,
+                    ...(error._tag === "Session.ForkEmptyError" ? { kind: "empty_session" } : {}),
+                  }),
+              ),
+              Effect.catchTag("Session.NotFoundError", missingSession),
+            ),
+          }
+        }),
+      )
+      .handle(
+        "session.side.list",
+        Effect.fnUntraced(function* (ctx) {
+          return {
+            data: yield* session
+              .listSides(ctx.params.sessionID)
+              .pipe(Effect.catchTag("Session.NotFoundError", missingSession)),
+          }
+        }),
+      )
+      .handle(
+        "session.side.metadata",
+        Effect.fnUntraced(function* (ctx) {
+          const info = yield* requireSession(ctx.params.sessionID)
+          const mainSessionID = info.fork && (yield* session.sideParent(info.id))
+          return { data: mainSessionID ? { mainSessionID, agent: info.agent, model: info.model } : null }
         }),
       )
       .handle(
@@ -629,17 +668,12 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.inbox.list",
         Effect.fnUntraced(function* (ctx) {
-          if (wantsMediaRefs(ctx.request))
-            return yield* HttpServerResponse.schemaJson(SessionMediaInboxResponse)({
-              data: yield* session
-                .inboxWithRefs(ctx.params.sessionID)
-                .pipe(Effect.catchTag("Session.NotFoundError", missingSession)),
-            }).pipe(Effect.orDie)
-          return {
-            data: yield* session
-              .inbox(ctx.params.sessionID)
-              .pipe(Effect.catchTag("Session.NotFoundError", missingSession)),
-          }
+          const data = yield* (
+            wantsMediaRefs(ctx.request)
+              ? session.inboxWithRefs(ctx.params.sessionID)
+              : session.inbox(ctx.params.sessionID)
+          ).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+          return yield* respondInbox({ data }, { headers: MEDIA_VARY_HEADERS }).pipe(Effect.orDie)
         }),
       )
       .handle(
@@ -724,21 +758,16 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         "session.message",
         Effect.fnUntraced(function* (ctx) {
           yield* session.get(ctx.params.sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
-          if (wantsMediaRefs(ctx.request)) {
-            const message = yield* session.messageWithRefs(ctx.params)
-            if (message)
-              return yield* HttpServerResponse.schemaJson(SessionMediaMessageResponse)({ data: message }).pipe(
-                Effect.orDie,
-              )
-          } else {
-            const message = yield* session.message(ctx.params)
-            if (message) return { data: message }
-          }
-          return yield* new MessageNotFoundError({
-            sessionID: ctx.params.sessionID,
-            messageID: ctx.params.messageID,
-            message: `Message not found: ${ctx.params.messageID}`,
-          })
+          const message = yield* wantsMediaRefs(ctx.request)
+            ? session.messageWithRefs(ctx.params)
+            : session.message(ctx.params)
+          if (!message)
+            return yield* new MessageNotFoundError({
+              sessionID: ctx.params.sessionID,
+              messageID: ctx.params.messageID,
+              message: `Message not found: ${ctx.params.messageID}`,
+            })
+          return yield* respondMessage({ data: message }, { headers: MEDIA_VARY_HEADERS }).pipe(Effect.orDie)
         }),
       )
       .handle(

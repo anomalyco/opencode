@@ -1,0 +1,336 @@
+/// Unit tests for `catalog.blood`.
+namespace ai
+
+@derive(Copy, Eq)
+priv enum AicatParseOutcome {
+    Ok { count: u64 },
+    BadJson,
+    BadShape { kind: ErrorKind },
+}
+
+priv fn aicat_parse_outcome(provider: str, raw: str) -> AicatParseOutcome {
+    let out: AicatParseOutcome = try {
+        let cat: ProviderCatalog = parse_provider_catalog(provider, raw)?
+        .Ok { count: cat.entries.len() }
+    } catch {
+        std.json.Bad { .. } => .BadJson,
+        Error { kind, .. } => .BadShape { kind },
+    }
+    out
+}
+
+priv fn aicat_unwrap_entry(opt: Option<CatalogEntry>) -> CatalogEntry {
+    match opt {
+        .Some(e) => e.clone(),
+        .None => CatalogEntry {
+            protocol_key: "",
+            protocol: .None,
+            model_id: "",
+            limits: ModelLimits {},
+            capabilities: ModelCapabilities {},
+            pricing: ModelPricing {},
+        },
+    }
+}
+
+priv fn aicat_near(got: f64, want: f64) -> bool {
+    if !std.f64.is_finite(got) || !std.f64.is_finite(want) { return false }
+    let scale: f64 = if want.abs() < 1.0 { 1.0 } else { want.abs() }
+    (got - want).abs() <= 1.0e-12 * scale
+}
+
+priv fn aicat_opt_near(got: Option<f64>, want: f64) -> bool {
+    match got {
+        .Some(x) => aicat_near(x, want),
+        .None => false,
+    }
+}
+
+test "parses limits, capabilities, and protocol mappings across catalog groups" {
+    let raw: str = "{\"chat-completions\":{\"test-chat-1\":{\"limits\":{\"context\":128000,\"input\":100000,\"output\":16384},\"capabilities\":{\"tools\":{\"supported\":true,\"strict\":true},\"reasoning\":{\"supported\":false},\"structuredOutput\":true,\"temperature\":false,\"topP\":false,\"topK\":true,\"store\":true,\"streamUsage\":true}}},\"generate-content\":{\"test-gen-1\":{}},\"gemini\":{\"test-gem-1\":{\"limits\":{\"context\":32000}}},\"interactions\":{\"test-other-1\":{\"limits\":{\"context\":8192}}},\"mistral-chat\":{\"test-other-2\":{}}}"
+    let cat: ProviderCatalog = parse_provider_catalog("test-provider", raw)?
+    assert cat.provider == "test-provider"
+    assert cat.entries.len() == 5u64
+
+    let chat: CatalogEntry = aicat_unwrap_entry(catalog_find(cat, "test-chat-1"))
+    assert chat.model_id == "test-chat-1"
+    assert chat.protocol_key == "chat-completions"
+    assert chat.protocol == .Some(.OpenAiChat)
+    assert chat.limits == ModelLimits { context: 128_000u64, input: 100_000u64, output: 16_384u64 }
+    assert chat.capabilities.tools_supported
+    assert chat.capabilities.tools_strict
+    assert !chat.capabilities.reasoning_supported
+    assert chat.capabilities.structured_output
+    assert !chat.capabilities.temperature
+    assert !chat.capabilities.top_p
+    assert chat.capabilities.top_k
+    assert chat.capabilities.store
+    assert chat.capabilities.stream_usage
+    assert chat.capabilities.cache is .None
+
+    let gen: CatalogEntry = aicat_unwrap_entry(catalog_find(cat, "test-gen-1"))
+    assert gen.protocol == .Some(.Google)
+    assert gen.limits == ModelLimits {}
+    assert gen.capabilities.temperature
+    assert gen.capabilities.top_p
+    assert !gen.capabilities.tools_supported
+
+    let gem: CatalogEntry = aicat_unwrap_entry(catalog_find(cat, "test-gem-1"))
+    assert gem.protocol == .Some(.Google)
+    assert gem.limits.context == 32_000u64
+
+    let other1: CatalogEntry = aicat_unwrap_entry(catalog_find(cat, "test-other-1"))
+    assert other1.protocol_key == "interactions"
+    assert other1.protocol is .None
+    assert other1.limits.context == 8_192u64
+
+    let other2: CatalogEntry = aicat_unwrap_entry(catalog_find(cat, "test-other-2"))
+    assert other2.protocol_key == "mistral-chat"
+    assert other2.protocol is .None
+}
+
+test "parses explicit, implicit, and disabled cache capabilities" {
+    let raw: str = "{\"messages\":{\"test-msg-1\":{\"capabilities\":{\"reasoning\":{\"supported\":true,\"toggle\":true,\"updates\":true},\"systemUpdates\":true,\"cache\":{\"affinity\":true,\"explicit\":{\"maxBreakpoints\":4,\"targets\":[\"system\",\"messages\"],\"ttl\":[\"5m\",\"1h\",\"bogus\"]},\"implicit\":{\"ttl\":[\"24h\"]}}}},\"test-msg-off\":{\"capabilities\":{\"cache\":false}},\"test-msg-bool\":{\"capabilities\":{\"cache\":{\"explicit\":true}}}},\"responses\":{\"test-resp-1\":{\"capabilities\":{\"cache\":{\"implicit\":true}}}}}"
+    let cat: ProviderCatalog = parse_provider_catalog("test-provider", raw)?
+
+    let msg: CatalogEntry = aicat_unwrap_entry(catalog_find(cat, "test-msg-1"))
+    assert msg.protocol == .Some(.Anthropic)
+    assert msg.capabilities.reasoning_supported
+    assert msg.capabilities.reasoning_toggle
+    assert msg.capabilities.reasoning_updates
+    assert msg.capabilities.system_updates
+    assert msg.capabilities.cache_affinity == .Some(true)
+    assert msg.capabilities.cache_implicit
+    assert explicit_cache(msg.capabilities.cache) == .Some(ExplicitCache {
+        max_breakpoints: .Some(4u64),
+        targets: .Some(CacheTargets { tools: false, system: true, messages: true }),
+    })
+    assert msg.capabilities.cache_explicit_ttls.len() == 2u64
+    assert msg.capabilities.cache_explicit_ttls[0u64] == CACHE_TTL_5M
+    assert msg.capabilities.cache_explicit_ttls[1u64] == CACHE_TTL_1H
+    assert msg.capabilities.cache_implicit_ttls.len() == 1u64
+    assert msg.capabilities.cache_implicit_ttls[0u64] == CacheTtl { amount: 24u64, unit: .Hour }
+
+    let off: CatalogEntry = aicat_unwrap_entry(catalog_find(cat, "test-msg-off"))
+    assert off.capabilities.cache == .Some(.Disabled)
+    assert !off.capabilities.cache_implicit
+    assert explicit_cache(off.capabilities.cache) is .None
+
+    let bool_exp: CatalogEntry = aicat_unwrap_entry(catalog_find(cat, "test-msg-bool"))
+    assert explicit_cache(bool_exp.capabilities.cache) == .Some(explicit_cache_all())
+
+    let resp: CatalogEntry = aicat_unwrap_entry(catalog_find(cat, "test-resp-1"))
+    assert resp.protocol == .Some(.OpenAiResponses)
+    assert resp.capabilities.cache == .Some(.Enabled { explicit: .None })
+    assert resp.capabilities.cache_implicit
+}
+
+test "parses text pricing, cache write rates, merged context tiers, and multipliers" {
+    let raw: str = "{\"messages\":{\"test-long-1\":{\"cost\":{\"text\":{\"input\":{\"price\":3,\"cache\":{\"read\":0.3,\"write\":{\"5m\":3.75,\"1h\":6}},\"overrides\":[{\"when\":{\"context\":{\"gt\":200000}},\"price\":6,\"cache\":{\"read\":0.6,\"write\":{\"5m\":7.5,\"1h\":12}}}]},\"output\":{\"price\":15,\"reasoning\":18,\"overrides\":[{\"when\":{\"context\":{\"gt\":200000}},\"price\":22.5}]}},\"multipliers\":[{\"when\":{\"batch\":{\"equals\":true}},\"factor\":{\"text\":0.5}},{\"when\":{\"not\":{\"region\":{\"equals\":\"global\"}}},\"factor\":{\"text\":1.1}},{\"when\":{\"date\":{\"gte\":\"2026-01-01\"},\"serviceTier\":{\"equals\":\"fast\"}},\"factor\":{\"text\":6}},{\"when\":{\"serviceTier\":{\"equals\":\"priority\"}},\"factor\":{\"audio\":2}}]}}},\"chat-completions\":{\"test-chat-1\":{\"cost\":{\"text\":{\"input\":{\"price\":2,\"cache\":{\"read\":0.5,\"write\":2.5}},\"output\":{\"price\":8}},\"multipliers\":[{\"when\":{\"batch\":{\"equals\":true}},\"factor\":{\"text\":{\"input\":{\"price\":0.5,\"cache\":{\"read\":0.5}},\"output\":0.5}}}]}}}}"
+    let cat: ProviderCatalog = parse_provider_catalog("test-provider", raw)?
+
+    let long_m: CatalogEntry = aicat_unwrap_entry(catalog_find(cat, "test-long-1"))
+    assert aicat_opt_near(long_m.pricing.input_per_million, 3.0)
+    assert aicat_opt_near(long_m.pricing.output_per_million, 15.0)
+    assert aicat_opt_near(long_m.pricing.reasoning_per_million, 18.0)
+    assert aicat_opt_near(long_m.pricing.cache_read_per_million, 0.3)
+    assert long_m.pricing.cache_write_per_million is .None
+    assert long_m.pricing.cache_write_rates.len() == 2u64
+    assert long_m.pricing.cache_write_rates[0u64].ttl == CACHE_TTL_5M
+    assert aicat_near(long_m.pricing.cache_write_rates[0u64].per_million, 3.75)
+    assert long_m.pricing.cache_write_rates[1u64].ttl == CACHE_TTL_1H
+    assert aicat_near(long_m.pricing.cache_write_rates[1u64].per_million, 6.0)
+
+    assert long_m.pricing.tiers.len() == 1u64
+    assert long_m.pricing.tiers[0u64].after_tokens == 200_000u64
+    assert aicat_opt_near(long_m.pricing.tiers[0u64].input_per_million, 6.0)
+    assert aicat_opt_near(long_m.pricing.tiers[0u64].output_per_million, 22.5)
+    assert aicat_opt_near(long_m.pricing.tiers[0u64].cache_read_per_million, 0.6)
+    assert long_m.pricing.tiers[0u64].cache_write_rates.len() == 2u64
+
+    // Date-gated and audio-only multipliers are skipped; batch and negated region remain.
+    assert long_m.pricing.multipliers.len() == 2u64
+    assert long_m.pricing.multipliers[0u64].when.batch == .Some(true)
+    assert !long_m.pricing.multipliers[0u64].when.negated
+    assert aicat_near(long_m.pricing.multipliers[0u64].factor.input, 0.5)
+    assert long_m.pricing.multipliers[1u64].when.r#region == .Some("global")
+    assert long_m.pricing.multipliers[1u64].when.negated
+    assert aicat_near(long_m.pricing.multipliers[1u64].factor.output, 1.1)
+
+    let usage: Usage = Usage { input_tokens: 1_000_000u64, output_tokens: 1_000_000u64 }
+    let facts: CostFacts = CostFacts { context_tokens: .Some(250_000u64), batch: .Some(true), r#region: .Some("us") }
+    let breakdown: CostBreakdown = compute_cost_with(usage, long_m.pricing, facts)
+    assert breakdown.source == .Estimate
+    assert aicat_near(breakdown.total_usd, (6.0 + 22.5) * 0.5 * 1.1)
+
+    let chat: CatalogEntry = aicat_unwrap_entry(catalog_find(cat, "test-chat-1"))
+    assert aicat_opt_near(chat.pricing.cache_write_per_million, 2.5)
+    assert chat.pricing.cache_write_rates.len() == 0u64
+    assert chat.pricing.multipliers.len() == 1u64
+    assert aicat_near(chat.pricing.multipliers[0u64].factor.input, 0.5)
+    assert aicat_near(chat.pricing.multipliers[0u64].factor.cache_read, 0.5)
+    assert aicat_near(chat.pricing.multipliers[0u64].factor.cache_write, 1.0)
+    assert aicat_near(chat.pricing.multipliers[0u64].factor.output, 0.5)
+}
+
+test "find and find_for_protocol distinguish protocol groups and skip unknown keys" {
+    let raw: str = "{\"interactions\":{\"test-dual-1\":{\"limits\":{\"context\":1000}}},\"chat-completions\":{\"test-dual-1\":{\"limits\":{\"context\":2000}}},\"responses\":{\"test-dual-1\":{\"limits\":{\"context\":4000}}},\"messages\":{\"test-msg-1\":{\"limits\":{\"context\":8000}}}}"
+    let cat: ProviderCatalog = parse_provider_catalog("test-provider", raw)?
+
+    let first: CatalogEntry = aicat_unwrap_entry(catalog_find(cat, "test-dual-1"))
+    assert first.protocol is .None
+    assert first.limits.context == 1_000u64
+
+    let as_chat: CatalogEntry = aicat_unwrap_entry(catalog_find_for_protocol(cat, .OpenAiChat, "test-dual-1"))
+    assert as_chat.limits.context == 2_000u64
+
+    let as_resp: CatalogEntry = aicat_unwrap_entry(catalog_find_for_protocol(cat, .OpenAiResponses, "test-dual-1"))
+    assert as_resp.limits.context == 4_000u64
+
+    assert catalog_find_for_protocol(cat, .Anthropic, "test-dual-1") is .None
+    assert catalog_find_for_protocol(cat, .Google, "test-msg-1") is .None
+    assert catalog_find(cat, "test-missing") is .None
+}
+
+test "rejects malformed JSON with std.json.Bad and invalid structure with Error" {
+    assert aicat_parse_outcome("test-provider", "{not json") == .BadJson
+    assert aicat_parse_outcome("test-provider", "") == .BadJson
+    assert aicat_parse_outcome("test-provider", "[]") == .BadShape { kind: .InvalidOutput }
+    assert aicat_parse_outcome("test-provider", "null") == .BadShape { kind: .InvalidOutput }
+    assert aicat_parse_outcome("test-provider", "{\"messages\":[]}") == .BadShape { kind: .InvalidOutput }
+    assert aicat_parse_outcome("test-provider", "{\"messages\":{\"test-chat-1\":123}}") == .BadShape { kind: .InvalidOutput }
+    assert aicat_parse_outcome("test-provider", "{}") == .Ok { count: 0u64 }
+}
+
+test "parses canonical cache write TTL keys via CacheTtl and rejects invalid or ambiguous keys" {
+    let p1 = "{\"responses\":{\"test-ttl-1\":{\"cost\":{\"text\":{\"input\":{\"price\":2,"
+    let p2 = "\"cache\":{\"read\":0.2,\"write\":{\"5m\":2.5,\"30m\":3,\"1h\":4,\"12h\":5,"
+    let p3 = "\"24h\":6}}}}}}}}"
+    let raw = "${p1}${p2}${p3}"
+    let cat = parse_provider_catalog("test-provider", raw)?
+    let entry = aicat_unwrap_entry(catalog_find(cat, "test-ttl-1"))
+    assert entry.pricing.cache_write_rates.len() == 5u64
+    assert entry.pricing.cache_write_rates[0u64].ttl == CACHE_TTL_5M
+    assert entry.pricing.cache_write_rates[1u64].ttl == CacheTtl { amount: 30u64, unit: .Min }
+    assert entry.pricing.cache_write_rates[2u64].ttl == CACHE_TTL_1H
+    assert entry.pricing.cache_write_rates[3u64].ttl == CacheTtl { amount: 12u64, unit: .Hour }
+    assert entry.pricing.cache_write_rates[4u64].ttl == CACHE_TTL_24H
+    assert aicat_near(entry.pricing.cache_write_rates[4u64].per_million, 6.0)
+
+    let bad_key = "${p1}\"cache\":{\"write\":{\"bogus\":99}}}}}}}}"
+    assert aicat_parse_outcome("test-provider", bad_key) == .BadShape { kind: .InvalidOutput }
+
+    let non_canon = "${p1}\"cache\":{\"write\":{\"05m\":2.5,\"5m\":3}}}}}}}}"
+    assert aicat_parse_outcome("test-provider", non_canon) == .BadShape { kind: .InvalidOutput }
+
+    let overflow = "${p1}\"cache\":{\"write\":{\"18446744073709551616s\":9}}}}}}}}"
+    assert aicat_parse_outcome("test-provider", overflow) == .BadShape { kind: .InvalidOutput }
+
+    let ov_tail = "\"overrides\":[{\"when\":{\"context\":{\"gt\":1000}},\"cache\":{\"write\":{\"05m\":5}}}]}}}}}}"
+    let bad_ov = "${p1}${ov_tail}"
+    assert aicat_parse_outcome("test-provider", bad_ov) == .BadShape { kind: .InvalidOutput }
+}
+
+test "catalog pricing respects token units, nested factors, overflow, and CostWhen predicates" {
+    let u_ok = "\"m-ok\":{\"cost\":{\"text\":{\"input\":{\"unit\":\"token\",\"price\":2},\"output\":{\"unit\":null,\"price\":4}}}}"
+    let u_skip = "\"m-skip\":{\"cost\":{\"text\":{\"input\":{\"unit\":\"character\",\"price\":2},\"output\":{\"unit\":123,\"price\":4}}}}"
+    let u_ovf = "\"m-ovf\":{\"cost\":{\"text\":{\"input\":{\"price\":1e999},\"output\":{\"price\":-1e999}}}}"
+    let m0 = "{\"when\":{\"serviceTier\":{\"equals\":\"fast\"},\"context\":{\"gt\":1000}},\"factor\":2}"
+    let m1 = "{\"when\":{\"region\":{\"equals\":\"us\"}},\"factor\":{\"text\":{\"input\":1.5,\"output\":2.5}}}"
+    let m2 = "{\"when\":{\"batch\":{\"equals\":false}},\"factor\":{\"text\":{\"input\":{\"price\":0.8,\"cache\":0.4},\"output\":{\"price\":0.9,\"reasoning\":1.2}}}}"
+    let m3 = "{\"when\":{\"not\":{\"serviceTier\":{\"equals\":\"flex\"}}},\"factor\":{\"text\":{\"input\":{\"cache\":{\"read\":0.25,\"write\":{\"5m\":0.75,\"1h\":0.5}}}}}}"
+    let m4 = "{\"when\":{\"serviceTier\":{\"equals\":\"null-first\"}},\"factor\":{\"text\":{\"input\":{\"cache\":{\"write\":{\"5m\":null,\"1h\":0.5}}}}}}"
+    let m_bad1 = "{\"when\":{\"all\":[{\"batch\":{\"equals\":true}}]},\"factor\":2}"
+    let m_bad2 = "{\"when\":{\"not\":{\"batch\":{\"equals\":true}},\"region\":{\"equals\":\"us\"}},\"factor\":2}"
+    let m_bad3 = "{\"when\":{\"not\":{\"not\":{\"batch\":{\"equals\":true}}}},\"factor\":2}"
+    let m_bad4 = "{\"when\":{\"serviceTier\":{\"in\":[\"fast\"]}},\"factor\":2}"
+    let m_bad5 = "{\"when\":{\"batch\":{\"equals\":true}},\"factor\":1e999}"
+    let u_mult = "\"m-mult\":{\"cost\":{\"multipliers\":[${m0},${m1},${m2},${m3},${m4},${m_bad1},${m_bad2},${m_bad3},${m_bad4},${m_bad5}]}}"
+    let raw = "{\"messages\":{${u_ok},${u_skip},${u_ovf},${u_mult}}}"
+    let cat = parse_provider_catalog("test-provider", raw)?
+    assert cat.entries.len() == 4u64
+
+    let ok = aicat_unwrap_entry(catalog_find(cat, "m-ok"))
+    assert aicat_opt_near(ok.pricing.input_per_million, 2.0)
+    assert aicat_opt_near(ok.pricing.output_per_million, 4.0)
+
+    let skip = aicat_unwrap_entry(catalog_find(cat, "m-skip"))
+    assert skip.model_id == "m-skip"
+    assert skip.pricing.input_per_million is .None
+    assert skip.pricing.output_per_million is .None
+
+    let ovf = aicat_unwrap_entry(catalog_find(cat, "m-ovf"))
+    assert ovf.model_id == "m-ovf"
+    assert ovf.pricing.input_per_million is .None
+    assert ovf.pricing.output_per_million is .None
+
+    let mult = aicat_unwrap_entry(catalog_find(cat, "m-mult"))
+    assert mult.pricing.multipliers.len() == 5u64
+    assert mult.pricing.multipliers[0u64].when == CostWhen { service_tier: .Some("fast"), context_gt: .Some(1_000u64) }
+    assert aicat_near(mult.pricing.multipliers[0u64].factor.input, 2.0)
+    assert aicat_opt_near(mult.pricing.multipliers[0u64].factor.reasoning, 2.0)
+    assert mult.pricing.multipliers[1u64].when == CostWhen { r#region: .Some("us") }
+    assert aicat_near(mult.pricing.multipliers[1u64].factor.cache_read, 1.5)
+    assert aicat_near(mult.pricing.multipliers[1u64].factor.cache_write, 1.5)
+    assert aicat_near(mult.pricing.multipliers[1u64].factor.output, 2.5)
+    assert aicat_opt_near(mult.pricing.multipliers[1u64].factor.reasoning, 2.5)
+    assert mult.pricing.multipliers[2u64].when == CostWhen { batch: .Some(false) }
+    assert aicat_near(mult.pricing.multipliers[2u64].factor.input, 0.8)
+    assert aicat_near(mult.pricing.multipliers[2u64].factor.cache_read, 0.4)
+    assert aicat_near(mult.pricing.multipliers[2u64].factor.cache_write, 0.4)
+    assert aicat_near(mult.pricing.multipliers[2u64].factor.output, 0.9)
+    assert aicat_opt_near(mult.pricing.multipliers[2u64].factor.reasoning, 1.2)
+    assert mult.pricing.multipliers[3u64].when == CostWhen { service_tier: .Some("flex"), negated: true }
+    assert aicat_near(mult.pricing.multipliers[3u64].factor.cache_read, 0.25)
+    assert aicat_near(mult.pricing.multipliers[3u64].factor.cache_write, 0.75)
+    // Matches upstream factorAt: non-numeric first lifetime leaves cache_write at 1.0.
+    assert aicat_near(mult.pricing.multipliers[4u64].factor.cache_write, 1.0)
+}
+
+test "scalar text.output multiplier scales explicit reasoning rate while price-only object does not" {
+    let scalar_m = "\"m-scalar\":{\"cost\":{\"text\":{\"output\":{\"price\":10,\"reasoning\":20}},\"multipliers\":[{\"when\":{\"batch\":{\"equals\":true}},\"factor\":{\"text\":{\"output\":2}}}]}}"
+    let obj_m = "\"m-obj\":{\"cost\":{\"text\":{\"output\":{\"price\":10,\"reasoning\":20}},\"multipliers\":[{\"when\":{\"batch\":{\"equals\":true}},\"factor\":{\"text\":{\"output\":{\"price\":2}}}}]}}"
+    let cat = parse_provider_catalog("test-provider", "{\"messages\":{${scalar_m},${obj_m}}}")?
+    let usage = Usage { output_tokens: 1_500_000u64, reasoning_tokens: 1_000_000u64 }
+    let facts = CostFacts { batch: .Some(true) }
+
+    let scalar_entry = aicat_unwrap_entry(catalog_find(cat, "m-scalar"))
+    assert aicat_opt_near(scalar_entry.pricing.multipliers[0u64].factor.reasoning, 2.0)
+    let scalar_cost = compute_cost_with(usage, scalar_entry.pricing, facts)
+    assert aicat_near(scalar_cost.output_usd, 10.0)
+    assert aicat_near(scalar_cost.reasoning_usd, 40.0)
+    assert aicat_near(scalar_cost.total_usd, 50.0)
+
+    let obj_entry = aicat_unwrap_entry(catalog_find(cat, "m-obj"))
+    assert obj_entry.pricing.multipliers[0u64].factor.reasoning is .None
+    let obj_cost = compute_cost_with(usage, obj_entry.pricing, facts)
+    assert aicat_near(obj_cost.output_usd, 10.0)
+    assert aicat_near(obj_cost.reasoning_usd, 20.0)
+    assert aicat_near(obj_cost.total_usd, 30.0)
+}
+
+/// Validates every provider catalog JSON file in `BLOOD_AI_CATALOG_DIR` (defaulting to
+/// `../ai/src/providers/catalog`). Also asserts the exact file count when `BLOOD_AI_CATALOG_COUNT`
+/// is set so an empty or truncated directory cannot pass.
+test "parses all shared provider catalog JSON files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let raw_dir = (std.sys.Env.var("BLOOD_AI_CATALOG_DIR") ?? "").trim()
+        let trimmed = if raw_dir.len() > 0u64 { raw_dir } else { "../ai/src/providers/catalog" }
+        let entries = std.sys.Fs.list(trimmed)?
+        let checked: u64 = 0u64
+        for i in 0u64..entries.len() {
+            let name = entries[i].name.clone()
+            if !name.ends_with(".json") { continue }
+            let provider = name[0u64..(name.len() - 5u64)].clone()
+            let path = "${trimmed}/${name}"
+            let raw = std.sys.Fs.read_text(path)?
+            let cat = parse_provider_catalog(provider, raw)?
+            assert cat.provider == provider
+            checked += 1u64
+        }
+        assert checked > 0u64
+        if std.sys.Env.var("BLOOD_AI_CATALOG_COUNT") is .Some(want_str) {
+            assert "${checked}" == want_str.trim()
+        }
+    }
+}

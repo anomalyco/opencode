@@ -66,10 +66,6 @@ pub(super) fn collect(
         push("app.panels.root_cache", root_cache.retained_bytes());
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(rpc) = app.kernel.slots.try_untracked(&crate::browser::rpc::BROWSER_RPC) {
-        push("app.browser.rpc_reconcile_scratch", rpc.reconcile_scratch_bytes());
-    }
-    #[cfg(not(target_arch = "wasm32"))]
     push(
         "app.browser.rx_buf",
         Tracked::untracked(&app.workspace_panes.browser)

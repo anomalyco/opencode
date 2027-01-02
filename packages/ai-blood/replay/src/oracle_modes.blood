@@ -1,0 +1,746 @@
+/// Shared replay-mode types, HTTP interaction walk engine, and extra-SSE, embedding, Bedrock,
+/// and count replay modes (`namespace ai_replay`). Decision replay lives in `oracle_decision.blood`.
+namespace ai_replay
+
+priv const AIRO_EXTRA_CHUNK_SIZE: u64 = 7u64
+
+@derive(Copy, Eq)
+priv enum AiroExtraSseProto {
+    Cohere,
+    GoogleInteractions,
+}
+
+/// Shared outcome for single-line summary replay modes (`ws`, `cohere`, `interactions`, `embed`,
+/// `bedrock`, `decision`, `image`, `speech`, `transcription`, `extraction`, `compact`,
+/// `chat-json`). `Ok` carries the summary metrics (`count` is the primary metric, `extra` is the
+/// optional second metric such as `events` for ws/bedrock or `jobs` for image, `errors` counts
+/// recorded provider-error turns for ws, and `protocol` holds comma-joined detected protocols in
+/// encounter order).
+priv enum AiroOutcome {
+    Ok {
+        interactions: u64,
+        count: u64,
+        extra: u64 = 0u64,
+        errors: u64 = 0u64,
+        protocol: str = "",
+    },
+    Failed { message: str },
+    Invalid { message: str },
+}
+
+/// Outcome for `video` replay, which emits a multi-line stdout report and explicit exit status.
+priv enum AiroVideoOutcome {
+    Report {
+        interactions: u64,
+        count: u64,
+        errors: u64,
+        report: str,
+        exit: u8,
+    },
+    Invalid { message: str },
+}
+
+/// Shared per-interaction step outcome consumed by `airo_replay_walk_text` and
+/// `airo_replay_video_text`.
+priv enum AiroStep {
+    Skip,
+    Ok { count: u64, extra: u64 = 0u64, protocol: str = "", detail: str = "" },
+    Failed { detail: str },
+    Invalid { error: str },
+}
+
+@derive(Copy, Eq)
+priv enum AiroCountMode {
+    Extraction,
+    Compact,
+    ChatJson,
+}
+
+@derive(Copy, Eq)
+priv enum AiroFailPolicy {
+    StopFirst,
+    CountTotal,
+    CountMatched,
+}
+
+@derive(Copy, Eq)
+priv enum HttpReplayMode {
+    ExtraSse { proto: AiroExtraSseProto },
+    Embed { proto: ai.EmbeddingProtocol },
+    Bedrock,
+    Decision,
+    Image,
+    Speech,
+    Transcription,
+    Count { mode: AiroCountMode },
+}
+
+@derive(Copy, Eq)
+priv enum AiroReplayMode {
+    Ws,
+    Http { mode: HttpReplayMode },
+    Video { proto: Option<ai.VideoProtocol> },
+}
+
+priv enum AiroEmbedInputCount {
+    Ok { expected: Option<u64> },
+    Err { error: str },
+}
+
+priv struct AiroBedrockRun {
+    priv meta: AiroRunMeta,
+    priv frames: u64,
+}
+
+priv struct AiroParsedResp {
+    priv status: u16,
+    priv has_content_type: bool,
+    priv content_type: str,
+    priv body_encoding: str,
+    priv resp_body: str,
+}
+
+priv enum AiroReqParse {
+    Ok { method: str, url: str, req_encoding: str, req_raw: str, has_body: bool },
+    Err { error: str },
+}
+
+priv enum AiroTransportCheck {
+    Http,
+    Skip,
+    Invalid { error: str },
+}
+
+priv fn airo_finalize_replay(
+    move replay: AiroReplayOutcome,
+    proj_mode: AiroProjMode,
+    mut canon: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+) -> AiroRunMeta {
+    match move replay {
+        .Events { events } => airo_encode_ok(events, proj_mode, mut canon, mut tools_buf),
+        .Err { kind, status, retryable, retry_after_ms, message } => {
+            let (kind_name, ai_error_kind): (str, Option<ai.ErrorKind>) = match kind {
+                .Ai { kind: k } => (airo_error_kind_name(k), .Some(k)),
+                .BadReply => ("BadReply", .None),
+            }
+            airo_encode_err(kind_name, status, retryable, retry_after_ms, message, mut canon)
+            let trunc = airo_truncate_utf8(message, AIRO_ERR_MAX_BYTES)
+            let formatted = if trunc.len() > 0u64 { "${kind_name}: ${trunc}" } else { kind_name.clone() }
+            AiroRunMeta {
+                ok: false,
+                events: 0u64,
+                tool_calls: 0u64,
+                finish: .None,
+                raw_finish: "",
+                usage: ai.Usage {},
+                error_kind: kind_name,
+                ai_error_kind,
+                error_status: status,
+                retryable,
+                retry_after_ms,
+                error_msg: formatted,
+                proj: airo_empty_projection(),
+            }
+        },
+    }
+}
+
+priv fn airo_format_safe_mismatch(
+    step: u64,
+    base_bytes: [u8],
+    got_bytes: [u8],
+    diff_at: u64,
+    base_meta: AiroRunMeta,
+    got_meta: AiroRunMeta,
+) -> str {
+    let base_digest = std.enc.hex_32(std.crypto.sha256(base_bytes))
+    let got_digest = std.enc.hex_32(std.crypto.sha256(got_bytes))
+    let b = std.bytes.Bytes.with_capacity(256u64)
+    b.push_str("chunk=")
+    b.push_u64(step)
+    b.push_byte(' ')
+    airo_push_mismatch_summary(mut b, base_bytes, got_bytes, diff_at, base_meta, got_meta, base_digest, got_digest)
+    b.to_str() ?? "chunk mismatch"
+}
+
+priv fn airo_decode_utf8_or_err(raw: str, body_encoding: str, label: str) -> Result<str, str> {
+    try {
+        let decoded = air_decode_utf8_body(raw, body_encoding)?
+        .Ok(decoded)
+    } catch {
+        std.Malformed { at } => .Err("invalid ${label} body encoding at byte ${at}"),
+    }
+}
+
+priv fn airo_replay_extra_sse_body(
+    proto: AiroExtraSseProto,
+    resp_body: str,
+    mut base_buf: std.bytes.Bytes,
+    mut cur_buf: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+) -> AiroStep {
+    let target = AirSseTarget.Extra { proto }
+    let base_meta = airo_run_sse_once(target, resp_body, .WholeBody, .Skip, mut base_buf, mut tools_buf)
+    let cur_meta = airo_run_sse_once(target, resp_body, .Fixed(AIRO_EXTRA_CHUNK_SIZE), .Skip, mut cur_buf, mut tools_buf)
+    if airo_first_diff(base_buf.view_of(), cur_buf.view_of()) is .Some(diff_at) {
+        let detail = airo_format_safe_mismatch(
+            AIRO_EXTRA_CHUNK_SIZE,
+            base_buf.view_of(),
+            cur_buf.view_of(),
+            diff_at,
+            base_meta,
+            cur_meta,
+        )
+        return .Failed { detail }
+    }
+    if !base_meta.ok {
+        return .Failed { detail: base_meta.error_kind.clone() }
+    }
+    .Ok { count: base_meta.events }
+}
+
+priv fn airo_replay_extra_sse_interaction(
+    proto: AiroExtraSseProto,
+    resp: AiroParsedResp,
+    mut base_buf: std.bytes.Bytes,
+    mut cur_buf: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+) -> AiroStep {
+    if resp.status < 200u16 || resp.status >= 300u16 { return .Skip }
+    if resp.has_content_type && resp.content_type != "text/event-stream" { return .Skip }
+    if resp.body_encoding.len() == 0u64 {
+        return airo_replay_extra_sse_body(proto, resp.resp_body, mut base_buf, mut cur_buf, mut tools_buf)
+    }
+    let body = match airo_decode_utf8_or_err(resp.resp_body, resp.body_encoding, "response") {
+        .Ok(text) => text,
+        .Err(error) => return .Invalid { error },
+    }
+    airo_replay_extra_sse_body(proto, body, mut base_buf, mut cur_buf, mut tools_buf)
+}
+
+priv fn airo_replay_extra_sse_text(proto: AiroExtraSseProto, json_text: str) -> AiroOutcome {
+    airo_replay_walk_text(.ExtraSse { proto }, json_text, "no matching 2xx HTTP SSE interactions", .StopFirst)
+}
+
+priv fn airo_decode_embed_body(
+    proto: ai.EmbeddingProtocol,
+    status: u16,
+    body: str,
+    expected: Option<u64>,
+) -> AiroStep {
+    try {
+        let resp: ai.EmbeddingResponse = airo_stub_embed(proto, status, body)?
+        let count = resp.vectors.len()
+        match expected {
+            .Some(want) => {
+                if count != want {
+                    .Failed {
+                        detail: "embedding vector count mismatch (got ${count}, expected ${want})",
+                    }
+                } else {
+                    .Ok { count }
+                }
+            },
+            .None => .Ok { count },
+        }
+    } catch {
+        ai.Error { kind, .. } => {
+            let kname = airo_error_kind_name(kind)
+            .Failed { detail: "invalid embedding (${kname})" }
+        },
+    }
+}
+
+priv fn airo_embed_openai_input_count(root: std.json.Value) -> AiroEmbedInputCount {
+    match json_get(root, "input") {
+        .None | .Some(.Null) => .Ok { expected: .None },
+        .Some(.Str) => .Ok { expected: .Some(1u64) },
+        .Some(.List { items }) => {
+            if items.len() > 0u64 {
+                if items.get(0u64) is .Number {
+                    return .Ok { expected: .Some(1u64) }
+                }
+            }
+            .Ok { expected: .Some(items.len()) }
+        },
+        .Some(.Bool) | .Some(.Number) | .Some(.Object) => {
+            .Err { error: "embedding request.input must be a string or array" }
+        },
+    }
+}
+
+priv fn airo_embed_request_input_count(proto: ai.EmbeddingProtocol, req_body: str) -> AiroEmbedInputCount {
+    let trimmed = req_body.trim()
+    if trimmed.len() == 0u64 {
+        return .Ok { expected: .None }
+    }
+    let root = try {
+        std.json.decode<std.json.Value>(trimmed)?
+    } catch {
+        std.json.Bad { at, .. } => {
+            return .Err { error: "invalid embedding request json at byte ${at}" }
+        },
+    }
+    match root {
+        .Object => (),
+        .Null | .Bool | .Number | .Str | .List => {
+            return .Err { error: "embedding request body must be a json object" }
+        },
+    }
+    match proto {
+        .OpenAi => airo_embed_openai_input_count(root),
+        .Google => match json_get(root, "requests") {
+            .Some(.List { items }) => .Ok { expected: .Some(items.len()) },
+            .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
+                .Err { error: "embedding request.requests must be an array" }
+            },
+            .None | .Some(.Null) => match json_get(root, "content") {
+                .Some(.Object) => .Ok { expected: .Some(1u64) },
+                .None | .Some(.Null) => .Ok { expected: .None },
+                .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.List) => {
+                    .Err { error: "embedding request.content must be an object" }
+                },
+            },
+        },
+        .Cohere => match json_get(root, "texts") {
+            .Some(.List { items }) => .Ok { expected: .Some(items.len()) },
+            .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
+                .Err { error: "embedding request.texts must be an array" }
+            },
+            .None | .Some(.Null) => match json_get(root, "inputs") {
+                .Some(.List { items }) => .Ok { expected: .Some(items.len()) },
+                .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
+                    .Err { error: "embedding request.inputs must be an array" }
+                },
+                .None | .Some(.Null) => match json_get(root, "images") {
+                    .Some(.List { items }) => .Ok { expected: .Some(items.len()) },
+                    .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
+                        .Err { error: "embedding request.images must be an array" }
+                    },
+                    .None | .Some(.Null) => airo_embed_openai_input_count(root),
+                },
+            },
+        },
+        .Vertex => match json_get(root, "instances") {
+            .Some(.List { items }) => .Ok { expected: .Some(items.len()) },
+            .None | .Some(.Null) => .Ok { expected: .None },
+            .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
+                .Err { error: "embedding request.instances must be an array" }
+            },
+        },
+    }
+}
+
+priv fn airo_replay_embed_interaction(
+    proto: ai.EmbeddingProtocol,
+    it: std.json.Value,
+    resp: AiroParsedResp,
+) -> AiroStep {
+    if resp.status < 200u16 || resp.status >= 300u16 {
+        return .Skip
+    }
+    let expected: Option<u64> = match airo_parse_req(it) {
+        .Err { error } => return .Invalid { error },
+        .Ok { req_encoding, req_raw, .. } => {
+            if req_raw.len() == 0u64 && req_encoding.len() == 0u64 {
+                .None
+            } else {
+                let req_body = match airo_decode_utf8_or_err(req_raw, req_encoding, "request") {
+                    .Ok(text) => text,
+                    .Err(error) => return .Invalid { error },
+                }
+                match airo_embed_request_input_count(proto, req_body) {
+                    .Ok { expected: want } => want,
+                    .Err { error } => return .Invalid { error },
+                }
+            }
+        },
+    }
+    if resp.body_encoding.len() == 0u64 {
+        return airo_decode_embed_body(proto, resp.status, resp.resp_body, expected)
+    }
+    let body = match airo_decode_utf8_or_err(resp.resp_body, resp.body_encoding, "response") {
+        .Ok(text) => text,
+        .Err(error) => return .Invalid { error },
+    }
+    airo_decode_embed_body(proto, resp.status, body, expected)
+}
+
+priv fn airo_replay_embed_text(proto: ai.EmbeddingProtocol, json_text: str) -> AiroOutcome {
+    airo_replay_walk_text(.Embed { proto }, json_text, "no matching 2xx HTTP embedding interactions", .StopFirst)
+}
+
+priv fn airo_replay_bedrock_bytes(
+    raw: Vec<u8>,
+    step: u64,
+    mut acc: std.bytes.Bytes,
+    mut frames: u64,
+) -> Vec<ai.StreamEvent> fails { ai.Error } {
+    let _ = acc.len()
+    frames = airo_count_aws_frames(raw.view_of())
+    airo_stub_bedrock_stream(raw, step)?
+}
+
+priv fn airo_run_bedrock_once(
+    raw: Vec<u8>,
+    step: u64,
+    proj_mode: AiroProjMode,
+    mut acc: std.bytes.Bytes,
+    mut canon: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+) -> AiroBedrockRun {
+    canon.clear()
+    tools_buf.clear()
+    let frames = 0u64
+    let replay: AiroReplayOutcome = try {
+        let evs = airo_replay_bedrock_bytes(raw, step, mut acc, mut frames)?
+        .Events { events: evs }
+    } catch {
+        ai.Error { kind, status, message, retryable, retry_after_ms } => .Err {
+            kind: .Ai { kind },
+            status,
+            retryable,
+            retry_after_ms,
+            message,
+        },
+    }
+    let meta = airo_finalize_replay(move replay, proj_mode, mut canon, mut tools_buf)
+    AiroBedrockRun { meta, frames }
+}
+
+priv fn airo_replay_bedrock_interaction(
+    resp: AiroParsedResp,
+    mut acc: std.bytes.Bytes,
+    mut base_buf: std.bytes.Bytes,
+    mut cur_buf: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+) -> AiroStep {
+    if resp.status < 200u16 || resp.status >= 300u16 { return .Skip }
+    let enc = std.text.ascii_lower_str(resp.body_encoding)
+    if enc.len() > 0u64 && enc != "base64" {
+        return .Invalid {
+            error: "unsupported bedrock bodyEncoding (expected base64)",
+        }
+    }
+    let raw = try {
+        air_decode_base64(resp.resp_body)?
+    } catch {
+        std.Malformed { at } => {
+            return .Invalid {
+                error: "invalid base64 response body at byte ${at}",
+            }
+        },
+    }
+    let base_run = airo_run_bedrock_once(raw, 0u64, .Skip, mut acc, mut base_buf, mut tools_buf)
+    let cur_run = airo_run_bedrock_once(raw, AIRO_EXTRA_CHUNK_SIZE, .Skip, mut acc, mut cur_buf, mut tools_buf)
+    if airo_first_diff(base_buf.view_of(), cur_buf.view_of()) is .Some(diff_at) {
+        let detail = airo_format_safe_mismatch(
+            AIRO_EXTRA_CHUNK_SIZE,
+            base_buf.view_of(),
+            cur_buf.view_of(),
+            diff_at,
+            base_run.meta,
+            cur_run.meta,
+        )
+        return .Failed {
+            detail: "${detail} base_frames=${base_run.frames} got_frames=${cur_run.frames}",
+        }
+    }
+    if base_run.frames != cur_run.frames {
+        return .Failed {
+            detail: "chunk=${AIRO_EXTRA_CHUNK_SIZE} frame count mismatch base_frames=${base_run.frames} got_frames=${cur_run.frames}",
+        }
+    }
+    if !base_run.meta.ok {
+        return .Failed { detail: base_run.meta.error_kind.clone() }
+    }
+    .Ok { count: base_run.frames, extra: base_run.meta.events }
+}
+
+priv fn airo_replay_bedrock_text(json_text: str) -> AiroOutcome {
+    airo_replay_walk_text(.Bedrock, json_text, "no matching 2xx HTTP bedrock interactions", .StopFirst)
+}
+
+priv fn airo_parse_req(it: std.json.Value) -> AiroReqParse {
+    let .Some(req) = json_get(it, "request") else {
+        return .Ok { method: "", url: "", req_encoding: "", req_raw: "", has_body: false }
+    }
+    match req {
+        .Object => (),
+        .Null => return .Ok { method: "", url: "", req_encoding: "", req_raw: "", has_body: false },
+        .Bool | .Number | .Str | .List => {
+            return .Err { error: "request is not an object" }
+        },
+    }
+    let url = try { json_opt_str(req, "url")? ?? "" } catch {
+        std.Malformed { .. } => return .Err { error: "request.url is not a string" },
+    }
+    let req_encoding = try { (json_opt_str(req, "bodyEncoding")? ?? "").trim() } catch {
+        std.Malformed { .. } => return .Err { error: "request.bodyEncoding is not a string" },
+    }
+    let body_opt = try { json_opt_str(req, "body")? } catch {
+        std.Malformed { .. } => return .Err { error: "request.body is not a string" },
+    }
+    let (req_raw, has_body): (str, bool) = match body_opt {
+        .Some(value) => (value, true),
+        .None => ("", false),
+    }
+    let method = try { json_opt_str(req, "method")? ?? "" } catch {
+        std.Malformed { .. } => return .Err { error: "request.method is not a string" },
+    }
+    .Ok { method, url, req_encoding, req_raw, has_body }
+}
+
+priv fn airo_url_path_lower(url: str) -> str {
+    let low = std.text.ascii_lower_str(url.trim())
+    let cut = low.len()
+    let q = std.text.find_byte_in(low, 0u64, cut, 63u8)
+    if q < cut { cut = q }
+    let h = std.text.find_byte_in(low, 0u64, cut, 35u8)
+    if h < cut { cut = h }
+    while cut > 1u64 && low.byte(cut - 1u64) == 47u8 {
+        cut = cut - 1u64
+    }
+    if cut == 0u64 { return "" }
+    if low.byte(0u64) == 47u8 {
+        return low[0u64..cut].clone()
+    }
+    let start = 0u64
+    let colon = std.text.find_byte_in(low, 0u64, cut, 58u8)
+    if colon < cut && cut - colon > 2u64 && low.byte(colon + 1u64) == 47u8 && low.byte(colon + 2u64) == 47u8 {
+        start = colon + 3u64
+    }
+    let slash = std.text.find_byte_in(low, start, cut, 47u8)
+    if slash >= cut { return "" }
+    low[slash..cut].clone()
+}
+
+priv fn airo_check_http_transport(it: std.json.Value) -> AiroTransportCheck {
+    let tr = try { json_opt_str(it, "transport")? } catch {
+        std.Malformed { .. } => return .Invalid { error: "transport is not a string" },
+    }
+    match tr {
+        .None => .Http,
+        .Some(value) => if std.text.ascii_lower_str(value.trim()) == "http" { .Http } else { .Skip },
+    }
+}
+
+priv fn airo_push_unique_str(mut items: Vec<str>, target: str) {
+    for i in 0u64..items.len() {
+        if items[i] == target { return }
+    }
+    items.push(target.clone())
+}
+
+priv fn airo_replay_extraction_interaction(parsed: AiroParsedResp) -> AiroStep {
+    let body = match airo_decode_utf8_or_err(parsed.resp_body, parsed.body_encoding, "response") {
+        .Ok(text) => text,
+        .Err(error) => return .Invalid { error },
+    }
+    try {
+        let resp = airo_stub_extract(parsed.status, body)?
+        .Ok { count: resp.answers.len() }
+    } catch {
+        ai.Error { kind, .. } => {
+            let kname = airo_error_kind_name(kind)
+            .Failed { detail: "invalid extraction (${kname})" }
+        },
+    }
+}
+
+priv fn airo_replay_compact_interaction(it: std.json.Value, parsed: AiroParsedResp) -> AiroStep {
+    let url = match airo_parse_req(it) {
+        .Err { error } => return .Invalid { error },
+        .Ok { url: req_url, .. } => req_url,
+    }
+    if !airo_url_path_lower(url).ends_with("/responses/compact") {
+        return .Skip
+    }
+    let body = match airo_decode_utf8_or_err(parsed.resp_body, parsed.body_encoding, "response") {
+        .Ok(text) => text,
+        .Err(error) => return .Invalid { error },
+    }
+    try {
+        let resp = airo_stub_compact(parsed.status, body)?
+        .Ok { count: resp.output.len() }
+    } catch {
+        ai.Error { kind, .. } => {
+            let kname = airo_error_kind_name(kind)
+            .Failed { detail: "invalid compact (${kname})" }
+        },
+    }
+}
+
+priv fn airo_replay_chat_json_interaction(it: std.json.Value, parsed: AiroParsedResp) -> AiroStep {
+    let url = match airo_parse_req(it) {
+        .Err { error } => return .Invalid { error },
+        .Ok { url: req_url, .. } => req_url,
+    }
+    if !airo_url_path_lower(url).ends_with("/chat/completions") {
+        return .Skip
+    }
+    if parsed.has_content_type && parsed.content_type != "application/json" && !parsed.content_type.ends_with("+json") {
+        return .Skip
+    }
+    let body = match airo_decode_utf8_or_err(parsed.resp_body, parsed.body_encoding, "response") {
+        .Ok(text) => text,
+        .Err(error) => return .Invalid { error },
+    }
+    if !parsed.has_content_type {
+        let trimmed = body.trim()
+        if trimmed.starts_with("data:") || trimmed.starts_with("event:") {
+            return .Skip
+        }
+    }
+    try {
+        let count = airo_decode_chat_json_count(parsed.status, body)?
+        .Ok { count }
+    } catch {
+        ai.Error { kind, .. } => {
+            let kname = airo_error_kind_name(kind)
+            .Failed { detail: "invalid chat completion (${kname})" }
+        },
+    }
+}
+
+priv fn airo_replay_count_text(mode: AiroCountMode, json_text: str) -> AiroOutcome {
+    let (empty_msg, policy): (str, AiroFailPolicy) = match mode {
+        .Extraction => ("no HTTP interactions", .CountTotal),
+        .Compact => ("no matching HTTP /responses/compact interactions", .CountMatched),
+        .ChatJson => ("no matching non-SSE JSON /chat/completions interactions", .CountMatched),
+    }
+    airo_replay_walk_text(.Count { mode }, json_text, empty_msg, policy)
+}
+
+priv fn airo_replay_walk_step(
+    mode: HttpReplayMode,
+    it: std.json.Value,
+    mut src_buf: std.bytes.Bytes,
+    mut base_buf: std.bytes.Bytes,
+    mut cur_buf: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+) -> AiroStep {
+    match airo_check_http_transport(it) {
+        .Http => (),
+        .Skip => return .Skip,
+        .Invalid { error } => return .Invalid { error },
+    }
+    let parsed = match airo_parse_interaction(it) {
+        .Invalid { error } => return .Invalid { error },
+        .Ready { status, has_content_type, content_type, body_encoding, resp_body, .. } => AiroParsedResp {
+            status,
+            has_content_type,
+            content_type,
+            body_encoding,
+            resp_body,
+        },
+    }
+    match mode {
+        .ExtraSse { proto } => airo_replay_extra_sse_interaction(
+            proto,
+            parsed,
+            mut base_buf,
+            mut cur_buf,
+            mut tools_buf,
+        ),
+        .Embed { proto } => airo_replay_embed_interaction(proto, it, parsed),
+        .Bedrock => airo_replay_bedrock_interaction(
+            parsed,
+            mut src_buf,
+            mut base_buf,
+            mut cur_buf,
+            mut tools_buf,
+        ),
+        .Decision => airo_replay_decision_interaction(it, parsed),
+        .Image => airo_replay_image_interaction(it, parsed),
+        .Speech => airo_replay_speech_interaction(it, parsed),
+        .Transcription => airo_replay_transcription_interaction(it, parsed),
+        .Count { mode: cm } => match cm {
+            .Extraction => airo_replay_extraction_interaction(parsed),
+            .Compact => airo_replay_compact_interaction(it, parsed),
+            .ChatJson => airo_replay_chat_json_interaction(it, parsed),
+        },
+    }
+}
+
+priv fn airo_replay_walk_text(
+    mode: HttpReplayMode,
+    json_text: str,
+    empty_msg: str,
+    fail_policy: AiroFailPolicy,
+) -> AiroOutcome {
+    let items = match airo_load_interactions(json_text) {
+        .Ok { items } => items,
+        .Err { message } => return .Invalid { message },
+    }
+    let src_buf = std.bytes.Bytes.new()
+    let base_buf = std.bytes.Bytes.new()
+    let cur_buf = std.bytes.Bytes.new()
+    let tools_buf = std.bytes.Bytes.new()
+    let seen = 0u64
+    let ok = 0u64
+    let fail_count = 0u64
+    let total_count = 0u64
+    let total_extra = 0u64
+    let first_err = ""
+    let protos: Vec<str> = []
+    for ii in 0u64..items.len() {
+        let step = airo_replay_walk_step(
+            mode,
+            items.get(ii),
+            mut src_buf,
+            mut base_buf,
+            mut cur_buf,
+            mut tools_buf,
+        )
+        match step {
+            .Skip => (),
+            .Ok { count, extra, protocol, .. } => {
+                seen = seen + 1u64
+                ok = ok + 1u64
+                total_count = total_count + count
+                total_extra = total_extra + extra
+                if protocol.len() > 0u64 {
+                    airo_push_unique_str(mut protos, protocol)
+                }
+            },
+            .Failed { detail } => {
+                match fail_policy {
+                    .StopFirst => {
+                        return .Failed { message: "interaction ${ii}: ${detail}" }
+                    },
+                    .CountTotal | .CountMatched => {
+                        seen = seen + 1u64
+                        fail_count = fail_count + 1u64
+                        if first_err.len() == 0u64 {
+                            first_err = "interaction ${ii}: ${detail}"
+                        }
+                    },
+                }
+            },
+            .Invalid { error } => {
+                return .Invalid { message: "interaction ${ii}: ${error}" }
+            },
+        }
+    }
+    if seen == 0u64 {
+        return .Failed { message: empty_msg.clone() }
+    }
+    if fail_count > 0u64 {
+        let count_label = match fail_policy {
+            .CountTotal => "total",
+            .CountMatched | .StopFirst => "matched",
+        }
+        return .Failed {
+            message: "${count_label}=${seen} ok=${ok} fail=${fail_count} (${first_err})",
+        }
+    }
+    let protocol = std.text.join(protos, ",")
+    .Ok {
+        interactions: seen,
+        count: total_count,
+        extra: total_extra,
+        protocol,
+    }
+}

@@ -61,6 +61,16 @@ pub(crate) fn enter(marks: Rc<Marks>) -> CurrentGuard {
     CurrentGuard(prev)
 }
 
+/// Session id of the currently building timeline's [`Marks`], if entered and initialized.
+pub(crate) fn current_session_id() -> Option<Rc<str>> {
+    CURRENT_MARKS.with(|slot| {
+        let borrow = slot.borrow();
+        let marks = borrow.as_ref()?;
+        let id = Rc::clone(&marks.scroll_keys.borrow().0);
+        (!id.is_empty()).then_some(id)
+    })
+}
+
 /// Tracks a sticky disclosure header on the currently building timeline's [`Marks`], if any.
 pub(crate) fn track_sticky_header(header_key: &str, inset: f32, header: El) -> (Option<El>, El) {
     let marks = CURRENT_MARKS.with(|slot| slot.borrow().clone());
@@ -178,7 +188,7 @@ pub struct Marks {
     rows: RefCell<RowMarks>,
     /// Open sticky disclosure headers (outer and nested) paired with their natural-top anchors.
     sticky: RefCell<HashMap<String, StickyMark>>,
-    pub(super) sticky_clamp: StickyClamp,
+    sticky_clamp: StickyClamp,
     touched: Cell<u64>,
     /// Monotonic counter bumped only when an already-seeded row mark's shape rotates. Live layout
     /// rect updates, new mark insertions, and LRU evictions deliberately do NOT bump this counter
@@ -427,6 +437,34 @@ impl Marks {
             visible.overlapping.start.min(last)
         };
         sight.step = Some(keys[idx].clone());
+    }
+
+    /// Records the visible row at `idx` using `step_for(idx)` (for virtualized diff tails where
+    /// row keys are stack-formatted without a `Vec<String>`), clearing `step` when none overlap.
+    pub fn set_tail_visible_index(
+        &self,
+        session: &str,
+        group: &str,
+        visible: &rune::VisibleRows,
+        step_for: impl FnOnce(usize) -> String,
+    ) {
+        let mut sight = self.tail_sight.borrow_mut();
+        let Some(sight) = sight
+            .as_mut()
+            .filter(|s| s.session == session && s.group == group)
+        else {
+            return;
+        };
+        if visible.overlapping.is_empty() {
+            sight.step = None;
+            return;
+        }
+        let idx = if !visible.fully_visible.is_empty() {
+            visible.fully_visible.start
+        } else {
+            visible.overlapping.start
+        };
+        sight.step = Some(step_for(idx));
     }
 
     /// Takes the visible step recorded for `group`'s `rise` on `session`.

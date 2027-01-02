@@ -176,6 +176,7 @@ impl State {
     pub(crate) fn clear_deleted(&mut self, key: SessionKey) {
         if self.sessions[key].life.undelete() {
             self.deleted.shift_remove(&key);
+            self.sessions[key].side_parent = None;
             self.touch_key(key, Touched::INFO);
         }
     }
@@ -192,6 +193,7 @@ impl State {
             && let Some(oldest) = self.deleted.shift_remove_index(0)
         {
             self.sessions[oldest].life.undelete();
+            self.sessions[oldest].side_parent = None;
         }
         self.sessions[key].life.delete(self.deletion_epoch);
         self.remove_session(id);

@@ -12,7 +12,7 @@ use opencode_ai::transport::{
     BodyStream, BoxFuture, HttpRequest, HttpResponse, Transport, TransportError, WebSocketChannel,
     WebSocketConnector, WebSocketFrame, WebSocketHandshake, WebSocketOptions, WsBoxFuture,
 };
-use opencode_ai::{Client, Request};
+use opencode_ai::{Client, TextRequest};
 use opencode_ai_replay::{Interaction, WebSocketEvent, WsDirection, load_cassette};
 use serde_json::{Map, json};
 
@@ -110,14 +110,14 @@ impl Transport for StaticSseTransport {
                 .map(|start| Ok(raw.slice(start..(start + chunk_size).min(raw.len()))))
                 .collect();
             let body: BodyStream = Box::pin(futures_util::stream::iter(chunks));
-            Ok(HttpResponse {
-                status: 200,
-                headers: BTreeMap::from([(
+            Ok(HttpResponse::new(
+                200,
+                BTreeMap::from([(
                     "content-type".to_owned(),
                     "text/event-stream; charset=utf-8".to_owned(),
                 )]),
                 body,
-            })
+            ))
         })
     }
 }
@@ -213,7 +213,7 @@ mod responses_sse {
     fn decode_and_fold_tool_loop(bencher: divan::Bencher) {
         let raw = &*RESPONSES_TOOL_LOOP_SSE;
         let model = openai::OpenAi::from_env().api_key("bench").model("gpt-5.5");
-        let req = Request::prompt(model, "bench");
+        let req = TextRequest::prompt(model, "bench");
         let client = Client::builder()
             .transport(Arc::new(StaticSseTransport {
                 raw: raw.clone(),
@@ -240,7 +240,7 @@ mod responses_sse {
     fn decode_and_fold_reasoning(bencher: divan::Bencher) {
         let raw = &*RESPONSES_REASONING_SSE;
         let model = openai::OpenAi::from_env().api_key("bench").model("gpt-5.5");
-        let req = Request::prompt(model, "bench");
+        let req = TextRequest::prompt(model, "bench");
         let client = Client::builder()
             .transport(Arc::new(StaticSseTransport {
                 raw: raw.clone(),
@@ -272,7 +272,7 @@ mod responses_ws {
     fn driver_and_decode_tool_continuation(bencher: divan::Bencher) {
         let (frames, total_bytes) = &*RESPONSES_WS_FRAMES;
         let model = openai::OpenAi::from_env().api_key("bench").model("gpt-5.5");
-        let req = Request::prompt(model, "What is the weather in Paris?");
+        let req = TextRequest::prompt(model, "What is the weather in Paris?");
         let client = Client::builder()
             .websocket_connector(Arc::new(StaticWsConnector {
                 frames: frames.clone(),
@@ -302,7 +302,7 @@ mod responses_lower {
     fn compile_20_tools_25_msgs(bencher: divan::Bencher) {
         let client = Client::builder().build().expect("client");
         let model = openai::OpenAi::from_env().api_key("bench").model("gpt-5.5");
-        let req = Request::messages(model, sample_conversation())
+        let req = TextRequest::messages(model, sample_conversation())
             .system("You are a concise Rust performance engineer.")
             .tools(sample_tools(20))
             .tool_choice(ToolChoice::tool("tool_0"))

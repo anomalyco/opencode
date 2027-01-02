@@ -1,7 +1,7 @@
 export * as SessionRunnerModel from "./model.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import type { LanguageModel } from "@opencode/ai/effect"
+import type { Model as AIModel } from "@opencode/ai/effect"
 import { Model } from "@opencode/schema/model"
 import { Context, Effect, Layer, Schema } from "effect"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
@@ -56,12 +56,17 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionRunnerModel") {}
 
+/** Per pre-hook route (provider/model/baseURL), so state learned on one Session is shared by every Session on it. */
+export const routeKey = (resolved: Resolved) =>
+  `${resolved.ref.providerID}/${resolved.ref.id}/${typeof resolved.model.api.baseURL === "string" ? resolved.model.api.baseURL : ""}`
+
 /** Builds a Resolved whose catalog identity mirrors the route model. Test or embedding seam. */
 export const resolved = (
-  model: LanguageModel,
+  model: AIModel,
   options: {
     readonly capabilities: Model.Capabilities
     readonly variant?: Model.VariantID
+    readonly family?: Model.Info["family"]
     readonly credentialID?: Resolved["credentialID"]
     readonly cost: Model.Info["cost"]
     readonly limit: Model.Info["limit"]
@@ -75,6 +80,7 @@ export const resolved = (
     providerID: Provider.ID.make(model.provider),
     ...(options.variant === undefined ? {} : { variant: options.variant }),
   }),
+  ...(options.family === undefined ? {} : { family: options.family }),
   credentialID: options.credentialID,
   capabilities: options.capabilities,
   cost: options.cost,

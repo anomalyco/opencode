@@ -3,10 +3,11 @@ export * as ClaudeProvider from "./provider.js"
 import type { AccountInfo } from "@anthropic-ai/claude-agent-sdk"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Option, Schema, Stream } from "effect"
+import { IntegrationConnection } from "../../../integration/connection.js"
 import { Model } from "../../../model.js"
 import { Provider } from "../../../provider.js"
 import type { ClaudeIO } from "./claude/io.js"
-import type { ClaudeProbe } from "./claude/probe.js"
+import { ClaudeProbe } from "./claude/probe.js"
 import { ClaudeQueryOptions } from "./claude/query-options.js"
 import type { ClaudeStatus } from "./claude/status.js"
 
@@ -24,11 +25,13 @@ const CatalogModel = Schema.Struct({
 })
 type CatalogModel = typeof CatalogModel.Type
 const Catalog = Schema.Struct({
+  stamp: Schema.optionalKey(Schema.String),
   priceSource: Schema.optionalKey(Provider.ID),
   models: Schema.Array(CatalogModel),
 })
 type Catalog = typeof Catalog.Type
 const CATALOG_KEY = "models"
+const UPGRADE_CHECK_INTERVAL = "30 seconds"
 
 // Mantle is Bedrock serving Anthropic's API, and opencode drops most of its `anthropic.…` IDs from Bedrock's list,
 // so it uses Anthropic's prices.
@@ -48,7 +51,12 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
   io: ClaudeIO.Interface,
 ) {
   const saved = Schema.decodeUnknownOption(Catalog)(yield* ctx.storage.get(CATALOG_KEY))
-  const current = { catalog: Option.getOrElse(saved, (): Catalog => ({ models: [] })) }
+  const current = {
+    catalog: Option.getOrElse(saved, (): Catalog => ({ models: [] })),
+    // Bind the catalog to the connection that was active at startup or last passed a check, so a
+    // reconnect ("Check again") does not expose stale models before its own probe finishes.
+    connection: yield* ctx.integration.connection.active(ID),
+  }
 
   yield* ctx.provider.transform((editor) => {
     const source = current.catalog.priceSource
@@ -61,21 +69,36 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
         activation: "auto",
         package: Provider.aisdk(PACKAGE),
       },
-      models: current.catalog.models.map((model) => toModel(model, catalog, !!source)),
+      models: current.connection ? current.catalog.models.map((model) => toModel(model, catalog, !!source)) : [],
+      sourceConnection: current.connection,
     })
   })
 
+  // The binary the upgrade check below last saw probed
+  const probed = { stamp: current.catalog.stamp }
   const checked = new Set<string>()
   yield* status.updates.pipe(
     Stream.runForEach((state) =>
       Effect.gen(function* () {
+        // A logged-out or too-old Claude Code still returns models on startup; skip them so they
+        // neither race with `needs_auth` during connect nor suppress the re-check on next startup.
+        if (
+          state.type === "ready" &&
+          (ClaudeProbe.versionError(state.probe.version) || !ClaudeProbe.isLoggedIn(state.probe.account))
+        )
+          return
         // Another project folder may have saved IDs since this one loaded
         const stored = Schema.decodeUnknownOption(Catalog)(yield* ctx.storage.get(CATALOG_KEY))
         const previous = Option.getOrElse(stored, () => current.catalog)
         // A live switch only measures one window. Its process's startup list may already be stale.
-        const next = { priceSource: previous.priceSource, models: previous.models }
+        const next = { stamp: previous.stamp, priceSource: previous.priceSource, models: previous.models }
         if (state.type === "ready") {
           const baseURL = (yield* connection(ctx)).ANTHROPIC_BASE_URL ?? io.env().ANTHROPIC_BASE_URL
+          // Only a full probe measures every model's context window for the current binary.
+          if (!state.fromChat) {
+            next.stamp = state.stamp
+            probed.stamp = state.stamp
+          }
           next.priceSource = priceSource(state.probe.account, baseURL)
           next.models = fromClaude(state.probe.models, previous.models)
         }
@@ -96,19 +119,47 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
           for (const model of unknown) checked.add(model.id)
           yield* status.refresh().pipe(Effect.forkScoped)
         }
-        if (JSON.stringify(next) === JSON.stringify(current.catalog)) return
+        const active = state.type === "ready" ? yield* ctx.integration.connection.active(ID) : current.connection
+        const sameModels =
+          next.priceSource === current.catalog.priceSource &&
+          JSON.stringify(next.models) === JSON.stringify(current.catalog.models)
+        const catalogChanged = !sameModels || next.stamp !== current.catalog.stamp
+        const connectionChanged = IntegrationConnection.key(active) !== IntegrationConnection.key(current.connection)
+        if (!catalogChanged && !connectionChanged) return
         current.catalog = next
-        yield* ctx.storage.set(CATALOG_KEY, current.catalog)
-        yield* ctx.provider.reload()
+        current.connection = active
+        if (catalogChanged) yield* ctx.storage.set(CATALOG_KEY, current.catalog)
+        if (!sameModels || connectionChanged) yield* ctx.provider.reload()
       }),
     ),
     Effect.forkScoped,
   )
 
-  // Without a saved list there is no model to pick, so the first message that would fill it can never be sent.
-  if (current.catalog.models.length === 0 && (yield* ctx.integration.connection.active(ID))) {
-    yield* status.refresh().pipe(Effect.forkScoped)
+  // Without a saved list there is no model to pick, and an upgraded binary can move aliases or add models.
+  if (current.connection) {
+    const executable = current.catalog.models.length > 0 ? io.which() : undefined
+    const stamp = executable ? yield* Effect.promise(() => io.stamp(executable)) : undefined
+    if (current.catalog.models.length === 0 || (stamp !== undefined && stamp !== current.catalog.stamp)) {
+      yield* status.refresh().pipe(Effect.forkScoped)
+    }
   }
+
+  // Claude Code can also be upgraded while opencode runs. Probe each new binary once, so one that fails its check or is
+  // logged out is not started again on every interval. Rolling back to the saved list's binary counts as a change too,
+  // so its probe clears the problem the failed one left.
+  yield* Effect.sleep(UPGRADE_CHECK_INTERVAL).pipe(
+    Effect.andThen(
+      Effect.gen(function* () {
+        const executable = current.connection ? io.which() : undefined
+        const stamp = executable ? yield* Effect.promise(() => io.stamp(executable)) : undefined
+        if (stamp === undefined || stamp === probed.stamp) return
+        probed.stamp = stamp
+        yield* status.refresh()
+      }),
+    ),
+    Effect.forever,
+    Effect.forkScoped,
+  )
 })
 
 export const connection = Effect.fn("ClaudeProvider.connection")(function* (ctx: Context) {
@@ -145,11 +196,16 @@ function fromClaude(models: readonly ClaudeProbe.Model[], saved: readonly Catalo
               // An alias that is still listed has moved to another version, and this row is the old one
               !listed.some((other) => other.value === item.id),
           )
+    const prior = offered ?? own
+    const moved =
+      prior?.resolvedModel !== undefined &&
+      model.resolvedModel !== undefined &&
+      prior.resolvedModel !== model.resolvedModel
     const entry = {
       id: model.value,
       name: model.displayName,
       efforts: model.supportedEffortLevels ?? [],
-      contextWindow: model.contextWindow ?? (offered ?? own)?.contextWindow,
+      contextWindow: model.contextWindow ?? (moved ? undefined : prior?.contextWindow),
       resolvedModel: model.resolvedModel,
     }
     if (offered) result.set(offered.id, { ...entry, id: offered.id })

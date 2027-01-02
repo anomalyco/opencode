@@ -20,10 +20,10 @@ export async function main(fetch?: typeof globalThis.fetch) {
     // #endregion
 
     // #region collect
-    // `collect` folds the events of `stream` or `loop` into one result instead.
-    const result = await ai.collect(ai.stream(request))
+    // `generate` runs one call and returns its result instead of streaming events.
+    const result = await ai.generate(request)
     result.message // the final assistant message
-    result.steps // one { message, usage?, finish } per model call
+    result.finish // { reason, detail?, raw? }
     // #endregion
     return { text, collected: result.finish.reason }
   }
@@ -32,7 +32,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
 export async function docsExample() {
   // #region docs
   const stream = ai.stream({
-    model: openai().model("gpt-4.1-mini"),
+    model: openai().model("gpt-6-luna"),
     prompt: "Count from 1 to 5.",
   })
 

@@ -1,5 +1,5 @@
 [1mDESCRIPTION[0m
-  connect an integration
+  Connect an integration
 
 [1mUSAGE[0m
   [36mopencode auth login [flags] [<target>][0m

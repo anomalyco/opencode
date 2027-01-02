@@ -2,7 +2,7 @@ export * as VideoGeneration from "./video-generation.js"
 
 import { randomUUID } from "node:crypto"
 import path from "node:path"
-import type { VideoStatus } from "@opencode/ai/effect"
+import type { JobStatus } from "@opencode/ai/effect"
 import { and, eq, sql } from "drizzle-orm"
 import {
   type VideoCompleted,
@@ -121,7 +121,7 @@ const decode = Schema.decodeUnknownOption(JobRecord)
 const encode = Schema.encodeSync(JobRecord)
 const decodeID = Schema.decodeUnknownOption(VideoID)
 
-function formatVideoMessage(status: Extract<VideoStatus, { status: "running" }>): string | undefined {
+function formatVideoMessage(status: Extract<JobStatus, { status: "running" }>): string | undefined {
   if (status.queuePosition !== undefined && status.queuePosition > 0) {
     const parts = [`Queued (#${Math.round(status.queuePosition)})`]
     if (status.queueWaitSeconds !== undefined && status.queueWaitSeconds > 0)
@@ -145,7 +145,7 @@ function formatVideoMessage(status: Extract<VideoStatus, { status: "running" }>)
   return undefined
 }
 
-export function toJobProgress(status: Extract<VideoStatus, { status: "running" }>): Progress | undefined {
+export function toJobProgress(status: Extract<JobStatus, { status: "running" }>): Progress | undefined {
   const queued = status.queuePosition !== undefined && status.queuePosition > 0
   const refining = status.phase?.toLowerCase() === "refining"
   let progress = status.progress
@@ -385,7 +385,9 @@ const layer = Layer.effect(
     // counts as not leading, so two servers never poll at once; losing the lease stops this server's checks.
     const tick = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
-      const running = (yield* Effect.forEach(yield* KV.scanAll(kv, PREFIX, 500), (row) => {
+      // Runs every 5s even with zero jobs (~33% of daily OTLP bytes); keep removals, claims, and job checks traced.
+      const rows = yield* KV.scanAll(kv, PREFIX, 500).pipe(Effect.withTracerEnabled(false))
+      const running = (yield* Effect.forEach(rows, (row) => {
         const id = Option.getOrUndefined(decodeID(row.key.slice(PREFIX.length)))
         const job = Option.getOrUndefined(decode(row.value))
         if (!job || expired(job, now)) return kv.remove(row.key).pipe(Effect.as([]))

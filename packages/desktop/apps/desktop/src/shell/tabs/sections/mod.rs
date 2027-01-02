@@ -611,6 +611,18 @@ pub(crate) fn sync_seen(s: &mut App) {
     st.seen_tabs_ver.set(Some(tabs_ver));
 }
 
+/// Moves `from`'s section membership in place to `to` (draft promotion or rollback).
+pub(crate) fn rekey(s: &mut App, from: &str, to: &str) {
+    if from != to {
+        if s.kernel.slots.untracked(&SECTIONS).doc.section_of(from).is_some() {
+            update(s, |d| { d.rekey(from, to); });
+        }
+        state_mut(s).history.rekey(from, to, |d| { d.rekey(from, to); });
+        crate::undo::rekey_sections(s, from, to);
+    }
+    sync_seen(s);
+}
+
 /// Clears any non-idle drag or tear-out state when the window loses focus.
 pub fn window_left(s: &mut App, tx: &mut Tx) {
     ops::cancel_tab_tear(s);

@@ -6,7 +6,6 @@ import {
   ai,
   AIError,
   HttpContext,
-  type LanguageModel,
   StreamEvent,
   Media,
   Message,
@@ -1203,6 +1202,92 @@ describe("OpenAI Responses route", () => {
     }),
   )
 
+  it.effect("matches continuation equality edge cases without stringifying", () =>
+    Effect.gen(function* () {
+      const firstRequest = {
+        type: "response.create",
+        model: "gpt-5.2",
+        store: false,
+        metadata: { a: 1, b: 2, omitted: undefined, zero: -0, empty: null },
+        input: [
+          {
+            type: "function_call",
+            call_id: "call_1",
+            name: "edit",
+            arguments: '{"a":1,"nested":{"x":true,"y":[1,2]}}',
+          },
+          {
+            type: "function_call",
+            call_id: "call_2",
+            name: "raw",
+            arguments: "{not json",
+          },
+        ],
+      }
+      const first = continuationDriver(firstRequest)
+      const saved = checkpoint(
+        yield* first.observe(
+          yield* first.create(undefined),
+          ProviderShared.encodeJson({ type: "response.completed", response: { id: "resp_1" } }),
+        ),
+      )
+      const next = { type: "message", role: "user", content: [{ type: "input_text", text: "Next" }] }
+
+      const equivalent = yield* continuationDriver({
+        store: false,
+        model: "gpt-5.2",
+        type: "response.create",
+        extra: undefined,
+        metadata: { empty: null, zero: 0, b: 2, a: 1, alsoOmitted: undefined },
+        input: [
+          {
+            type: "function_call",
+            call_id: "call_1",
+            name: "edit",
+            arguments: '{ "nested": { "y": [1, 2], "x": true }, "a": 1 }',
+          },
+          {
+            type: "function_call",
+            call_id: "call_2",
+            name: "raw",
+            arguments: "{not json",
+          },
+          next,
+        ],
+      }).create(saved)
+      expect(equivalent.mode).toBe("incremental")
+
+      const mismatches = [
+        // null vs undefined
+        { ...firstRequest, metadata: { a: 1, b: 2, zero: 0, empty: undefined }, input: [...firstRequest.input, next] },
+        // extra defined key on the right
+        { ...firstRequest, metadata: { ...firstRequest.metadata, c: 3 }, input: [...firstRequest.input, next] },
+        // prototype key name must not match inherited Object.prototype property
+        {
+          ...firstRequest,
+          metadata: { ...firstRequest.metadata, toString: "x" },
+          input: [...firstRequest.input, next],
+        },
+        // array element order inside function_call.arguments
+        {
+          ...firstRequest,
+          input: [
+            { ...firstRequest.input[0], arguments: '{"a":1,"nested":{"x":true,"y":[2,1]}}' },
+            firstRequest.input[1],
+            next,
+          ],
+        },
+        // differing invalid-JSON function_call.arguments
+        {
+          ...firstRequest,
+          input: [firstRequest.input[0], { ...firstRequest.input[1], arguments: "{other invalid" }, next],
+        },
+      ]
+      const results = yield* Effect.forEach(mismatches, (changed) => continuationDriver(changed).create(saved))
+      expect(results.map((item) => item.mode)).toEqual(mismatches.map(() => "full"))
+    }),
+  )
+
   it.effect("uses a full request when any non-input invariant changes", () =>
     Effect.gen(function* () {
       const request = {
@@ -1501,6 +1586,63 @@ describe("OpenAI Responses route", () => {
       const declined = yield* continuationDriver(secondRequest, baseChannelObserve, () => undefined).create(saved)
       expect(declined.mode).toBe("full")
       expect(JSON.parse(declined.message)).toEqual(secondRequest)
+    }),
+  )
+
+  it.effect("preserves a caller-supplied previous_response_id without checkpointing", () =>
+    Effect.gen(function* () {
+      const first = { type: "message", role: "user", content: [{ type: "input_text", text: "First" }] }
+      const second = { type: "message", role: "user", content: [{ type: "input_text", text: "Second" }] }
+      const firstRequest = { type: "response.create", model: "gpt-5.4", store: false, input: [first] }
+      const saved = checkpoint(
+        yield* continuationDriver(firstRequest).observe(
+          yield* continuationDriver(firstRequest).create(undefined),
+          ProviderShared.encodeJson({ type: "response.completed", response: { id: "resp_1" } }),
+        ),
+      )
+
+      const callerRequest = { ...firstRequest, input: [first, second], previous_response_id: "resp_caller" }
+      const caller = continuationDriver(callerRequest)
+      for (const existing of [undefined, saved]) {
+        const created = yield* caller.create(existing)
+        expect(created.mode).toBe("full")
+        expect(JSON.parse(created.message)).toEqual(callerRequest)
+      }
+
+      const created = yield* caller.create(saved)
+      const completed = yield* caller.observe(
+        created,
+        ProviderShared.encodeJson({ type: "response.completed", response: { id: "resp_2" } }),
+      )
+      expect(completed.type).toBe("completed")
+      expect(completed.type === "completed" ? completed.checkpoint : undefined).toBeUndefined()
+
+      const missing = yield* caller.observe(
+        created,
+        ProviderShared.encodeJson({
+          type: "error",
+          error: { code: "previous_response_not_found", message: "Missing response" },
+        }),
+      )
+      expect(missing).toMatchObject({ type: "provider-failure" })
+
+      // Omitted, nullish, and blank values keep normal checkpoint continuation.
+      const appended = { ...firstRequest, input: [first, second] }
+      for (const candidate of [
+        appended,
+        { ...appended, previous_response_id: undefined },
+        { ...appended, previous_response_id: null },
+        { ...appended, previous_response_id: "" },
+        { ...appended, previous_response_id: "   " },
+      ]) {
+        const next = yield* continuationDriver(candidate).create(saved)
+        expect(next.mode).toBe("incremental")
+        expect(JSON.parse(next.message)).toEqual({
+          ...firstRequest,
+          input: [second],
+          previous_response_id: "resp_1",
+        })
+      }
     }),
   )
 
@@ -4859,14 +5001,12 @@ describe("OpenAI Responses route", () => {
           id: "call_1",
           name: "lookup",
           text: '{"query"',
-          input: {},
         },
         {
           type: "tool-input-delta",
           id: "call_1",
           name: "lookup",
           text: ':"weather"}',
-          input: { query: "weather" },
         },
         {
           type: "tool-input-end",
@@ -4931,8 +5071,8 @@ describe("OpenAI Responses route", () => {
       const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events.filter((event) => event.type === "tool-input-delta")).toEqual([
-        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
-        { type: "tool-input-delta", id: "call_1", name: "lookup", text: ':"weather"}', input: { query: "weather" } },
+        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"' },
+        { type: "tool-input-delta", id: "call_1", name: "lookup", text: ':"weather"}' },
       ])
       expect(response.events.filter((event) => event.type === "tool-input-end")).toHaveLength(1)
       expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
@@ -4970,7 +5110,6 @@ describe("OpenAI Responses route", () => {
           id: "call_1",
           name: "lookup",
           text: '{"query":"weather"}',
-          input: { query: "weather" },
         },
       ])
       expect(response.events.find((event) => event.type === "tool-call")).toMatchObject({ input: { query: "weather" } })
@@ -5031,7 +5170,6 @@ describe("OpenAI Responses route", () => {
           id: "call_1",
           name: "lookup",
           text: '{"query":"streamed"}',
-          input: { query: "streamed" },
         },
       ])
       expect(response.events.find((event) => event.type === "tool-call")).toMatchObject({ input: { query: "final" } })

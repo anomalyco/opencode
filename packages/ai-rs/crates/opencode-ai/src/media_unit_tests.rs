@@ -6,9 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::error::{JobIncompleteState, TimeoutScope};
 use crate::generation::{
-    Clock, GenerationRoute, GenerationStatus, PollConfig, ProgressEvent, StartedGeneration,
-    result_events, wait,
+    Clock, GenerationRoute, GenerationStatus, JobProgress, PollOptions, ProgressEvent,
+    StartedGeneration, result_events, wait,
 };
 use crate::media::image::collect_image_response;
 use crate::media::protocol::{
@@ -18,13 +19,13 @@ use crate::media::protocol::{
 use crate::media::video::collect_video_response;
 use crate::protocols::image_sizing::{self, Limits, Shape, Size};
 use crate::providers::google;
+use crate::schema::media::{MediaInfo, detect_media_type, file_media_type};
 use crate::transport::{
     BoxFuture, ExecutedResponse, HttpRequest, HttpResponse, Transport, TransportError,
 };
 use crate::{
-    AiError, AiErrorReason, Api, AuthSource, Client, ImageRequest, ImageResponse,
-    JobIncompleteState, MediaAsset, MediaInfo, MediaKind, MediaPart, MediaSource, Message,
-    Provider, ProviderProblem, TimeoutScope, detect_media_type,
+    AiError, AiErrorReason, Api, AuthSource, Client, ImageRequest, ImageResponse, MediaAsset,
+    MediaKind, MediaPart, MediaSource, Message, Provider, ProviderProblem,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -330,9 +331,10 @@ fn scripted_route(
                     "failed" => GenerationStatus::Failed {
                         error: AiError::invalid_output("test", "Generation ended failed", None),
                     },
-                    _ => GenerationStatus::Running {
+                    _ => GenerationStatus::from(JobProgress {
                         progress: Some((count as f64) / total),
-                    },
+                        ..JobProgress::default()
+                    }),
                 })
             })
         },
@@ -370,10 +372,10 @@ async fn generation_polls_running_to_completed_and_returns_result() {
         wait(
             StartedGeneration {
                 id: "gen_1".into(),
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new().interval(Duration::from_secs(1)),
+            PollOptions::new().interval(Duration::from_secs(1)),
             &clock_arc,
         )
         .await
@@ -400,7 +402,7 @@ async fn generation_reads_result_without_polling_when_submission_already_finishe
             status: GenerationStatus::Completed,
             route,
         },
-        PollConfig::default(),
+        PollOptions::default(),
         &clock,
     )
     .await
@@ -419,10 +421,10 @@ async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
         wait(
             StartedGeneration {
                 id: "gen_1".into(),
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new()
+            PollOptions::new()
                 .interval(Duration::from_secs(1))
                 .timeout(Duration::from_secs(5)),
             &clock_arc,
@@ -454,10 +456,10 @@ async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
         wait(
             StartedGeneration {
                 id: "gen_1".into(),
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
                 route: route2,
             },
-            PollConfig::new()
+            PollOptions::new()
                 .interval(Duration::from_secs(1))
                 .timeout(Duration::from_micros(500)),
             &clock2_arc,
@@ -492,12 +494,12 @@ async fn generation_stream_fails_at_deadline_when_status_poll_hangs() {
     let mut stream = result_events(
         StartedGeneration {
             id: "gen_1".into(),
-            status: GenerationStatus::Running { progress: None },
+            status: GenerationStatus::running(),
             route,
         },
         |p| format!("progress:{:?}", p.progress),
         |r| vec![r],
-        PollConfig::new()
+        PollOptions::new()
             .interval(Duration::from_secs(1))
             .timeout(Duration::from_secs(5)),
         clock_arc,
@@ -531,12 +533,12 @@ async fn generation_stream_fails_at_deadline_when_interval_exceeds_timeout() {
     let mut stream = result_events(
         StartedGeneration {
             id: "gen_1".into(),
-            status: GenerationStatus::Running { progress: None },
+            status: GenerationStatus::running(),
             route,
         },
         |p| format!("progress:{}", p.id),
         |r| vec![r],
-        PollConfig::new()
+        PollOptions::new()
             .interval(Duration::from_secs(30))
             .timeout(Duration::from_secs(10)),
         clock_arc,
@@ -569,10 +571,10 @@ async fn generation_surfaces_route_failure_and_streams_progress_then_result() {
         wait(
             StartedGeneration {
                 id: "gen_1".into(),
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new().interval(Duration::from_secs(1)),
+            PollOptions::new().interval(Duration::from_secs(1)),
             &clock_arc,
         )
         .await
@@ -592,12 +594,12 @@ async fn generation_surfaces_route_failure_and_streams_progress_then_result() {
     let mut stream = result_events(
         StartedGeneration {
             id: "gen_1".into(),
-            status: GenerationStatus::Running { progress: None },
+            status: GenerationStatus::running(),
             route: route2,
         },
         |p: ProgressEvent| json!({ "type": "generation-progress", "id": p.id, "progress": p.progress }),
         |r| vec![json!(r)],
-        PollConfig::new().interval(Duration::from_secs(1)),
+        PollOptions::new().interval(Duration::from_secs(1)),
         clock2_arc,
     );
     let handle2 = tokio::spawn(async move {
@@ -646,7 +648,7 @@ async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
     let route = GenerationRoute::new(
         move || {
             p.notify_one();
-            Box::pin(async { Ok(GenerationStatus::Running { progress: None }) })
+            Box::pin(async { Ok(GenerationStatus::running()) })
         },
         || Box::pin(async { Ok("unused".to_owned()) }),
         Some(Arc::new(move || {
@@ -659,10 +661,10 @@ async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
         Box::pin(wait(
             StartedGeneration {
                 id: "gen_drop".into(),
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new().interval(Duration::from_secs(10)),
+            PollOptions::new().interval(Duration::from_secs(10)),
             &clock_arc,
         )),
         &polled,
@@ -693,7 +695,7 @@ async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
     let hang_route = GenerationRoute::new(
         move || {
             ph.notify_one();
-            Box::pin(async { Ok(GenerationStatus::Running { progress: None }) })
+            Box::pin(async { Ok(GenerationStatus::running()) })
         },
         || Box::pin(async { Ok("unused".to_owned()) }),
         Some(Arc::new(move || {
@@ -709,10 +711,10 @@ async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
         Box::pin(wait(
             StartedGeneration {
                 id: "gen_hang".into(),
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
                 route: hang_route,
             },
-            PollConfig::new().interval(Duration::from_secs(10)),
+            PollOptions::new().interval(Duration::from_secs(10)),
             &clock_hang_arc,
         )),
         &polled_h,
@@ -739,9 +741,10 @@ async fn generation_stream_drop_cancels_upstream_even_if_cancel_fails() {
     let route = GenerationRoute::new(
         || {
             Box::pin(async {
-                Ok(GenerationStatus::Running {
+                Ok(GenerationStatus::from(JobProgress {
                     progress: Some(0.25),
-                })
+                    ..JobProgress::default()
+                }))
             })
         },
         || Box::pin(async { Ok("unused".to_owned()) }),
@@ -754,12 +757,12 @@ async fn generation_stream_drop_cancels_upstream_even_if_cancel_fails() {
     let mut stream = result_events(
         StartedGeneration {
             id: "gen_stream_drop".into(),
-            status: GenerationStatus::Running { progress: None },
+            status: GenerationStatus::running(),
             route,
         },
         |p: ProgressEvent| p.id,
         |r| vec![r],
-        PollConfig::new().interval(Duration::from_secs(10)),
+        PollOptions::new().interval(Duration::from_secs(10)),
         clock,
     );
     assert_eq!(stream.next().await.unwrap().unwrap(), "gen_stream_drop");
@@ -797,10 +800,10 @@ async fn generation_drop_after_terminal_status_does_not_cancel() {
         Box::pin(wait(
             StartedGeneration {
                 id: "gen_done".into(),
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new().interval(Duration::from_secs(1)),
+            PollOptions::new().interval(Duration::from_secs(1)),
             &clock_arc,
         )),
         &result_started,
@@ -849,7 +852,7 @@ async fn image_generate_drop_cancels_upstream_interactions_job() {
         client
             .image()
             .generate(ImageRequest::new(model, "A lighthouse"))
-            .poll(PollConfig::new().interval(Duration::from_secs(10)))
+            .poll(PollOptions::new().interval(Duration::from_secs(10)))
             .into_future(),
         &polled,
     )
@@ -1146,7 +1149,7 @@ impl ImageRouteProtocol for TestQueuedImageProtocol {
             let (_, doc): (_, TestQueuedStart) = TEST_QUEUED_IMG.decode_json(response).await?;
             Ok(StartedToken {
                 token: doc.id,
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
             })
         })
     }
@@ -1166,9 +1169,10 @@ impl ImageRouteProtocol for TestQueuedImageProtocol {
                 out.failed("failed", crate::media::protocol::FailureKind::Provider)
             })?;
             Ok(match status {
-                GenerationStatus::Running { .. } => GenerationStatus::Running {
+                GenerationStatus::Running(_) => GenerationStatus::from(JobProgress {
                     progress: doc.progress,
-                },
+                    ..JobProgress::default()
+                }),
                 other => other,
             })
         })
@@ -1356,7 +1360,7 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
     let handle = tokio::spawn(async move {
         c5.image()
             .generate(ImageRequest::new(m5, "A lighthouse"))
-            .poll(PollConfig::new().interval(Duration::from_secs(1)))
+            .poll(PollOptions::new().interval(Duration::from_secs(1)))
             .await
     });
     let polled_res = clock
@@ -1419,8 +1423,11 @@ fn media_detect_magic_bytes_and_iso_bmff_brands() {
     assert_eq!(detect_media_type(PNG), Some("image/png"));
     assert_eq!(detect_media_type(JPEG), Some("image/jpeg"));
     assert_eq!(detect_media_type(GIF), Some("image/gif"));
+    assert_eq!(detect_media_type(b"GIF87a"), Some("image/gif"));
+    assert_eq!(detect_media_type(b"GIF8 is text"), None);
     assert_eq!(detect_media_type(WEBP), Some("image/webp"));
     assert_eq!(detect_media_type(PDF), Some("application/pdf"));
+    assert_eq!(detect_media_type(b"%PDF is text"), None);
     assert_eq!(detect_media_type(&[1, 2, 3]), None);
     assert_eq!(detect_media_type(b"ID3\x04"), Some("audio/mpeg"));
     assert_eq!(
@@ -1441,6 +1448,10 @@ fn media_detect_magic_bytes_and_iso_bmff_brands() {
     );
     assert_eq!(detect_media_type(b"OggS\0\x02"), Some("audio/ogg"));
     assert_eq!(detect_media_type(b"fLaC\0\0\0\x22"), Some("audio/flac"));
+    assert_eq!(detect_media_type(b"fLaC\x80\0\0\x22"), Some("audio/flac"));
+    assert_eq!(detect_media_type(b"fLaC"), None);
+    assert_eq!(detect_media_type(b"fLaC\x01\0\0\x22"), None);
+    assert_eq!(detect_media_type(b"fLaC\0\0\0\x20"), None);
     assert_eq!(
         detect_media_type(b"FORM\0\0\0\0AIFFCOMM"),
         Some("audio/aiff")
@@ -1517,6 +1528,42 @@ fn media_detect_magic_bytes_and_iso_bmff_brands() {
         )),
         Some("audio/mp4")
     );
+    assert_eq!(
+        detect_media_type(&from_hex("00000014667479706d703432000000006d703432")),
+        Some("video/mp4")
+    );
+    assert_eq!(
+        detect_media_type(&from_hex("00000014667479704d534e56000000006d703431")),
+        Some("video/mp4")
+    );
+    assert_eq!(
+        detect_media_type(&from_hex("0000001466747970787878780000000079797979")),
+        None
+    );
+    assert_eq!(
+        detect_media_type(&from_hex("000000136674797069736f6d0000000069736f6d")),
+        None
+    );
+    assert_eq!(
+        detect_media_type(&from_hex("000000086674797069736f6d00000000")),
+        None
+    );
+    assert_eq!(detect_media_type(b"let ftype = \"text/plain\"\n"), None);
+    assert_eq!(detect_media_type(b"let ftypisom = 1\n"), None);
+    for path in [
+        "png",
+        "dir/png",
+        "dir.png/file",
+        "dir.png\\file",
+        ".png",
+        "dir/.png",
+        "a.",
+    ] {
+        assert_eq!(file_media_type(b"", path), None, "path: {path}");
+    }
+    assert_eq!(file_media_type(b"", "a.png"), Some("image/png"));
+    assert_eq!(file_media_type(b"", "dir.v1/a.PNG"), Some("image/png"));
+    assert_eq!(file_media_type(b"", "dir.v1\\a.PNG"), Some("image/png"));
     assert_eq!(
         MediaAsset::bytes_opt(
             from_hex("000000206674797061766966000000004d695072617669666d6961666d696631"),
@@ -1885,4 +1932,1409 @@ async fn media_download_keeps_credentials_off_cross_origin_redirects() {
     assert!(second.contains("x-goog-api-key: media-secret"));
     assert!(cdn_request.starts_with("get /video.mp4 "));
     assert!(!cdn_request.contains("media-secret"));
+}
+
+struct CaptureTransport<F>(F);
+
+impl<F> Transport for CaptureTransport<F>
+where
+    F: Fn(HttpRequest) -> HttpResponse + Send + Sync + 'static,
+{
+    fn send(
+        &self,
+        request: HttpRequest,
+    ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+        let response = (self.0)(request);
+        Box::pin(async move { Ok(response) })
+    }
+}
+
+fn static_http_response(
+    status: u16,
+    headers: &[(&str, &str)],
+    body: impl Into<Bytes>,
+) -> HttpResponse {
+    let mut map = BTreeMap::new();
+    for (k, v) in headers {
+        map.insert((*k).to_owned(), (*v).to_owned());
+    }
+    let bytes = body.into();
+    HttpResponse {
+        status,
+        headers: map,
+        body: Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
+    }
+}
+
+#[tokio::test]
+async fn uncredentialed_download_with_empty_creds_follows_redirects() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = seen.clone();
+    let client = Client::builder()
+        .transport(Arc::new(CaptureTransport(move |req: HttpRequest| {
+            seen_clone.lock().unwrap().push(req.redirect);
+            static_http_response(200, &[], Bytes::from_static(b"ok"))
+        })))
+        .build()
+        .unwrap();
+    let asset = MediaAsset::from_url("https://cdn.example.com/file.mp4")
+        .with_download_headers(BTreeMap::new())
+        .with_download_middlewares(Vec::new());
+    let data = client.media().bytes(&asset).await.unwrap();
+    assert_eq!(data, Bytes::from_static(b"ok"));
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![crate::transport::RedirectMode::Follow]
+    );
+}
+
+#[test]
+fn video_protocols_lowercase_k4_and_preserve_custom_resolution() {
+    use crate::media::protocol::VideoRouteProtocol;
+    use crate::media::video::VideoRequest;
+    use crate::protocols::{meta_video, seedance_video, xai_video};
+    use crate::schema::options::Resolution;
+
+    let cases: [(&str, Api, &dyn VideoRouteProtocol); 3] = [
+        ("meta", meta_video::api(), &meta_video::MetaVideoProtocol),
+        (
+            "seedance",
+            seedance_video::api(),
+            &seedance_video::SeedanceVideoProtocol,
+        ),
+        ("xai", xai_video::api(), &xai_video::XaiVideoProtocol),
+    ];
+    for (name, api, proto) in cases {
+        let provider = Provider::builder(name)
+            .base_url("https://example.com")
+            .auth(AuthSource::None)
+            .api(api)
+            .build()
+            .unwrap();
+        let model = provider.try_video("m").unwrap();
+        let k4 = proto
+            .encode_start(&VideoRequest::new(model.clone(), "hi").resolution(Resolution::K4))
+            .unwrap();
+        assert_eq!(
+            k4.json_object()
+                .unwrap()
+                .get("resolution")
+                .and_then(|v| v.as_str()),
+            Some("4k"),
+            "{name} should lowercase Resolution::K4"
+        );
+        let custom = proto
+            .encode_start(
+                &VideoRequest::new(model, "hi").resolution(Resolution::Other("8K".to_owned())),
+            )
+            .unwrap();
+        assert_eq!(
+            custom
+                .json_object()
+                .unwrap()
+                .get("resolution")
+                .and_then(|v| v.as_str()),
+            Some("8K"),
+            "{name} should preserve Resolution::Other verbatim"
+        );
+    }
+}
+
+#[tokio::test]
+async fn openai_images_maps_svg_media_type_and_preserves_svg_usage() {
+    let b64 = STANDARD.encode(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+    let svg_usage = serde_json::json!({
+        "model": "gpt-5",
+        "input_tokens": 100,
+        "output_tokens": 200,
+        "reasoning_tokens": 50,
+        "total_tokens": 300,
+    });
+    let model = crate::providers::openai::OpenAi::from_env()
+        .api_key("test")
+        .image("gpt-image-2");
+
+    let both_body = serde_json::json!({
+        "data": [{ "b64_json": b64 }],
+        "output_format": "svg",
+        "usage": { "input_tokens": 10, "output_tokens": 20, "total_tokens": 30 },
+        "svg_usage": svg_usage,
+    })
+    .to_string();
+    let both_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(move |_| {
+            static_http_response(
+                200,
+                &[("content-type", "application/json")],
+                Bytes::from(both_body.clone()),
+            )
+        })))
+        .build()
+        .unwrap();
+    let both = both_client
+        .image()
+        .generate(ImageRequest::new(model.clone(), "An icon"))
+        .await
+        .unwrap();
+    assert_eq!(both.images[0].media_type, "image/svg+xml");
+    assert_eq!(
+        both.images[0]
+            .info
+            .as_ref()
+            .and_then(|i| i.format.as_deref()),
+        Some("svg")
+    );
+    let usage = both.usage.expect("usage present");
+    assert_eq!(usage.input_tokens, Some(10));
+    assert_eq!(usage.output_tokens, Some(20));
+    assert_eq!(usage.total_tokens, Some(30));
+    assert_eq!(
+        usage
+            .native
+            .as_ref()
+            .and_then(|n| n.get("openai"))
+            .and_then(|m| m.get("svg_usage")),
+        Some(&svg_usage)
+    );
+
+    let svg_only_body = serde_json::json!({
+        "data": [{ "b64_json": b64 }],
+        "output_format": "svg",
+        "svg_usage": svg_usage,
+    })
+    .to_string();
+    let svg_only_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(move |_| {
+            static_http_response(
+                200,
+                &[("content-type", "application/json")],
+                Bytes::from(svg_only_body.clone()),
+            )
+        })))
+        .build()
+        .unwrap();
+    let svg_only = svg_only_client
+        .image()
+        .generate(ImageRequest::new(model, "An icon"))
+        .await
+        .unwrap();
+    let svg_only_usage = svg_only.usage.expect("svg-only usage present");
+    assert_eq!(svg_only_usage.input_tokens, None);
+    assert_eq!(
+        svg_only_usage
+            .native
+            .as_ref()
+            .and_then(|n| n.get("openai"))
+            .and_then(|m| m.get("svg_usage")),
+        Some(&svg_usage)
+    );
+}
+
+#[tokio::test]
+async fn openai_images_selects_framing_from_mode_and_tolerates_colliding_sse_fields() {
+    let b64 = STANDARD.encode(b"png");
+    let sse_body = format!(
+        "data: {{\"type\":\"image_generation.progress\",\"size\":512}}\n\n\
+         data: {{\"type\":\"image_generation.completed\",\"b64_json\":\"{b64}\",\"output_format\":\"png\"}}\n\n"
+    );
+    let sse_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(move |_| {
+            static_http_response(
+                200,
+                &[("content-type", "application/json")],
+                Bytes::from(sse_body.clone()),
+            )
+        })))
+        .build()
+        .unwrap();
+    let model = crate::providers::openai::OpenAi::from_env()
+        .api_key("test")
+        .image("gpt-image-1");
+    let streamed = sse_client
+        .image()
+        .stream(ImageRequest::new(model.clone(), "cat"))
+        .await
+        .unwrap()
+        .collect_response()
+        .await
+        .unwrap();
+    assert_eq!(streamed.images.len(), 1);
+
+    let json_body = format!("{{\"data\":[{{\"b64_json\":\"{b64}\"}}],\"output_format\":\"png\"}}");
+    let json_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(move |_| {
+            static_http_response(
+                200,
+                &[("content-type", "text/event-stream")],
+                Bytes::from(json_body.clone()),
+            )
+        })))
+        .build()
+        .unwrap();
+    let generated = json_client
+        .image()
+        .generate(ImageRequest::new(model.clone(), "cat"))
+        .await
+        .unwrap();
+    assert_eq!(generated.images.len(), 1);
+
+    let err_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(|_| {
+            static_http_response(
+                200,
+                &[("content-type", "text/event-stream")],
+                Bytes::from_static(
+                    b"data: {\"type\":\"error\",\"error\":{\"message\":\"boom\"},\"size\":123}\n\n",
+                ),
+            )
+        })))
+        .build()
+        .unwrap();
+    let err = err_client
+        .image()
+        .stream(ImageRequest::new(model, "cat"))
+        .await
+        .unwrap()
+        .collect_response()
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("boom"),
+        "expected error message to contain boom, got: {err}"
+    );
+    assert!(
+        !matches!(err.reason(), AiErrorReason::InvalidOutput { .. }),
+        "expected classified provider failure, got: {:?}",
+        err.reason()
+    );
+}
+
+#[cfg(feature = "minimax")]
+#[tokio::test]
+async fn minimax_video_strips_v1_only_for_minimax_provider() {
+    use crate::media::video::VideoRequest;
+
+    let urls = Arc::new(Mutex::new(Vec::new()));
+    let urls_clone = urls.clone();
+    let client = Client::builder()
+        .transport(Arc::new(CaptureTransport(move |req: HttpRequest| {
+            urls_clone.lock().unwrap().push(req.url.clone());
+            static_http_response(
+                200,
+                &[("content-type", "application/json")],
+                Bytes::from_static(b"{\"task_id\":\"t1\",\"status\":\"queued\"}"),
+            )
+        })))
+        .build()
+        .unwrap();
+
+    let mm_model = crate::providers::minimax::MiniMax::from_env()
+        .api_key("test")
+        .base_url("https://proxy.example/v1/")
+        .video("MiniMax-Hailuo-02");
+    let _ = client
+        .video()
+        .start(VideoRequest::new(mm_model, "hi"))
+        .await
+        .unwrap();
+
+    let custom = Provider::builder("custom")
+        .base_url("https://proxy.example/v1")
+        .auth(AuthSource::None)
+        .api(crate::protocols::minimax_video::api())
+        .build()
+        .unwrap();
+    let custom_model = custom.try_video("MiniMax-Hailuo-02").unwrap();
+    let _ = client
+        .video()
+        .start(VideoRequest::new(custom_model, "hi"))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        *urls.lock().unwrap(),
+        vec![
+            "https://proxy.example/v2/video_generation".to_owned(),
+            "https://proxy.example/v1/v2/video_generation".to_owned(),
+        ]
+    );
+}
+
+#[cfg(feature = "transcription")]
+#[test]
+fn assemblyai_transcription_percent_encodes_job_id() {
+    use crate::media::transcription::TranscriptionProtocol;
+    let proto = crate::protocols::assemblyai_transcription::AssemblyAiTranscriptionProtocol;
+    assert_eq!(
+        proto.status_path("a/b?c=1 d").unwrap(),
+        "/v2/transcript/a%2Fb%3Fc%3D1%20d"
+    );
+    assert_eq!(
+        proto.result_path("a/b?c=1 d").unwrap(),
+        "/v2/transcript/a%2Fb%3Fc%3D1%20d"
+    );
+}
+
+#[cfg(feature = "decision")]
+#[tokio::test]
+async fn decision_inline_media_uses_media_io_materialization() {
+    use crate::api::DecisionProtocol;
+    use crate::media::decision::{
+        DecisionAnswer, DecisionPart, DecisionQuestion, DecisionRequest, DecisionResponse,
+    };
+
+    struct InspectDecision(Arc<Mutex<Vec<MediaAsset>>>);
+    impl DecisionProtocol for InspectDecision {
+        fn id(&self) -> &'static str {
+            "inspect-decision"
+        }
+        fn path(&self, _model_id: &str) -> String {
+            "/decide".to_owned()
+        }
+        fn inline_media(&self) -> bool {
+            true
+        }
+        fn encode_request(
+            &self,
+            request: &DecisionRequest,
+        ) -> crate::Result<serde_json::Map<String, serde_json::Value>> {
+            if let Some(DecisionPart::Media { media, .. }) = request.input.first() {
+                self.0.lock().unwrap().push(media.clone());
+            }
+            Ok(serde_json::Map::new())
+        }
+        fn decode_response(
+            &self,
+            _request: &DecisionRequest,
+            _body: &str,
+        ) -> crate::Result<DecisionResponse> {
+            Ok(DecisionResponse {
+                answers: vec![DecisionAnswer::Predicate {
+                    name: "ok".to_owned(),
+                    probability: 0.9,
+                }],
+                usage: None,
+                native: None,
+            })
+        }
+    }
+
+    let seen_reqs = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = seen_reqs.clone();
+    let client = Client::builder()
+        .transport(Arc::new(CaptureTransport(move |req: HttpRequest| {
+            let auth = req.headers.get("authorization").cloned();
+            seen_clone.lock().unwrap().push((req.url.clone(), auth));
+            if req.url == "https://issuer.example/img" {
+                static_http_response(
+                    302,
+                    &[("location", "https://cdn.example/img.png")],
+                    Bytes::new(),
+                )
+            } else if req.url == "https://cdn.example/img.png" {
+                static_http_response(200, &[], Bytes::from_static(b"img-bytes"))
+            } else {
+                static_http_response(
+                    200,
+                    &[("content-type", "application/json")],
+                    Bytes::from_static(b"{}"),
+                )
+            }
+        })))
+        .build()
+        .unwrap();
+
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let provider = Provider::builder("inspect")
+        .base_url("https://api.example")
+        .auth(AuthSource::None)
+        .api(Api::decision(
+            "inspect-decision",
+            Arc::new(InspectDecision(captured.clone())),
+        ))
+        .build()
+        .unwrap();
+    let model = provider.try_decision("d").unwrap();
+
+    let mut native = BTreeMap::new();
+    let mut inner = serde_json::Map::new();
+    inner.insert(
+        "tag".to_owned(),
+        serde_json::Value::String("keep".to_owned()),
+    );
+    native.insert("test".to_owned(), inner);
+    let asset = MediaAsset::from_url("https://issuer.example/img")
+        .media_type("image/png")
+        .with_download_header("authorization", "Bearer secret")
+        .with_info(MediaInfo {
+            width: Some(64),
+            ..MediaInfo::default()
+        })
+        .with_native(native.clone());
+
+    let req = DecisionRequest::new(
+        model.clone(),
+        [DecisionPart::media(asset.clone())],
+        [DecisionQuestion::predicate("ok", "is ok?")],
+    );
+    client.decide(req).await.unwrap();
+    // Second call reuses cached bytes on the shared asset runtime without re-downloading.
+    let req2 = DecisionRequest::new(
+        model,
+        [DecisionPart::media(asset)],
+        [DecisionQuestion::predicate("ok", "is ok?")],
+    );
+    client.decide(req2).await.unwrap();
+
+    let reqs = seen_reqs.lock().unwrap();
+    assert_eq!(
+        *reqs,
+        vec![
+            (
+                "https://issuer.example/img".to_owned(),
+                Some("Bearer secret".to_owned())
+            ),
+            ("https://cdn.example/img.png".to_owned(), None),
+            ("https://api.example/decide".to_owned(), None),
+            ("https://api.example/decide".to_owned(), None),
+        ]
+    );
+    let inlined = &captured.lock().unwrap()[0];
+    assert!(
+        matches!(&inlined.source, MediaSource::Bytes { data } if data.as_ref() == b"img-bytes")
+    );
+    assert_eq!(inlined.info.as_deref().and_then(|i| i.width), Some(64));
+    assert_eq!(inlined.native.as_ref(), Some(&native));
+}
+
+#[tokio::test]
+async fn materialize_preserves_deserialized_media_type() {
+    // A JSON-deserialized MediaAsset skips `runtime.has_declared_media_type`, so its declared
+    // non-octet-stream mediaType must still survive materialization.
+    let svg_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(|_| {
+            static_http_response(200, &[], Bytes::from_static(b"<svg/>"))
+        })))
+        .build()
+        .unwrap();
+    let deserialized: MediaAsset = serde_json::from_str(
+        r#"{"mediaType":"image/svg+xml","source":{"kind":"url","url":"https://cdn.example/icon.svg"}}"#,
+    )
+    .unwrap();
+    let materialized_svg = svg_client.media().materialize(&deserialized).await.unwrap();
+    assert_eq!(materialized_svg.media_type, "image/svg+xml");
+
+    // An explicit `.media_type("application/octet-stream")` is still preserved over magic-byte sniffing.
+    let png_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(|_| {
+            static_http_response(200, &[], Bytes::from_static(b"\x89PNG\r\n\x1a\n"))
+        })))
+        .build()
+        .unwrap();
+    let explicit_octet =
+        MediaAsset::from_url("https://cdn.example/raw.bin").media_type("application/octet-stream");
+    let materialized_octet = png_client
+        .media()
+        .materialize(&explicit_octet)
+        .await
+        .unwrap();
+    assert_eq!(materialized_octet.media_type, "application/octet-stream");
+}
+
+#[cfg(feature = "decision")]
+#[test]
+fn google_decisions_rejects_credentialed_https_url() {
+    use crate::api::DecisionProtocol;
+    use crate::media::decision::{DecisionPart, DecisionQuestion, DecisionRequest};
+
+    let model = google::Google::from_env()
+        .api_key("test")
+        .decision("gemini-2.5-flash");
+    let proto = crate::protocols::google_decisions::GoogleDecisionsProtocol;
+    let public_asset = MediaAsset::from_url("https://example.com/a.png").media_type("image/png");
+    let ok = proto.encode_request(&DecisionRequest::new(
+        model.clone(),
+        [DecisionPart::media(public_asset)],
+        [DecisionQuestion::predicate("ok", "is ok?")],
+    ));
+    assert!(ok.is_ok());
+
+    let private_asset = MediaAsset::from_url("https://example.com/private.png")
+        .media_type("image/png")
+        .with_download_header("authorization", "Bearer secret");
+    let err = proto
+        .encode_request(&DecisionRequest::new(
+            model,
+            [DecisionPart::media(private_asset)],
+            [DecisionQuestion::predicate("ok", "is ok?")],
+        ))
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+}
+
+#[cfg(feature = "decision")]
+#[test]
+fn openai_decisions_populates_reported_usage_cost() {
+    use crate::api::DecisionProtocol;
+    use crate::media::decision::{DecisionQuestion, DecisionRequest};
+    use crate::schema::events::{UsageCost, UsageCostSource};
+
+    let model = crate::providers::openai::OpenAi::from_env()
+        .api_key("test")
+        .decision("gpt-4.1-mini");
+    let req = DecisionRequest::text(model, "hi", [DecisionQuestion::predicate("ok", "ok?")]);
+    let proto = crate::protocols::openai_decisions::OpenAiDecisionsProtocol;
+
+    let resp = proto
+        .decode_response(
+            &req,
+            r#"{"model":"gpt-4.1-mini","answers":[{"name":"ok","type":"predicate","probability":0.8}],"usage":{"input_tokens":10,"output_tokens":2,"cost":0.0025}}"#,
+        )
+        .unwrap();
+    assert_eq!(
+        resp.usage.and_then(|u| u.cost),
+        Some(UsageCost {
+            usd: 0.0025,
+            source: UsageCostSource::Provider,
+        })
+    );
+
+    let neg = proto
+        .decode_response(
+            &req,
+            r#"{"model":"gpt-4.1-mini","answers":[{"name":"ok","type":"predicate","probability":0.8}],"usage":{"input_tokens":10,"output_tokens":2,"cost":-1.0}}"#,
+        )
+        .unwrap();
+    assert_eq!(neg.usage.and_then(|u| u.cost), None);
+}
+
+#[cfg(feature = "speech")]
+#[tokio::test]
+async fn xai_speech_empty_timestamped_audio_fails_invalid_output() {
+    use crate::media::speech::SpeechRequest;
+
+    let client = Client::builder()
+        .transport(Arc::new(CaptureTransport(|_| {
+            static_http_response(
+                200,
+                &[("content-type", "application/json")],
+                Bytes::from_static(b"{\"audio\":\"\"}"),
+            )
+        })))
+        .build()
+        .unwrap();
+    let model = crate::providers::xai::Xai::from_env()
+        .api_key("test")
+        .speech("grok-tts");
+    let err = client
+        .speech()
+        .generate(SpeechRequest::new(model, "hello").timestamps(true))
+        .await
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+}
+
+#[test]
+fn media_protocol_google_images_and_sizing_edge_cases() {
+    use crate::media::protocol::{media_reference, modality_usage};
+
+    let err = media_reference(&MediaAsset::from_url(""), None, "Test").unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+
+    let usage = modality_usage(
+        &[
+            ("IMAGE".to_owned(), Some(u64::MAX)),
+            ("image".to_owned(), Some(10)),
+        ],
+        &[],
+    );
+    assert_eq!(
+        usage.image.and_then(|f| f.input).and_then(|m| m.tokens),
+        Some(u64::MAX)
+    );
+
+    let model = google::Google::from_env()
+        .api_key("test")
+        .image("gemini-2.5-flash-image");
+    let video = MediaAsset::from_url("HTTPS://example.com/clip.mp4").media_type("video/mp4");
+    let req = ImageRequest::new(model, "describe").images([video]);
+    let body = crate::protocols::google_images::GoogleImagesProtocol
+        .encode_request(&req, MediaMode::Generate)
+        .unwrap();
+    let uri =
+        body.json_object().unwrap()["contents"][0]["parts"][1]["fileData"]["fileUri"].as_str();
+    assert_eq!(uri, Some("HTTPS://example.com/clip.mp4"));
+
+    let zero = image_sizing::fit(
+        Shape {
+            aspect: Some("0:1"),
+            resolution: None,
+        },
+        Limits::multiple(16),
+    );
+    assert_eq!(zero.width, 16);
+    assert_eq!(zero.height, u32::MAX);
+    let huge = image_sizing::fit(
+        Shape {
+            aspect: Some("1000000000000:1"),
+            resolution: None,
+        },
+        Limits::multiple(16),
+    );
+    assert!(huge.width >= 16 && huge.height >= 16);
+    let route = MediaIdentity::new("test", "Test", "test");
+    let exact_err = image_sizing::exact(
+        route,
+        Shape {
+            aspect: Some("0:1"),
+            resolution: None,
+        },
+        Limits::multiple(16),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        exact_err.reason(),
+        AiErrorReason::Unsupported { .. }
+    ));
+}
+
+#[tokio::test]
+async fn media_caller_http_headers_override_auth_and_json_content_type() {
+    use crate::HttpOptions;
+    use crate::client::RunOptions;
+    use crate::media::execute_media_http;
+    use crate::media::multipart::MultipartForm;
+    use crate::media::protocol::{
+        call_followup, make_poll_context, resolve_exchange, submit_media_body,
+    };
+
+    // HttpOptions::merge replaces matching keys case-insensitively regardless of BTreeMap order.
+    let base = HttpOptions::default().header("authorization", "Bearer model");
+    let overlay = HttpOptions::default().header("Authorization", "Bearer req");
+    let merged = base.merge(&overlay);
+    assert_eq!(merged.headers.len(), 1);
+    assert_eq!(
+        merged.headers.get("Authorization").map(String::as_str),
+        Some("Bearer req")
+    );
+
+    let transport =
+        ScriptedTransport::new(|_, _| json_resp(200, serde_json::json!({ "ok": true })));
+    let client = Client::builder()
+        .transport(Arc::new(transport.clone()))
+        .build()
+        .unwrap();
+    let model = crate::providers::openai::OpenAi::from_env()
+        .api_key("sk-provider")
+        .base_url("https://media.example.test/v1")
+        .image("gpt-image-1");
+
+    let caller_http = HttpOptions::default()
+        .header("Authorization", "Bearer caller-media")
+        .header("Content-Type", "application/vnd.test+json");
+
+    // 1. execute_media_http (JSON + multipart)
+    execute_media_http(
+        client.executor().unwrap(),
+        &model,
+        "POST",
+        "/audio/speech",
+        Some(MediaBody::json(
+            serde_json::json!({ "input": "hi" })
+                .as_object()
+                .unwrap()
+                .clone(),
+        )),
+        &[],
+        &caller_http,
+        None,
+        &RunOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    let mut form = MultipartForm::new();
+    form.add_text("model", "whisper-1");
+    execute_media_http(
+        client.executor().unwrap(),
+        &model,
+        "POST",
+        "/audio/transcriptions",
+        Some(MediaBody::multipart(form)),
+        &[],
+        &caller_http,
+        None,
+        &RunOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    // 2. media::protocol (submit JSON, submit multipart, follow-up GET, PollContext::credentials)
+    let exchange = resolve_exchange(
+        &model,
+        Some("https://media.example.test/v1".into()),
+        Some(&caller_http),
+        None,
+        &RunOptions::default(),
+    )
+    .unwrap();
+    submit_media_body(
+        &client,
+        &model,
+        &exchange,
+        "/images/generations",
+        &MediaBody::json(
+            serde_json::json!({ "prompt": "hi" })
+                .as_object()
+                .unwrap()
+                .clone(),
+        ),
+    )
+    .await
+    .unwrap();
+
+    let mut form2 = MultipartForm::new();
+    form2.add_text("prompt", "edit");
+    submit_media_body(
+        &client,
+        &model,
+        &exchange,
+        "/images/edits",
+        &MediaBody::multipart(form2),
+    )
+    .await
+    .unwrap();
+
+    call_followup(&client, &model, &exchange, "GET", "/jobs/123")
+        .await
+        .unwrap();
+
+    let poll = make_poll_context("123".into(), &model, &exchange, client.clock().clone());
+    let creds = poll
+        .credentials("https://media.example.test/v1/files/1")
+        .await
+        .unwrap();
+    assert_eq!(
+        creds.headers.get("authorization").map(String::as_str),
+        Some("Bearer caller-media")
+    );
+
+    let calls = transport.calls();
+    assert_eq!(calls.len(), 5);
+    for call in &calls {
+        assert_eq!(
+            call.headers.get("authorization").map(String::as_str),
+            Some("Bearer caller-media"),
+            "url={}",
+            call.url
+        );
+    }
+    assert_eq!(
+        calls[0].headers.get("content-type").map(String::as_str),
+        Some("application/vnd.test+json")
+    );
+    assert!(
+        calls[1]
+            .headers
+            .get("content-type")
+            .unwrap()
+            .starts_with("multipart/form-data; boundary=")
+    );
+    assert_eq!(
+        calls[2].headers.get("content-type").map(String::as_str),
+        Some("application/vnd.test+json")
+    );
+    assert!(
+        calls[3]
+            .headers
+            .get("content-type")
+            .unwrap()
+            .starts_with("multipart/form-data; boundary=")
+    );
+}
+
+#[cfg(feature = "alibaba")]
+#[tokio::test]
+async fn alibaba_video_submit_poll_cancel_and_status_mapping() {
+    use crate::error::AiErrorReason;
+    use crate::generation::GenerationStatus;
+    use crate::media::video::VideoRequest;
+    use crate::providers::alibaba::{Alibaba, AlibabaVideoOptions};
+    use crate::schema::media::MediaAsset;
+    use crate::schema::options::{AspectRatio, HttpOptions, Resolution};
+
+    let seen = Arc::new(Mutex::new(Vec::<HttpRequest>::new()));
+    let seen_clone = seen.clone();
+    let client = Client::builder()
+        .transport(Arc::new(CaptureTransport(move |req: HttpRequest| {
+            let idx = {
+                let mut guard = seen_clone.lock().unwrap();
+                guard.push(req.clone());
+                guard.len()
+            };
+            let body = if idx == 1 {
+                serde_json::json!({
+                    "output": { "task_id": "task-1", "task_status": "PENDING" },
+                    "request_id": "submit-1"
+                })
+            } else if req.method == "POST" && req.url.ends_with("/cancel") {
+                serde_json::json!("req-cancel-1")
+            } else {
+                serde_json::json!({
+                    "output": {
+                        "task_id": "task-1",
+                        "task_status": "SUCCEEDED",
+                        "video_url": "https://oss.example/video.mp4",
+                        "output_format": "mp4",
+                        "orig_prompt": "a white cat",
+                        "actual_prompt": "a white cat on a sunny balcony"
+                    },
+                    "usage": {
+                        "duration": 8,
+                        "input_video_duration": 3,
+                        "output_video_duration": 5,
+                        "ratio": "16:9",
+                        "SR": 720
+                    },
+                    "request_id": "poll-2"
+                })
+            };
+            static_http_response(
+                200,
+                &[("content-type", "application/json")],
+                Bytes::from(body.to_string()),
+            )
+        })))
+        .build()
+        .unwrap();
+
+    let model = Alibaba::region("ap-southeast-1")
+        .unwrap()
+        .api_key("test")
+        .video("happywan");
+
+    let mut http = HttpOptions::default();
+    http.headers.insert("x-request".into(), "yes".into());
+    let req = VideoRequest::new(model.clone(), "a white cat sunning on a balcony")
+        .start(MediaAsset::from_url("https://example.test/first.png"))
+        .end(MediaAsset::from_url("https://example.test/last.png"))
+        .references([
+            MediaAsset::url_opt("https://example.test/style.png", Some("image/png"), None),
+            MediaAsset::url_opt("https://example.test/clip.mp4", Some("video/mp4"), None),
+            MediaAsset::url_opt("https://example.test/sound.wav", Some("audio/wav"), None),
+        ])
+        .aspect(AspectRatio::Auto)
+        .resolution(Resolution::P720)
+        .duration(Duration::from_secs(5))
+        .sound(true)
+        .native(
+            AlibabaVideoOptions::new()
+                .seed(7)
+                .negative_prompt("blurry")
+                .prompt_extend(true)
+                .watermark(false)
+                .reference_task_type("auto"),
+        )
+        .http(http);
+
+    let response = client.video().generate(req).await.unwrap();
+    client.video().cancel(&model, "task/1").await.unwrap();
+
+    let calls = seen.lock().unwrap().clone();
+    assert!(calls.len() >= 3);
+    assert_eq!(calls[0].method, "POST");
+    assert_eq!(
+        calls[0].url,
+        "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis"
+    );
+    assert_eq!(
+        calls[0]
+            .headers
+            .get("x-dashscope-async")
+            .map(String::as_str),
+        Some("enable")
+    );
+    assert_eq!(
+        calls[0].headers.get("authorization").map(String::as_str),
+        Some("Bearer test")
+    );
+    assert_eq!(
+        calls[0].headers.get("x-request").map(String::as_str),
+        Some("yes")
+    );
+    let sent_body: serde_json::Value =
+        serde_json::from_slice(calls[0].body.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        sent_body,
+        serde_json::json!({
+            "model": "happywan",
+            "input": {
+                "prompt": "a white cat sunning on a balcony",
+                "negative_prompt": "blurry",
+                "media": [
+                    { "type": "first_frame", "url": "https://example.test/first.png" },
+                    { "type": "last_frame", "url": "https://example.test/last.png" },
+                    { "type": "reference_image", "url": "https://example.test/style.png" },
+                    { "type": "reference_video", "url": "https://example.test/clip.mp4" },
+                    { "type": "reference_audio", "url": "https://example.test/sound.wav" }
+                ]
+            },
+            "parameters": {
+                "resolution": "720P",
+                "duration": 5,
+                "audio": true,
+                "seed": 7,
+                "prompt_extend": true,
+                "watermark": false,
+                "reference_task_type": "auto"
+            }
+        })
+    );
+
+    // Neither poll GETs nor cancel POST may carry X-DashScope-Async.
+    for call in &calls[1..] {
+        assert!(
+            !call
+                .headers
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case("x-dashscope-async")),
+            "unexpected X-DashScope-Async on {} {}",
+            call.method,
+            call.url
+        );
+    }
+    assert_eq!(calls[1].method, "GET");
+    assert_eq!(
+        calls[1].url,
+        "https://dashscope-intl.aliyuncs.com/api/v1/tasks/task-1"
+    );
+    let cancel_call = calls.last().unwrap();
+    assert_eq!(cancel_call.method, "POST");
+    assert_eq!(
+        cancel_call.url,
+        "https://dashscope-intl.aliyuncs.com/api/v1/tasks/task%2F1/cancel"
+    );
+
+    assert_eq!(response.videos.len(), 1);
+    assert_eq!(response.videos[0].media_type, "video/mp4");
+    assert_eq!(
+        response.videos[0]
+            .info
+            .as_ref()
+            .and_then(|i| i.duration_seconds),
+        Some(5.0)
+    );
+    assert!(response.videos[0].expires_at.is_some());
+    let video_usage = response.usage.unwrap().video.unwrap();
+    assert_eq!(video_usage.input.unwrap().seconds, Some(3.0));
+    assert_eq!(video_usage.output.unwrap().seconds, Some(5.0));
+    let meta = response.native.unwrap();
+    let alibaba_meta = meta.get("alibaba").unwrap();
+    assert_eq!(
+        alibaba_meta.get("taskID").and_then(|v| v.as_str()),
+        Some("task-1")
+    );
+    assert_eq!(
+        alibaba_meta.get("requestID").and_then(|v| v.as_str()),
+        Some("poll-2")
+    );
+    assert_eq!(
+        alibaba_meta.get("ratio").and_then(|v| v.as_str()),
+        Some("16:9")
+    );
+    assert_eq!(
+        alibaba_meta.get("origPrompt").and_then(|v| v.as_str()),
+        Some("a white cat")
+    );
+    assert_eq!(
+        alibaba_meta.get("actualPrompt").and_then(|v| v.as_str()),
+        Some("a white cat on a sunny balcony")
+    );
+
+    // Token Plan host-root base URL + 4K uppercasing.
+    let tp_seen = Arc::new(Mutex::new(Vec::<HttpRequest>::new()));
+    let tp_clone = tp_seen.clone();
+    let tp_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(move |req: HttpRequest| {
+            tp_clone.lock().unwrap().push(req);
+            static_http_response(
+                200,
+                &[("content-type", "application/json")],
+                Bytes::from_static(br#"{"output":{"task_id":"tp-1"}}"#),
+            )
+        })))
+        .build()
+        .unwrap();
+    let tp_model = Alibaba::from_base_url("https://token-plan.maas.qwencloudapi.com")
+        .api_key("test")
+        .video("happyhorse-1.1-t2v");
+    let job = tp_client
+        .video()
+        .start(VideoRequest::new(tp_model, "waves").resolution(Resolution::K4))
+        .await
+        .unwrap();
+    assert_eq!(job.id, "tp-1");
+    let tp_call = tp_seen.lock().unwrap()[0].clone();
+    assert_eq!(
+        tp_call.url,
+        "https://token-plan.maas.qwencloudapi.com/api/v1/services/aigc/video-generation/video-synthesis"
+    );
+    let tp_body: serde_json::Value =
+        serde_json::from_slice(tp_call.body.as_deref().unwrap()).unwrap();
+    assert_eq!(tp_body["parameters"]["resolution"], "4K");
+
+    // Status and failure classification.
+    let status_of = |payload: serde_json::Value| {
+        let model = model.clone();
+        async move {
+            let text = payload.to_string();
+            let c = Client::builder()
+                .transport(Arc::new(CaptureTransport(move |_| {
+                    static_http_response(
+                        200,
+                        &[("content-type", "application/json")],
+                        Bytes::from(text.clone()),
+                    )
+                })))
+                .build()
+                .unwrap();
+            c.video().status(&model, "task-1").await.unwrap()
+        }
+    };
+    assert!(matches!(
+        status_of(serde_json::json!({ "output": { "task_status": "PENDING" } })).await,
+        GenerationStatus::Running(_)
+    ));
+    assert!(matches!(
+        status_of(serde_json::json!({ "output": { "task_status": "RUNNING" } })).await,
+        GenerationStatus::Running(_)
+    ));
+    assert!(matches!(
+        status_of(serde_json::json!({ "output": { "task_status": "CANCELED" } })).await,
+        GenerationStatus::Cancelled
+    ));
+    assert!(matches!(
+        status_of(serde_json::json!({ "output": { "task_status": "UNKNOWN" } })).await,
+        GenerationStatus::Expired
+    ));
+
+    for (code, check) in [
+        (
+            "InvalidParameter.Duration",
+            (|r: &AiErrorReason| matches!(r, AiErrorReason::InvalidRequest { .. }))
+                as fn(&AiErrorReason) -> bool,
+        ),
+        ("InvalidApiKey", |r| {
+            matches!(r, AiErrorReason::Authentication)
+        }),
+        ("Throttling.RateQuota", |r| {
+            matches!(r, AiErrorReason::RateLimit { .. })
+        }),
+        ("DataInspectionFailed", |r| {
+            matches!(r, AiErrorReason::ContentFilter)
+        }),
+        ("IPInfringementSuspect", |r| {
+            matches!(r, AiErrorReason::ContentFilter)
+        }),
+        ("OutputVideoSensitiveContentDetected", |r| {
+            matches!(r, AiErrorReason::ContentFilter)
+        }),
+        ("InternalError.Algo", |r| {
+            matches!(r, AiErrorReason::Provider { .. })
+        }),
+    ] {
+        let status = status_of(serde_json::json!({
+            "output": { "task_status": "FAILED", "code": code, "message": "boom" }
+        }))
+        .await;
+        match status {
+            GenerationStatus::Failed { error } => {
+                assert!(
+                    check(error.reason()),
+                    "unexpected reason for {code}: {:?}",
+                    error.reason()
+                );
+            }
+            other => panic!("expected failed for {code}, got {other:?}"),
+        }
+    }
+
+    // Succeeded without video_url -> InvalidOutput.
+    let no_url_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(|_| {
+            static_http_response(
+                200,
+                &[("content-type", "application/json")],
+                Bytes::from_static(br#"{"output":{"task_status":"SUCCEEDED"}}"#),
+            )
+        })))
+        .build()
+        .unwrap();
+    let err = no_url_client
+        .video()
+        .result(&model, "task-1")
+        .await
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+}
+
+#[cfg(feature = "alibaba")]
+#[test]
+fn alibaba_video_encodes_legacy_wan26_wan27_and_edit_wire_shapes() {
+    use crate::error::AiErrorReason;
+    use crate::media::protocol::VideoRouteProtocol;
+    use crate::media::video::VideoRequest;
+    use crate::protocols::alibaba_video::AlibabaVideoProtocol;
+    use crate::providers::alibaba::Alibaba;
+    use crate::schema::media::MediaAsset;
+    use crate::schema::options::{AspectRatio, Resolution};
+
+    let provider = Alibaba::region("ap-southeast-1").unwrap().api_key("test");
+    let encode = |req: VideoRequest| {
+        serde_json::Value::Object(
+            AlibabaVideoProtocol
+                .encode_start(&req)
+                .unwrap()
+                .json_object()
+                .unwrap()
+                .clone(),
+        )
+    };
+
+    // wan2.6-i2v-flash: img_url + audio_url, resolution only (no ratio).
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.6-i2v-flash"), "rap")
+                .start(MediaAsset::from_url("https://example.test/first.png"))
+                .reference(MediaAsset::url_opt(
+                    "https://example.test/rap.mp3",
+                    Some("audio/mpeg"),
+                    None,
+                ))
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("16:9"))
+                .sound(true),
+        ),
+        serde_json::json!({
+            "model": "wan2.6-i2v-flash",
+            "input": {
+                "prompt": "rap",
+                "img_url": "https://example.test/first.png",
+                "audio_url": "https://example.test/rap.mp3"
+            },
+            "parameters": { "resolution": "720P", "audio": true }
+        })
+    );
+
+    // wan2.6-r2v: reference_urls + size from resolution & aspect.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.6-r2v"), "duet")
+                .references([
+                    MediaAsset::url_opt("https://example.test/a.mp4", Some("video/mp4"), None),
+                    MediaAsset::url_opt("https://example.test/b.png", Some("image/png"), None),
+                ])
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("9:16")),
+        ),
+        serde_json::json!({
+            "model": "wan2.6-r2v",
+            "input": {
+                "prompt": "duet",
+                "reference_urls": ["https://example.test/a.mp4", "https://example.test/b.png"]
+            },
+            "parameters": { "size": "720*1280" }
+        })
+    );
+
+    // wan2.6-t2v: audio_url + default 1080P tier when only aspect is set, and explicit WxH normalization.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.6-t2v"), "fox")
+                .reference(MediaAsset::url_opt(
+                    "https://example.test/bg.mp3",
+                    Some("audio/mpeg"),
+                    None,
+                ))
+                .aspect(AspectRatio::from("1:1")),
+        ),
+        serde_json::json!({
+            "model": "wan2.6-t2v",
+            "input": { "prompt": "fox", "audio_url": "https://example.test/bg.mp3" },
+            "parameters": { "size": "1440*1440" }
+        })
+    );
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.6-t2v"), "fox")
+                .resolution(Resolution::Other("1280x720".to_owned())),
+        ),
+        serde_json::json!({
+            "model": "wan2.6-t2v",
+            "input": { "prompt": "fox" },
+            "parameters": { "size": "1280*720" }
+        })
+    );
+
+    // Unsupported legacy size fails typed.
+    let err = AlibabaVideoProtocol
+        .encode_start(
+            &VideoRequest::new(provider.video("wan2.6-t2v"), "fox")
+                .resolution(Resolution::K4)
+                .aspect(AspectRatio::from("16:9")),
+        )
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::Unsupported { .. }));
+
+    // wan2.7-i2v: input.media with first_clip + driving_audio, no ratio.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.7-i2v"), "continue")
+                .start(MediaAsset::from_url("https://example.test/first.png"))
+                .references([
+                    MediaAsset::url_opt("https://example.test/clip.mp4", Some("video/mp4"), None),
+                    MediaAsset::url_opt("https://example.test/beat.wav", Some("audio/wav"), None),
+                ])
+                .resolution(Resolution::P1080)
+                .aspect(AspectRatio::from("16:9")),
+        ),
+        serde_json::json!({
+            "model": "wan2.7-i2v",
+            "input": {
+                "prompt": "continue",
+                "media": [
+                    { "type": "first_frame", "url": "https://example.test/first.png" },
+                    { "type": "first_clip", "url": "https://example.test/clip.mp4" },
+                    { "type": "driving_audio", "url": "https://example.test/beat.wav" }
+                ]
+            },
+            "parameters": { "resolution": "1080P" }
+        })
+    );
+
+    // wan2.7-t2v: audio_url + resolution & ratio.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.7-t2v"), "rain")
+                .reference(MediaAsset::url_opt(
+                    "https://example.test/rain.mp3",
+                    Some("audio/mpeg"),
+                    None,
+                ))
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("16:9")),
+        ),
+        serde_json::json!({
+            "model": "wan2.7-t2v",
+            "input": { "prompt": "rain", "audio_url": "https://example.test/rain.mp3" },
+            "parameters": { "resolution": "720P", "ratio": "16:9" }
+        })
+    );
+
+    // Video-edit models: source video uses type "video"; happyhorse omits ratio, wan2.7-videoedit keeps it.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("happyhorse-1.0-video-edit"), "add sweater")
+                .references([
+                    MediaAsset::url_opt("https://example.test/src.mp4", Some("video/mp4"), None),
+                    MediaAsset::url_opt(
+                        "https://example.test/sweater.webp",
+                        Some("image/webp"),
+                        None,
+                    ),
+                ])
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("16:9")),
+        ),
+        serde_json::json!({
+            "model": "happyhorse-1.0-video-edit",
+            "input": {
+                "prompt": "add sweater",
+                "media": [
+                    { "type": "video", "url": "https://example.test/src.mp4" },
+                    { "type": "reference_image", "url": "https://example.test/sweater.webp" }
+                ]
+            },
+            "parameters": { "resolution": "720P" }
+        })
+    );
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.7-videoedit"), "restyle")
+                .reference(MediaAsset::url_opt(
+                    "https://example.test/src.mp4",
+                    Some("video/mp4"),
+                    None,
+                ))
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("9:16")),
+        ),
+        serde_json::json!({
+            "model": "wan2.7-videoedit",
+            "input": {
+                "prompt": "restyle",
+                "media": [{ "type": "video", "url": "https://example.test/src.mp4" }]
+            },
+            "parameters": { "resolution": "720P", "ratio": "9:16" }
+        })
+    );
+
+    // happyhorse-1.1-i2v: omits ratio.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("happyhorse-1.1-i2v"), "run")
+                .start(MediaAsset::from_url("https://example.test/first.png"))
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("16:9")),
+        ),
+        serde_json::json!({
+            "model": "happyhorse-1.1-i2v",
+            "input": {
+                "prompt": "run",
+                "media": [{ "type": "first_frame", "url": "https://example.test/first.png" }]
+            },
+            "parameters": { "resolution": "720P" }
+        })
+    );
+    // Non-media shapes (and wan2.7-r2v standalone audio) reject inputs they cannot carry instead of dropping them.
+    let img = || MediaAsset::url_opt("https://example.test/a.png", Some("image/png"), None);
+    let aud = || MediaAsset::url_opt("https://example.test/a.mp3", Some("audio/mpeg"), None);
+    let untyped = || MediaAsset::from_url("https://example.test/blob");
+    let rejected = [
+        VideoRequest::new(provider.video("wan2.6-t2v"), "p").start(img()),
+        VideoRequest::new(provider.video("wan2.6-t2v"), "p").end(img()),
+        VideoRequest::new(provider.video("wan2.7-t2v"), "p").start(img()),
+        VideoRequest::new(provider.video("wan2.7-t2v"), "p").reference(img()),
+        VideoRequest::new(provider.video("wan2.7-t2v"), "p").reference(untyped()),
+        VideoRequest::new(provider.video("wan2.7-t2v"), "p").references([aud(), aud()]),
+        VideoRequest::new(provider.video("wan2.6-i2v"), "p")
+            .start(img())
+            .end(img()),
+        VideoRequest::new(provider.video("wan2.6-i2v"), "p")
+            .start(img())
+            .reference(img()),
+        VideoRequest::new(provider.video("wan2.6-i2v"), "p").reference(untyped()),
+        VideoRequest::new(provider.video("wan2.6-i2v"), "p")
+            .start(img())
+            .references([aud(), aud()]),
+        VideoRequest::new(provider.video("wan2.6-r2v"), "p")
+            .start(img())
+            .reference(img()),
+        VideoRequest::new(provider.video("wan2.6-r2v"), "p")
+            .end(img())
+            .reference(img()),
+        VideoRequest::new(provider.video("wan2.6-r2v"), "p").reference(aud()),
+        VideoRequest::new(provider.video("wan2.7-r2v"), "p").references([img(), aud()]),
+    ];
+    for req in rejected {
+        let model_id = req.model.id().as_str().to_owned();
+        let err = AlibabaVideoProtocol
+            .encode_start(&req)
+            .expect_err(&format!("expected Unsupported for {model_id}"));
+        assert!(
+            matches!(err.reason(), AiErrorReason::Unsupported { .. }),
+            "expected Unsupported for {model_id}, got {:?}",
+            err.reason()
+        );
+    }
 }

@@ -15,11 +15,11 @@ use crate::media::embedding::{
     EmbeddingInputType, EmbeddingRequest, EmbeddingResponse, EmbeddingValue,
 };
 use crate::protocols::shared::{
-    ModalityTokens, merge_json_records, modality_usage, require_inline_media,
+    is_http_url, merge_json_records, modality_usage, require_inline_media,
 };
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaKind, MediaSource};
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
 
 const ID: &str = "google-embed-content";
 const NAME: &str = "Google embedContent";
@@ -28,6 +28,7 @@ pub const MAX_BATCH: usize = 100;
 
 /// Typed options for Gemini `batchEmbedContents`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleEmbeddingOptions {
     /// Task type.
     #[serde(rename = "taskType", skip_serializing_if = "Option::is_none")]
@@ -37,7 +38,26 @@ pub struct GoogleEmbeddingOptions {
     pub title: Option<String>,
 }
 
-impl From<GoogleEmbeddingOptions> for NativeOptions {
+impl GoogleEmbeddingOptions {
+    /// Create a new `GoogleEmbeddingOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set task type.
+    pub fn task_type(mut self, task_type: impl Into<String>) -> Self {
+        self.task_type = Some(task_type.into());
+        self
+    }
+
+    /// Set title.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+}
+
+impl From<GoogleEmbeddingOptions> for NativeMap {
     fn from(opts: GoogleEmbeddingOptions) -> Self {
         match serde_json::to_value(opts) {
             Ok(Value::Object(map)) => map,
@@ -133,9 +153,7 @@ pub(crate) fn embed_content(route_name: &str, value: &EmbeddingValue) -> Result<
         EmbeddingValue::Media(asset) => {
             let file_uri = match &asset.source {
                 MediaSource::Url { url }
-                    if asset.kind() == MediaKind::Video
-                        && (url.to_ascii_lowercase().starts_with("http://")
-                            || url.to_ascii_lowercase().starts_with("https://")) =>
+                    if asset.kind() == MediaKind::Video && is_http_url(url) =>
                 {
                     Some(url.clone())
                 }
@@ -178,7 +196,7 @@ pub(crate) fn embed_config(request: &EmbeddingRequest) -> Map<String, Value> {
     if let Some(dimensions) = request.dimensions {
         fields.insert("outputDimensionality".into(), Value::from(dimensions));
     }
-    for (k, v) in &request.native {
+    for (k, v) in &request.native_raw {
         fields.insert(k.clone(), v.clone());
     }
     fields
@@ -187,7 +205,7 @@ pub(crate) fn embed_config(request: &EmbeddingRequest) -> Map<String, Value> {
 /// Shared Gemini/Vertex embedding `usageMetadata` mapper (including per-modality token counts).
 pub(crate) fn embed_usage(meta: &Map<String, Value>) -> Option<Usage> {
     let prompt_tokens = meta.get("promptTokenCount").and_then(Value::as_u64)?;
-    let details: Vec<ModalityTokens> = meta
+    let details: Vec<(String, Option<u64>)> = meta
         .get("promptTokenDetails")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -196,12 +214,12 @@ pub(crate) fn embed_usage(meta: &Map<String, Value>) -> Option<Usage> {
                     let obj = item.as_object()?;
                     let modality = obj.get("modality")?.as_str()?.to_owned();
                     let tokens = obj.get("tokenCount").and_then(Value::as_u64);
-                    Some(ModalityTokens { modality, tokens })
+                    Some((modality, tokens))
                 })
                 .collect()
         })
         .unwrap_or_default();
-    let mod_usage = modality_usage((!details.is_empty()).then_some(details.as_slice()), None);
+    let mod_usage = modality_usage(&details, &[]);
     Some(Usage {
         input_tokens: Some(prompt_tokens),
         image: mod_usage.image,

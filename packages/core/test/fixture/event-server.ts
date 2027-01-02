@@ -2,7 +2,10 @@ import { InMemoryTransport, type JSONRPCMessage } from "@modelcontextprotocol/cl
 import { Effect, Queue } from "effect"
 
 /** A raw 2026-07-28 MCP Events producer. Queues let tests wait for the actual JSON-RPC request and cancellation. */
-export const eventProducer = Effect.fnUntraced(function* (types: Record<string, unknown>[]) {
+export const eventProducer = Effect.fnUntraced(function* (
+  types: Record<string, unknown>[],
+  poll?: (params: Record<string, unknown>) => Record<string, unknown>,
+) {
   const [client, server] = InMemoryTransport.createLinkedPair()
   const methods: string[] = []
   const state = {
@@ -11,6 +14,7 @@ export const eventProducer = Effect.fnUntraced(function* (types: Record<string, 
       params: Record<string, unknown>
     }>,
     cancelled: [] as unknown[],
+    polls: [] as Record<string, unknown>[],
   }
   const opened = yield* Queue.unbounded<{
     id: string | number
@@ -36,6 +40,11 @@ export const eventProducer = Effect.fnUntraced(function* (types: Record<string, 
         capabilities: { extensions: { "io.modelcontextprotocol/events": {} } },
       })
     if (message.method === "events/list") void reply(message.id, { events: types })
+    if (message.method === "events/poll") {
+      state.polls.push(params)
+      const result = poll?.(params)
+      if (result) void reply(message.id, result)
+    }
     if (message.method === "events/stream") {
       const stream = { id: message.id, params }
       state.streams.push(stream)

@@ -363,7 +363,6 @@ impl ToolSummary {
     pub fn include(&self) -> Option<&str> { self.input.include().filter(|s| !s.is_empty()) }
     pub fn query(&self) -> Option<&str> { self.input.query().filter(|s| !s.is_empty()) }
     pub fn namespace(&self) -> Option<&str> { self.input.namespace().map(str::trim).filter(|s| !s.is_empty()) }
-    pub fn llm_subtitle(&self) -> Option<&str> { self.input.llm_subtitle() }
 
     /// Subtitle fallback order for `tools::lists::generic`: first non-empty of
     /// `["description", "query", "url", "path", "pattern", "name"]`.

@@ -1,9 +1,10 @@
 import { Duration, Effect, Schema } from "effect"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, ProviderID, Usage } from "../schema/index.js"
-import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
 // One Ark API (`/contents/generations/tasks`) served by Volcengine Ark in China and BytePlus ModelArk elsewhere.
@@ -39,7 +40,7 @@ export type SeedanceVideoOptions = {
   readonly safety_identifier?: string
 } & Record<string, unknown>
 
-export type Request = VideoRequest<VideoModel<SeedanceVideoOptions>>
+export type Request = VideoRequest<Model<"video", SeedanceVideoOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Token and response schemas

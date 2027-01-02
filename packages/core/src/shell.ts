@@ -1,7 +1,9 @@
 export * as Shell from "./shell.js"
 
+import { rmdir } from "node:fs/promises"
 import path from "path"
 import {
+  Cause,
   Context,
   Deferred,
   Duration,
@@ -15,7 +17,7 @@ import {
   type PlatformError,
   Schema,
   Schedule,
-  type Scope,
+  Scope,
   Stream,
 } from "effect"
 import { ChildProcess } from "effect/process"
@@ -34,6 +36,7 @@ import { Environment } from "./environment/index.js"
 import { EnvironmentPath } from "./environment/path.js"
 import { FileRetention } from "./file-retention.js"
 import { Location } from "./location.js"
+import { LocationLifecycle } from "./location-lifecycle.js"
 import { PersistentPty } from "./persistent-pty.js"
 import { PluginHooks } from "./plugin/hooks.js"
 import { SessionEnvironment } from "./session/environment.js"
@@ -150,6 +153,7 @@ type Run = {
   timeoutFiber?: Fiber.Fiber<void>
   stopping?: Fiber.Fiber<void>
   wait?: Fiber.Fiber<void>
+  hold?: Scope.Closeable
 }
 type RunCreateInput = {
   readonly info: Info
@@ -209,6 +213,38 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Shell") {}
 
+// Guards local project output directories while a command is creating its file, so `cleanup` cannot `rmdir` a
+// directory between `ensureDir` and opening the output file.
+const activeOutputDirs = new Map<string, number>()
+const removingOutputDirs = new Map<string, Promise<void>>()
+
+const acquireOutputDir = (dir: string) =>
+  Effect.sync(() => {
+    activeOutputDirs.set(dir, (activeOutputDirs.get(dir) ?? 0) + 1)
+  })
+
+const releaseOutputDir = (dir: string) =>
+  Effect.sync(() => {
+    const next = (activeOutputDirs.get(dir) ?? 1) - 1
+    if (next <= 0) {
+      activeOutputDirs.delete(dir)
+      return
+    }
+    activeOutputDirs.set(dir, next)
+  })
+
+const removeEmptyOutputDir = (dir: string) =>
+  Effect.suspend(() => {
+    if (activeOutputDirs.has(dir) || removingOutputDirs.has(dir)) return Effect.void
+    const pending = rmdir(dir)
+      .catch(() => {})
+      .finally(() => {
+        if (removingOutputDirs.get(dir) === pending) removingOutputDirs.delete(dir)
+      })
+    removingOutputDirs.set(dir, pending)
+    return Effect.promise(() => pending)
+  })
+
 export const cleanup = Effect.fn("Shell.cleanup")(function* () {
   const fs = yield* FSUtil.Service
   const global = yield* Global.Service
@@ -242,6 +278,10 @@ export const cleanup = Effect.fn("Shell.cleanup")(function* () {
     files.flat().filter((file) => processes.get(file)?.lifecycle.status !== "running"),
     RETENTION,
   )
+  yield* Effect.forEach(projects, (project) => removeEmptyOutputDir(path.join(directory, project.name)), {
+    concurrency: 8,
+    discard: true,
+  })
   const cutoff = Date.now() - Duration.toMillis(RETENTION)
   yield* Effect.forEach(
     processes.values(),
@@ -306,6 +346,7 @@ const makeRunPool = <E, Extra = {}>(options: {
   readonly persistent: boolean
   readonly lost: string
   readonly stopGrace?: Duration.Input
+  readonly retainLocation?: Effect.Effect<void, never, Scope.Scope>
   readonly start: (input: RunCreateInput & Extra & { readonly metadata: Stored }) => Effect.Effect<CommandProcess, E>
 }) => {
   const runs = new Map<Shell.ID, Run>()
@@ -343,6 +384,14 @@ const makeRunPool = <E, Extra = {}>(options: {
         ),
       ) ?? Effect.void
 
+  const releaseHold = (run: Run) =>
+    Effect.suspend(() => {
+      const hold = run.hold
+      if (!hold) return Effect.void
+      run.hold = undefined
+      return Scope.close(hold, Exit.void)
+    })
+
   // Eviction keeps the output file, since the model may still read the path it was given; the age sweep deletes it
   // later. Only an explicit remove deletes it now.
   const forget = Effect.fnUntraced(function* (id: Shell.ID, removeFile = false) {
@@ -351,6 +400,7 @@ const makeRunPool = <E, Extra = {}>(options: {
     if (index !== -1) exitOrder.splice(index, 1)
     if (!run) return
     runs.delete(id)
+    yield* releaseHold(run)
     if (run.timeoutFiber) yield* Fiber.interrupt(run.timeoutFiber)
     if (run.stopping) yield* Fiber.interrupt(run.stopping)
     // For persistent hosts, stop waiting first so forgetting the process is not mistaken for losing it.
@@ -396,6 +446,7 @@ const makeRunPool = <E, Extra = {}>(options: {
     })
     if (run.timeoutFiber) yield* Fiber.interrupt(run.timeoutFiber)
     run.timeoutFiber = undefined
+    yield* releaseHold(run)
     // Resolve waiters before retention eviction so an evicted command still reports its terminal Info.
     yield* Deferred.succeed(run.done, run.info)
     yield* options.bus.publish(
@@ -451,6 +502,11 @@ const makeRunPool = <E, Extra = {}>(options: {
   })
 
   const attach = Effect.fnUntraced(function* (run: Run, duration: number | undefined) {
+    if (options.retainLocation) {
+      const hold = yield* Scope.make()
+      yield* options.retainLocation.pipe(Scope.provide(hold))
+      run.hold = hold
+    }
     run.wait = yield* options.fork(
       run.process.wait().pipe(
         Effect.map((exit) => {
@@ -474,6 +530,7 @@ const makeRunPool = <E, Extra = {}>(options: {
           )
         }),
         Effect.flatMap((outcome) => (outcome ? finish(run, outcome) : Effect.void)),
+        Effect.ensuring(releaseHold(run)),
       ),
     )
     // A stop interrupted by a restart lost its grace period: kill now.
@@ -581,7 +638,10 @@ const makeRunPool = <E, Extra = {}>(options: {
     const pending = Array.from(runs.values())
     runs.clear()
     exitOrder.length = 0
-    for (const run of pending) yield* Deferred.interrupt(run.done)
+    for (const run of pending) {
+      yield* releaseHold(run)
+      yield* Deferred.interrupt(run.done)
+    }
   })
 
   return {
@@ -694,9 +754,13 @@ export const daemonNode = makeGlobalNode({
       return Daemon.of({
         at,
         watch: (effect) =>
-          fork(effect.pipe(Effect.catch((error) => Effect.logError("shell watcher failed", { error })))).pipe(
-            Effect.asVoid,
-          ),
+          fork(
+            effect.pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.logError("shell watcher failed", { cause }),
+              ),
+            ),
+          ).pipe(Effect.asVoid),
         handoffPrepared: pty.handoffPrepared,
       })
     }),
@@ -710,6 +774,7 @@ const layer = () =>
     Effect.gen(function* () {
       const bus = yield* Bus.Service
       const location = yield* Location.Service
+      const lifecycle = yield* LocationLifecycle.Service
       const global = yield* Global.Service
       const fs = yield* FSUtil.Service
       const shell = yield* ShellSelect.Service
@@ -748,6 +813,9 @@ const layer = () =>
         persistent: false,
         lost: "Command was killed",
         stopGrace,
+        // Spawned processes die when this Location closes, so keep the idle sweep from evicting it while they run
+        // (for example, after the owning session moves to another directory). Daemon runs outlive the Location.
+        retainLocation: lifecycle.retain,
         start: (input) => spawnProcess(runFork, input, scheduleRemoteSweep),
       })
       yield* Effect.addFinalizer(() => spawned.teardown)
@@ -890,7 +958,8 @@ const layer = () =>
             const shown = stoppedEarly && text.endsWith("\n") ? text.slice(0, -1) : text
             return { output: shown ? `${shown}${stoppedEarly}` : stoppedEarly.trimStart(), truncated: false, ...killed }
           }
-          const newlines = store.newlines() ?? (whole ? ToolOutput.newlinesIn(whole) : yield* countNewlines(store, size))
+          const newlines =
+            store.newlines() ?? (whole ? ToolOutput.newlinesIn(whole) : yield* countNewlines(store, size))
           // Each end is read with up to 3 bytes more, to cut on whole characters and see the line breaks next to the cut.
           const tailFrom = Math.max(0, size - Math.floor(maxBytes / 2) - 3)
           const endsRead = whole
@@ -940,7 +1009,7 @@ const layer = () =>
           cwd: input.cwd ?? cwdBase,
           timeout: input.timeout ?? 0,
           shell: target.shell ?? input.shell ?? (yield* shell.resolve({ priority: "config" })),
-          env: { ...baseEnv, ...NON_INTERACTIVE_ENV },
+          env: { ...(baseEnv ? CrossSpawnSpawner.stripOtelEnv(baseEnv) : undefined), ...NON_INTERACTIVE_ENV },
         }
         yield* hooks.trigger("shell", "create.before", invocation)
         if (before) yield* before(invocation)
@@ -951,14 +1020,6 @@ const layer = () =>
         const storagePath = target.local
           ? path.join(outputDir, `${id}.out`)
           : yield* ShellCapture.remoteStoragePath(target, invocation.cwd, location.project.id, id)
-        // Created per command on local hosts: the directory can be removed while the Location stays open.
-        if (target.local) {
-          yield* fs
-            .ensureDir(outputDir)
-            .pipe(Effect.mapError((cause) => new AppProcess.AppProcessError({ command: invocation.command, cause })))
-          if (process.platform !== "win32") yield* fs.chmod(outputDir, 0o700).pipe(Effect.ignore)
-        }
-
         // Prefix output paths outside the Location's or session's current environment so `read` resolves them on the
         // environment that actually holds the file.
         const file =
@@ -991,21 +1052,38 @@ const layer = () =>
           outputPath: storagePath,
         }
 
-        if (daemonRuns && target.local) {
-          return yield* daemonRuns.create(baseInput).pipe(
-            Effect.catchTags({
-              "PersistentPty.UnavailableError": (error) =>
-                Effect.logWarning("process daemon unavailable; spawning shell command instead", {
-                  error: error.message,
-                }).pipe(Effect.andThen(spawned.runs.create({ ...baseInput, target }))),
-              // The daemon may have run it: never run it again here.
-              "PersistentPty.RequestError": (cause) =>
-                Effect.fail(new AppProcess.AppProcessError({ command: invocation.command, cause })),
-            }),
-          )
-        }
+        if (!target.local) return yield* spawned.runs.create({ ...baseInput, target })
 
-        return yield* spawned.runs.create({ ...baseInput, target })
+        return yield* Effect.acquireUseRelease(
+          acquireOutputDir(outputDir),
+          () =>
+            Effect.gen(function* () {
+              const removing = removingOutputDirs.get(outputDir)
+              if (removing) yield* Effect.promise(() => removing)
+              // Created per command on local hosts: the directory can be removed while the Location stays open.
+              yield* fs
+                .ensureDir(outputDir)
+                .pipe(
+                  Effect.mapError((cause) => new AppProcess.AppProcessError({ command: invocation.command, cause })),
+                )
+              if (process.platform !== "win32") yield* fs.chmod(outputDir, 0o700).pipe(Effect.ignore)
+              if (daemonRuns) {
+                return yield* daemonRuns.create(baseInput).pipe(
+                  Effect.catchTags({
+                    "PersistentPty.UnavailableError": (error) =>
+                      Effect.logWarning("process daemon unavailable; spawning shell command instead", {
+                        error: error.message,
+                      }).pipe(Effect.andThen(spawned.runs.create({ ...baseInput, target }))),
+                    // The daemon may have run it: never run it again here.
+                    "PersistentPty.RequestError": (cause) =>
+                      Effect.fail(new AppProcess.AppProcessError({ command: invocation.command, cause })),
+                  }),
+                )
+              }
+              return yield* spawned.runs.create({ ...baseInput, target })
+            }),
+          () => releaseOutputDir(outputDir),
+        )
       })
 
       return Service.of({
@@ -1237,6 +1315,7 @@ export const node = makeLocationNode({
   deps: [
     Bus.node,
     Location.node,
+    LocationLifecycle.node,
     Global.node,
     FSUtil.node,
     ShellSelect.node,

@@ -1,0 +1,2538 @@
+/// Pure Sans-I/O image generation request/response codecs and protocol detector
+/// (`namespace ai`, prefix `aii_`). Depends only on `std`, `src/schema.blood`,
+/// `src/poll.blood`, `src/media_common.blood`, and `src/transport.blood` (`caps: []`).
+///
+/// Protocol notes aligned with upstream `@opencode/ai` image codecs and recordings:
+/// - `OpenAi`: `POST <base>/images/generations` and `/images/edits` (also used by
+///   OpenRouter, Vercel AI Gateway, Azure, DeepInfra, and OpenCode OpenAI routes).
+///   Decodes JSON `{ data: [{ b64_json | url, media_type?, mime_type?, revised_prompt? }],
+///   output_format?, usage? }` (accepting both `input_tokens`/`output_tokens` and
+///   `prompt_tokens`/`completion_tokens`/`cost`), `text/event-stream` responses
+///   (`image_generation.completed` / `image_edit.completed`, skipping partial previews),
+///   and Responses API payloads (SSE or JSON) containing hosted `image_generation_call` items.
+/// - `Google`: `POST <base>/models/<model>:generateContent` (and Vertex equivalents).
+///   Encodes `{ contents, generationConfig: { responseModalities: ["IMAGE"], ... } }`
+///   and decodes non-thought `candidates[].content.parts[].inlineData` images.
+/// - `Xai`: `POST <base>/images/generations` and `/images/edits` on `api.x.ai` or
+///   `/inference/xai/`. Defaults `response_format` to `"b64_json"`, drops items with
+///   `respect_moderation: false` (failing `ContentFilter` when all are withheld), and
+///   converts `usage.cost_in_usd_ticks` (`ticks / 1e10`) into `Usage.cost_usd`.
+/// - `GoogleInteractions`: `POST <base>/interactions`, `GET <base>/interactions/<id>`,
+///   and `POST <base>/interactions/<id>/cancel`. Encodes background/stored image jobs
+///   and preserves `job_id` and lowercase wire `status` (`"in_progress"`, `"queued"`,
+///   `"completed"`, `"cancelled"`, `"failed"`, etc.) while extracting only `model_output`
+///   `image` items on completion.
+/// - `CloudflareWorkersAi`: `POST .../ai/run/<model>`. Encodes `{ prompt, width?,
+///   height?, seed? }` and decodes both JSON `{ result: { image } }` envelopes and raw
+///   `image/*` responses (sniffing magic bytes when the declared header disagrees).
+/// - `Alibaba`: `POST .../services/aigc/multimodal-generation/generation` (sync
+///   `output.choices[].message.content[].image`) and async DashScope task submit/poll
+///   (`image-synthesis` / `/api/v1/tasks/<id>` with `output.task_id`, `output.task_status`,
+///   and `output.results[]`). Normalizes `WIDTHxHEIGHT` to `WIDTH*HEIGHT` on encode.
+/// - `Meta`: `POST <base>/images/generations`, `/images/edits`, and `/responses`
+///   (when carrying hosted `image_generation_call` items) on `api.meta.ai`.
+///   Defaults decoded JSON `output_format` to `"webp"` when omitted; Responses items sniff bytes.
+/// - `Minimax`: `POST <base>/image_generation`. Defaults `response_format` to `"base64"`,
+///   maps non-zero `base_resp.status_code` errors (`1002`, `1004`, `1008`, `1026`, `2013`,
+///   `2049`), and reads `data.image_base64` / `data.image_urls`.
+/// - `Zai`: `POST <base>/api/paas/v4/images/generations`. Single-image generation;
+///   decodes `data[].url` and records `id` (or `request_id`) as `job_id`.
+///
+/// Raw binary `image/*` responses are handled for any protocol: callers passing a
+/// base64-encoded cassette body (`bodyEncoding: "base64"`) keep the validated base64
+/// payload and get magic-byte-sniffed `media_type` (falling back to the header), while
+/// raw ASCII/UTF-8 payloads (such as `image/svg+xml` or raw header bytes) are base64-encoded.
+namespace ai
+
+/// Wire protocol family for an image generation request or response.
+@derive(Copy, Eq, Show)
+pub enum ImageProtocol {
+    OpenAi,
+    Google,
+    Xai,
+    GoogleInteractions,
+    CloudflareWorkersAi,
+    Alibaba,
+    Meta,
+    Minimax,
+    Zai,
+}
+
+/// One decoded image returned by an image generation endpoint.
+@derive(Eq, Show)
+pub struct GeneratedImage {
+    pub b64_json: str,
+    pub url: str,
+    pub media_type: str,
+    pub revised_prompt: Option<str>,
+}
+
+/// Normalized lifecycle state of an image generation or async image job.
+@derive(Copy, Eq, Show)
+pub enum ImageJobStatus {
+    Queued,
+    InProgress,
+    Completed,
+    Failed,
+    Cancelled,
+    Unknown,
+}
+
+/// Parses a provider or normalized image job status string (ASCII case-insensitive, trimmed).
+priv fn image_job_status_parse(s: str) -> ImageJobStatus {
+    match std.text.ascii_lower_str(s.trim()) {
+        "queued" | "pending" | "pre-processing" => .Queued,
+        "in_progress" | "running" | "processing" | "post-processing"
+            | "requires_continuation" => .InProgress,
+        "completed" | "succeeded" | "incomplete" | "idle"
+            | "requires_action" | "budget_exceeded" => .Completed,
+        "failed" | "expired" => .Failed,
+        "cancelled" | "canceled" => .Cancelled,
+        _ => .Unknown,
+    }
+}
+
+/// Returns the canonical lowercase wire label for an `ImageJobStatus`.
+priv fn image_job_status_wire(s: ImageJobStatus) -> str {
+    match s {
+        .Queued => "queued",
+        .InProgress => "in_progress",
+        .Completed => "completed",
+        .Failed => "failed",
+        .Cancelled => "cancelled",
+        .Unknown => "unknown",
+    }
+}
+
+/// Returns `true` when `s` is a terminal job state (`Completed`, `Failed`, or `Cancelled`).
+pub fn ImageJobStatus.is_terminal(s: ImageJobStatus) -> bool {
+    match s {
+        .Completed | .Failed | .Cancelled => true,
+        .Queued | .InProgress | .Unknown => false,
+    }
+}
+
+/// Normalized response from `decode_image_response`.
+@derive(Eq, Show)
+pub struct ImageResponse {
+    pub protocol: ImageProtocol,
+    pub images: Vec<GeneratedImage>,
+    pub job_id: Option<str>,
+    pub status: str,
+    pub job_status: Option<ImageJobStatus> = .None,
+    pub usage: Option<Usage>,
+    /// Raw JSON object from OpenAI Images `svg_usage` (separate SVG-authoring model usage),
+    /// kept alongside `usage` so `Usage` remains `Copy`.
+    pub svg_usage_json: Option<str> = .None,
+}
+
+/// How `ImageProtocol.OpenAi` carries input images (mirrors upstream `OpenAIImageInput`).
+@derive(Copy, Eq, Show)
+pub enum OpenAiImageInput {
+    /// Default OpenAI `/images/edits`: sends JSON when any input is a URL or `file_id`;
+    /// all-inline edits require `multipart/form-data` and fail with `.Unsupported` in JSON encoders.
+    Edits,
+    /// Always sends `/images/edits` as JSON with `data:` URLs (for hosts rejecting multipart).
+    JsonEdits,
+    /// Keeps requests on `/images/generations` with `input_references` and rejects `mask`
+    /// (for gateways without an edits endpoint, such as OpenRouter).
+    References,
+}
+
+/// Normalized image generation or JSON edit request passed to `encode_image_request` and
+/// `build_image_request`. `GoogleInteractions` is always queued and emits `background: true` and
+/// `store: true`; all other protocols (including `Alibaba`) encode synchronous requests, matching
+/// upstream `@opencode/ai`.
+@derive(Eq, Show)
+priv struct ImageRequest {
+    pub model: str,
+    pub prompt: str,
+    pub n: u64 = 1u64,
+    pub size: Option<str> = .None,
+    pub aspect_ratio: Option<str> = .None,
+    pub quality: Option<str> = .None,
+    pub response_format: Option<str> = .None,
+    pub seed: Option<i64> = .None,
+    pub images: Vec<MediaPart> = [],
+    pub mask: Option<MediaPart> = .None,
+    pub previous_interaction_id: str = "",
+    pub openai_image_input: OpenAiImageInput = .Edits,
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers: errors, ASCII/URL utilities, JSON building & reading
+// ---------------------------------------------------------------------------
+
+priv enum AiiB64Result {
+    Invalid,
+    Empty,
+    Ok { sniffed: Option<str> },
+}
+
+priv fn aii_opt_trimmed(opt: Option<str>) -> Option<str> {
+    match opt {
+        .Some(s) => {
+            let t: str = s.trim()
+            if t.len() > 0u64 { .Some(t) } else { .None }
+        }
+        .None => .None,
+    }
+}
+
+priv fn aii_opt_u64_or_str(v: std.json.Value, key: str) -> Option<u64> {
+    match json_get(v, key) {
+        .Some(.Number { value }) => ais_parse_u64_opt(value.text),
+        .Some(.Str { value }) => ais_parse_u64_opt(value.trim()),
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.List) | .Some(.Object) => .None,
+    }
+}
+
+priv fn aii_opt_i64(v: std.json.Value, key: str) -> Option<i64> {
+    match json_get(v, key) {
+        .Some(.Number { value }) => ais_parse_i64_opt(value.text),
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Str) | .Some(.List) | .Some(.Object) => .None,
+    }
+}
+
+priv fn aii_bytes_to_str_out(b: std.bytes.Bytes, label: str) -> str fails { Error } {
+    try {
+        b.to_str()?
+    } catch {
+        std.Malformed { .. } => fail ais_invalid_out("${label} contains invalid UTF-8"),
+    }
+}
+
+priv fn aii_is_empty_object(v: std.json.Value) -> bool {
+    match v {
+        .Object { keys, .. } => keys.len() == 0u64,
+        .Null | .Bool | .Number | .Str | .List => false,
+    }
+}
+
+priv fn aii_model_tail(model: str) -> str {
+    let low: str = std.text.ascii_lower_str(model.trim())
+    let n: u64 = low.len()
+    let start: u64 = 0u64
+    for i: u64 in 0u64..n {
+        if low.byte(i) == '/' {
+            start = i + 1u64
+        }
+    }
+    if start == 0u64 { return low }
+    low[start..n].clone()
+}
+
+// ---------------------------------------------------------------------------
+// Base64 & magic-byte media-type sniffing
+// ---------------------------------------------------------------------------
+
+priv fn aii_sniff_image_bytes(bytes: [u8]) -> Option<str> {
+    if detect_media_type(bytes) is .Some(mt) {
+        if mt.starts_with("image/") { return .Some(mt) }
+    }
+    let lo: u64 = 0u64
+    while lo < bytes.len() && std.text.is_ascii_space(bytes[lo]) {
+        lo += 1u64
+    }
+    if aim_bytes_match4(bytes, lo, '<', 's', 'v', 'g') || aim_bytes_match4(bytes, lo, '<', '?', 'x', 'm') {
+        return .Some("image/svg+xml")
+    }
+    .None
+}
+
+priv fn aii_encode_base64_slice(bytes: [u8]) -> str {
+    let out: str = ""
+    std.enc.push_base64(mut out, bytes, bytes.len(), .Standard)
+    out
+}
+
+priv fn aii_check_and_sniff_b64(s: str) -> AiiB64Result {
+    let raw: Vec<u8> = std.bytes.of_str(s)
+    let out: buf<u8> = std.buf.new<u8>()
+    let res: AiiB64Result = try {
+        let n: u64 = std.enc.base64_decode(raw.view_of(), std.enc.Base64.Standard, mut out)?
+        if n == 0u64 {
+            AiiB64Result.Empty
+        } else {
+            AiiB64Result.Ok { sniffed: aii_sniff_image_bytes(out.view_of()) }
+        }
+    } catch {
+        std.Malformed { .. } => AiiB64Result.Invalid,
+    }
+    res
+}
+
+priv fn aii_decode_b64_image(
+    b64: str,
+    declared_media_type: str,
+    revised_prompt: Option<str>,
+    label: str,
+) -> GeneratedImage fails { Error } {
+    let trimmed: str = b64.trim()
+    match aii_check_and_sniff_b64(trimmed) {
+        .Invalid => fail ais_invalid_out("${label} contains invalid base64 data"),
+        .Empty => fail ais_invalid_out("${label} contains empty base64 data"),
+        .Ok { sniffed } => {
+            let mt: str = if declared_media_type.len() > 0u64 {
+                declared_media_type.clone()
+            } else {
+                sniffed ?? "application/octet-stream"
+            }
+            GeneratedImage { b64_json: trimmed, url: "", media_type: mt, revised_prompt: revised_prompt.clone() }
+        }
+    }
+}
+
+priv fn aii_decode_binary_image(
+    proto: ImageProtocol,
+    ct: str,
+    resp_body: str,
+) -> ImageResponse fails { Error } {
+    if resp_body.len() == 0u64 {
+        fail ais_invalid_out("empty binary image response")
+    }
+    let trimmed: str = resp_body.trim()
+    if trimmed.len() == 0u64 {
+        fail ais_invalid_out("empty binary image response")
+    }
+    let raw: Vec<u8> = std.bytes.of_str(resp_body)
+    let raw_view: [u8] = raw.view_of()
+    let img: GeneratedImage = if ct == "image/svg+xml" && trimmed.starts_with("<") {
+        GeneratedImage {
+            b64_json: aii_encode_base64_slice(raw_view),
+            url: "",
+            media_type: "image/svg+xml",
+            revised_prompt: .None,
+        }
+    } else {
+        match aii_sniff_image_bytes(raw_view) {
+            .Some(sniffed) => GeneratedImage {
+                b64_json: aii_encode_base64_slice(raw_view),
+                url: "",
+                media_type: sniffed,
+                revised_prompt: .None,
+            },
+            .None => match aii_check_and_sniff_b64(trimmed) {
+                .Ok { sniffed } => GeneratedImage {
+                    b64_json: trimmed,
+                    url: "",
+                    media_type: sniffed ?? ct.clone(),
+                    revised_prompt: .None,
+                },
+                .Empty => fail ais_invalid_out("empty binary image response"),
+                .Invalid => GeneratedImage {
+                    b64_json: aii_encode_base64_slice(raw_view),
+                    url: "",
+                    media_type: ct.clone(),
+                    revised_prompt: .None,
+                },
+            },
+        }
+    }
+    ImageResponse {
+        protocol: proto,
+        images: [img],
+        job_id: .None,
+        status: "completed",
+        job_status: .Some(.Completed),
+        usage: .None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sizing helpers (proportional aspect-ratio fitting)
+// ---------------------------------------------------------------------------
+
+priv fn aii_parse_dims(s: str) -> Option<AimDims> {
+    aim_parse_dim_pair(s, 'x', 'X', '*')
+}
+
+priv fn aii_parse_aspect(s: str) -> Option<AimDims> {
+    aim_parse_dim_pair(s, ':', '/', ':')
+}
+
+priv fn aii_snap_edge(edge: f64, scale: f64, multiple: u64, down: f64, up: f64) -> u64 {
+    let m: f64 = multiple.to_f64()
+    let units: f64 = std.f64.round(((edge * scale) / m) * 1000000.0) / 1000000.0
+    // Round away from a limit the size reached, including one it lands on exactly.
+    let rounded: f64 = if down <= 1.0 {
+        std.f64.floor(units)
+    } else if up >= 1.0 {
+        std.f64.ceil(units)
+    } else {
+        std.f64.round(units)
+    }
+    let snapped: u64 = rounded.to_u64() * multiple
+    if snapped < multiple { multiple } else { snapped }
+}
+
+priv fn aii_fit_aspect(aspect: str, multiple: u64, min_edge: u64, max_edge: u64) -> Option<AimDims> {
+    let .Some(ar) = aii_parse_aspect(aspect) else { return .None }
+    if ar.width > 10000u64 || ar.height > 10000u64 { return .None }
+    let m: u64 = if multiple == 0u64 { 1u64 } else { multiple }
+    let ratio: f64 = ar.width.to_f64() / ar.height.to_f64()
+    let area: f64 = 1048576.0
+    let width: f64 = std.f64.sqrt(area * ratio)
+    let height: f64 = std.f64.sqrt(area / ratio)
+    let up: f64 = min_edge.to_f64() / std.f64.min(width, height)
+    let scaled: f64 = std.f64.max(1.0, up)
+    let max_f: f64 = if max_edge > 0u64 { max_edge.to_f64() } else { std.f64.INFINITY }
+    let down: f64 = max_f / (std.f64.max(width, height) * scaled)
+    let scale: f64 = scaled * std.f64.min(1.0, down)
+    .Some(AimDims {
+        width: aii_snap_edge(width, scale, m, down, up),
+        height: aii_snap_edge(height, scale, m, down, up),
+    })
+}
+
+priv fn aii_format_dims(d: AimDims, sep: u8) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64)
+    b.push_u64(d.width)
+    b.push_byte(sep)
+    b.push_u64(d.height)
+    b.to_str() ?? ""
+}
+
+priv fn aii_google_image_size(size: str) -> str {
+    let up: str = std.text.ascii_upper_str(size)
+    if up == "0.5K" { return "512" }
+    up
+}
+
+priv fn aii_xai_resolution(size: str) -> str {
+    let low: str = std.text.ascii_lower_str(size)
+    match low {
+        "0.5k" | "1k" => "1k",
+        "2k" | "4k" | "8k" => "2k",
+        _ => low,
+    }
+}
+
+priv fn aii_openai_aspect_size(model: str, aspect: str) -> Option<str> {
+    let .Some(ar) = aii_parse_aspect(aspect) else { return .None }
+    let id: str = aii_model_tail(model)
+    if id.starts_with("dall-e-2") {
+        return .Some("1024x1024")
+    }
+    if id.starts_with("dall-e-3") {
+        if ar.width > ar.height { return .Some("1792x1024") }
+        if ar.height > ar.width { return .Some("1024x1792") }
+        return .Some("1024x1024")
+    }
+    if id.starts_with("gpt-image-1") || id.starts_with("chatgpt-image") {
+        if ar.width > ar.height { return .Some("1536x1024") }
+        if ar.height > ar.width { return .Some("1024x1536") }
+        return .Some("1024x1024")
+    }
+    match aii_fit_aspect(aspect, 16u64, 256u64, 3840u64) {
+        .Some(d) => .Some(aii_format_dims(d, 'x')),
+        .None => .None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Protocol detection
+// ---------------------------------------------------------------------------
+
+priv fn aii_is_non_image_path(path: str) -> bool {
+    path.ends_with("/files")
+        || path.contains("/files/")
+        || path.ends_with("/uploads")
+        || path.contains("/uploads/")
+        || path.ends_with("/chat/completions")
+        || path.ends_with("/completions")
+        || path.ends_with("/messages")
+        || path.ends_with("/embeddings")
+        || path.ends_with("/embed")
+        || path.ends_with("/decisions")
+        || path.ends_with("/systemone")
+        || path.contains("/audio/")
+        || path.ends_with("/videos")
+        || path.contains("/videos/")
+        || path.ends_with("/video_generation")
+        || path.contains("/video-synthesis")
+        || path.ends_with(":embedcontent")
+        || path.ends_with(":batchembedcontents")
+        || path.ends_with(":predictlongrunning")
+}
+
+priv fn aii_is_cf_decision_body(root: std.json.Value) -> bool {
+    if json_get(root, "questions").is_some() || json_get(root, "answers").is_some() {
+        return true
+    }
+    match json_get(root, "input") {
+        .Some(inp) => if ais_is_object(inp) && json_get(inp, "questions").is_some() {
+            return true
+        },
+        .None => (),
+    }
+    match json_get(root, "result") {
+        .Some(res) => if ais_is_object(res) {
+            if json_get(res, "answers").is_some() { return true }
+            match json_get(res, "result") {
+                .Some(inner) => if ais_is_object(inner) && json_get(inner, "answers").is_some() {
+                    return true
+                },
+                .None => (),
+            }
+        },
+        .None => (),
+    }
+    false
+}
+
+priv fn aii_is_deleted_ack(root: std.json.Value) -> bool {
+    json_bool(root, "deleted") == .Some(true)
+        && json_get(root, "data").is_none()
+        && json_get(root, "output").is_none()
+        && json_get(root, "candidates").is_none()
+        && json_get(root, "result").is_none()
+        && json_get(root, "steps").is_none()
+}
+
+priv fn aii_is_non_image_interaction(root: std.json.Value) -> bool {
+    let .Some(rf) = json_get(root, "response_format") else { return false }
+    if ais_is_object(rf) {
+        return match json_str(rf, "type") {
+            .Some(t) => std.text.ascii_lower_str(t.trim()) != "image",
+            .None => false,
+        }
+    }
+    match rf {
+        .List { items } => {
+            let n: u64 = items.len()
+            if n == 0u64 { return false }
+            for i: u64 in 0u64..n {
+                match json_str(items.get(i), "type") {
+                    .Some(t) => if std.text.ascii_lower_str(t.trim()) == "image" { return false },
+                    .None => (),
+                }
+            }
+            true
+        }
+        .Null | .Bool | .Number | .Str | .Object => false,
+    }
+}
+
+priv fn aii_has_xai_data_markers(root: std.json.Value) -> bool {
+    match json_get(root, "usage") {
+        .Some(u) => if ais_is_object(u) && json_get(u, "cost_in_usd_ticks").is_some() {
+            return true
+        },
+        .None => (),
+    }
+    match json_get(root, "data") {
+        .Some(dv) => match ais_opt_at(dv, 0u64) {
+            .Some(first) => if ais_is_object(first) {
+                if json_get(first, "respect_moderation").is_some() { return true }
+                json_get(first, "mime_type").is_some()
+                    && json_get(first, "media_type").is_none()
+                    && json_get(root, "output_format").is_none()
+            } else {
+                false
+            },
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+priv fn aii_is_responses_image_item(item: std.json.Value) -> bool {
+    ais_is_object(item) && json_str(item, "type") == .Some("image_generation_call")
+}
+
+priv fn aii_output_has_image_call(obj: std.json.Value) -> bool {
+    if !ais_is_object(obj) { return false }
+    match json_get(obj, "output") {
+        .Some(.List { items }) => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                if aii_is_responses_image_item(items.get(i)) { return true }
+            }
+            false
+        }
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => false,
+    }
+}
+
+priv fn aii_sse_event_has_responses_image(payload: str) -> bool {
+    if !payload.contains("image_generation_call") { return false }
+    let trimmed: str = payload.trim()
+    if trimmed.len() == 0u64 || trimmed == "[DONE]" { return false }
+    let .Some(root) = ais_decode_json_opt(trimmed) else { return false }
+    if !ais_is_object(root) { return false }
+    let ev_type: str = json_str(root, "type") ?? ""
+    if ev_type.starts_with("response.image_generation_call.") {
+        return true
+    }
+    if ev_type == "response.output_item.done" || ev_type == "response.output_item.added" {
+        return match json_get(root, "item") {
+            .Some(item) => aii_is_responses_image_item(item),
+            .None => false,
+        }
+    }
+    if ev_type == "response.completed" || ev_type == "response.incomplete" || ev_type == "response.failed" {
+        return match json_get(root, "response") {
+            .Some(resp) => aii_output_has_image_call(resp),
+            .None => false,
+        }
+    }
+    false
+}
+
+priv fn aii_has_responses_image_call(ct: str, body: str, body_opt: Option<std.json.Value>) -> bool {
+    if !body.contains("image_generation_call") { return false }
+    match body_opt {
+        .Some(root) => return aii_output_has_image_call(root),
+        .None => (),
+    }
+    if ct != "text/event-stream" {
+        return false
+    }
+    let event_data: std.bytes.Bytes = std.bytes.Bytes.new()
+    let pos: u64 = 0u64
+    loop {
+        if !aim_next_sse_event(body, mut pos, mut event_data) { break }
+        let payload: str = event_data.to_str() ?? ""
+        if aii_sse_event_has_responses_image(payload) { return true }
+    }
+    false
+}
+
+priv fn aii_is_alibaba_output(root: std.json.Value) -> bool {
+    let .Some(out) = json_get(root, "output") else { return false }
+    if !ais_is_object(out) { return false }
+    if json_get(out, "task_id").is_some() || json_get(out, "task_status").is_some() {
+        return true
+    }
+    json_get(out, "choices").is_some() || json_get(out, "results").is_some()
+}
+
+priv fn aii_detect_on_images_path(host: str, path: str, body: str) -> ImageProtocol {
+    if ais_host_matches(host, "x.ai") || path.contains("/inference/xai/") {
+        return .Xai
+    }
+    if ais_host_matches(host, "meta.ai") {
+        return .Meta
+    }
+    if ais_host_matches(host, "z.ai") || ais_host_matches(host, "bigmodel.cn") || path.contains("/api/paas/") {
+        return .Zai
+    }
+    match ais_decode_json_opt(body) {
+        .Some(root) => if ais_is_object(root) {
+            if aii_has_xai_data_markers(root) { return .Xai }
+            if json_get(root, "reasoning_strength").is_some() || json_get(root, "tool_enablement").is_some() {
+                return .Meta
+            }
+            .OpenAi
+        } else {
+            .OpenAi
+        },
+        .None => .OpenAi,
+    }
+}
+
+priv fn aii_detect_from_body(body: str, ct: str) -> Option<ImageProtocol> {
+    match ais_decode_json_opt(body) {
+        .Some(root) => {
+            if !ais_is_object(root) || aii_is_empty_object(root) || aii_is_deleted_ack(root) {
+                return .None
+            }
+            if json_str(root, "object") == .Some("interaction")
+                && ais_opt_nonempty_str(root, "id").is_some()
+                && ais_opt_nonempty_str(root, "status").is_some()
+                && !aii_is_non_image_interaction(root) {
+                return .Some(.GoogleInteractions)
+            }
+            match json_get(root, "data") {
+                .Some(dv) => {
+                    if ais_is_object(dv)
+                        && (json_get(dv, "image_base64").is_some() || json_get(dv, "image_urls").is_some()) {
+                        return .Some(.Minimax)
+                    }
+                    if ais_is_list(dv) {
+                        if aii_has_xai_data_markers(root) { return .Some(.Xai) }
+                        if json_get(root, "content_filter").is_some() && json_get(root, "request_id").is_some() {
+                            return .Some(.Zai)
+                        }
+                        return .Some(.OpenAi)
+                    }
+                }
+                .None => (),
+            }
+            match json_get(root, "base_resp") {
+                .Some(br) => if ais_is_object(br) && json_get(br, "status_code").is_some() {
+                    return .Some(.Minimax)
+                },
+                .None => (),
+            }
+            match json_get(root, "result") {
+                .Some(res) => if ais_is_object(res)
+                    && json_str(res, "image").is_some()
+                    && !aii_is_cf_decision_body(root) {
+                    return .Some(.CloudflareWorkersAi)
+                },
+                .None => (),
+            }
+            if aii_is_alibaba_output(root) {
+                return .Some(.Alibaba)
+            }
+            match json_get(root, "candidates") {
+                .Some(cv) => if ais_is_list(cv) { return .Some(.Google) },
+                .None => (),
+            }
+            if json_get(root, "promptFeedback").is_some() {
+                return .Some(.Google)
+            }
+            .None
+        }
+        .None => {
+            if ct.starts_with("image/") && body.trim().len() > 0u64 {
+                return .Some(.CloudflareWorkersAi)
+            }
+            .None
+        }
+    }
+}
+
+priv struct ImageDetectInput {
+    priv host: str,
+    priv path: str,
+    priv content_type: str,
+}
+
+priv fn aii_detect_with_body(
+    input: ImageDetectInput,
+    body: str,
+    body_opt: Option<std.json.Value>,
+) -> Option<ImageProtocol> {
+    let host = input.host
+    let path = input.path
+    let ct = input.content_type
+    match body_opt {
+        .Some(root) => if ais_is_object(root) && aii_is_deleted_ack(root) { return .None },
+        .None => (),
+    }
+    if path.ends_with("/ai/run") || path.contains("/ai/run/") {
+        match body_opt {
+            .Some(root) => if ais_is_object(root) && aii_is_cf_decision_body(root) { return .None },
+            .None => (),
+        }
+        return .Some(.CloudflareWorkersAi)
+    }
+    if path.ends_with("/image_generation") {
+        return .Some(.Minimax)
+    }
+    if path.ends_with("/services/aigc/multimodal-generation/generation")
+        || path.ends_with("/services/aigc/text2image/image-synthesis")
+        || path.ends_with("/services/aigc/image2image/image-synthesis")
+        || path.ends_with("/services/aigc/image-generation/generation") {
+        return .Some(.Alibaba)
+    }
+    if ais_host_matches(host, "aliyuncs.com") && path.contains("/api/v1/tasks/") {
+        if path.ends_with("/cancel") {
+            match body_opt {
+                .Some(root) => if ais_is_object(root) && aii_is_alibaba_output(root) {
+                    return .Some(.Alibaba)
+                },
+                .None => (),
+            }
+            return .None
+        }
+        match body_opt {
+            .Some(root) => if aii_is_empty_object(root) { return .None },
+            .None => (),
+        }
+        return .Some(.Alibaba)
+    }
+    if path.ends_with("/interactions") || path.contains("/interactions/") {
+        if ct == "text/event-stream" { return .None }
+        if path.ends_with("/cancel") {
+            match body_opt {
+                .Some(root) => if ais_is_object(root)
+                    && ais_opt_nonempty_str(root, "id").is_some()
+                    && ais_opt_nonempty_str(root, "status").is_some()
+                    && !aii_is_non_image_interaction(root) {
+                    return .Some(.GoogleInteractions)
+                },
+                .None => (),
+            }
+            return .None
+        }
+        match body_opt {
+            .Some(root) => if aii_is_empty_object(root)
+                || (ais_is_object(root) && aii_is_non_image_interaction(root)) {
+                return .None
+            },
+            .None => (),
+        }
+        return .Some(.GoogleInteractions)
+    }
+    if path.ends_with(":generatecontent") {
+        if ct == "text/event-stream" { return .None }
+        return .Some(.Google)
+    }
+    if path.ends_with("/images/generations") || path.ends_with("/images/edits") {
+        return .Some(aii_detect_on_images_path(host, path, body))
+    }
+    if path.ends_with("/responses") {
+        if !aii_has_responses_image_call(ct, body, body_opt) {
+            return .None
+        }
+        if ais_host_matches(host, "meta.ai") {
+            return .Some(.Meta)
+        }
+        return .Some(.OpenAi)
+    }
+    if path.ends_with("/cancel") {
+        return .None
+    }
+    aii_detect_from_body(body, ct)
+}
+
+/// Detects the image generation wire protocol from an endpoint `url`, optional JSON/binary
+/// `body`, and HTTP `content_type`. Returns `.None` for non-image endpoints (such as
+/// `/files`, `/chat/completions`, `/decisions`, video/audio routes), `/responses` bodies
+/// without hosted `image_generation_call` items, empty cancel/delete acknowledgements, and
+/// non-image Interactions payloads.
+priv fn detect_image_protocol(url: str, body: str, content_type: str) -> Option<ImageProtocol> {
+    let ct = ais_base_media_type(content_type)
+    let (host, path) = ais_split_url_host_path(url)
+    if path.len() > 0u64 && aii_is_non_image_path(path) {
+        return .None
+    }
+    let body_opt = ais_decode_json_opt(body)
+    let input = ImageDetectInput { host, path, content_type: ct }
+    aii_detect_with_body(input, body, body_opt)
+}
+
+// ---------------------------------------------------------------------------
+// Request encoding
+// ---------------------------------------------------------------------------
+
+priv fn aii_require_model(model: str, label: str) fails { Error } {
+    if model.trim().len() == 0u64 {
+        fail ais_invalid_req("${label} model must not be empty")
+    }
+}
+
+priv fn aii_require_single_n(n: u64, label: str) fails { Error } {
+    if n > 1u64 {
+        fail ais_unsupported("${label} generates one image per request")
+    }
+}
+
+priv fn require_no_image_mask(req: ImageRequest, label: str) fails { Error } {
+    if req.mask.is_some() {
+        fail ais_unsupported("${label} does not support mask")
+    }
+}
+
+priv fn require_no_prev_interaction(req: ImageRequest, label: str) fails { Error } {
+    if req.previous_interaction_id.trim().len() > 0u64 {
+        fail ais_unsupported("${label} does not support previous_interaction_id")
+    }
+}
+
+priv fn resolve_image_url(media: MediaPart, label: str) -> (str, bool) fails { Error } {
+    match ais_media_inline(media) {
+        .Inline { media_type, data_base64, .. } => {
+            (ais_media_data_url(media_type, data_base64), true)
+        },
+        .Invalid => fail ais_invalid_req(
+            "${label} input image has invalid inline base64 or media_type",
+        ),
+        .Absent => {
+            let url = ais_media_http_url(media)
+            if url.len() > 0u64 { return (url, false) }
+            fail ais_invalid_req(
+                "${label} input image requires inline base64 data or an HTTP(S) URL",
+            )
+        },
+    }
+}
+
+priv fn image_media_url(media: MediaPart, label: str) -> str fails { Error } {
+    let (url, _) = resolve_image_url(media, label)?
+    url
+}
+
+priv enum ImageRefSource {
+    FileId { id: str },
+    Url { url: str, is_inline: bool },
+}
+
+priv fn resolve_image_ref(media: MediaPart, label: str) -> ImageRefSource fails { Error } {
+    let fid = if media.data_base64.len() == 0u64 { ais_media_file_id(media) } else { "" }
+    if fid.len() > 0u64 && media.url.trim().len() == 0u64 {
+        return .FileId { id: fid }
+    }
+    let (url, is_inline) = resolve_image_url(media, label)?
+    .Url { url, is_inline }
+}
+
+priv fn image_openai_ref_json(media: MediaPart, label: str) -> (str, bool) fails { Error } {
+    let obj = std.bytes.Bytes.with_capacity(64u64)
+    let is_inline = match resolve_image_ref(media, label)? {
+        .FileId { id } => {
+            ais_push_kv_str(mut obj, "file_id", id)
+            false
+        },
+        .Url { url, is_inline } => {
+            ais_push_kv_str(mut obj, "image_url", url)
+            is_inline
+        },
+    }
+    (ais_wrap_object(mut obj), is_inline)
+}
+
+priv fn image_openai_input_ref_json(media: MediaPart) -> str fails { Error } {
+    let inner = std.bytes.Bytes.with_capacity(64u64)
+    ais_push_kv_str(mut inner, "url", image_media_url(media, "OpenAI Images")?)
+    let outer = std.bytes.Bytes.with_capacity(96u64)
+    ais_push_kv_str(mut outer, "type", "image_url")
+    ais_push_kv(mut outer, "image_url", ais_wrap_object(mut inner))
+    ais_wrap_object(mut outer)
+}
+
+priv fn image_xai_ref_json(media: MediaPart) -> str fails { Error } {
+    let obj = std.bytes.Bytes.with_capacity(64u64)
+    match resolve_image_ref(media, "xAI Images")? {
+        .FileId { id } => ais_push_kv_str(mut obj, "file_id", id),
+        .Url { url, .. } => {
+            ais_push_kv_str(mut obj, "url", url)
+            ais_push_kv_str(mut obj, "type", "image_url")
+        },
+    }
+    ais_wrap_object(mut obj)
+}
+
+priv fn google_image_file_uri(media: MediaPart, label: str) -> str fails { Error } {
+    let uri = media.file_uri.trim()
+    if uri.len() == 0u64 {
+        if media.url.trim().len() > 0u64 {
+            fail ais_invalid_req(
+                "${label} does not accept plain image URLs; use inline base64 data or file_uri",
+            )
+        }
+        fail ais_invalid_req(
+            "${label} input image requires inline base64 data or file_uri",
+        )
+    }
+    if !ais_is_http_url(uri) && !ais_is_gs_uri(uri) {
+        fail ais_invalid_req("${label} file_uri must be an http(s):// or gs:// URI")
+    }
+    uri
+}
+
+priv fn image_google_part_json(media: MediaPart) -> str fails { Error } {
+    let inner = std.bytes.Bytes.with_capacity(64u64)
+    let outer = std.bytes.Bytes.with_capacity(80u64)
+    match ais_media_inline(media) {
+        .Inline { media_type, data_base64, .. } => {
+            ais_push_kv_str(mut inner, "mimeType", media_type)
+            ais_push_kv_str(mut inner, "data", data_base64)
+            ais_push_kv(mut outer, "inlineData", ais_wrap_object(mut inner))
+            ais_wrap_object(mut outer)
+        },
+        .Invalid => fail ais_invalid_req(
+            "Google Images input image has invalid inline base64 or media_type",
+        ),
+        .Absent => {
+            let uri = google_image_file_uri(media, "Google Images")?
+            if !ais_is_valid_mime_type(media.media_type) {
+                fail ais_invalid_req("Google Images file_uri input requires a valid media_type")
+            }
+            ais_push_kv_str(mut inner, "mimeType", media.media_type)
+            ais_push_kv_str(mut inner, "fileUri", uri)
+            ais_push_kv(mut outer, "fileData", ais_wrap_object(mut inner))
+            ais_wrap_object(mut outer)
+        },
+    }
+}
+
+priv fn image_interactions_item_json(media: MediaPart, ref_type: str) -> str fails { Error } {
+    let item = std.bytes.Bytes.with_capacity(96u64)
+    ais_push_kv_str(mut item, "type", "image")
+    match ais_media_inline(media) {
+        .Inline { media_type, data_base64, .. } => {
+            ais_push_kv_str(mut item, "data", data_base64)
+            ais_push_kv_str(mut item, "mime_type", media_type)
+        },
+        .Invalid => fail ais_invalid_req(
+            "Google Interactions Images input image has invalid inline base64 or media_type",
+        ),
+        .Absent => {
+            let uri = google_image_file_uri(media, "Google Interactions Images")?
+            ais_push_kv_str(mut item, "uri", uri)
+            let mt = media.media_type.trim()
+            if mt.len() > 0u64 {
+                if !ais_is_valid_mime_type(mt) {
+                    fail ais_invalid_req(
+                        "Google Interactions Images file_uri input has an invalid media_type",
+                    )
+                }
+                ais_push_kv_str(mut item, "mime_type", mt)
+            }
+        },
+    }
+    if ref_type.len() > 0u64 {
+        let ann = std.bytes.Bytes.with_capacity(64u64)
+        ais_push_kv_str(mut ann, "type", "image_metadata")
+        ais_push_kv_str(mut ann, "reference_type", ref_type)
+        let ann_json = ais_wrap_object(mut ann)
+        ais_push_kv(mut item, "annotations", "[${ann_json}]")
+    }
+    ais_wrap_object(mut item)
+}
+
+priv fn aii_encode_openai_req(req: ImageRequest) -> str fails { Error } {
+    aii_require_model(req.model, "OpenAI Images")?
+    require_no_prev_interaction(req, "OpenAI Images")?
+    if req.openai_image_input == .References && req.mask.is_some() {
+        fail ais_unsupported("OpenAI Images references mode does not support mask")
+    }
+    if req.mask.is_some() && req.images.len() == 0u64 {
+        fail ais_invalid_req("An OpenAI image mask requires at least one input image")
+    }
+    let obj = std.bytes.Bytes.with_capacity(req.prompt.len() + 128u64)
+    ais_push_kv_str(mut obj, "model", req.model)
+    ais_push_kv_str(mut obj, "prompt", req.prompt)
+    if req.images.len() > 0u64 {
+        match req.openai_image_input {
+            .References => {
+                let refs = std.bytes.Bytes.with_capacity(128u64)
+                for img in req.images {
+                    ais_push_json_item(mut refs, image_openai_input_ref_json(img)?)
+                }
+                ais_push_kv(mut obj, "input_references", ais_wrap_array(mut refs))
+            },
+            .Edits | .JsonEdits => {
+                let all_inline = true
+                let imgs = std.bytes.Bytes.with_capacity(128u64)
+                for img in req.images {
+                    let (ref_json, is_inline) = image_openai_ref_json(img, "OpenAI Images")?
+                    if !is_inline { all_inline = false }
+                    ais_push_json_item(mut imgs, ref_json)
+                }
+                let mask_json = match req.mask {
+                    .Some(mask) => {
+                        let (ref_json, is_inline) = image_openai_ref_json(mask, "OpenAI Images")?
+                        if !is_inline { all_inline = false }
+                        ref_json
+                    },
+                    .None => "",
+                }
+                if req.openai_image_input == .Edits && all_inline {
+                    fail ais_unsupported(
+                        "OpenAI Images all-inline edits require multipart/form-data; set openai_image_input to .JsonEdits for JSON-only hosts",
+                    )
+                }
+                ais_push_kv(mut obj, "images", ais_wrap_array(mut imgs))
+                if mask_json.len() > 0u64 {
+                    ais_push_kv(mut obj, "mask", mask_json)
+                }
+            },
+        }
+    }
+    if req.n > 1u64 {
+        ais_push_kv_u64(mut obj, "n", req.n)
+    }
+    match aii_opt_trimmed(req.size) {
+        .Some(sz) => ais_push_kv_str(mut obj, "size", sz),
+        .None => match aii_opt_trimmed(req.aspect_ratio) {
+            .Some(ar) => match aii_openai_aspect_size(req.model, ar) {
+                .Some(sz) => ais_push_kv_str(mut obj, "size", sz),
+                .None => (),
+            },
+            .None => (),
+        },
+    }
+    match aii_opt_trimmed(req.quality) {
+        .Some(q) => ais_push_kv_str(mut obj, "quality", q),
+        .None => (),
+    }
+    match aii_opt_trimmed(req.response_format) {
+        .Some(rf) => ais_push_kv_str(mut obj, "response_format", rf),
+        .None => (),
+    }
+    ais_wrap_object(mut obj)
+}
+
+priv fn aii_encode_google_req(req: ImageRequest) -> str fails { Error } {
+    aii_require_single_n(req.n, "Google Images")?
+    require_no_image_mask(req, "Google Images")?
+    require_no_prev_interaction(req, "Google Images")?
+    let parts = std.bytes.Bytes.with_capacity(req.prompt.len() + 64u64)
+    let part = std.bytes.Bytes.with_capacity(req.prompt.len() + 16u64)
+    ais_push_kv_str(mut part, "text", req.prompt)
+    ais_push_json_item(mut parts, ais_wrap_object(mut part))
+    for img in req.images {
+        ais_push_json_item(mut parts, image_google_part_json(img)?)
+    }
+    let parts_json = ais_wrap_array(mut parts)
+
+    let content = std.bytes.Bytes.with_capacity(parts_json.len() + 32u64)
+    ais_push_kv_str(mut content, "role", "user")
+    ais_push_kv(mut content, "parts", parts_json)
+    let content_json = ais_wrap_object(mut content)
+
+    let img_cfg = std.bytes.Bytes.new()
+    match aii_opt_trimmed(req.aspect_ratio) {
+        .Some(ar) => ais_push_kv_str(mut img_cfg, "aspectRatio", ar),
+        .None => (),
+    }
+    match aii_opt_trimmed(req.size) {
+        .Some(sz) => ais_push_kv_str(mut img_cfg, "imageSize", aii_google_image_size(sz)),
+        .None => (),
+    }
+
+    let gen_cfg = std.bytes.Bytes.with_capacity(96u64)
+    ais_push_kv(mut gen_cfg, "responseModalities", "[\"IMAGE\"]")
+    if img_cfg.len() > 0u64 {
+        ais_push_kv(mut gen_cfg, "imageConfig", ais_wrap_object(mut img_cfg))
+    }
+    match req.seed {
+        .Some(seed) => ais_push_kv_i64(mut gen_cfg, "seed", seed),
+        .None => (),
+    }
+
+    let obj = std.bytes.Bytes.with_capacity(content_json.len() + 128u64)
+    ais_push_kv(mut obj, "contents", "[${content_json}]")
+    ais_push_kv(mut obj, "generationConfig", ais_wrap_object(mut gen_cfg))
+    ais_wrap_object(mut obj)
+}
+
+priv fn aii_encode_xai_req(req: ImageRequest) -> str fails { Error } {
+    aii_require_model(req.model, "xAI Images")?
+    require_no_image_mask(req, "xAI Images")?
+    require_no_prev_interaction(req, "xAI Images")?
+    let obj = std.bytes.Bytes.with_capacity(req.prompt.len() + 128u64)
+    ais_push_kv_str(mut obj, "model", req.model)
+    ais_push_kv_str(mut obj, "prompt", req.prompt)
+    if req.images.len() == 1u64 {
+        ais_push_kv(mut obj, "image", image_xai_ref_json(req.images[0u64])?)
+    } else if req.images.len() > 1u64 {
+        let imgs = std.bytes.Bytes.with_capacity(128u64)
+        for img in req.images {
+            ais_push_json_item(mut imgs, image_xai_ref_json(img)?)
+        }
+        ais_push_kv(mut obj, "images", ais_wrap_array(mut imgs))
+    }
+    if req.n > 1u64 {
+        ais_push_kv_u64(mut obj, "n", req.n)
+    }
+    match aii_opt_trimmed(req.aspect_ratio) {
+        .Some(ar) => ais_push_kv_str(mut obj, "aspect_ratio", ar),
+        .None => (),
+    }
+    match aii_opt_trimmed(req.size) {
+        .Some(sz) => ais_push_kv_str(mut obj, "resolution", aii_xai_resolution(sz)),
+        .None => (),
+    }
+    let rf = aii_opt_trimmed(req.response_format) ?? "b64_json"
+    ais_push_kv_str(mut obj, "response_format", rf)
+    ais_wrap_object(mut obj)
+}
+
+priv fn aii_interactions_mime(rf: str) -> str {
+    let low: str = std.text.ascii_lower_str(rf)
+    if low.starts_with("image/") { return low }
+    match low {
+        "png" | "jpeg" | "jpg" | "webp" => {
+            if low == "jpg" { "image/jpeg" } else { "image/${low}" }
+        }
+        _ => low,
+    }
+}
+
+priv fn aii_encode_google_interactions_req(req: ImageRequest) -> str fails { Error } {
+    aii_require_model(req.model, "Google Interactions Images")?
+    aii_require_single_n(req.n, "Google Interactions Images")?
+    let has_mask = req.mask.is_some()
+    if has_mask && req.images.len() == 0u64 {
+        fail ais_invalid_req(
+            "A Google Interactions image mask requires at least one input image",
+        )
+    }
+    let obj = std.bytes.Bytes.with_capacity(req.prompt.len() + 160u64)
+    ais_push_kv_str(mut obj, "model", req.model)
+    let inp = std.bytes.Bytes.with_capacity(req.prompt.len() + 64u64)
+    for i in 0u64..req.images.len() {
+        let ref_type = if has_mask && i == 0u64 { "base_image" } else { "" }
+        ais_push_json_item(mut inp, image_interactions_item_json(req.images[i], ref_type)?)
+    }
+    match req.mask {
+        .Some(mask) => ais_push_json_item(mut inp, image_interactions_item_json(mask, "mask")?),
+        .None => (),
+    }
+    if req.prompt.len() > 0u64 {
+        let item = std.bytes.Bytes.with_capacity(req.prompt.len() + 32u64)
+        ais_push_kv_str(mut item, "type", "text")
+        ais_push_kv_str(mut item, "text", req.prompt)
+        ais_push_json_item(mut inp, ais_wrap_object(mut item))
+    }
+    if inp.len() > 0u64 {
+        ais_push_kv(mut obj, "input", ais_wrap_array(mut inp))
+    }
+    ais_push_kv(mut obj, "background", "true")
+    ais_push_kv(mut obj, "store", "true")
+
+    let rf_obj = std.bytes.Bytes.with_capacity(64u64)
+    ais_push_kv_str(mut rf_obj, "type", "image")
+    match aii_opt_trimmed(req.aspect_ratio) {
+        .Some(ar) => ais_push_kv_str(mut rf_obj, "aspect_ratio", ar),
+        .None => (),
+    }
+    match aii_opt_trimmed(req.size) {
+        .Some(sz) => ais_push_kv_str(mut rf_obj, "image_size", aii_google_image_size(sz)),
+        .None => (),
+    }
+    match aii_opt_trimmed(req.response_format) {
+        .Some(rf) => ais_push_kv_str(mut rf_obj, "mime_type", aii_interactions_mime(rf)),
+        .None => (),
+    }
+    ais_push_kv(mut obj, "response_format", ais_wrap_object(mut rf_obj))
+
+    let prev_id = req.previous_interaction_id.trim()
+    if prev_id.len() > 0u64 {
+        ais_push_kv_str(mut obj, "previous_interaction_id", prev_id)
+    }
+
+    match req.seed {
+        .Some(seed) => {
+            let gc = std.bytes.Bytes.with_capacity(24u64)
+            ais_push_kv_i64(mut gc, "seed", seed)
+            ais_push_kv(mut obj, "generation_config", ais_wrap_object(mut gc))
+        },
+        .None => (),
+    }
+    ais_wrap_object(mut obj)
+}
+
+priv fn aii_encode_cloudflare_req(req: ImageRequest) -> str fails { Error } {
+    aii_require_single_n(req.n, "Cloudflare Workers AI")?
+    require_no_image_mask(req, "Cloudflare Workers AI")?
+    require_no_prev_interaction(req, "Cloudflare Workers AI")?
+    if req.model.trim().starts_with("@cf/black-forest-labs/flux-2-") {
+        fail ais_unsupported(
+            "Cloudflare Workers AI FLUX.2 models require multipart/form-data",
+        )
+    }
+    let obj = std.bytes.Bytes.with_capacity(req.prompt.len() + 64u64)
+    ais_push_kv_str(mut obj, "prompt", req.prompt)
+    match aii_opt_trimmed(req.size) {
+        .Some(sz) => {
+            let .Some(d) = aii_parse_dims(sz) else {
+                fail ais_invalid_req("Cloudflare Workers AI size must be WIDTHxHEIGHT")
+            }
+            ais_push_kv_u64(mut obj, "width", d.width)
+            ais_push_kv_u64(mut obj, "height", d.height)
+        },
+        .None => match aii_opt_trimmed(req.aspect_ratio) {
+            .Some(ar) => match aii_fit_aspect(ar, 16u64, 256u64, 2048u64) {
+                .Some(d) => {
+                    ais_push_kv_u64(mut obj, "width", d.width)
+                    ais_push_kv_u64(mut obj, "height", d.height)
+                },
+                .None => (),
+            },
+            .None => (),
+        },
+    }
+    if req.images.len() > 0u64 {
+        if req.images.len() > 1u64 {
+            fail ais_unsupported(
+                "Cloudflare Workers AI JSON edits take at most one input image",
+            )
+        }
+        match ais_media_inline(req.images[0u64]) {
+            .Inline { data_base64, .. } => ais_push_kv_str(mut obj, "image_b64", data_base64),
+            .Invalid | .Absent => fail ais_invalid_req(
+                "Cloudflare Workers AI input image requires valid inline base64 data",
+            ),
+        }
+    }
+    match req.seed {
+        .Some(seed) => ais_push_kv_i64(mut obj, "seed", seed),
+        .None => (),
+    }
+    ais_wrap_object(mut obj)
+}
+
+priv fn aii_encode_alibaba_req(req: ImageRequest) -> str fails { Error } {
+    aii_require_model(req.model, "Alibaba Images")?
+    require_no_image_mask(req, "Alibaba Images")?
+    require_no_prev_interaction(req, "Alibaba Images")?
+    let content = std.bytes.Bytes.with_capacity(req.prompt.len() + 64u64)
+    for img in req.images {
+        let item = std.bytes.Bytes.with_capacity(64u64)
+        ais_push_kv_str(mut item, "image", image_media_url(img, "Alibaba Images")?)
+        ais_push_json_item(mut content, ais_wrap_object(mut item))
+    }
+    let part = std.bytes.Bytes.with_capacity(req.prompt.len() + 16u64)
+    ais_push_kv_str(mut part, "text", req.prompt)
+    ais_push_json_item(mut content, ais_wrap_object(mut part))
+    let content_json = ais_wrap_array(mut content)
+
+    let msg = std.bytes.Bytes.with_capacity(content_json.len() + 32u64)
+    ais_push_kv_str(mut msg, "role", "user")
+    ais_push_kv(mut msg, "content", content_json)
+    let msg_json = ais_wrap_object(mut msg)
+
+    let inp = std.bytes.Bytes.with_capacity(msg_json.len() + 16u64)
+    ais_push_kv(mut inp, "messages", "[${msg_json}]")
+
+    let params = std.bytes.Bytes.new()
+    match aii_opt_trimmed(req.size) {
+        .Some(sz) => match aii_parse_dims(sz) {
+            .Some(d) => ais_push_kv_str(mut params, "size", aii_format_dims(d, '*')),
+            .None => ais_push_kv_str(mut params, "size", sz),
+        },
+        .None => match aii_opt_trimmed(req.aspect_ratio) {
+            .Some(ar) => match aii_fit_aspect(ar, 16u64, 512u64, 2048u64) {
+                .Some(d) => ais_push_kv_str(mut params, "size", aii_format_dims(d, '*')),
+                .None => (),
+            },
+            .None => (),
+        },
+    }
+    if req.n > 1u64 {
+        ais_push_kv_u64(mut params, "n", req.n)
+    }
+    match req.seed {
+        .Some(seed) => ais_push_kv_i64(mut params, "seed", seed),
+        .None => (),
+    }
+
+    let obj = std.bytes.Bytes.with_capacity(inp.len() + 96u64)
+    ais_push_kv_str(mut obj, "model", req.model)
+    ais_push_kv(mut obj, "input", ais_wrap_object(mut inp))
+    if params.len() > 0u64 {
+        ais_push_kv(mut obj, "parameters", ais_wrap_object(mut params))
+    }
+    ais_wrap_object(mut obj)
+}
+
+priv fn aii_encode_meta_req(req: ImageRequest) -> str fails { Error } {
+    aii_require_model(req.model, "Meta Images")?
+    require_no_image_mask(req, "Meta Images")?
+    require_no_prev_interaction(req, "Meta Images")?
+    let obj = std.bytes.Bytes.with_capacity(req.prompt.len() + 128u64)
+    ais_push_kv_str(mut obj, "model", req.model)
+    ais_push_kv_str(mut obj, "prompt", req.prompt)
+    if req.images.len() > 0u64 {
+        let imgs = std.bytes.Bytes.with_capacity(128u64)
+        for img in req.images {
+            let item = std.bytes.Bytes.with_capacity(64u64)
+            ais_push_kv_str(mut item, "image_url", image_media_url(img, "Meta Images")?)
+            ais_push_json_item(mut imgs, ais_wrap_object(mut item))
+        }
+        ais_push_kv(mut obj, "images", ais_wrap_array(mut imgs))
+    }
+    if req.n > 1u64 {
+        ais_push_kv_u64(mut obj, "n", req.n)
+    }
+    match aii_opt_trimmed(req.size) {
+        .Some(sz) => ais_push_kv_str(mut obj, "size", sz),
+        .None => match aii_opt_trimmed(req.aspect_ratio) {
+            .Some(ar) => match aii_fit_aspect(ar, 16u64, 256u64, 4096u64) {
+                .Some(d) => ais_push_kv_str(mut obj, "size", aii_format_dims(d, 'x')),
+                .None => (),
+            },
+            .None => (),
+        },
+    }
+    match aii_opt_trimmed(req.response_format) {
+        .Some(rf) => {
+            let low = std.text.ascii_lower_str(rf)
+            if low == "webp" || low == "png" || low == "jpeg" {
+                ais_push_kv_str(mut obj, "output_format", low)
+            } else {
+                ais_push_kv_str(mut obj, "response_format", rf)
+            }
+        },
+        .None => (),
+    }
+    ais_wrap_object(mut obj)
+}
+
+priv fn aii_encode_minimax_req(req: ImageRequest) -> str fails { Error } {
+    aii_require_model(req.model, "MiniMax Images")?
+    require_no_image_mask(req, "MiniMax Images")?
+    require_no_prev_interaction(req, "MiniMax Images")?
+    if req.images.len() > 1u64 {
+        fail ais_unsupported("MiniMax Images takes at most one subject reference image")
+    }
+    let obj = std.bytes.Bytes.with_capacity(req.prompt.len() + 128u64)
+    ais_push_kv_str(mut obj, "model", req.model)
+    ais_push_kv_str(mut obj, "prompt", req.prompt)
+    if req.images.len() == 1u64 {
+        let subj = std.bytes.Bytes.with_capacity(64u64)
+        ais_push_kv_str(mut subj, "type", "character")
+        ais_push_kv_str(
+            mut subj,
+            "image_file",
+            image_media_url(req.images[0u64], "MiniMax Images")?,
+        )
+        let subj_json = ais_wrap_object(mut subj)
+        ais_push_kv(mut obj, "subject_reference", "[${subj_json}]")
+    }
+    if req.n > 1u64 {
+        ais_push_kv_u64(mut obj, "n", req.n)
+    }
+    match aii_opt_trimmed(req.size) {
+        .Some(sz) => {
+            let .Some(d) = aii_parse_dims(sz) else {
+                fail ais_invalid_req("MiniMax Images size must be WIDTHxHEIGHT")
+            }
+            ais_push_kv_u64(mut obj, "width", d.width)
+            ais_push_kv_u64(mut obj, "height", d.height)
+        },
+        .None => match aii_opt_trimmed(req.aspect_ratio) {
+            .Some(ar) => ais_push_kv_str(mut obj, "aspect_ratio", ar),
+            .None => (),
+        },
+    }
+    let rf = aii_opt_trimmed(req.response_format) ?? "base64"
+    ais_push_kv_str(mut obj, "response_format", rf)
+    match req.seed {
+        .Some(seed) => ais_push_kv_i64(mut obj, "seed", seed),
+        .None => (),
+    }
+    ais_wrap_object(mut obj)
+}
+
+priv fn aii_encode_zai_req(req: ImageRequest) -> str fails { Error } {
+    aii_require_model(req.model, "Z.ai Images")?
+    aii_require_single_n(req.n, "Z.ai Images")?
+    require_no_image_mask(req, "Z.ai Images")?
+    require_no_prev_interaction(req, "Z.ai Images")?
+    if req.images.len() > 0u64 {
+        fail ais_unsupported("Z.ai Images does not support image editing")
+    }
+    let obj = std.bytes.Bytes.with_capacity(req.prompt.len() + 128u64)
+    ais_push_kv_str(mut obj, "model", req.model)
+    ais_push_kv_str(mut obj, "prompt", req.prompt)
+    match aii_opt_trimmed(req.size) {
+        .Some(sz) => match aii_parse_dims(sz) {
+            .Some(d) => ais_push_kv_str(mut obj, "size", aii_format_dims(d, 'x')),
+            .None => ais_push_kv_str(mut obj, "size", sz),
+        },
+        .None => match aii_opt_trimmed(req.aspect_ratio) {
+            .Some(ar) => {
+                let tail = aii_model_tail(req.model)
+                let is_glm = tail.starts_with("glm-image")
+                let mult = if is_glm { 32u64 } else { 16u64 }
+                let min_e = if is_glm { 1024u64 } else { 512u64 }
+                match aii_fit_aspect(ar, mult, min_e, 2048u64) {
+                    .Some(d) => ais_push_kv_str(mut obj, "size", aii_format_dims(d, 'x')),
+                    .None => (),
+                }
+            },
+            .None => (),
+        },
+    }
+    match aii_opt_trimmed(req.quality) {
+        .Some(q) => ais_push_kv_str(mut obj, "quality", q),
+        .None => (),
+    }
+    ais_wrap_object(mut obj)
+}
+
+/// Encodes `req` as a JSON request body for `proto`. When both `size` and `aspect_ratio` are
+/// supplied, `size` takes precedence. Fails with `.InvalidRequest` for `n == 0`, missing model
+/// (on protocols carrying `model` in the body; `Google` and `CloudflareWorkersAi` require `model`
+/// only in `build_image_request`), `mask` without `images` (on protocols/modes that support
+/// `mask`; `OpenAi` `.References` and protocols without mask support fail with `.Unsupported`
+/// first), malformed `WIDTHxHEIGHT` dimensions,
+/// or invalid media inputs (base64, MIME type, URL, or `file_uri` scheme). Fails with
+/// `.Unsupported` for unsupported protocol capabilities (`n > 1` on single-image protocols,
+/// unsupported edits/masks/`previous_interaction_id`, non-OpenAI `openai_image_input`, and
+/// multipart-only requests such as Cloudflare FLUX.2 and default OpenAI all-inline edits).
+priv fn encode_image_request(proto: ImageProtocol, req: ImageRequest) -> str fails { Error } {
+    if req.n == 0u64 {
+        fail ais_invalid_req("image count n must be greater than 0")
+    }
+    if proto != .OpenAi && req.openai_image_input != .Edits {
+        fail ais_unsupported("openai_image_input is only supported for OpenAI Images")
+    }
+    match proto {
+        .OpenAi => aii_encode_openai_req(req)?,
+        .Google => aii_encode_google_req(req)?,
+        .Xai => aii_encode_xai_req(req)?,
+        .GoogleInteractions => aii_encode_google_interactions_req(req)?,
+        .CloudflareWorkersAi => aii_encode_cloudflare_req(req)?,
+        .Alibaba => aii_encode_alibaba_req(req)?,
+        .Meta => aii_encode_meta_req(req)?,
+        .Minimax => aii_encode_minimax_req(req)?,
+        .Zai => aii_encode_zai_req(req)?,
+    }
+}
+
+/// Encodes a Cloudflare Workers AI multi-segment model path (such as `@cf/org/model`), preserving
+/// `/` separators and a leading `@` on the first segment while rejecting empty or dot segments.
+priv fn aii_encode_cloudflare_model_path(model: str) -> str fails { Error } {
+    if ais_has_empty_or_dot_segment(model) {
+        fail ais_invalid_req("Cloudflare Workers AI model contains empty or dot path segments")
+    }
+    let n: u64 = model.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= n {
+        let at_end: bool = i == n
+        if at_end || model.byte(i) == '/' {
+            if start > 0u64 {
+                out.push_byte('/')
+            }
+            if start == 0u64 && model.byte(0u64) == '@' {
+                out.push_byte('@')
+                if i > 1u64 {
+                    out.push_str(ait_encode_google_model(model[1u64..i].clone()))
+                }
+            } else {
+                out.push_str(ait_encode_google_model(model[start..i].clone()))
+            }
+            start = i + 1u64
+        }
+        if at_end { break }
+        i += 1u64
+    }
+    out.to_str() ?? ""
+}
+
+/// Builds the outbound JSON HTTP generation or edit request for `proto` as a relative endpoint
+/// path (matching `build_video_submit_request`).
+/// - `CloudflareWorkersAi` returns `/<model>`; callers resolve it against the Run API base URL
+///   (e.g. `.../accounts/<id>/ai/run`), matching upstream `cloudflare-workers-ai-images.ts`.
+/// - `Alibaba` returns `/services/aigc/multimodal-generation/generation` (synchronous); callers
+///   resolve it against the `.../api/v1` base URL, matching upstream `alibaba-images.ts` and
+///   `providers/alibaba.ts`.
+/// - `Zai` returns `/images/generations`; callers resolve it against `.../api/paas/v4`.
+/// - `OpenAi` routes edits to `/images/edits` (or `/images/generations` for `.References`);
+///   all-inline edits in default `.Edits` mode fail with `.Unsupported` because they require
+///   `multipart/form-data`.
+priv fn build_image_request(
+    proto: ImageProtocol,
+    req: ImageRequest,
+) -> MediaHttpRequest fails { Error } {
+    let is_edit = req.images.len() > 0u64
+    let path = match proto {
+        .OpenAi => if is_edit && req.openai_image_input != .References {
+            "/images/edits"
+        } else {
+            "/images/generations"
+        },
+        .Xai | .Meta => if is_edit { "/images/edits" } else { "/images/generations" },
+        .Google => {
+            aii_require_model(req.model, "Google Images")?
+            let model_path = aim_encode_google_model_path(req.model.trim(), .ModelsOnly)
+            "/${model_path}:generateContent"
+        },
+        .GoogleInteractions => "/interactions",
+        .CloudflareWorkersAi => {
+            aii_require_model(req.model, "Cloudflare Workers AI")?
+            let model_path = aii_encode_cloudflare_model_path(req.model.trim())?
+            "/${model_path}"
+        },
+        .Alibaba => "/services/aigc/multimodal-generation/generation",
+        .Minimax => "/image_generation",
+        .Zai => "/images/generations",
+    }
+    let body = encode_image_request(proto, req)?
+    MediaHttpRequest {
+        method: "POST",
+        path,
+        content_type: "application/json",
+        body,
+    }
+}
+
+/// Builds the outbound HTTP poll request for an async image job as a relative endpoint path
+/// (matching `build_video_poll_request`). Supports `GoogleInteractions` (`/interactions/<id>`)
+/// and (as a DashScope async-task extension matching the decoder, not in upstream `@opencode/ai`)
+/// `Alibaba` (`/tasks/<id>`, resolved against `.../api/v1`). Fails with `.Unsupported` on
+/// synchronous-only protocols even when `polling_url` is supplied. On supported protocols, a
+/// non-empty `polling_url` is returned trimmed in `path` without requiring `job_id`; otherwise a
+/// trimmed `job_id` that is empty, `"."`, or `".."` fails with `.InvalidRequest`.
+priv fn build_image_poll_request(
+    proto: ImageProtocol,
+    job_id: str,
+    polling_url: str,
+) -> MediaHttpRequest fails { Error } {
+    match proto {
+        .GoogleInteractions | .Alibaba => (),
+        .OpenAi | .Google | .Xai | .CloudflareWorkersAi | .Meta | .Minimax | .Zai => {
+            fail ais_unsupported("image protocol does not support async job polling")
+        },
+    }
+    let poll_trim = polling_url.trim()
+    if poll_trim.len() > 0u64 {
+        return MediaHttpRequest { method: "GET", path: poll_trim }
+    }
+    let enc_id = encode_path_segment(job_id, "image job_id", .InvalidRequest)?
+    let path = if proto == .GoogleInteractions {
+        "/interactions/${enc_id}"
+    } else {
+        "/tasks/${enc_id}"
+    }
+    MediaHttpRequest { method: "GET", path }
+}
+
+/// Builds the outbound HTTP cancel request for an async image job as a relative endpoint path
+/// (matching `build_video_cancel_request`). Supports `GoogleInteractions`
+/// (`POST /interactions/<id>/cancel`) and, as a DashScope async-task extension not in upstream
+/// `@opencode/ai`, `Alibaba` (`POST /tasks/<id>/cancel`, resolved against `.../api/v1`). Fails
+/// with `.Unsupported` on synchronous-only protocols and `.InvalidRequest` when the trimmed
+/// `job_id` is empty, `"."`, or `".."`.
+priv fn build_image_cancel_request(
+    proto: ImageProtocol,
+    job_id: str,
+) -> MediaHttpRequest fails { Error } {
+    match proto {
+        .GoogleInteractions | .Alibaba => (),
+        .OpenAi | .Google | .Xai | .CloudflareWorkersAi | .Meta | .Minimax | .Zai => {
+            fail ais_unsupported("image protocol does not support async job cancellation")
+        },
+    }
+    let enc_id = encode_path_segment(job_id, "image job_id", .InvalidRequest)?
+    let path = if proto == .GoogleInteractions {
+        "/interactions/${enc_id}/cancel"
+    } else {
+        "/tasks/${enc_id}/cancel"
+    }
+    MediaHttpRequest { method: "POST", path }
+}
+
+/// Computes the next pure Sans-I/O polling step for an async image job poll read.
+/// Fails with `.InvalidOutput` on `.Unknown` instead of polling until `max_attempts` (matching
+/// upstream `src/route/media-protocol.ts` and `decode_video_response`); callers wishing to keep
+/// an unknown initial submission status running (as in upstream `decodeStart`) should handle that
+/// before entering the poll loop.
+priv fn next_image_poll_action(
+    status: ImageJobStatus,
+    attempt: u64,
+    policy: PollPolicy,
+) -> PollAction fails { Error } {
+    match status {
+        .Completed => .Done,
+        .Failed => .Failed,
+        .Cancelled => .Cancelled,
+        .Queued | .InProgress => next_poll_wait(attempt, policy),
+        .Unknown => fail ais_invalid_out("image job reported an unknown status"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Response decoding
+// ---------------------------------------------------------------------------
+
+priv fn aii_parse_usage_obj(u: std.json.Value) -> Option<Usage> fails { Error } {
+    if !ais_is_object(u) { return .None }
+    let in_opt: Option<u64> = match json_u64(u, "input_tokens") {
+        .Some(v) => .Some(v),
+        .None => json_u64(u, "prompt_tokens"),
+    }
+    let out_opt: Option<u64> = match json_u64(u, "output_tokens") {
+        .Some(v) => .Some(v),
+        .None => json_u64(u, "completion_tokens"),
+    }
+    let tot_opt: Option<u64> = json_u64(u, "total_tokens")
+    let (cost_usd, has_cost): (f64, bool) = match ais_opt_cost_f64(u, "cost") {
+        .Some(c) => (c, true),
+        .None => (0.0, false),
+    }
+    if in_opt.is_none() && out_opt.is_none() && tot_opt.is_none() && !has_cost {
+        return .None
+    }
+    let inp: u64 = in_opt ?? 0u64
+    let outp: u64 = out_opt ?? 0u64
+    let tot: u64 = match tot_opt {
+        .Some(v) => v,
+        .None => if in_opt.is_some() || out_opt.is_some() { ais_checked_add(inp, outp, "image usage token count")? } else { 0u64 },
+    }
+    let cache_read: u64 = match json_nested_u64(u, "input_tokens_details", "cached_tokens") {
+        .Some(v) => v,
+        .None => json_nested_u64(u, "prompt_tokens_details", "cached_tokens") ?? 0u64,
+    }
+    let cache_write: u64 = match json_nested_u64(u, "input_tokens_details", "cache_write_tokens") {
+        .Some(v) => v,
+        .None => json_nested_u64(u, "prompt_tokens_details", "cache_write_tokens") ?? 0u64,
+    }
+    let reasoning: u64 = match json_nested_u64(u, "output_tokens_details", "reasoning_tokens") {
+        .Some(v) => v,
+        .None => json_nested_u64(u, "completion_tokens_details", "reasoning_tokens") ?? 0u64,
+    }
+    .Some(Usage {
+        input_tokens: inp,
+        output_tokens: outp,
+        reasoning_tokens: reasoning,
+        cache_read_tokens: cache_read,
+        cache_write_tokens: cache_write,
+        total_tokens: tot,
+        cost_usd,
+        has_cost,
+    })
+}
+
+priv fn aii_parse_usage_field(root: std.json.Value) -> Option<Usage> fails { Error } {
+    let .Some(u) = json_get(root, "usage") else { return .None }
+    aii_parse_usage_obj(u)?
+}
+
+priv fn aii_decode_openai_item(
+    item: std.json.Value,
+    default_media_type: str,
+    label: str,
+) -> GeneratedImage fails { Error } {
+    if !ais_is_object(item) {
+        fail ais_invalid_out("${label} data item must be a JSON object")
+    }
+    let revised: Option<str> = ais_opt_nonempty_str(item, "revised_prompt")
+    let item_mt: str = match ais_opt_nonempty_str(item, "media_type") {
+        .Some(v) => v,
+        .None => match ais_opt_nonempty_str(item, "mime_type") {
+            .Some(v) => v,
+            .None => default_media_type.clone(),
+        },
+    }
+    match ais_opt_nonempty_str(item, "b64_json") {
+        .Some(b64) => aii_decode_b64_image(b64, item_mt, revised, label)?,
+        .None => match ais_opt_nonempty_str(item, "url") {
+            .Some(url) => if ais_starts_with_ascii_ci(url, "data:") {
+                let .Some((du_mt, du_b64, _)) = ais_parse_data_url(url) else {
+                    fail ais_invalid_out("${label} returned an invalid data URL")
+                }
+                aii_decode_b64_image(du_b64, du_mt, revised, label)?
+            } else {
+                GeneratedImage { b64_json: "", url, media_type: item_mt, revised_prompt: revised }
+            },
+            .None => fail ais_invalid_out("${label} returned an item with neither image data nor a URL"),
+        },
+    }
+}
+
+priv fn aii_format_name_to_media_type(fmt: str) -> str {
+    let low_fmt: str = std.text.ascii_lower_str(fmt)
+    if low_fmt == "svg" { "image/svg+xml" } else { "image/${low_fmt}" }
+}
+
+priv fn aii_format_to_media_type(root: std.json.Value) -> str {
+    match ais_opt_nonempty_str(root, "output_format") {
+        .Some(fmt) => aii_format_name_to_media_type(fmt),
+        .None => "",
+    }
+}
+
+priv fn aii_parse_svg_usage_field(root: std.json.Value, label: str) -> Option<str> fails { Error } {
+    match json_get(root, "svg_usage") {
+        .None | .Some(.Null) => .None,
+        .Some(v) => {
+            if !ais_is_object(v) {
+                fail ais_invalid_out("${label} svg_usage must be an object")
+            }
+            .Some(std.json.encode<std.json.Value>(v))
+        }
+    }
+}
+
+priv fn aii_collect_responses_image_item(
+    item: std.json.Value,
+    label: str,
+    mut images: Vec<GeneratedImage>,
+    mut seen_ids: Vec<str>,
+) fails { Error } {
+    if !aii_is_responses_image_item(item) { return }
+    let item_id: str = ais_opt_nonempty_str(item, "id") ?? ""
+    if item_id.len() > 0u64 {
+        let sn: u64 = seen_ids.len()
+        for si: u64 in 0u64..sn {
+            if seen_ids[si] == item_id { return }
+        }
+    }
+    match json_get(item, "result") {
+        .Some(.Str { value }) => {
+            if value.trim().len() > 0u64 {
+                let mt: str = aii_format_to_media_type(item)
+                let revised: Option<str> = ais_opt_nonempty_str(item, "revised_prompt")
+                images.push(aii_decode_b64_image(value, mt, revised, label)?)
+                if item_id.len() > 0u64 {
+                    seen_ids.push(item_id)
+                }
+                return
+            }
+        }
+        .Some(.Null) | .None => (),
+        .Some(.Bool) | .Some(.Number) | .Some(.List) | .Some(.Object) => {
+            fail ais_invalid_out("${label} image_generation_call result must be a string")
+        }
+    }
+    match json_get(item, "error") {
+        .Some(.Null) | .None => (),
+        .Some(err_val) => {
+            let err_json: str = std.json.encode<std.json.Value>(err_val)
+            fail classify_http_error(0u16, "{\"error\":${err_json}}", .None, .None)
+        }
+    }
+    let status: str = match ais_opt_nonempty_str(item, "status") {
+        .Some(s) => std.text.ascii_lower_str(s.trim()),
+        .None => "",
+    }
+    if status == "completed" {
+        fail ais_invalid_out("${label} image_generation_call completed without result")
+    }
+    if status == "failed" {
+        fail ais_invalid_out("${label} image_generation_call failed")
+    }
+}
+
+priv fn aii_collect_responses_output(
+    resp: std.json.Value,
+    label: str,
+    mut images: Vec<GeneratedImage>,
+    mut seen_ids: Vec<str>,
+) fails { Error } {
+    match json_get(resp, "output") {
+        .Some(.List { items }) => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                aii_collect_responses_image_item(items.get(i), label, mut images, mut seen_ids)?
+            }
+        }
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => (),
+    }
+}
+
+priv fn aii_handle_openai_sse_event(
+    payload: str,
+    label: str,
+    mut images: Vec<GeneratedImage>,
+    mut seen_ids: Vec<str>,
+    mut job_id: Option<str>,
+    mut usage: Option<Usage>,
+) fails { Error } {
+    let trimmed: str = payload.trim()
+    if trimmed.len() == 0u64 || trimmed == "[DONE]" || is_sse_proxy_keepalive(payload) { return }
+    let root: std.json.Value = ais_decode_json_obj(trimmed, "${label} response")?
+    let ev_type: str = json_str(root, "type") ?? ""
+    if ev_type == "error" || ev_type == "response.failed" {
+        fail classify_http_error(0u16, trimmed, .None, .None)
+    }
+    if ev_type == "image_generation.partial_image"
+        || ev_type == "image_edit.partial_image"
+        || ev_type == "response.image_generation_call.partial_image" {
+        return
+    }
+    if ev_type == "image_generation.completed" || ev_type == "image_edit.completed" {
+        let .Some(b64) = ais_opt_nonempty_str(root, "b64_json") else {
+            fail ais_invalid_out("${label} completed event missing b64_json")
+        }
+        let mt: str = aii_format_to_media_type(root)
+        let revised: Option<str> = ais_opt_nonempty_str(root, "revised_prompt")
+        images.push(aii_decode_b64_image(b64, mt, revised, label)?)
+        let ev_usage: Option<Usage> = aii_parse_usage_field(root)?
+        if ev_usage.is_some() {
+            usage = ev_usage
+        }
+        return
+    }
+    if ev_type == "response.output_item.done" {
+        match json_get(root, "item") {
+            .Some(item) => aii_collect_responses_image_item(item, label, mut images, mut seen_ids)?,
+            .None => (),
+        }
+        return
+    }
+    if ev_type == "response.completed" || ev_type == "response.incomplete" {
+        match json_get(root, "response") {
+            .Some(resp) => if ais_is_object(resp) {
+                let rid: Option<str> = ais_opt_nonempty_str(resp, "id")
+                if rid.is_some() {
+                    job_id = rid
+                }
+                let resp_usage: Option<Usage> = aii_parse_usage_field(resp)?
+                if resp_usage.is_some() {
+                    usage = resp_usage
+                }
+                aii_collect_responses_output(resp, label, mut images, mut seen_ids)?
+            },
+            .None => (),
+        }
+    }
+}
+
+priv fn aii_decode_openai_sse(
+    proto: ImageProtocol,
+    resp_body: str,
+    label: str,
+) -> ImageResponse fails { Error } {
+    let images: Vec<GeneratedImage> = []
+    let seen_ids: Vec<str> = []
+    let job_id: Option<str> = .None
+    let usage: Option<Usage> = .None
+    let event_data: std.bytes.Bytes = std.bytes.Bytes.new()
+    let pos: u64 = 0u64
+    loop {
+        if !aim_next_sse_event(resp_body, mut pos, mut event_data) { break }
+        let payload: str = aii_bytes_to_str_out(event_data, label)?
+        aii_handle_openai_sse_event(payload, label, mut images, mut seen_ids, mut job_id, mut usage)?
+    }
+    if images.len() == 0u64 {
+        fail Error {
+            kind: .IncompleteStream,
+            message: "${label} stream completed without a final image",
+            retryable: true,
+        }
+    }
+    ImageResponse {
+        protocol: proto,
+        images,
+        job_id,
+        status: "completed",
+        job_status: .Some(.Completed),
+        usage,
+    }
+}
+
+priv fn aii_decode_responses_json(
+    proto: ImageProtocol,
+    root: std.json.Value,
+    resp_body: str,
+    label: str,
+) -> ImageResponse fails { Error } {
+    if ais_has_error_field(root) {
+        fail classify_http_error(0u16, resp_body, .None, .None)
+    }
+    let images: Vec<GeneratedImage> = []
+    let seen_ids: Vec<str> = []
+    aii_collect_responses_output(root, label, mut images, mut seen_ids)?
+    if images.len() == 0u64 {
+        fail ais_invalid_out("${label} returned no images")
+    }
+    let usage: Option<Usage> = aii_parse_usage_field(root)?
+    let job_id: Option<str> = ais_opt_nonempty_str(root, "id")
+    ImageResponse {
+        protocol: proto,
+        images,
+        job_id,
+        status: "completed",
+        job_status: .Some(.Completed),
+        usage,
+    }
+}
+
+priv fn aii_decode_data_array(
+    proto: ImageProtocol,
+    resp_body: str,
+    fallback_format: str,
+    label: str,
+) -> ImageResponse fails { Error } {
+    let root: std.json.Value = ais_decode_json_obj(resp_body, "${label} response")?
+    let data_opt: Option<std.json.Value> = json_get(root, "data")
+    if data_opt.is_none() && (proto == .OpenAi || proto == .Meta) && aii_output_has_image_call(root) {
+        return aii_decode_responses_json(proto, root, resp_body, label)?
+    }
+    if data_opt.is_none() && ais_has_error_field(root) {
+        fail classify_http_error(0u16, resp_body, .None, .None)
+    }
+    let default_mt: str = if proto == .OpenAi || proto == .Meta {
+        match ais_opt_nonempty_str(root, "output_format") {
+            .Some(fmt) => aii_format_name_to_media_type(fmt),
+            .None => if fallback_format.len() > 0u64 { aii_format_name_to_media_type(fallback_format) } else { "" },
+        }
+    } else {
+        ""
+    }
+    let images: Vec<GeneratedImage> = []
+    let withheld: u64 = 0u64
+    match data_opt {
+        .Some(.List { items }) => {
+            for i: u64 in 0u64..items.len() {
+                if proto == .Xai {
+                    aii_decode_xai_item(items.get(i), mut images, mut withheld)?
+                } else {
+                    images.push(aii_decode_openai_item(items.get(i), default_mt, label)?)
+                }
+            }
+        }
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
+            fail ais_invalid_out("${label} response missing data array")
+        }
+    }
+    if images.len() == 0u64 {
+        if proto == .Xai && withheld > 0u64 {
+            fail ais_content_filter("xAI Images withheld every image for content moderation")
+        }
+        fail ais_invalid_out("${label} returned no images")
+    }
+    let usage: Option<Usage> = match proto {
+        .Xai => aii_parse_xai_usage(root)?,
+        .Zai => .None,
+        _ => aii_parse_usage_field(root)?,
+    }
+    let svg_usage_json: Option<str> = if proto == .OpenAi { aii_parse_svg_usage_field(root, label)? } else { .None }
+    let job_id: Option<str> = match ais_opt_nonempty_str(root, "id") {
+        .Some(v) => .Some(v),
+        .None => if proto == .Zai { ais_opt_nonempty_str(root, "request_id") } else { .None },
+    }
+    ImageResponse {
+        protocol: proto,
+        images,
+        job_id,
+        status: "completed",
+        job_status: .Some(.Completed),
+        usage,
+        svg_usage_json,
+    }
+}
+
+priv fn aii_collect_google_part(part: std.json.Value, mut images: Vec<GeneratedImage>) fails { Error } {
+    if !ais_is_object(part) { return }
+    if json_bool(part, "thought") == .Some(true) { return }
+    let inline_opt: Option<std.json.Value> = match json_get(part, "inlineData") {
+        .Some(v) => .Some(v),
+        .None => json_get(part, "inline_data"),
+    }
+    let .Some(inline) = inline_opt else { return }
+    if !ais_is_object(inline) { return }
+    let .Some(data) = ais_opt_nonempty_str(inline, "data") else { return }
+    let mt: str = match ais_opt_nonempty_str(inline, "mimeType") {
+        .Some(v) => v,
+        .None => ais_opt_nonempty_str(inline, "mime_type") ?? "",
+    }
+    images.push(aii_decode_b64_image(data, mt, .None, "Google Images")?)
+}
+
+priv fn aii_collect_google_candidate(
+    cand: std.json.Value,
+    mut images: Vec<GeneratedImage>,
+) -> bool fails { Error } {
+    if !ais_is_object(cand) { return false }
+    let filtered: bool = match ais_opt_nonempty_str(cand, "finishReason") {
+        .Some(fr) => ais_is_google_filter_reason(fr),
+        .None => false,
+    }
+    let .Some(content) = json_get(cand, "content") else { return filtered }
+    if !ais_is_object(content) { return filtered }
+    match json_get(content, "parts") {
+        .Some(.List { items }) => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                aii_collect_google_part(items.get(i), mut images)?
+            }
+        }
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => (),
+    }
+    filtered
+}
+
+priv fn aii_parse_google_usage(root: std.json.Value) -> Option<Usage> fails { Error } {
+    let .Some(u) = json_get(root, "usageMetadata") else { return .None }
+    if !ais_is_object(u) { return .None }
+    let inp: u64 = json_u64(u, "promptTokenCount") ?? 0u64
+    let cache_read: u64 = json_u64(u, "cachedContentTokenCount") ?? 0u64
+    let thoughts: u64 = json_u64(u, "thoughtsTokenCount") ?? 0u64
+    let outp: u64 = match json_u64(u, "candidatesTokenCount") {
+        .Some(c) => ais_checked_add(c, thoughts, "image usage token count")?,
+        .None => thoughts,
+    }
+    let tot: u64 = match json_u64(u, "totalTokenCount") {
+        .Some(t) => t,
+        .None => ais_checked_add(inp, outp, "image usage token count")?,
+    }
+    .Some(Usage {
+        input_tokens: inp,
+        output_tokens: outp,
+        reasoning_tokens: thoughts,
+        cache_read_tokens: cache_read,
+        total_tokens: tot,
+    })
+}
+
+priv fn aii_decode_google(resp_body: str) -> ImageResponse fails { Error } {
+    let root: std.json.Value = ais_decode_json_obj(resp_body, "Google Images response")?
+    let cands_opt: Option<std.json.Value> = json_get(root, "candidates")
+    if cands_opt.is_none() && ais_has_error_field(root) {
+        fail classify_http_error(0u16, resp_body, .None, .None)
+    }
+    let images: Vec<GeneratedImage> = []
+    let any_filtered: bool = false
+    match cands_opt {
+        .Some(.List { items }) => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                if aii_collect_google_candidate(items.get(i), mut images)? {
+                    any_filtered = true
+                }
+            }
+        }
+        .None | .Some(.Null) => (),
+        .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
+            fail ais_invalid_out("Google Images candidates must be a JSON array")
+        }
+    }
+    if images.len() == 0u64 {
+        if any_filtered {
+            fail ais_content_filter("Google Images withheld its images")
+        }
+        match json_get(root, "promptFeedback") {
+            .Some(pf) => match ais_opt_nonempty_str(pf, "blockReason") {
+                .Some(br) => fail ais_content_filter("Google Images blocked the request (${br})"),
+                .None => (),
+            },
+            .None => (),
+        }
+        fail ais_invalid_out("Google Images returned no final images")
+    }
+    let usage: Option<Usage> = aii_parse_google_usage(root)?
+    let job_id: Option<str> = ais_opt_nonempty_str(root, "responseId")
+    ImageResponse {
+        protocol: .Google,
+        images,
+        job_id,
+        status: "completed",
+        job_status: .Some(.Completed),
+        usage,
+    }
+}
+
+priv fn aii_decode_xai_item(
+    item: std.json.Value,
+    mut images: Vec<GeneratedImage>,
+    mut withheld: u64,
+) fails { Error } {
+    if !ais_is_object(item) {
+        fail ais_invalid_out("xAI Images data item must be a JSON object")
+    }
+    if json_bool(item, "respect_moderation") == .Some(false) {
+        withheld += 1u64
+        return
+    }
+    images.push(aii_decode_openai_item(item, "", "xAI Images")?)
+}
+
+priv fn aii_parse_xai_usage(root: std.json.Value) -> Option<Usage> fails { Error } {
+    let .Some(u) = json_get(root, "usage") else { return .None }
+    if !ais_is_object(u) { return .None }
+    let parsed: Option<Usage> = aii_parse_usage_obj(u)?
+    if ais_opt_xai_tick_cost(u) is .Some(cost_usd) {
+        let base: Usage = parsed ?? Usage {}
+        base.cost_usd = cost_usd
+        base.has_cost = true
+        return .Some(base)
+    }
+    parsed
+}
+
+priv fn aii_collect_interaction_content(
+    item: std.json.Value,
+    mut images: Vec<GeneratedImage>,
+) fails { Error } {
+    if !ais_is_object(item) { return }
+    if json_str(item, "type") != .Some("image") { return }
+    let mt: str = match ais_opt_nonempty_str(item, "mime_type") {
+        .Some(v) => v,
+        .None => ais_opt_nonempty_str(item, "mimeType") ?? "",
+    }
+    match ais_opt_nonempty_str(item, "data") {
+        .Some(data) => images.push(aii_decode_b64_image(data, mt, .None, "Google Interactions Images")?),
+        .None => match ais_opt_nonempty_str(item, "uri") {
+            .Some(uri) => images.push(GeneratedImage { b64_json: "", url: uri, media_type: mt, revised_prompt: .None }),
+            .None => fail ais_invalid_out("Google Interactions Images returned an image without data or a URI"),
+        },
+    }
+}
+
+priv fn aii_collect_interaction_step(
+    step: std.json.Value,
+    mut images: Vec<GeneratedImage>,
+) fails { Error } {
+    if !ais_is_object(step) { return }
+    if json_str(step, "type") != .Some("model_output") { return }
+    match json_get(step, "content") {
+        .Some(.List { items }) => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                aii_collect_interaction_content(items.get(i), mut images)?
+            }
+        }
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => (),
+    }
+}
+
+priv fn aii_interactions_errors_blocked(root: std.json.Value) -> bool {
+    match json_get(root, "errors") {
+        .Some(.List { items }) => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                match ais_opt_nonempty_str(items.get(i), "code") {
+                    .Some(code) => if ais_is_google_filter_reason(code) { return true },
+                    .None => (),
+                }
+            }
+            false
+        }
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => false,
+    }
+}
+
+priv fn aii_parse_interactions_usage(root: std.json.Value) -> Option<Usage> fails { Error } {
+    let .Some(u) = json_get(root, "usage") else { return .None }
+    if !ais_is_object(u) { return .None }
+    let in_opt: Option<u64> = json_u64(u, "total_input_tokens")
+    let out_opt: Option<u64> = json_u64(u, "total_output_tokens")
+    let thought_opt: Option<u64> = json_u64(u, "total_thought_tokens")
+    let tot_opt: Option<u64> = json_u64(u, "total_tokens")
+    if in_opt.is_none() && out_opt.is_none() && thought_opt.is_none() && tot_opt.is_none() {
+        return .None
+    }
+    let inp: u64 = in_opt ?? 0u64
+    let thoughts: u64 = thought_opt ?? 0u64
+    let outp: u64 = ais_checked_add(out_opt ?? 0u64, thoughts, "image usage token count")?
+    let cache_read: u64 = json_u64(u, "total_cached_tokens") ?? 0u64
+    let tot: u64 = match tot_opt {
+        .Some(v) => v,
+        .None => ais_checked_add(inp, outp, "image usage token count")?,
+    }
+    .Some(Usage {
+        input_tokens: inp,
+        output_tokens: outp,
+        reasoning_tokens: thoughts,
+        cache_read_tokens: cache_read,
+        total_tokens: tot,
+    })
+}
+
+priv fn aii_decode_google_interactions(resp_body: str) -> ImageResponse fails { Error } {
+    let root: std.json.Value = ais_decode_json_obj(resp_body, "Google Interactions Images response")?
+    let id_opt: Option<str> = ais_opt_nonempty_str(root, "id")
+    if id_opt.is_none() && ais_has_error_field(root) {
+        fail classify_http_error(0u16, resp_body, .None, .None)
+    }
+    let .Some(id) = id_opt else {
+        fail ais_invalid_out("Google Interactions Images response missing id")
+    }
+    let .Some(raw_status) = ais_opt_nonempty_str(root, "status") else {
+        fail ais_invalid_out("Google Interactions Images response missing status")
+    }
+    let status: str = std.text.ascii_lower_str(raw_status.trim())
+    let parsed_status = image_job_status_parse(status)
+    let usage: Option<Usage> = aii_parse_interactions_usage(root)?
+    let images: Vec<GeneratedImage> = []
+    match json_get(root, "steps") {
+        .Some(.List { items }) => {
+            if parsed_status == .Completed {
+                let n: u64 = items.len()
+                for i: u64 in 0u64..n {
+                    aii_collect_interaction_step(items.get(i), mut images)?
+                }
+            }
+        }
+        .None | .Some(.Null) => (),
+        .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
+            fail ais_invalid_out("Google Interactions Images steps must be a JSON array")
+        }
+    }
+    if parsed_status == .Completed && images.len() == 0u64 {
+        if aii_interactions_errors_blocked(root) {
+            fail ais_content_filter("Google Interactions Images withheld its images")
+        }
+        fail ais_invalid_out("Google Interactions Images ${status} without an image")
+    }
+    ImageResponse {
+        protocol: .GoogleInteractions,
+        images,
+        job_id: .Some(id),
+        status,
+        job_status: .Some(parsed_status),
+        usage,
+    }
+}
+
+priv fn aii_decode_cloudflare(resp_body: str) -> ImageResponse fails { Error } {
+    let root: std.json.Value = ais_decode_json_obj(resp_body, "Cloudflare Workers AI response")?
+    let failed: bool = json_bool(root, "success") == .Some(false)
+    let res_opt: Option<std.json.Value> = json_get(root, "result")
+    let .Some(res) = res_opt else {
+        if failed {
+            fail classify_http_error(0u16, resp_body, .None, .None)
+        }
+        fail ais_invalid_out("Cloudflare Workers AI response missing result object")
+    }
+    if !ais_is_object(res) {
+        if failed {
+            fail classify_http_error(0u16, resp_body, .None, .None)
+        }
+        fail ais_invalid_out("Cloudflare Workers AI result must be a JSON object")
+    }
+    let .Some(b64) = ais_opt_nonempty_str(res, "image") else {
+        if failed {
+            fail classify_http_error(0u16, resp_body, .None, .None)
+        }
+        fail ais_invalid_out("Cloudflare Workers AI returned no image")
+    }
+    let img: GeneratedImage = aii_decode_b64_image(b64, "", .None, "Cloudflare Workers AI")?
+    ImageResponse {
+        protocol: .CloudflareWorkersAi,
+        images: [img],
+        job_id: .None,
+        status: "completed",
+        job_status: .Some(.Completed),
+        usage: .None,
+    }
+}
+
+priv fn alibaba_status_label(parsed: ImageJobStatus, raw: str) -> str {
+    match parsed {
+        .Queued => "pending",
+        .InProgress | .Completed | .Failed | .Cancelled => image_job_status_wire(parsed),
+        .Unknown => std.text.ascii_lower_str(raw.trim()),
+    }
+}
+
+priv fn aii_push_alibaba_url(url: str, revised: Option<str>, mut images: Vec<GeneratedImage>) fails { Error } {
+    if ais_starts_with_ascii_ci(url, "data:") {
+        let .Some((du_mt, du_b64, _)) = ais_parse_data_url(url) else {
+            fail ais_invalid_out("Alibaba Images returned an invalid data URL")
+        }
+        images.push(aii_decode_b64_image(du_b64, du_mt, revised, "Alibaba Images")?)
+    } else {
+        images.push(GeneratedImage { b64_json: "", url: url.clone(), media_type: "", revised_prompt: revised.clone() })
+    }
+}
+
+priv fn aii_collect_alibaba_content_item(item: std.json.Value, mut images: Vec<GeneratedImage>) fails { Error } {
+    if !ais_is_object(item) { return }
+    if ais_opt_nonempty_str(item, "image") is .Some(url) { aii_push_alibaba_url(url, .None, mut images)? }
+}
+
+priv fn aii_collect_alibaba_choice(
+    choice: std.json.Value,
+    mut images: Vec<GeneratedImage>,
+) fails { Error } {
+    if !ais_is_object(choice) { return }
+    let .Some(msg) = json_get(choice, "message") else { return }
+    if !ais_is_object(msg) { return }
+    match json_get(msg, "content") {
+        .Some(.List { items }) => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                aii_collect_alibaba_content_item(items.get(i), mut images)?
+            }
+        }
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => (),
+    }
+}
+
+priv fn aii_collect_alibaba_result(
+    item: std.json.Value,
+    mut images: Vec<GeneratedImage>,
+) fails { Error } {
+    if !ais_is_object(item) { return }
+    let revised: Option<str> = match ais_opt_nonempty_str(item, "actual_prompt") {
+        .Some(v) => .Some(v),
+        .None => ais_opt_nonempty_str(item, "revised_prompt"),
+    }
+    let b64_opt: Option<str> = match ais_opt_nonempty_str(item, "b64_image") {
+        .Some(v) => .Some(v),
+        .None => ais_opt_nonempty_str(item, "b64_json"),
+    }
+    match b64_opt {
+        .Some(b64) => images.push(aii_decode_b64_image(b64, "", revised, "Alibaba Images")?),
+        .None => {
+            let url_opt: Option<str> = match ais_opt_nonempty_str(item, "url") {
+                .Some(v) => .Some(v),
+                .None => ais_opt_nonempty_str(item, "image"),
+            }
+            if url_opt is .Some(url) { aii_push_alibaba_url(url, revised, mut images)? }
+        }
+    }
+}
+
+priv fn aii_decode_alibaba(resp_body: str) -> ImageResponse fails { Error } {
+    let root: std.json.Value = ais_decode_json_obj(resp_body, "Alibaba Images response")?
+    let out_opt: Option<std.json.Value> = json_get(root, "output")
+    let .Some(output) = out_opt else {
+        if json_str(root, "code").is_some() || json_str(root, "message").is_some() || ais_has_error_field(root) {
+            fail classify_http_error(0u16, resp_body, .None, .None)
+        }
+        fail ais_invalid_out("Alibaba Images response missing output object")
+    }
+    if !ais_is_object(output) {
+        fail ais_invalid_out("Alibaba Images output must be a JSON object")
+    }
+    let job_id: Option<str> = match ais_opt_nonempty_str(output, "task_id") {
+        .Some(tid) => .Some(tid),
+        .None => ais_opt_nonempty_str(root, "request_id"),
+    }
+    let (status, parsed_status, has_task_status): (str, ImageJobStatus, bool) = match ais_opt_nonempty_str(output, "task_status") {
+        .Some(ts) => {
+            let ps = image_job_status_parse(ts)
+            (alibaba_status_label(ps, ts), ps, true)
+        },
+        .None => ("completed", .Completed, false),
+    }
+    let images: Vec<GeneratedImage> = []
+    if parsed_status == .Completed {
+        match json_get(output, "choices") {
+            .Some(.List { items }) => {
+                let n: u64 = items.len()
+                for i: u64 in 0u64..n {
+                    aii_collect_alibaba_choice(items.get(i), mut images)?
+                }
+            }
+            .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => (),
+        }
+        match json_get(output, "results") {
+            .Some(.List { items }) => {
+                let n: u64 = items.len()
+                for i: u64 in 0u64..n {
+                    aii_collect_alibaba_result(items.get(i), mut images)?
+                }
+            }
+            .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => (),
+        }
+        if images.len() == 0u64 {
+            if has_task_status {
+                fail ais_invalid_out("Alibaba Images task completed without images")
+            }
+            fail ais_invalid_out("Alibaba Images returned no images")
+        }
+    }
+    let usage: Option<Usage> = aii_parse_usage_field(root)?
+    ImageResponse {
+        protocol: .Alibaba,
+        images,
+        job_id,
+        status,
+        job_status: .Some(parsed_status),
+        usage,
+    }
+}
+
+priv fn aii_collect_minimax_b64(item: std.json.Value, mut images: Vec<GeneratedImage>) fails { Error } {
+    match item {
+        .Str { value } => if value.len() > 0u64 {
+            images.push(aii_decode_b64_image(value, "", .None, "MiniMax Images")?)
+        },
+        .Null | .Bool | .Number | .List | .Object => {
+            fail ais_invalid_out("MiniMax Images image_base64 entry must be a string")
+        }
+    }
+}
+
+priv fn aii_collect_minimax_url(item: std.json.Value, mut images: Vec<GeneratedImage>) fails { Error } {
+    match item {
+        .Str { value } => if value.len() > 0u64 {
+            images.push(GeneratedImage { b64_json: "", url: value.clone(), media_type: "", revised_prompt: .None })
+        },
+        .Null | .Bool | .Number | .List | .Object => {
+            fail ais_invalid_out("MiniMax Images image_urls entry must be a string")
+        }
+    }
+}
+
+priv fn aii_decode_minimax(resp_body: str) -> ImageResponse fails { Error } {
+    let root: std.json.Value = ais_decode_json_obj(resp_body, "MiniMax Images response")?
+    match json_get(root, "base_resp") {
+        .Some(br) => if ais_is_object(br) {
+            match aii_opt_i64(br, "status_code") {
+                .Some(code) => if code != 0i64 {
+                    let msg: str = json_str(br, "status_msg") ?? "unknown error"
+                    fail aim_minimax_status_error("MiniMax Images", code, msg)
+                },
+                .None => (),
+            }
+        },
+        .None => (),
+    }
+    let images: Vec<GeneratedImage> = []
+    match json_get(root, "data") {
+        .Some(dv) => if ais_is_object(dv) {
+            match json_get(dv, "image_base64") {
+                .Some(.List { items }) => {
+                    let n: u64 = items.len()
+                    for i: u64 in 0u64..n {
+                        aii_collect_minimax_b64(items.get(i), mut images)?
+                    }
+                }
+                .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => (),
+            }
+            match json_get(dv, "image_urls") {
+                .Some(.List { items }) => {
+                    let n: u64 = items.len()
+                    for i: u64 in 0u64..n {
+                        aii_collect_minimax_url(items.get(i), mut images)?
+                    }
+                }
+                .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => (),
+            }
+        },
+        .None => (),
+    }
+    if images.len() == 0u64 {
+        let failed_count: u64 = match json_get(root, "metadata") {
+            .Some(md) => aii_opt_u64_or_str(md, "failed_count") ?? 0u64,
+            .None => 0u64,
+        }
+        if failed_count > 0u64 {
+            fail ais_content_filter("MiniMax Images blocked images for content safety")
+        }
+        fail ais_invalid_out("MiniMax Images returned no images")
+    }
+    let job_id: Option<str> = ais_opt_nonempty_str(root, "id")
+    ImageResponse {
+        protocol: .Minimax,
+        images,
+        job_id,
+        status: "completed",
+        job_status: .Some(.Completed),
+        usage: .None,
+    }
+}
+
+/// Decodes an image generation response body `resp_body` for `proto`, HTTP `status`, and
+/// `content_type`. Non-2xx statuses are classified via `classify_http_error`.
+/// Handles raw binary `image/*` payloads (already base64-encoded cassette bodies or raw
+/// UTF-8/ASCII bytes), OpenAI/Meta `text/event-stream` responses (including Responses API
+/// hosted `image_generation_call` streams), and all nine JSON wire schemas.
+/// Async/background jobs (`GoogleInteractions`, `Alibaba` tasks) preserve `job_id` and
+/// `status` with empty `images` while pending, running, cancelled, or failed.
+priv fn decode_image_response(
+    proto: ImageProtocol,
+    status: u16,
+    content_type: str,
+    resp_body: str,
+) -> ImageResponse fails { Error } {
+    if status < 200u16 || status >= 300u16 {
+        fail classify_http_error(status, resp_body, .None, .None)
+    }
+    let ct: str = ais_base_media_type(content_type)
+    if ct.starts_with("image/") || (proto == .CloudflareWorkersAi && ct == "application/octet-stream") {
+        return aii_decode_binary_image(proto, ct, resp_body)?
+    }
+    match proto {
+        .OpenAi => {
+            if ct == "text/event-stream" {
+                aii_decode_openai_sse(.OpenAi, resp_body, "OpenAI Images SSE")?
+            } else {
+                aii_decode_data_array(.OpenAi, resp_body, "", "OpenAI Images")?
+            }
+        }
+        .Google => aii_decode_google(resp_body)?,
+        .Xai => aii_decode_data_array(.Xai, resp_body, "", "xAI Images")?,
+        .GoogleInteractions => aii_decode_google_interactions(resp_body)?,
+        .CloudflareWorkersAi => aii_decode_cloudflare(resp_body)?,
+        .Alibaba => aii_decode_alibaba(resp_body)?,
+        .Meta => {
+            if ct == "text/event-stream" {
+                aii_decode_openai_sse(.Meta, resp_body, "Meta Images SSE")?
+            } else {
+                aii_decode_data_array(.Meta, resp_body, "webp", "Meta Images")?
+            }
+        }
+        .Minimax => aii_decode_minimax(resp_body)?,
+        .Zai => aii_decode_data_array(.Zai, resp_body, "", "Z.ai Images")?,
+    }
+}

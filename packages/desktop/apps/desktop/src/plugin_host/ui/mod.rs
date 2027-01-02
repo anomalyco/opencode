@@ -13,6 +13,7 @@ pub(crate) mod nodes;
 mod office_nodes;
 pub(super) mod overlays;
 pub(crate) mod panel_cache;
+pub(crate) mod panel_scroll;
 pub mod panels;
 pub(crate) mod prompt_dialog;
 pub mod slots;

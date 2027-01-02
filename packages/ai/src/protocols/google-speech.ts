@@ -1,8 +1,9 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords } from "../schema/index.js"
-import { type SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
+import { type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { GeminiGenerateContent } from "./utils/gemini-generate-content.js"
 import { SpeechStream } from "./utils/speech-stream.js"
 
@@ -28,7 +29,7 @@ export type GoogleSpeechOptions = {
   }
 } & Record<string, unknown>
 
-export type Request = SpeechRequest<SpeechModel<GoogleSpeechOptions>>
+export type Request = SpeechRequest<Model<"speech", GoogleSpeechOptions>>
 
 // ---------------------------------------------------------------------------
 // 3. Streaming event schema

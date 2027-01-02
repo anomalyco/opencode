@@ -8,7 +8,7 @@ import type { WebSocket } from "../src/index.js"
 import { AI } from "../src/effect.js"
 import { exampleFiles, examplesDir } from "../script/examples.js"
 
-// Runs every example against its cassette and writes `{ [file]: null | error }` as JSON to the path in `argv[2]`.
+// Runs every example against its cassette and writes `{ [file]: { error, value } }` as JSON to the path in `argv[2]`.
 // `examples.test.ts` starts it in a process of its own: providers read their keys through Effect's default
 // `ConfigProvider`, which snapshots `process.env` the first time anything in the process reads config, so the stand-in
 // keys have to be in the environment before any test code runs.
@@ -144,12 +144,14 @@ const connectorFrom = (construct: Socket.WebSocketConstructor["Service"]): WebSo
 // A replay finishes in milliseconds, so one that takes longer has hung; recording live gets no limit.
 const REPLAY_TIMEOUT_MS = 10_000
 
-const results: Record<string, string | null> = {}
+type Result = { readonly error: string | null; readonly value?: unknown }
+
+const results: Record<string, Result> = {}
 for (const file of exampleFiles()) {
   const name = file.replace(/(\.effect)?\.ts$/, "")
   const run = (file.endsWith(".effect.ts") ? runEffect(file, name) : runPromise(file, name)).then(
-    (result) => (result === undefined ? "returned undefined" : null),
-    (error) => (error instanceof Error ? (error.stack ?? error.message) : String(error)),
+    (value): Result => (value === undefined ? { error: "returned undefined" } : { error: null, value }),
+    (error): Result => ({ error: error instanceof Error ? (error.stack ?? error.message) : String(error) }),
   )
   const replaying = process.env.CI || HttpRecorder.hasCassetteSync(`examples/${name}`, { directory: recordings })
   results[file] = replaying ? await withTimeout(run, `${file} did not finish within ${REPLAY_TIMEOUT_MS}ms`) : await run
@@ -158,12 +160,12 @@ await Bun.write(process.argv[2], JSON.stringify(results))
 // A hung example may still hold the event loop open.
 process.exit(0)
 
-function withTimeout(run: Promise<string | null>, message: string) {
+function withTimeout(run: Promise<Result>, message: string) {
   let timer: ReturnType<typeof setTimeout> | undefined
   return Promise.race([
     run,
-    new Promise<string>((resolve) => {
-      timer = setTimeout(() => resolve(message), REPLAY_TIMEOUT_MS)
+    new Promise<Result>((resolve) => {
+      timer = setTimeout(() => resolve({ error: message }), REPLAY_TIMEOUT_MS)
     }),
   ]).finally(() => clearTimeout(timer))
 }

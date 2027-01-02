@@ -15,7 +15,7 @@ export type Spec = GeneratedProviderPackage
  * Legacy `@opencode/ai/providers/*` paths removed from `@opencode/ai` that existing user configs,
  * Copilot routes, and catalogs may still name. Each maps to its replacement generated entrypoint.
  */
-export const aliases: Readonly<Record<string, string>> = {
+const aliases: Readonly<Record<string, string>> = {
   "@opencode/ai/providers/openai-compatible-responses": "@opencode/ai/providers/openai-compatible/responses",
 }
 

@@ -132,6 +132,14 @@ export function ExtensionPage(props: { slug: ExtensionSlug; path?: string }) {
                   </a>
                 )}
               </Show>
+              <Show when={data().firefoxStore}>
+                {(store) => (
+                  <a href={store()} target="_blank" rel="noopener" data-component="site-button">
+                    {i18n.t("site.action.addToFirefox")}
+                    <NewTab />
+                  </a>
+                )}
+              </Show>
               <a
                 href={data().source}
                 target="_blank"
@@ -164,9 +172,11 @@ export function ExtensionPage(props: { slug: ExtensionSlug; path?: string }) {
 
       <ExtensionDownload
         lead={extension().install}
+        note={extension().installNote}
         command={command()}
         commands={data().install.commands}
         store={data().store}
+        firefoxStore={data().firefoxStore}
       />
 
       <MoreFromAnomaly slot="more-from-anomaly" exclude={props.slug} />

@@ -32,6 +32,8 @@ pub use session_view::images::{
     MediaStore, PreparedImage, identity, inline_images, prepare_images, view_image, viewer,
 };
 pub use handles::{PendingHandleEntry, PendingHandlePhase, PendingHandles, attach_handles};
+#[cfg(target_arch = "wasm32")]
+pub use handles::attach_web_files;
 pub use transfer::{attach_path, cancel_upload, poll_uploads, stage_incompatible_audio, upload_clipboard};
 
 /// Active metadata for one in-flight remote upload, scoped to the [`ServerKey`] it started on so

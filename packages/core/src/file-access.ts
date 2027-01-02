@@ -127,17 +127,8 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/FileAccess") {}
 
 /** Expand a leading ~ and normalize Windows shell paths before lexical resolution. */
-export const resolvePath = (directory: string, input: string, home = Global.Path.home) => {
-  const normalized = FSUtil.windowsPath(input)
-  return path.resolve(
-    directory,
-    normalized === "~"
-      ? home
-      : normalized.startsWith("~/") || (process.platform === "win32" && normalized.startsWith("~\\"))
-        ? path.join(home, normalized.slice(2))
-        : normalized,
-  )
-}
+export const resolvePath = (directory: string, input: string, home = Global.Path.home) =>
+  path.resolve(directory, FSUtil.expandHome(FSUtil.windowsPath(input), home))
 
 interface Placed {
   readonly place: Environment.Place
@@ -251,13 +242,15 @@ const layer = Layer.effect(
       } satisfies Placed
     })
 
+    const workersEnabled = flags.enabled("devices")
+
     const locate = Effect.fn("FileAccess.locate")(function* (text: string, base?: Environment.Place) {
-      const enabled = yield* flags.enabled("machines")
+      const enabled = yield* workersEnabled
       return (yield* place(text, base, enabled, yield* currentWorkingDirectory)).place
     })
 
     const resolve = Effect.fn("FileAccess.resolve")(function* (input: ResolveInput) {
-      const enabled = yield* flags.enabled("machines")
+      const enabled = yield* workersEnabled
       const workingDirectory = yield* currentWorkingDirectory
       const located = yield* place(input.path, input.base, enabled, workingDirectory)
       // A machine path is another machine's absolute path: it is never internal to this Location and never this server's.

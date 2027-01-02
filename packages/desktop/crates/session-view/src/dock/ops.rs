@@ -26,6 +26,7 @@ pub(super) trait DockOps: 'static {
     fn dock_parent(&self, id: &str) -> Option<String>;
     fn dock_session_label(&self, id: &str) -> Option<String>;
     fn dock_auto_accept(&self, session: &str) -> bool;
+    fn dock_permission_failed(&self, id: &str) -> bool;
     fn dock_reply_permission(&mut self, id: &str, decision: &str);
     fn dock_submit_form(&mut self, id: &str);
     fn dock_dismiss_form(&mut self, id: &str);
@@ -64,9 +65,8 @@ impl<S: DockHost> DockOps for S {
     fn dock_session_label(&self, id: &str) -> Option<String> {
         <S as DockHost>::dock_session_label(self, id)
     }
-    fn dock_auto_accept(&self, session: &str) -> bool {
-        <S as DockHost>::dock_auto_accept(self, session)
-    }
+    fn dock_auto_accept(&self, session: &str) -> bool { <S as DockHost>::dock_auto_accept(self, session) }
+    fn dock_permission_failed(&self, id: &str) -> bool { <S as DockHost>::dock_permission_failed(self, id) }
     fn dock_reply_permission(&mut self, id: &str, decision: &str) {
         <S as DockHost>::dock_reply_permission(self, id, decision);
     }
@@ -150,7 +150,7 @@ pub(super) fn morph(s: &mut dyn DockOps, tx: &mut Tx) {
     tx.follow_edge();
     if shown(s).is_none() {
         s.dock().clear_rendered();
-        if s.dock_refocus() {
+        if s.dock_refocus() && focus_left_in_dock(tx) {
             s.composer_edit_mut().focused = true;
         }
     } else {
@@ -167,6 +167,16 @@ pub(super) fn morph(s: &mut dyn DockOps, tx: &mut Tx) {
             focus_active_dock(s, false, tx);
         }
     }
+}
+
+/// The composer takes the keyboard back only from the closing dock (or from nowhere). A request
+/// resolved elsewhere (another client, a stopped turn) must not pull typing out of a terminal or
+/// any other field the user moved to while it waited.
+fn focus_left_in_dock(tx: &Tx) -> bool {
+    let focused = question::effective_focus(tx);
+    question::focus_in_dock(focused)
+        || focused.is_some_and(|k| k.starts_with("perm"))
+        || tx.focus_within("composer")
 }
 
 fn perm_sync_next(s: &dyn DockOps) -> Option<QueueState> {
@@ -201,7 +211,7 @@ fn perm_sync_next(s: &dyn DockOps) -> Option<QueueState> {
     let mut matched_pinned = false;
     let mut first: Option<String> = None;
     s.visit_dock_pending(session, &mut |p| {
-        if !matches!(p, Pending::Permission { session: req_session, required, .. } if *required || !s.dock_auto_accept(req_session))
+        if !matches!(p, Pending::Permission { id: req_id, session: req_session, required, .. } if *required || !s.dock_auto_accept(req_session) || s.dock_permission_failed(req_id))
             || !perm_in_scope(s, &mut child, p.session(), session)
         {
             return ControlFlow::Continue(());
@@ -298,7 +308,7 @@ fn perm_scan_active(s: &dyn DockOps, id: &str) -> Option<(usize, usize)> {
                 session,
                 required,
                 ..
-            } if (*required || !s.dock_auto_accept(session))
+            } if (*required || !s.dock_auto_accept(session) || s.dock_permission_failed(req_id))
                 && perm_in_scope(s, &mut child, session, id) =>
             {
                 total += 1;
@@ -377,6 +387,17 @@ pub(super) fn perm_matches_bound(s: &dyn DockOps, bound: &BoundRequest) -> bool 
     let mut matched = false;
     perm_with_active(s, &mut |p, _| {
         matched = p.id() == bound.id && p.session() == bound.session;
+    });
+    matched
+}
+
+#[inline(never)]
+pub(super) fn perm_matches_session_bound(s: &dyn DockOps, bound: &BoundRequest) -> bool {
+    if !bound_matches_context(bound, s) { return false; }
+    let mut matched = false;
+    s.visit_dock_pending(&bound.session, &mut |p| {
+        matched = matches!(p, Pending::Permission { .. }) && p.id() == bound.id && p.session() == bound.session;
+        if matched { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     });
     matched
 }

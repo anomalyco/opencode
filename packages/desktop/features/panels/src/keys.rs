@@ -238,6 +238,7 @@ pub fn poll_panels_deferred(
                                     &panels,
                                 );
                             }
+                            crate::state::promote_empty_split_panes(host.side_mut(), &sid, true);
                             if let Some(left) = left {
                                 changed |= shut_side_region_left_empty(host, &sid, left, tx);
                             }
@@ -470,7 +471,9 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
 
     // 1. Toggle side region: ⌥⌘B or Desktop's ⇧⌘R (`review.toggle`).
     if Bind::SideToggle.matches_tx(ev, tx) {
-        toggle_side_region(host, tx);
+        if !host.toggle_panel_layout(false, tx) {
+            toggle_side_region(host, tx);
+        }
         return true;
     }
 
@@ -646,6 +649,8 @@ fn prune_stale_transient(
         tab_state.preview = None;
         changed = true;
     }
+
+    changed |= crate::tabs::rebalance_split_pane(tabs);
 
     changed
 }

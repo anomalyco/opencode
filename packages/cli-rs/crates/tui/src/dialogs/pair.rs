@@ -1,5 +1,7 @@
 //! Pair a device with the active server.
 
+use std::net::Ipv4Addr;
+
 use opencode_api::generated::{PairingCode, ServerInfo};
 use opencode_tui_ui::dialog::{DialogCx, layout};
 use opencode_tui_ui::keymap::Slash;
@@ -40,13 +42,24 @@ type Loaded = Rc<RefCell<Option<Result<Pairing, String>>>>;
 type Shown = Rc<RefCell<Option<(Weak<DialogCx>, View)>>>;
 
 pub struct Pairing {
+    pub code: String,
     pub links: Vec<String>,
+    pub qr_payload: Option<String>,
     pub localhost: Option<String>,
     pub minutes: i64,
     pub loopback: bool,
+    pub devices: bool,
+}
+
+fn is_loopback(hostname: &str) -> bool {
+    let normalized = hostname.strip_suffix('.').unwrap_or(hostname);
+    matches!(normalized, "localhost" | "::1" | "[::1]")
+        || normalized.ends_with(".localhost")
+        || normalized.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 pub fn pairing(server: &ServerInfo, pairing: &PairingCode) -> Pairing {
+    let devices = pairing.id.is_some();
     let link = |base: &url::Url| {
         opencode_api::js::join_url(base, &format!("/auth/connect/{}", pairing.code))
             .map(String::from)
@@ -59,11 +72,26 @@ pub fn pairing(server: &ServerInfo, pairing: &PairingCode) -> Pairing {
         .and_then(|url| opencode_api::js::parse_url(url).ok())
         .and_then(|mut local| opencode_api::js::set_host(&mut local, Some("localhost")).ok().map(|()| local))
         .map(|local| link(&local));
+    let links: Vec<String> = urls.iter().map(link).collect();
+    let qr_payload = if devices {
+        let remote: Vec<&String> = server
+            .urls
+            .iter()
+            .filter(|url| !opencode_api::js::parse_url(url).is_ok_and(|url| is_loopback(url.host_str().unwrap_or(""))))
+            .collect();
+        let qr_urls: Vec<&String> = if remote.is_empty() { server.urls.iter().collect() } else { remote };
+        (!qr_urls.is_empty()).then(|| serde_json::json!({ "code": pairing.code, "urls": qr_urls }).to_string())
+    } else {
+        links.first().cloned()
+    };
     Pairing {
-        links: urls.iter().map(link).collect(),
+        code: pairing.code.clone(),
+        links,
+        qr_payload,
         localhost,
         minutes: (pairing.expires_in as f64 / 60.0).round() as i64,
         loopback: urls.iter().any(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))),
+        devices,
     }
 }
 
@@ -126,7 +154,9 @@ fn content(cx: &DialogCx, value: &Pairing) -> View {
             .fg(theme.text.muted)
             .wrap(WrapMode::Word),
     );
-    if let Some(url) = &value.localhost {
+    if !value.devices
+        && let Some(url) = &value.localhost
+    {
         side.add(&View::new(app).child(&Text::new(app, "This device").fg(theme.text.muted)).child(&link(url)));
     }
     let links = View::new(app).child(&Text::new(app, "Links").fg(theme.text.muted));
@@ -134,7 +164,7 @@ fn content(cx: &DialogCx, value: &Pairing) -> View {
         links.add(&link(url));
     }
     side.add(&links);
-    if value.loopback {
+    if !value.devices && value.loopback {
         side.add(
             &Text::new(app, "Run `opencode service set hostname 0.0.0.0` to access the service remotely.")
                 .fg(theme.text.muted)
@@ -142,14 +172,17 @@ fn content(cx: &DialogCx, value: &Pairing) -> View {
         );
     }
 
-    let code = View::new(app).shrink(0.0);
+    let code = View::new(app).shrink(0.0).gap(1);
     if horizontal {
         code.grow(1.0).align_items(Align::End);
     } else {
         code.width(Length::Percent(100.0)).align_items(Align::Center);
     }
-    if let Some(url) = value.links.first() {
-        code.add(&Text::new(app, opencode_tui_ui::qr::render_unicode_compact(url, 1)).fg(theme.text.base));
+    if let Some(payload) = &value.qr_payload {
+        code.add(&Text::new(app, opencode_tui_ui::qr::render_unicode_compact(payload, 1)).fg(theme.text.base));
+    }
+    if value.devices {
+        code.add(&Text::new(app, value.code.clone()).fg(theme.text.base).bold());
     }
 
     let row = View::new(app).gap(2).child(&side).child(&code);
@@ -166,4 +199,57 @@ fn content(cx: &DialogCx, value: &Pairing) -> View {
     scroll.add(&row);
     cx.keep_scroll(&scroll);
     View::new(app).child(&scroll)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_pairing_uses_reachable_urls_or_loopback_fallback() {
+        let code = serde_json::from_value(serde_json::json!({
+            "id": "pair_1",
+            "code": "ABEiM0RVZneImaq7zN3u_w",
+            "expires_in": 300,
+        }))
+        .unwrap();
+
+        let loopback_only = serde_json::from_value(serde_json::json!({
+            "version": "1",
+            "pid": 1,
+            "urls": ["http://127.0.0.1:4096"],
+            "paths": { "tmp": "/tmp" },
+        }))
+        .unwrap();
+        let loopback = pairing(&loopback_only, &code);
+        assert!(loopback.devices);
+        assert_eq!(loopback.code, "ABEiM0RVZneImaq7zN3u_w");
+        assert_eq!(
+            loopback.qr_payload.as_deref(),
+            Some(r#"{"code":"ABEiM0RVZneImaq7zN3u_w","urls":["http://127.0.0.1:4096"]}"#)
+        );
+
+        let mixed = serde_json::from_value(serde_json::json!({
+            "version": "1",
+            "pid": 1,
+            "urls": ["http://127.0.0.1:4096", "http://192.168.1.20:4096"],
+            "paths": { "tmp": "/tmp" },
+        }))
+        .unwrap();
+        let lan = pairing(&mixed, &code);
+        assert!(lan.devices);
+        assert_eq!(
+            lan.qr_payload.as_deref(),
+            Some(r#"{"code":"ABEiM0RVZneImaq7zN3u_w","urls":["http://192.168.1.20:4096"]}"#)
+        );
+
+        let legacy_code = serde_json::from_value(serde_json::json!({
+            "code": "ABEiM0RVZneImaq7zN3u_w",
+            "expires_in": 300,
+        }))
+        .unwrap();
+        let legacy = pairing(&loopback_only, &legacy_code);
+        assert!(!legacy.devices);
+        assert_eq!(legacy.qr_payload.as_deref(), Some("http://127.0.0.1:4096/auth/connect/ABEiM0RVZneImaq7zN3u_w"));
+    }
 }

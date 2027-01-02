@@ -1,7 +1,7 @@
 import { Cause, Clock, Context, Duration, Effect, Layer, Option, Result, Schedule, Schema, Semaphore } from "effect"
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { ConfigProvider } from "@opencode/schema/config/provider"
-import { MaxTokensField, MediaInput } from "@opencode/schema/model-compatibility"
+import { MaxTokensField, MediaInput, ToolUpdate } from "@opencode/schema/model-compatibility"
 import { ModelsDev } from "@opencode/schema/models-dev"
 import { Money } from "@opencode/schema/money"
 import { FreeformFormat } from "@opencode/schema/tool"
@@ -76,10 +76,17 @@ const SourceReasoning = ConfigProvider.Reasoning.mapMembers(
 // entry this version doesn't understand is skipped instead of failing the model.
 const SourceApi = Schema.Struct({
   base_url: Schema.optional(Schema.String),
+  path: Schema.optional(Schema.String),
   capabilities: Schema.optional(
     Schema.Struct({
       // Format names this version doesn't know are skipped when the route is built.
-      tools: Schema.optional(Schema.Struct({ freeform: Schema.optional(Schema.Array(Schema.String)) })),
+      tools: Schema.optional(
+        Schema.Struct({
+          freeform: Schema.optional(Schema.Array(Schema.String)),
+          // Unknown strings and legacy boolean forms are ignored when building the route.
+          updates: Schema.optional(Schema.Unknown),
+        }),
+      ),
       reasoning: Schema.optional(SourceReasoning),
       // Mid-conversation changes the API takes without breaking the prompt cache.
       effort_updates: Schema.optional(Schema.Boolean),
@@ -169,6 +176,7 @@ const decodeContext = Schema.decodeUnknownOption(ContextCondition)
 const decodeMaxTokensField = Schema.decodeUnknownOption(MaxTokensField)
 const decodeMediaInput = Schema.decodeUnknownOption(MediaInput)
 const knownFreeformFormat = Schema.is(FreeformFormat)
+const knownToolUpdate = Schema.is(ToolUpdate)
 const decodeStatus = Schema.decodeUnknownOption(Schema.Literals(["alpha", "beta", "deprecated"]))
 
 /** A realtime model that answers in speech and calls tools, by the API it speaks (`live`, `realtime`…). */
@@ -223,6 +231,7 @@ type Route = {
   readonly package?: string
   readonly freeform?: Model.Capabilities["freeform"]
   readonly baseURL?: string
+  readonly path?: string
   readonly compatibility?: Model.Compatibility
 }
 
@@ -458,6 +467,7 @@ function route(
         protocol: "transcriptions",
         package: opencodeai,
         ...(api.base_url ? { baseURL: api.base_url } : {}),
+        ...(BUILDS_OWN_URL.has(opencodeai) || !api.path ? {} : { path: api.path }),
       }
     const [, chatApi, chatOpencodeai] =
       apis.find(([protocol, , opencodeai]) => protocol === "chat-completions" && opencodeai) ?? []
@@ -467,6 +477,7 @@ function route(
       protocol: "chat-completions",
       package: chatOpencodeai,
       ...(BUILDS_OWN_URL.has(chatOpencodeai) || !chatApi.base_url ? {} : { baseURL: chatApi.base_url }),
+      ...(BUILDS_OWN_URL.has(chatOpencodeai) || !chatApi.path ? {} : { path: chatApi.path }),
       ...(compatibility ? { compatibility } : {}),
     }
   }
@@ -499,6 +510,7 @@ function route(
     freeform: api.capabilities?.tools?.freeform?.filter(knownFreeformFormat),
     // An empty base_url is how models.dev says it has no URL for the API.
     ...(BUILDS_OWN_URL.has(packageName) || !api.base_url ? {} : { baseURL: api.base_url }),
+    ...(BUILDS_OWN_URL.has(packageName) || !api.path ? {} : { path: api.path }),
     ...(compatibility ? { compatibility } : {}),
   }
 }
@@ -506,6 +518,8 @@ function route(
 function routeCompatibility(api: SourceApi): Route["compatibility"] {
   const maxTokensField = Option.getOrUndefined(decodeMaxTokensField(api.compatibility?.max_tokens_field))
   const mediaInput = Option.getOrUndefined(decodeMediaInput(api.compatibility?.media_input))
+  const rawToolUpdates = api.capabilities?.tools?.updates
+  const supportsToolUpdates = Array.isArray(rawToolUpdates) ? [...new Set(rawToolUpdates.filter(knownToolUpdate))] : []
   const compatibility = {
     ...(api.compatibility?.reasoning_field ? { reasoningField: api.compatibility.reasoning_field } : {}),
     ...(maxTokensField ? { maxTokensField } : {}),
@@ -514,6 +528,7 @@ function routeCompatibility(api: SourceApi): Route["compatibility"] {
     // model-wide flag isn't read: it can describe another API, such as Chat Completions developer messages.
     ...(api.capabilities?.effort_updates === true ? { supportsEffortUpdates: true } : {}),
     ...(api.capabilities?.system_updates === true ? { supportsSystemUpdates: true } : {}),
+    ...(supportsToolUpdates.length > 0 ? { supportsToolUpdates } : {}),
   }
   return Object.keys(compatibility).length > 0 ? compatibility : undefined
 }
@@ -536,11 +551,11 @@ const COMPATIBLE = new Set(["@opencode/ai/providers/openai-compatible", "@openco
 const zero = Money.USDPerMillionTokens.zero
 
 // Only per-token text prices are kept: per-image, per-second and similar prices have
-// no place in opencode's cost yet. Context overrides become tiers; other conditions
-// (service tier, time of day…) are left out.
+// no place in opencode's cost yet, so models without them stay unpriced. Context
+// overrides become tiers; other conditions (service tier, time of day…) are left out.
 function cost(input: SourceCost | undefined): Model.Info["cost"] {
   const text = perTokenText(input)
-  if (!text) return [{ input: zero, output: zero, cache: { read: zero, write: zero } }]
+  if (!text) return []
   const textInput = text.input
   const textOutput = text.output
   const base = {
@@ -635,7 +650,10 @@ function modeCost(
   dateCosts?: DateCost[],
 ): Priced {
   const [baseDefault, ...baseTiers] = base
-  if (mode.cost) return { cost: [cost(mode.cost)[0], ...baseTiers] }
+  if (mode.cost) {
+    const first = cost(mode.cost)[0]
+    return { cost: first ? [first, ...baseTiers] : [] }
+  }
   if (!baseDefault) return { cost: base }
   const tier = mode.service_tier ?? name
   // A tier's multiplier may only hold for some dates (an introductory price); the one for today is used.
@@ -733,7 +751,7 @@ function tierPrices(source: SourceCost | undefined, base: Model.Info["cost"][num
       (!base.tier || (context?.gt ?? context?.gte) === base.tier.size)
     )
   }
-  // The base is free when its prices aren't per token, and so is every tier.
+  // Non-token prices are left unpriced, so keep the base entry as is.
   const text = perTokenText(source)
   if (!text) return base
   const input = text.input.overrides?.find((override) => matches(override.when))
@@ -840,6 +858,7 @@ function modelInfo(
     ...(source.route.baseURL !== undefined && source.route.baseURL !== provider.baseURL
       ? { baseURL: source.route.baseURL }
       : {}),
+    ...(source.route.path !== undefined ? { path: source.route.path } : {}),
     ...(source.route.package && COMPATIBLE.has(source.route.package) ? { provider: providerID } : {}),
     ...input.request?.settings,
   }
@@ -933,19 +952,33 @@ const defaultSource = "https://models.opencode.ai"
 // The experimental v2 API, limited to the model types opencode keeps, with the hidden OpenAI subscription lists included.
 export const catalogPath = `/experimental/v2.0/api.json?type=${TYPES.join(",")}&include=${OPENAI_SUBSCRIPTIONS.join(",")}`
 
+// Memoized per snapshot and flag pair so cross-Location WeakMap caches keep reference identity.
+const views = new WeakMap<readonly Snapshot[], Map<number, readonly Snapshot[]>>()
+
 /**
  * One cached catalog serves every view: with `speeds`, a provider's models are the list that offers its service tiers
  * as speeds of a model; without `promotions`, no model says it is on offer.
  */
-export const view = (snapshots: readonly Snapshot[], speeds: boolean, promotions = false): readonly Snapshot[] =>
-  snapshots.map(({ speeds: models, ...snapshot }) => {
+export const view = (snapshots: readonly Snapshot[], speeds: boolean, promotions = false): readonly Snapshot[] => {
+  const key = (speeds ? 1 : 0) | (promotions ? 2 : 0)
+  const entries = views.get(snapshots) ?? new Map<number, readonly Snapshot[]>()
+  const cached = entries.get(key)
+  if (cached) return cached
+  const result = snapshots.map(({ speeds: models, ...snapshot }) => {
     const listed = speeds && models ? models : snapshot.models
 
     return {
       ...snapshot,
-      models: promotions ? listed : listed.map((model) => (model.experimental?.promotion ? unpromoted(model) : model)),
+      models:
+        promotions || !listed.some((model) => model.experimental?.promotion)
+          ? listed
+          : listed.map((model) => (model.experimental?.promotion ? unpromoted(model) : model)),
     }
   })
+  entries.set(key, result)
+  views.set(snapshots, entries)
+  return result
+}
 
 const unpromoted = (model: Model.Info): Model.Info => {
   const experimental = promoted(model.experimental, undefined)
@@ -1058,9 +1091,10 @@ const bundledSnapshot = Effect.suspend(() => {
 
 // Versioned so an entry cached for another catalog query or format is never read: v1 was the v1 API, v2 had no
 // realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies, v5 had no speeds, v6 no promotions,
-// v7 only stored subscription model IDs, v8 omitted declared effort defaults, v9 omitted API-specific efforts.
+// v7 only stored subscription model IDs, v8 omitted declared effort defaults, v9 omitted API-specific efforts,
+// v10 stored zero cost instead of an empty list for models without per-token text pricing.
 const cacheKey = (source: string) =>
-  source === defaultSource ? "models-dev:v10:catalog" : `models-dev:v10:catalog:${Hash.fast(source)}`
+  source === defaultSource ? "models-dev:v11:catalog" : `models-dev:v11:catalog:${Hash.fast(source)}`
 
 export const bodyDigest = (text: string) => Hash.sha256(text)
 
@@ -1101,8 +1135,8 @@ export const layer = (options?: Options) =>
 
       // Free the multi-MB rows cached under earlier keys.
       yield* Effect.forEach(
-        ["", "v2:", "v3:", "v4:", "v5:", "v6:", "v7:", "v8:", "v9:"].map((version) =>
-          key.replace("models-dev:v10:", `models-dev:${version}`),
+        ["", "v2:", "v3:", "v4:", "v5:", "v6:", "v7:", "v8:", "v9:", "v10:"].map((version) =>
+          key.replace("models-dev:v11:", `models-dev:${version}`),
         ),
         (old) => Effect.andThen(kv.remove(old), kv.remove(`${old}:meta`)),
         { discard: true },

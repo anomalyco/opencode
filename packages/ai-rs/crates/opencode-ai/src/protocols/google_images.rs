@@ -14,33 +14,17 @@ use crate::media::protocol::{
     DecodeContext, ImageRouteProtocol, MediaBody, MediaIdentity, MediaMode, MediaProtocolKind,
     decoded_asset, inline_required, modality_usage, ref_id, total_tokens,
 };
-use crate::protocols::shared::subtract_tokens;
+use crate::protocols::shared::{is_gemini_content_filtered, is_http_url, subtract_tokens};
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 const ROUTE: MediaIdentity = MediaIdentity::new("google-images", "Google Images", "google");
 
-const CONTENT_FILTER_REASONS: &[&str] = &[
-    "IMAGE_SAFETY",
-    "RECITATION",
-    "SAFETY",
-    "BLOCKLIST",
-    "PROHIBITED_CONTENT",
-    "SPII",
-    "MODEL_ARMOR",
-    "IMAGE_PROHIBITED_CONTENT",
-    "IMAGE_RECITATION",
-    "LANGUAGE",
-];
-
-pub(crate) fn is_gemini_content_filtered(reason: &str) -> bool {
-    CONTENT_FILTER_REASONS.contains(&reason)
-}
-
 /// Typed provider-native `generationConfig` options for Google Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleImageOptions {
     /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -53,7 +37,32 @@ pub struct GoogleImageOptions {
     pub include_thoughts: Option<bool>,
 }
 
-impl From<GoogleImageOptions> for NativeOptions {
+impl GoogleImageOptions {
+    /// Create a new `GoogleImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: i64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set thinking level.
+    pub fn thinking_level(mut self, thinking_level: impl Into<String>) -> Self {
+        self.thinking_level = Some(thinking_level.into());
+        self
+    }
+
+    /// Set include thoughts.
+    pub fn include_thoughts(mut self, include_thoughts: bool) -> Self {
+        self.include_thoughts = Some(include_thoughts);
+        self
+    }
+}
+
+impl From<GoogleImageOptions> for NativeMap {
     fn from(options: GoogleImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -71,7 +80,7 @@ pub fn api() -> Api {
 fn gemini_media_part(asset: &MediaAsset) -> Result<Value> {
     let file_uri = if asset.kind() == MediaKind::Video
         && let MediaSource::Url { url } = &asset.source
-        && (url.starts_with("http://") || url.starts_with("https://"))
+        && is_http_url(url)
     {
         Some(url.as_str())
     } else {
@@ -121,12 +130,12 @@ fn build_generation_config(request: &ImageRequest) -> Map<String, Value> {
     }
 
     let mut thinking_config = Map::new();
-    if let Some(level) = request.native.get("thinkingLevel")
+    if let Some(level) = request.native_raw.get("thinkingLevel")
         && !level.is_null()
     {
         thinking_config.insert("thinkingLevel".into(), level.clone());
     }
-    if let Some(inc) = request.native.get("includeThoughts")
+    if let Some(inc) = request.native_raw.get("includeThoughts")
         && !inc.is_null()
     {
         thinking_config.insert("includeThoughts".into(), inc.clone());
@@ -136,7 +145,7 @@ fn build_generation_config(request: &ImageRequest) -> Map<String, Value> {
     }
 
     let mut rest = Map::new();
-    for (k, v) in &request.native {
+    for (k, v) in &request.native_raw {
         if matches!(k.as_str(), "thinkingLevel" | "includeThoughts") {
             continue;
         }
@@ -187,9 +196,7 @@ impl ImageRouteProtocol for GoogleImagesProtocol {
             "generationConfig".into(),
             Value::Object(build_generation_config(request)),
         );
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 

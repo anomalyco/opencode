@@ -1,5 +1,4 @@
 import { describe, expect } from "bun:test"
-import { CodeMode } from "@opencode/codemode"
 import { Agent } from "@opencode/core/agent"
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { CodeModeJob } from "@opencode/core/codemode/job"
@@ -13,6 +12,7 @@ import type { Permission } from "@opencode/core/permission"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
+import { makeCancel } from "@opencode/core/session/runner/step"
 import { Tool } from "@opencode/core/tool"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -58,6 +58,10 @@ const script = (ms: number) => () =>
     Effect.as<Tool.NormalizedResult>({ content: [{ type: "text", text: "done" }], output: "done", metadata: {} }),
   )
 
+// Like the shell tool, ends on the call's `cancel` instead of being interrupted.
+const stoppable = (ctx: Tool.Context) =>
+  Effect.raceFirst(script(600)(), ctx.cancel!.pipe(Effect.andThen(Effect.fail(new Tool.Error({ message: "stopped" })))))
+
 const harness = Effect.gen(function* () {
   const jobs = yield* Job.Service
   const notices: Array<{ text: string; metadata?: Record<string, unknown> }> = []
@@ -94,20 +98,15 @@ const harness = Effect.gen(function* () {
 })
 
 describe("execute timeout and background", () => {
-  it.effect("has only code without full_codemode", () =>
+  it.effect("exposes timeout and background with and without full_codemode", () =>
     Effect.sync(() => {
-      expect(tool(false).input).toBe(CodeMode.Input)
-      expect(Object.keys(tool(false).input.fields)).toEqual(["code"])
-      expect(tool(false).description).not.toContain("background")
-      expect(() =>
-        Schema.decodeUnknownSync(tool(false).input, { onExcessProperty: "error" })({ code: "1", background: true }),
-      ).toThrow()
-    }),
-  )
-
-  it.effect("adds timeout and background with full_codemode", () =>
-    Effect.sync(() => {
-      expect(Object.keys(tool(true).input.fields)).toEqual(["code", "timeout", "background"])
+      for (const full of [false, true]) {
+        expect(tool(full).input).toBe(CodeModeTool.FullInput)
+        expect(Object.keys(tool(full).input.fields)).toEqual(["code", "timeout", "background"])
+        expect(tool(full).description).toContain("Don't poll, sleep, or run it again.")
+      }
+      expect(tool(false).description).not.toContain("// @input:")
+      expect(tool(true).description).toContain("// @input:")
       expect(Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 3000, background: true })).toEqual({
         code: "1",
         timeout: 3000,
@@ -115,7 +114,6 @@ describe("execute timeout and background", () => {
       })
       expect(() => Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 0 })).toThrow()
       expect(() => Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 1.5 })).toThrow()
-      expect(tool(true).description).toContain("Don't poll, sleep, or run it again.")
     }),
   )
 
@@ -128,12 +126,122 @@ describe("execute timeout and background", () => {
       expect(fiber.pollUnsafe()).toBeUndefined()
       yield* TestClock.adjust("1 millis")
       const result = yield* Fiber.join(fiber)
+      const jobID = String(result.metadata?.jobID)
       expect(result.metadata?.jobID).toBeDefined()
-      expect((yield* h.jobs.get(String(result.metadata?.jobID)))?.status).toBe("running")
+      expect(result.content).toEqual([
+        {
+          type: "text",
+          text: `Script ${jobID} is still running after 0.15 seconds and moved to the background. You'll be notified when it finishes. Don't poll, sleep, or run it again.`,
+        },
+      ])
+      expect((yield* h.jobs.get(jobID))?.status).toBe("running")
       yield* TestClock.adjust("600 millis")
       yield* Deferred.await(h.notified)
-      expect(h.notices[0]?.metadata).toMatchObject({ jobID: result.metadata?.jobID, state: "completed" })
+      expect(h.notices[0]?.metadata).toMatchObject({ jobID, state: "completed" })
       expect(h.notices[0]?.text).toContain("done")
+    }),
+  )
+
+  it.effect("caps foreground timeout at 10 minutes while preserving smaller values and the default", () =>
+    Effect.gen(function* () {
+      expect(CodeModeTool.DEFAULT_TIMEOUT_MS).toBe(120_000)
+      expect(CodeModeTool.MAX_TIMEOUT_MS).toBe(600_000)
+      expect(Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 1_800_000 })).toEqual({
+        code: "1",
+        timeout: 1_800_000,
+      })
+      for (const item of [
+        { id: "ses_fg_default", options: undefined, expected: 120_000, label: "2 minutes" },
+        { id: "ses_fg_under", options: { timeout: 300_000 }, expected: 300_000, label: "5 minutes" },
+        { id: "ses_fg_cap", options: { timeout: 1_800_000 }, expected: 600_000, label: "10 minutes" },
+      ]) {
+        const h = yield* harness
+        const fiber = yield* h
+          .run(context(item.id), script(item.expected + 60_000), item.options)
+          .pipe(Effect.forkChild)
+        yield* Deferred.await(h.blocking)
+        yield* TestClock.adjust(`${item.expected - 1} millis`)
+        expect(fiber.pollUnsafe()).toBeUndefined()
+        yield* TestClock.adjust("1 millis")
+        const result = yield* Fiber.join(fiber)
+        const jobID = String(result.metadata?.jobID)
+        expect(result.content).toEqual([
+          {
+            type: "text",
+            text: `Script ${jobID} is still running after ${item.label} and moved to the background. You'll be notified when it finishes. Don't poll, sleep, or run it again.`,
+          },
+        ])
+        expect((yield* h.jobs.get(jobID))?.status).toBe("running")
+        yield* TestClock.adjust("60000 millis")
+        yield* Deferred.await(h.notified)
+        expect(h.notices[0]?.metadata).toMatchObject({ jobID, state: "completed" })
+      }
+    }),
+  )
+
+  it.effect("a foreground script moved to the background before its timeout does not report a timeout", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const sessionID = Session.ID.make("ses_manual_bg")
+      const fiber = yield* h.run(context(sessionID), script(600)).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(h.blocking)
+      const moved = yield* h.jobs.backgroundAll({ sessionID })
+      const result = yield* Fiber.join(fiber)
+      const jobID = String(result.metadata?.jobID)
+      expect(moved.map((job) => job.id)).toEqual([jobID])
+      expect(result.content).toEqual([
+        {
+          type: "text",
+          text: `Script ${jobID} was moved to the background. You'll be notified when it finishes. Don't poll, sleep, or run it again.`,
+        },
+      ])
+      expect((yield* h.jobs.get(jobID))?.status).toBe("running")
+      yield* TestClock.adjust("600 millis")
+      yield* Deferred.await(h.notified)
+      expect(h.notices[0]?.metadata).toMatchObject({ jobID, state: "completed" })
+    }),
+  )
+
+  it.effect("a stop of the calling step ends a foreground script", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const cancel = makeCancel()
+      const fiber = yield* h
+        .run({ ...context("ses_stop_fg"), cancel: cancel.effect }, stoppable)
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(h.blocking)
+      expect(cancel.trigger()).toBe(true)
+      expect((yield* Fiber.join(fiber).pipe(Effect.flip)).message).toBe("stopped")
+    }),
+  )
+
+  it.effect("a stop of the calling step does not reach a script started in the background", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const cancel = makeCancel()
+      yield* h.run({ ...context("ses_stop_bg"), cancel: cancel.effect }, stoppable, { background: true })
+      yield* TestClock.adjust("150 millis")
+      expect(cancel.trigger()).toBe(false)
+      yield* TestClock.adjust("600 millis")
+      yield* Deferred.await(h.notified)
+      expect(h.notices.map((notice) => notice.metadata?.state)).toEqual(["completed"])
+    }),
+  )
+
+  it.effect("a stop of the calling step does not reach a script its timeout moved to the background", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const cancel = makeCancel()
+      const fiber = yield* h
+        .run({ ...context("ses_stop_moved"), cancel: cancel.effect }, stoppable, { timeout: 150 })
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(h.blocking)
+      yield* TestClock.adjust("150 millis")
+      yield* Fiber.join(fiber)
+      expect(cancel.trigger()).toBe(false)
+      yield* TestClock.adjust("600 millis")
+      yield* Deferred.await(h.notified)
+      expect(h.notices.map((notice) => notice.metadata?.state)).toEqual(["completed"])
     }),
   )
 
@@ -165,7 +273,14 @@ describe("execute timeout and background", () => {
     Effect.gen(function* () {
       const h = yield* harness
       const result = yield* h.run(context("ses_bg_timeout"), script(300), { background: true, timeout: 50 })
-      expect((yield* h.jobs.get(String(result.metadata?.jobID)))?.status).toBe("running")
+      const jobID = String(result.metadata?.jobID)
+      expect(result.content).toEqual([
+        {
+          type: "text",
+          text: `Script ${jobID} started in the background. You'll be notified when it finishes. Don't poll, sleep, or run it again.`,
+        },
+      ])
+      expect((yield* h.jobs.get(jobID))?.status).toBe("running")
       // A quietly cancelled script sends no notice and leaves no outbox row.
       const cancelled = yield* h.run(context("ses_bg_timeout"), script(60_000), { background: true })
       yield* h.jobs.cancel(String(cancelled.metadata?.jobID), { quiet: true })

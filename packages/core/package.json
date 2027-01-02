@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "version": "2.6.7",
+  "version": "2.7.0",
   "name": "@opencode/core",
   "type": "module",
   "license": "MIT",
@@ -31,6 +31,8 @@
   },
   "exports": {
     "./integration/access": null,
+    "./device": "./src/device/index.ts",
+    "./machine/p2p": "./src/machine/p2p.ts",
     "./*": "./src/*.ts"
   },
   "imports": {
@@ -105,13 +107,6 @@
     "@anomaly/tear": "catalog:",
     "@anthropic-ai/claude-agent-sdk": "0.3.301",
     "@hona/strobe": "catalog:",
-    "@number0/iroh-darwin-arm64": "1.2.0",
-    "@number0/iroh-linux-arm64-gnu": "1.2.0",
-    "@number0/iroh-linux-arm64-musl": "1.2.0",
-    "@number0/iroh-linux-x64-gnu": "1.2.0",
-    "@number0/iroh-linux-x64-musl": "1.2.0",
-    "@number0/iroh-win32-arm64-msvc": "1.2.0",
-    "@number0/iroh-win32-x64-msvc": "1.2.0",
     "@opencode/http-recorder": "workspace:*",
     "@parcel/watcher-darwin-arm64": "2.5.1",
     "@parcel/watcher-darwin-x64": "2.5.1",
@@ -145,7 +140,6 @@
     "@opencode/ai": "workspace:*",
     "@opencode/codemode": "workspace:*",
     "@opencode/plugin": "workspace:*",
-    "@opencode/plugin-browser": "workspace:*",
     "@opencode/schema": "workspace:*",
     "@opencode/util": "workspace:*",
     "@parcel/watcher": "2.5.1",
@@ -158,7 +152,6 @@
     "fuzzysort": "3.1.0",
     "gitlab-ai-provider": "6.25.1",
     "gray-matter": "4.0.3",
-    "htmlparser2": "8.0.2",
     "http-proxy-agent": "7.0.2",
     "https-proxy-agent": "7.0.6",
     "immer": "11.1.4",
@@ -167,10 +160,8 @@
     "mime-types": "3.0.2",
     "undici": "8.12.3",
     "which": "6.0.1",
-    "zod": "catalog:"
-  },
-  "optionalDependencies": {
-    "@number0/iroh": "1.2.0"
+    "zod": "catalog:",
+    "@anomaly/p2p": "0.6.0"
   },
   "peerDependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.301"

@@ -43,16 +43,19 @@ pub(super) fn record_scroll_facts(marks: &crate::recall::Marks, input: ScrollFac
 #[inline(never)]
 pub(super) fn timeline_stack_base(
     p: &Pal,
+    (id, primary): (&str, bool),
     fade_floor: f32,
-    assistive: bool,
-    inside_root_document: bool,
+    (assistive, inside_root_document, busy): (bool, bool, bool),
     title: Option<&str>,
-    busy: bool,
 ) -> El {
     // Follow the live split. The start-edge hold in packages/app/src/session/timeline/virtualizer.tsx
     // makes end-aligned bubbles jump and would offset rows a second time on close.
-    let base = col()
-        .key("timeline")
+    let base = if primary {
+        col().key("timeline")
+    } else {
+        opencode_ui::virtual_key::with_prefixed_key("timeline-", id, |k| col().key(k))
+    };
+    let base = base
         .w_full()
         .center()
         .px(crate::style::sides() / 2.0)
@@ -546,6 +549,7 @@ pub(super) struct TimelinePrepHooks<'a> {
     pub(super) software_decorative_reduced: &'a dyn Fn() -> bool,
     pub(super) build_specs: &'a dyn Fn() -> std::rc::Rc<Projection>,
     pub(super) assistive: &'a dyn Fn() -> bool,
+    pub(super) screen_reader: &'a dyn Fn() -> bool,
     pub(super) inside_root_document: &'a dyn Fn() -> bool,
     pub(super) ends: &'a dyn Fn() -> &'a crate::jump::Ends,
     pub(super) more_above: &'a dyn Fn() -> bool,
@@ -563,6 +567,7 @@ pub(super) struct TimelinePrep {
     pub(super) eager: bool,
     pub(super) assistive: bool,
     pub(super) native_assistive: bool,
+    pub(super) primary: bool,
     pub(super) marks: std::rc::Rc<crate::recall::Marks>,
     pub(super) more_above: bool,
     pub(super) session_id: std::rc::Rc<str>,
@@ -573,7 +578,7 @@ pub(super) struct TimelinePrep {
 pub(super) fn prepare_timeline(
     p: &Pal,
     id: &str,
-    (has_t, lane, top, has_inline_header): (bool, f32, f32, bool),
+    (has_t, lane, top, has_inline_header, primary): (bool, f32, f32, bool, bool),
     h: &TimelinePrepHooks<'_>,
 ) -> (TimelinePrep, El) {
     let sticky = if top > 0.0 || has_inline_header { crate::style::HEADER_H } else { 0.0 };
@@ -583,7 +588,8 @@ pub(super) fn prepare_timeline(
     let specs = (h.build_specs)();
     let eager = super::EAGER_ROWS.get();
     let assistive = (h.assistive)();
-    let native_assistive = assistive && cfg!(not(target_arch = "wasm32"));
+    // Gate native de-virtualization on an actual screen reader, not transient UIA/AX probes.
+    let native_assistive = (h.screen_reader)() && cfg!(not(target_arch = "wasm32"));
     let marks = (h.ends)().recall.marks(id);
     marks.refresh_projection(&specs);
     let more_above = (h.more_above)();
@@ -597,8 +603,8 @@ pub(super) fn prepare_timeline(
     let session_title = assistive.then(h.session_title).flatten();
     let busy = assistive && (h.is_running)();
     let inside_root_document = assistive && (h.inside_root_document)();
-    let stack_base = timeline_stack_base(p, fade_floor, assistive, inside_root_document, session_title.as_deref(), busy);
-    (TimelinePrep { sticky, word_fade, growth_spec, specs, eager, assistive, native_assistive, marks, more_above, session_id, scroll_key }, stack_base)
+    let stack_base = timeline_stack_base(p, (id, primary), fade_floor, (assistive, inside_root_document, busy), session_title.as_deref());
+    (TimelinePrep { sticky, word_fade, growth_spec, specs, eager, assistive, native_assistive, primary, marks, more_above, session_id, scroll_key }, stack_base)
 }
 
 #[inline(never)]
@@ -653,7 +659,11 @@ pub(super) fn prepare_virtual_env(p: &Pal, prep: &TimelinePrep, h: &VirtualEnvHo
     let env = std::rc::Rc::new(super::TimelineVirtualEnv {
         id: std::rc::Rc::clone(&prep.session_id),
         focus_key: if prep.assistive {
-            std::rc::Rc::from("timeline")
+            if prep.primary {
+                std::rc::Rc::from("timeline")
+            } else {
+                std::rc::Rc::from(format!("timeline-{}", prep.session_id))
+            }
         } else {
             std::rc::Rc::clone(&prep.scroll_key)
         },

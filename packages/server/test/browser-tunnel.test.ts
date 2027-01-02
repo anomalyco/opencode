@@ -1,23 +1,21 @@
 import { expect } from "bun:test"
-import { NodeHttpClient } from "@effect/platform-node"
 import { WebSocket } from "@effect/platform-node-shared/NodeWS"
+import { BrowserTunnelHost, StreamWire } from "@opencode/core/experimental/browser-tunnel/index"
 import {
   BROWSER_TUNNEL_CONNECTION_HEADER,
+  BROWSER_TUNNEL_GRANT_PATH,
   BROWSER_TUNNEL_PATH,
   BROWSER_TUNNEL_PROTOCOL_HEADER,
-  BROWSER_TUNNEL_SESSION_HEADER,
   BROWSER_TUNNEL_TICKET_HEADER,
+  BROWSER_TUNNEL_TOKEN_PATH,
 } from "@opencode/protocol/groups/experimental/browser-tunnel"
-import { AbsolutePath } from "@opencode/schema/schema"
-import { Deferred, Effect, Fiber, Schedule, Stream } from "effect"
-import { HttpClient, HttpClientRequest, HttpServer } from "effect/http"
+import { PTY_CONNECT_TOKEN_HEADER, PTY_CONNECT_TOKEN_HEADER_VALUE } from "@opencode/protocol/groups/pty"
+import { Effect, Schedule } from "effect"
+import { HttpServer } from "effect/http"
 import { once } from "node:events"
 import { connect } from "node:net"
-import { OpenCode } from "../../client/src/effect/index"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
-import { Browser } from "../../plugin-browser/src/rpc"
-import { BrowserTunnelHost, StreamWire } from "../../plugin-browser/src/stream"
 import { ServerProcess } from "../src/process"
 
 const authHeader = `Basic ${btoa("opencode:secret")}`
@@ -66,90 +64,129 @@ const echoServer = Effect.acquireRelease(
   (listener) => Effect.sync(() => listener.stop(true)),
 )
 
-const bootServer = (enabled = true) =>
+const bootServer = () =>
   Effect.gen(function* () {
     const directory = (yield* tmpdirScoped("opencode-browser-tunnel-")).path
     const server = yield* ServerProcess.start<never, never>({
       hostname: "127.0.0.1",
       port: 0,
       password: "secret",
-      app: { version: "test-version" },
+      app: { version: "test-version", channel: "latest" },
       database: { path: ":memory:" },
       models: { fetch: false },
       fs: { filewatcher: false },
       config: {
         directory,
         project: false,
-        content: JSON.stringify({ experimental: { browser_stream_tunnel: enabled } }),
       },
     })
-    const base = HttpServer.formatAddress(server.address)
-    const http = yield* HttpClient.HttpClient
-    const client = yield* OpenCode.make({ baseUrl: base }).pipe(
-      Effect.provideService(
-        HttpClient.HttpClient,
-        HttpClient.mapRequest(http, HttpClientRequest.setHeader("authorization", authHeader)),
-      ),
-    )
-    const location = { directory: AbsolutePath.make(directory) }
-    yield* client.plugin.list({ location }).pipe(
-      Effect.repeat({
-        until: (res) => res.data.some((p) => p.id === "opencode.browser"),
-        schedule: Schedule.spaced("50 millis").pipe(Schedule.upTo({ duration: "10 seconds" })),
-      }),
-    )
-    const session = yield* client.session.create({ location })
-    return { base, directory, client, location, rpc: client.rpc(Browser.Definition), sessionID: session.id }
-  }).pipe(Effect.provide(NodeHttpClient.layerNodeHttp))
-
-const attachBrowser = (env: Effect.Success<ReturnType<typeof bootServer>>, connectionID: string) =>
-  Effect.gen(function* () {
-    const connected = yield* Deferred.make<void>()
-    const attached = yield* Deferred.make<readonly string[]>()
-    yield* env.client.event.subscribe().pipe(
-      Stream.runForEach((event) =>
-        Effect.gen(function* () {
-          if (event.type === "server.connected") yield* Deferred.succeed(connected, undefined)
-          if (event.type !== "rpc.experimental.browser.control") return
-          const data = event.data as { type?: string; connectionID?: string; capabilities?: readonly string[] }
-          if (data.type === "attached" && data.connectionID === connectionID)
-            yield* Deferred.succeed(attached, data.capabilities ?? [])
-        }),
-      ),
-      Effect.forkScoped({ startImmediately: true }),
-    )
-    yield* Deferred.await(connected).pipe(Effect.timeout("5 seconds"))
-    const attachFiber = yield* env.rpc
-      .attach({ sessionID: env.sessionID, connectionID, version: 4 }, { location: env.location })
-      .pipe(Effect.forkScoped({ startImmediately: true }))
-    const capabilities = yield* Deferred.await(attached).pipe(Effect.timeout("10 seconds"))
-    return { capabilities, attachFiber }
+    return { base: HttpServer.formatAddress(server.address) }
   })
 
+const postJson = (base: string, pathname: string, body: unknown, headers: Record<string, string> = {}) =>
+  Effect.promise(() =>
+    fetch(new URL(pathname, base), {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    }),
+  )
+
+const mintTicket = (base: string, connectionID: string) =>
+  Effect.gen(function* () {
+    const res = yield* postJson(
+      base,
+      BROWSER_TUNNEL_TOKEN_PATH,
+      { connectionID, protocol: 1 },
+      { authorization: authHeader, [PTY_CONNECT_TOKEN_HEADER]: PTY_CONNECT_TOKEN_HEADER_VALUE },
+    )
+    expect(res.status).toBe(200)
+    return (yield* Effect.promise(() => res.json())) as {
+      ticket: string
+      expiresIn: number
+      protocol: number
+      path: string
+    }
+  })
+
+const openSocket = (url: URL, headers: Record<string, string>) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const ws = new URL(url)
+      ws.protocol = "ws:"
+      return new WebSocket(ws, { headers })
+    }),
+    (ws) => Effect.sync(() => ws.terminate()),
+  )
+
+const exchange = (socket: WebSocket, frame: StreamWire.Frame & { readonly streamID: number }) =>
+  Effect.promise(
+    () =>
+      new Promise<StreamWire.Frame>((resolve, reject) => {
+        const onMessage = (raw: Uint8Array) => {
+          const decoded = StreamWire.decodeFrame(raw)
+          if ("streamID" in decoded && decoded.streamID === frame.streamID) {
+            socket.off("message", onMessage)
+            socket.off("error", onError)
+            resolve(decoded)
+          }
+        }
+        const onError = (error: Error) => {
+          socket.off("message", onMessage)
+          reject(error)
+        }
+        socket.on("message", onMessage)
+        socket.once("error", onError)
+        socket.send(StreamWire.encodeFrame(frame))
+      }),
+  )
+
 it.live(
-  "only a matching single-use ticket upgrades; attachment replacement revokes the socket and outstanding tickets",
+  "mints per-connection single-use tickets, enforces egress policy and grants, and replaces only matching connectionIDs",
   () =>
     Effect.gen(function* () {
       const env = yield* bootServer()
-      const attachment = { sessionID: env.sessionID, connectionID: "first" }
-      const options = { location: env.location }
-      const first = yield* attachBrowser(env, attachment.connectionID)
-      expect(first.capabilities).toContain(BrowserTunnelHost.STREAM_CAPABILITY)
 
-      const issue = () => env.rpc["tunnel.ticket"]({ ...attachment, protocol: 1 }, options)
-      const issued = yield* issue()
+      // Token endpoint enforces server auth, CSRF header, and Origin.
+      const unauth = yield* postJson(env.base, BROWSER_TUNNEL_TOKEN_PATH, { connectionID: "first", protocol: 1 })
+      expect(unauth.status).toBe(401)
+      yield* Effect.promise(() => unauth.text())
+
+      const noHeader = yield* postJson(
+        env.base,
+        BROWSER_TUNNEL_TOKEN_PATH,
+        { connectionID: "first", protocol: 1 },
+        { authorization: authHeader },
+      )
+      expect(noHeader.status).toBe(403)
+      yield* Effect.promise(() => noHeader.text())
+
+      const badOrigin = yield* postJson(
+        env.base,
+        BROWSER_TUNNEL_TOKEN_PATH,
+        { connectionID: "first", protocol: 1 },
+        {
+          authorization: authHeader,
+          [PTY_CONNECT_TOKEN_HEADER]: PTY_CONNECT_TOKEN_HEADER_VALUE,
+          origin: "https://untrusted.example",
+        },
+      )
+      expect(badOrigin.status).toBe(403)
+      yield* Effect.promise(() => badOrigin.text())
+
+      const issued = yield* mintTicket(env.base, "first")
       expect(issued.path).toBe(BROWSER_TUNNEL_PATH)
+      expect(issued.protocol).toBe(1)
+      expect(issued.expiresIn).toBe(30)
+
       const url = new URL(issued.path, env.base)
-      url.searchParams.set("location[directory]", env.directory)
       const headers = {
-        [BROWSER_TUNNEL_SESSION_HEADER]: env.sessionID,
-        [BROWSER_TUNNEL_CONNECTION_HEADER]: attachment.connectionID,
+        [BROWSER_TUNNEL_CONNECTION_HEADER]: "first",
         [BROWSER_TUNNEL_PROTOCOL_HEADER]: "1",
         [BROWSER_TUNNEL_TICKET_HEADER]: issued.ticket,
       }
-      const wrongLocation = new URL(url)
-      wrongLocation.searchParams.set("location[directory]", env.directory + "/other")
-      expect(yield* upgradeStatus(wrongLocation, headers)).toBe(403)
+
+      // Upgrade refuses query-string tickets, empty tickets, mismatched bindings, and untrusted origins.
       const queryTicket = new URL(url)
       queryTicket.searchParams.set("ticket", issued.ticket)
       expect(yield* upgradeStatus(queryTicket, headers)).toBe(403)
@@ -157,94 +194,143 @@ it.live(
         yield* upgradeStatus(url, { ...headers, [BROWSER_TUNNEL_TICKET_HEADER]: "", authorization: authHeader }),
       ).toBe(403)
       expect(yield* upgradeStatus(url, { ...headers, [BROWSER_TUNNEL_CONNECTION_HEADER]: "other" })).toBe(403)
-      expect(
-        yield* upgradeStatus(url, { ...headers, [BROWSER_TUNNEL_SESSION_HEADER]: "ses_00000000000000000000000001" }),
-      ).toBe(403)
+      expect(yield* upgradeStatus(url, { ...headers, [BROWSER_TUNNEL_PROTOCOL_HEADER]: "2" })).toBe(403)
       expect(yield* upgradeStatus(url, { ...headers, origin: "https://untrusted.example" })).toBe(403)
+
       const info = yield* Effect.promise(() => fetch(new URL("/api/info", env.base), { headers }))
       expect(info.status).toBe(401)
       yield* Effect.promise(() => info.text())
 
-      // Native WS only on the successful path. After the HTTP attach request ends, this socket still owns the attachment.
-      const socket = yield* Effect.acquireRelease(
-        Effect.sync(() => {
-          const ws = new URL(url)
-          ws.protocol = "ws:"
-          return new WebSocket(ws, { headers })
-        }),
-        (ws) => Effect.sync(() => ws.terminate()),
+      // Grant works on a pending connection, rejects unauthenticated/untrusted/unknown/reserved targets.
+      const grantUnauth = yield* postJson(env.base, BROWSER_TUNNEL_GRANT_PATH, {
+        connectionID: "first",
+        target: { host: "10.0.0.5", port: 4000 },
+      })
+      expect(grantUnauth.status).toBe(401)
+      yield* Effect.promise(() => grantUnauth.text())
+
+      const grantBadOrigin = yield* postJson(
+        env.base,
+        BROWSER_TUNNEL_GRANT_PATH,
+        { connectionID: "first", target: { host: "10.0.0.5", port: 4000 } },
+        { authorization: authHeader, origin: "https://untrusted.example" },
       )
+      expect(grantBadOrigin.status).toBe(403)
+      yield* Effect.promise(() => grantBadOrigin.text())
+
+      const grantUnknown = yield* postJson(
+        env.base,
+        BROWSER_TUNNEL_GRANT_PATH,
+        { connectionID: "missing", target: { host: "10.0.0.5", port: 4000 } },
+        { authorization: authHeader },
+      )
+      expect(grantUnknown.status).toBe(403)
+      yield* Effect.promise(() => grantUnknown.text())
+
+      const grantMetadata = yield* postJson(
+        env.base,
+        BROWSER_TUNNEL_GRANT_PATH,
+        { connectionID: "first", target: { host: "169.254.169.254", port: 80 } },
+        { authorization: authHeader },
+      )
+      expect(grantMetadata.status).toBe(403)
+      yield* Effect.promise(() => grantMetadata.text())
+
+      const grantReservedPort = yield* postJson(
+        env.base,
+        BROWSER_TUNNEL_GRANT_PATH,
+        { connectionID: "first", target: { host: "127.0.0.1", port: Number(url.port) } },
+        { authorization: authHeader },
+      )
+      expect(grantReservedPort.status).toBe(403)
+      yield* Effect.promise(() => grantReservedPort.text())
+
+      const grantOk = yield* postJson(
+        env.base,
+        BROWSER_TUNNEL_GRANT_PATH,
+        { connectionID: "first", target: { host: "10.0.0.5", port: 4000 }, ports: [24678] },
+        { authorization: authHeader },
+      )
+      expect(grantOk.status).toBe(204)
+
+      // Valid upgrade succeeds; replaying the single-use ticket fails.
+      const socket = yield* openSocket(url, headers)
       yield* Effect.promise(() => once(socket, "open"))
       expect(yield* upgradeStatus(url, headers)).toBe(403)
-      yield* Fiber.interrupt(first.attachFiber)
+
       const echo = yield* echoServer
-      const exchange = (frame: StreamWire.Frame) =>
-        Effect.promise(async () => {
-          const replied = once(socket, "message")
-          socket.send(StreamWire.encodeFrame(frame))
-          const [raw] = await replied
-          return StreamWire.decodeFrame(raw)
-        })
-      const streamID = 1
       expect(
-        yield* exchange({
+        yield* exchange(socket, {
           type: StreamWire.FrameType.OPEN,
-          streamID,
+          streamID: 1,
           host: "127.0.0.1",
           port: echo.port,
           initialWindow: 4096,
         }),
-      ).toMatchObject({ type: StreamWire.FrameType.OPENED, streamID })
-      const ping = { type: StreamWire.FrameType.DATA, streamID, data: Uint8Array.of(120) } as const
-      expect(yield* exchange(ping)).toEqual(ping)
-      // Even a client using legacy RPC on this enabled attachment must respect the real server's reserved port.
-      expect(
-        yield* env.rpc["tunnel.open"](
-          {
-            ...attachment,
-            target: { host: "127.0.0.1", port: Number(url.port) },
-          },
-          options,
-        ).pipe(Effect.flip),
-      ).toMatchObject({ type: "unavailable", message: expect.stringContaining("blocked") })
+      ).toMatchObject({ type: StreamWire.FrameType.OPENED, streamID: 1 })
+      const ping = { type: StreamWire.FrameType.DATA, streamID: 1, data: Uint8Array.of(120) } as const
+      expect(yield* exchange(socket, ping)).toEqual(ping)
 
-      const unused = yield* issue()
+      // Egress policy blocks the server's own reserved port and cloud metadata addresses.
+      expect(
+        yield* exchange(socket, {
+          type: StreamWire.FrameType.OPEN,
+          streamID: 3,
+          host: "127.0.0.1",
+          port: Number(url.port),
+          initialWindow: 4096,
+        }),
+      ).toMatchObject({ type: StreamWire.FrameType.RESET, streamID: 3, code: StreamWire.ResetCode.POLICY_DENIED })
+      expect(
+        yield* exchange(socket, {
+          type: StreamWire.FrameType.OPEN,
+          streamID: 5,
+          host: "169.254.169.254",
+          port: 80,
+          initialWindow: 4096,
+        }),
+      ).toMatchObject({ type: StreamWire.FrameType.RESET, streamID: 5, code: StreamWire.ResetCode.POLICY_DENIED })
+
+      // A distinct connectionID coexists without replacing the first socket.
+      const secondTicket = yield* mintTicket(env.base, "second")
+      const secondSocket = yield* openSocket(url, {
+        [BROWSER_TUNNEL_CONNECTION_HEADER]: "second",
+        [BROWSER_TUNNEL_PROTOCOL_HEADER]: "1",
+        [BROWSER_TUNNEL_TICKET_HEADER]: secondTicket.ticket,
+      })
+      yield* Effect.promise(() => once(secondSocket, "open"))
+      expect(socket.readyState).toBe(WebSocket.OPEN)
+
+      // Upgrading again with the same connectionID replaces the prior socket with 4002.
+      const replaceTicket = yield* mintTicket(env.base, "first")
       const closed = once(socket, "close")
-      const next = yield* attachBrowser(env, "replacement")
+      const replacement = yield* openSocket(url, {
+        [BROWSER_TUNNEL_CONNECTION_HEADER]: "first",
+        [BROWSER_TUNNEL_PROTOCOL_HEADER]: "1",
+        [BROWSER_TUNNEL_TICKET_HEADER]: replaceTicket.ticket,
+      })
+      yield* Effect.promise(() => once(replacement, "open"))
       const [code] = yield* Effect.promise(() => closed)
       expect(code).toBe(BrowserTunnelHost.CLOSE_ATTACHMENT_REPLACED)
-      expect(yield* upgradeStatus(url, { ...headers, [BROWSER_TUNNEL_TICKET_HEADER]: unused.ticket })).toBe(403)
-      yield* Fiber.interrupt(next.attachFiber)
-    }),
-  20_000,
-)
+      expect(secondSocket.readyState).toBe(WebSocket.OPEN)
 
-it.live(
-  "with browser_stream_tunnel off, a v4 attachment can relay bytes but cannot issue a ticket or grant",
-  () =>
-    Effect.gen(function* () {
-      const env = yield* bootServer(false)
-      const attachment = { sessionID: env.sessionID, connectionID: "conn_legacy_1" }
-      const options = { location: env.location }
-      const att = yield* attachBrowser(env, attachment.connectionID)
-      expect(att.capabilities).not.toContain(BrowserTunnelHost.STREAM_CAPABILITY)
-
-      const echo = yield* echoServer
-      const target = { host: "127.0.0.1", port: echo.port }
-      expect(yield* env.rpc["tunnel.ticket"]({ ...attachment, protocol: 1 }, options).pipe(Effect.flip)).toMatchObject({
-        type: "unavailable",
-      })
-      expect(yield* env.rpc["tunnel.grant"]({ ...attachment, target }, options).pipe(Effect.flip)).toMatchObject({
-        type: "unavailable",
-      })
-
-      const tunnelID = yield* env.rpc["tunnel.open"]({ ...attachment, target }, options)
-      const tunnel = { ...attachment, tunnelID }
-      yield* env.rpc["tunnel.write"]({ ...tunnel, data: "eA==" }, options)
-      const response = yield* env.rpc["tunnel.read"](tunnel, options)
-      expect(Buffer.from(response.data).toString()).toBe("x")
-      yield* env.rpc["tunnel.close"](tunnel, options)
-      yield* Fiber.interrupt(att.attachFiber)
+      // Closing the only socket for a connection drops its entry so subsequent grants fail closed.
+      const secondClosed = once(secondSocket, "close")
+      secondSocket.close(1000, "done")
+      yield* Effect.promise(() => secondClosed)
+      const statusAfterClose = yield* postJson(
+        env.base,
+        BROWSER_TUNNEL_GRANT_PATH,
+        { connectionID: "second", target: { host: "10.0.0.5", port: 4000 } },
+        { authorization: authHeader },
+      ).pipe(
+        Effect.flatMap((res) => Effect.promise(() => res.text()).pipe(Effect.as(res.status))),
+        Effect.repeat({
+          until: (status) => status === 403,
+          schedule: Schedule.spaced("20 millis").pipe(Schedule.upTo({ duration: "2 seconds" })),
+        }),
+      )
+      expect(statusAfterClose).toBe(403)
     }),
   20_000,
 )

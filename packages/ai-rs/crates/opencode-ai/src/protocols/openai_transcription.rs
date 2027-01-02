@@ -20,7 +20,7 @@ use crate::media::transcription::{
 use crate::media::{MediaBody, MediaMode, SentBodyMeta, read_document};
 use crate::schema::events::{AudioMeter, Usage, UsageFlow};
 use crate::schema::media::media_type_extension;
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::NativeMap;
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
@@ -38,6 +38,7 @@ const RESERVED_FORM_FIELDS: &[&str] = &[
 
 /// Typed provider-native options for OpenAI Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenAiTranscriptionOptions {
     /// Chunking strategy.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,9 +60,61 @@ pub struct OpenAiTranscriptionOptions {
     pub temperature: Option<f64>,
 }
 
-impl OpenAiTranscriptionOptions {}
+impl OpenAiTranscriptionOptions {
+    /// Create a new `OpenAiTranscriptionOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
 
-impl From<OpenAiTranscriptionOptions> for NativeOptions {
+    /// Set chunking strategy.
+    pub fn chunking_strategy(mut self, chunking_strategy: Value) -> Self {
+        self.chunking_strategy = Some(chunking_strategy);
+        self
+    }
+
+    /// Set include.
+    pub fn include(mut self, include: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.include = Some(include.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Set keywords.
+    pub fn keywords(mut self, keywords: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.keywords = Some(keywords.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Set known speaker names.
+    pub fn known_speaker_names(
+        mut self,
+        known_speaker_names: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.known_speaker_names = Some(known_speaker_names.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Set known speaker references.
+    pub fn known_speaker_references(
+        mut self,
+        known_speaker_references: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.known_speaker_references = Some(
+            known_speaker_references
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        );
+        self
+    }
+
+    /// Set temperature.
+    pub fn temperature(mut self, temperature: f64) -> Self {
+        self.temperature = Some(temperature);
+        self
+    }
+}
+
+impl From<OpenAiTranscriptionOptions> for NativeMap {
     fn from(options: OpenAiTranscriptionOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -498,10 +551,8 @@ impl TranscriptionProtocol for OpenAiTranscriptionProtocol {
             fields.insert("stream".into(), Value::Bool(true));
         }
 
-        let mut overlay = request.native.clone();
-        if let Some(http_body) = request.http.body_object()? {
-            deep_merge_json(&mut overlay, http_body.clone());
-        }
+        let mut overlay = request.native_raw.clone();
+        request.http.merge_body_into(&mut overlay)?;
         form.append_fields(
             fields,
             (!overlay.is_empty()).then_some(&overlay),

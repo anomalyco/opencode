@@ -18,6 +18,8 @@ use crate::client::{Server, encode_component, ws_base_and_query};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::raw::{RawDialOutcome, RawWsConn, RawWsEvent, RawWsOut, RawWsSender, dial_loopback_ws};
 mod protocol;
 #[cfg(target_arch = "wasm32")]
 mod web;

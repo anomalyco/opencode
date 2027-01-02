@@ -2,7 +2,7 @@ export * as MediaLimit from "./media-limit.js"
 
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Context, Layer } from "effect"
-import type { SessionRunnerModel } from "./runner/model.js"
+import { SessionRunnerModel } from "./runner/model.js"
 import type { SessionSchema } from "./schema.js"
 
 export const KINDS = ["image", "pdf", "video", "audio"] as const
@@ -101,8 +101,6 @@ const nextCap = (count: number, max: number | undefined, prev: number) => {
 // Explicit per-request count caps are shared per pre-hook route (provider/model/baseURL), matching ThinkingSignature.
 // Fallback halving, per-turn/per-message caps, and payload byte caps stay scoped to (session, route) so model
 // switches don't inherit another route's limit.
-const routeKey = (resolved: SessionRunnerModel.Resolved) =>
-  `${resolved.ref.providerID}/${resolved.ref.id}/${typeof resolved.model.api.baseURL === "string" ? resolved.model.api.baseURL : ""}`
 
 export const layer = Layer.sync(Service, () => {
   const routeCounts = new Map<string, Partial<Record<MediaKind, Window>>>()
@@ -116,7 +114,7 @@ export const layer = Layer.sync(Service, () => {
 
   return Service.of({
     bounds: (sessionID, resolved) => {
-      const key = routeKey(resolved)
+      const key = SessionRunnerModel.routeKey(resolved)
       const session = sessions.get(sessionID)?.get(key)
       const counts = mergeCounts(routeCounts.get(key), session?.counts)
       if (counts === undefined && session?.totalBytes === undefined) return undefined
@@ -124,12 +122,12 @@ export const layer = Layer.sync(Service, () => {
     },
     recordCountFailure: (sessionID, resolved, message, sent) => {
       const parsed = parseMediaCountLimit(message)
-      const key = routeKey(resolved)
+      const key = SessionRunnerModel.routeKey(resolved)
       const currentRoute = routeCounts.get(key)
       const currentSession = sessions.get(sessionID)?.get(key)?.counts
       const shareAcrossRoute = parsed.max !== undefined && !SCOPED_CAP_PATTERN.test(message)
-      let nextRoute = currentRoute
-      let nextSession = currentSession
+      let nextRoute: Partial<Record<MediaKind, Window>> | undefined
+      let nextSession: Partial<Record<MediaKind, Window>> | undefined
       let willShrink = false
 
       for (const kind of parsed.kinds) {
@@ -139,19 +137,24 @@ export const layer = Layer.sync(Service, () => {
         if (update === undefined) continue
         willShrink = true
         if (update.reuse) continue
-        if (update.explicit && shareAcrossRoute) nextRoute = { ...nextRoute, [kind]: toWindow(update.cap) }
-        else nextSession = { ...nextSession, [kind]: toWindow(update.cap) }
+        const window = toWindow(update.cap)
+        if (update.explicit && shareAcrossRoute) {
+          nextRoute ??= { ...currentRoute }
+          nextRoute[kind] = window
+        } else {
+          nextSession ??= { ...currentSession }
+          nextSession[kind] = window
+        }
       }
 
       if (!willShrink) return false
-      if (nextRoute !== currentRoute && nextRoute !== undefined) routeCounts.set(key, nextRoute)
-      if (nextSession !== currentSession && nextSession !== undefined)
-        setSession(sessionID, key, { counts: nextSession })
+      if (nextRoute !== undefined) routeCounts.set(key, nextRoute)
+      if (nextSession !== undefined) setSession(sessionID, key, { counts: nextSession })
       return true
     },
     recordPayloadFailure: (sessionID, resolved, sentBytes) => {
       if (sentBytes <= 0) return false
-      const key = routeKey(resolved)
+      const key = SessionRunnerModel.routeKey(resolved)
       const prev = sessions.get(sessionID)?.get(key)?.totalBytes?.trigger
       const trigger = prev === undefined ? sentBytes - 1 : Math.min(prev - 1, sentBytes - 1)
       if (trigger < 0) return false

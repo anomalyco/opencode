@@ -104,7 +104,6 @@ pub trait BrowserSurfaceHost: BrowserLinksHost {
     fn composer_focused(&self) -> bool;
     fn find_focused(&self) -> bool;
     fn blur_composer_and_plugin_fields(&mut self);
-    fn browser_rpc_enabled(&self) -> bool;
     fn use_mock_browser(&self) -> bool;
     fn browser_plugin_ready(&self) -> bool;
     fn opens_as_page(&self, path: &str) -> bool;
@@ -138,6 +137,8 @@ pub trait BrowserSurfaceHost: BrowserLinksHost {
     fn side_stored_open(&self) -> bool;
     fn bottom_stored_open(&self) -> bool;
     fn side_closing_active(&self) -> bool;
+    /// The side card is being uncovered from its leading edge as it slides into Full panel.
+    fn side_reveals_from_end(&self) -> bool;
     fn note_panel_moved(&self);
     fn side_version(&self) -> u64;
     fn side_structural_version(&self) -> u64;
@@ -234,6 +235,7 @@ pub trait BrowserSurfaceHost: BrowserLinksHost {
 
     fn store_generation(&self) -> u64;
     fn store_version(&self, plugin: &str, key: &str) -> u64;
+    fn notify_store_changed(&self, plugin: &str, key: &str);
     fn core_host_cells(&self) -> CoreHostCells;
     fn vis_host_cells(&self) -> VisHostCells;
     fn residency_host_cells(&self) -> ResidencyHostCells;
@@ -302,13 +304,13 @@ pub trait BrowserSurfaceHost: BrowserLinksHost {
     fn storage_release_claim(&self, namespace: &str, key: &str, expected: &str);
     fn official_dirs(&self) -> Vec<PathBuf>;
 
-    // --- RPC & remaining desktop-side browser bridges ---
+    // --- Residency, tunnel & remaining desktop-side browser bridges ---
 
-    fn rpc_session_directory(&self, key: &ServerKey, sid: &str) -> Option<String>;
-    fn rpc_tab_or_session_busy(&self, tab_id: u64) -> bool;
-    fn rpc_on_tab_hibernated(&mut self, tab_id: u64);
-    fn rpc_on_tab_closed(&mut self, tab_id: u64);
-    fn rpc_grant_remote_navigation_for(&self, owner: Option<&ServerKey>, sid: Option<&str>, url: &str);
+    fn transcripts_cell(&self) -> CellStamp;
+    fn edited_transcript_sessions(&self, cell: u64, from: u64, to: u64) -> Option<Vec<&str>>;
+    fn parked_session_busy(&self, server: &ServerKey, sid: &str) -> bool;
+    fn tab_session_busy(&self, tab_id: u64) -> bool;
+    fn grant_remote_navigation_for(&self, owner: Option<&ServerKey>, sid: Option<&str>, url: &str);
 
     fn browser_tab_external_url(&self, tab_id: u64) -> Option<String>;
     fn external_url_allowed_for_tab(&self, tab_id: u64, url: &str) -> bool;

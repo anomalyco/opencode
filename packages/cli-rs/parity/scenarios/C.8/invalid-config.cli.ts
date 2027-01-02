@@ -1,5 +1,5 @@
 // An invalid `service.json` is refused without overwriting it or stopping a running service, while `service status`
-// and `machine --server` still work.
+// and `device --server` still work.
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { defineCli } from "../../cli/run"
@@ -21,8 +21,8 @@ export default defineCli({
         ["service", "restart"],
         ["service", "status"],
         ["pair"],
-        ["machine", "list"],
-        ["machine", "list", "--server", server],
+        ["device", "list"],
+        ["device", "list", "--server", server],
       ],
       { cat: true },
     )(side).map((arg) => arg.replaceAll(`'${server}'`, '"$(cat ../server-url)"')),
@@ -31,7 +31,10 @@ export default defineCli({
     version: false,
     routes: [
       info(["http://127.0.0.1:4096"]),
-      { path: "/api/experimental/machine", json: { data: [{ id: "gpu", status: { type: "offline" } }] } },
+      {
+        path: "/api/experimental/device",
+        json: { data: [{ id: "gpu", role: "worker", kind: "worker", current: false, status: { type: "offline" } }] },
+      },
     ],
   },
   setup: async (root, url, password) => {

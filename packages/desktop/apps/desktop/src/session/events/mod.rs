@@ -249,7 +249,11 @@ impl App {
                     sound: Cell::default(),
                 })
             }
-            Incoming::Opened => { crate::reconnect::request_active(self, false); Heard::Message(Box::new(Incoming::Opened)) }
+            Incoming::Opened => {
+                crate::reconnect::request_active(self, false);
+                crate::reconnect::request_shared(self, false);
+                Heard::Message(Box::new(Incoming::Opened))
+            }
             // Arm per-server stream gaps before any post-resync delta in the same batch is applied
             // (crucial when deliberate lifecycle resyncs reopen at 0 ms without `Incoming::StreamDown`).
             Incoming::Reconnected => {
@@ -338,7 +342,16 @@ impl App {
             if ty == "session.inbox.delivered" && let Some(id) = data["inboxID"].as_str().filter(|id| !id.is_empty()) {
                 crate::stop::send_settled(self, sid, id);
             } else if ty == "session.inbox.cancelled" && let Some(id) = data["inboxID"].as_str().filter(|id| !id.is_empty()) {
+                if crate::stop::drop_cancelled_idle_send(self, sid, id) {
+                    done.transcript = true;
+                    done.inbox = true;
+                }
                 crate::stop::send_failed(self, sid, id);
+            } else if ty == "session.inbox.enqueued"
+                && data["item"]["type"] == "user"
+                && let Some(id) = data["inboxID"].as_str().filter(|id| !id.is_empty())
+            {
+                crate::stop::note_idle_send_accepted(self, sid, id);
             }
         }
         if ty.starts_with("session.revert.") && !sid.is_empty() { (done.revert, done.reread_inbox) = self.apply_revert(ty, data, sid); }
@@ -408,11 +421,6 @@ impl App {
             if dir_diff { self.sessions[idx].directory = opencode_kit::model::intern_directory(directory); done.info = true; }
             if let Some(project) = proj { self.sessions[idx].project = opencode_kit::model::intern_project(project); done.info = true; }
         }
-        // A desktop attached to the session's browser, or the last one let it go (`data.ts`).
-        if ty == "session.permissions" && let Some(idx) = self.session_index(sid) {
-            let next = opencode_kit::model::BrowserGrant::of(&data["permissions"]);
-            if rune::Tracked::untracked(&self.sessions)[idx].browser != next { self.write_session_meta_at(idx, |s| s.browser = next); }
-        }
         if crate::recent_page::reloads_on(ty, data) { self.schedule_recent_reload(); }
         // A fork is a new root (`projectFork`, `packages/core/src/session/projector.ts`, stores no
         // parent; `parentID` names the source), so it lands like a root `session.created`, through
@@ -455,6 +463,7 @@ impl App {
     // project the same run, including its Working age and terminal markers.
     fn start_execution(&mut self, sid: &str, started: i64) -> bool {
         self.stops.active_sync.note_execution(sid, true);
+        self.stops.clear_idle_send_expiry(sid);
         let mut changed = false;
         if let Some(idx) = self.session_index(sid) {
             let busy = opencode_kit::model::OptTimestamp::some(started);
@@ -486,6 +495,9 @@ impl App {
                 if self.stops.pending(sid) {
                     self.stops.active_sync.note_execution(sid, true);
                     self.stops.defer_start(sid, started);
+                    if let Some(pid) = rune::Tracked::untracked(&self.stops).promoted_held_prompt(sid).map(str::to_owned) {
+                        crate::stop::send_settled(self, sid, &pid);
+                    }
                     return false;
                 }
                 if self.stops.confirmed(sid) { self.stops.forget(sid); }
@@ -504,16 +516,26 @@ impl App {
             }
             t if is_execution_ended(t) || t == "session.idle" => {
                 self.stops.active_sync.note_execution(sid, false);
+                if rune::Tracked::untracked(&self.stops).held_server_running(sid) {
+                    self.stops.set_held_server_running(sid, false);
+                }
                 let was = rune::Tracked::untracked(&self.running).contains(sid) && self.running.remove(sid);
                 if was
-                    && rune::Tracked::untracked(&self.stops).idle_send(sid).is_some_and(|pid| {
-                        !matches!(
-                            rune::Tracked::untracked(&self.unsent).state(pid),
-                            Some(crate::send_failed::State::Sending | crate::send_failed::State::Accepted),
-                        )
-                    })
+                    && let Some((pid, state)) = rune::Tracked::untracked(&self.stops)
+                        .idle_send(sid)
+                        .map(|pid| (pid.to_owned(), rune::Tracked::untracked(&self.unsent).state(pid)))
                 {
-                    self.stops.clear_idle_send(sid, None);
+                    match state {
+                        Some(crate::send_failed::State::Sending | crate::send_failed::State::Waiting) => {}
+                        Some(crate::send_failed::State::Accepted) => {
+                            if ty == "session.execution.failed" {
+                                self.stops.arm_idle_send_expiry(sid, *self.now_ms);
+                            }
+                        }
+                        Some(crate::send_failed::State::Unconfirmed | crate::send_failed::State::Failed) | None => {
+                            self.stops.clear_idle_send(sid, Some(&pid));
+                        }
+                    }
                 }
                 crate::stop::confirmed(self, sid);
                 if is_shutdown_interrupt(ty, data) { return was; }
@@ -610,6 +632,7 @@ impl App {
     }
     fn showing_transcript_directly(&self, sid: &str) -> bool {
         matches!(&*self.route, Route::Session { id: open, .. } if open.as_str() == sid || self.displayed_session(open) == Some(sid))
+            || crate::plugin_host::native::thread::contains(self, sid)
     }
 
     /// Whether `sid`'s server-reported cost (`session.usage.updated`) is visible in this window:
@@ -657,7 +680,6 @@ impl App {
             model: opencode_kit::model::intern_model_opt(opencode_kit::model::ModelRef::parse(&data["model"])),
             agent: opencode_kit::model::intern_agent_opt(data["agent"].as_str().unwrap_or("")),
             created,
-            browser: opencode_kit::model::BrowserGrant::of(&data["permissions"]),
             ..Default::default()
         });
         self.fetch_info(sid);
@@ -674,7 +696,11 @@ impl App {
             }
             "session.archived" => {
                 let Some(idx) = self.session_index(sid) else {
-                    if !data["parentID"].as_str().is_some_and(|p| !p.is_empty()) { crate::inbox_model::reset_archived(self); }
+                    if !data["parentID"].as_str().is_some_and(|p| !p.is_empty()) {
+                        crate::inbox_model::reset_archived(self);
+                        #[cfg(not(target_arch = "wasm32"))]
+                        crate::restore::copies::meta::set_archived_if_cached(self, &crate::servers::runtime::active(self).clone(), sid, true);
+                    }
                     return false;
                 };
                 let at = opencode_kit::model::OptTimestamp::some(event_ms(data, *self.now_ms));

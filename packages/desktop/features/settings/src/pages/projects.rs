@@ -115,6 +115,7 @@ pub(crate) fn searchable(s: &dyn SettingsHost) -> bool {
 trait ProjectsOps {
     fn header_add_button(&self, p: &Pal) -> El;
     fn switcher(&self, p: &Pal) -> Option<El>;
+    fn subtabs(&self, _p: &Pal) -> Option<El> { None }
     fn search_field(&self, p: &Pal, edit: &TextEdit) -> El;
     fn others_trigger(&self, p: &Pal, count: usize, open: bool) -> El;
     fn wire_empty_add(&self, btn: Button) -> Button;
@@ -131,9 +132,8 @@ impl<H: SettingsHost + PopupHost + 'static> ProjectsOps for H {
     fn header_add_button(&self, p: &Pal) -> El {
         ghost_button::<H>(p, "settings-add-project", t!("home.project.add"), Some(&ic::PLUS), true, true, open_add_project)
     }
-    fn switcher(&self, p: &Pal) -> Option<El> {
-        super::servers::switcher(self, p)
-    }
+    fn switcher(&self, p: &Pal) -> Option<El> { super::servers::switcher(self, p) }
+    fn subtabs(&self, p: &Pal) -> Option<El> { Some(super::subtabs::projects::<H>(p, &super::Page::Projects)) }
     fn search_field(&self, p: &Pal, edit: &TextEdit) -> El {
         filter_field::<H>(p, "settings-projects-search", t!("settings.projects.search.placeholder"), edit, |st| &mut st.projects.filter)
     }
@@ -172,6 +172,7 @@ impl<H: 'static> ProjectsOps for WasmProjectsOps<'_, H> {
         split_bridge::ghost_button(p, "settings-add-project", t!("home.project.add"), Some(&ic::PLUS), true, true, open_add_project)
     }
     fn switcher(&self, p: &Pal) -> Option<El> { split_bridge::servers_switcher(self.host, p) }
+    fn subtabs(&self, p: &Pal) -> Option<El> { split_bridge::projects_subtabs(p) }
     fn search_field(&self, p: &Pal, edit: &TextEdit) -> El {
         split_bridge::filter_field(p, "settings-projects-search", t!("settings.projects.search.placeholder"), edit, |st| &mut st.projects.filter)
     }
@@ -225,7 +226,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn ProjectsOps, p: &Pal) -> El {
         (Some(a), Some(sw)) => Some(row().gap(8.0).center_y().child(a).child(sw)),
         (a, sw) => a.or(sw),
     };
-    let mut head = col().w_full().gap(24.0).child(header_with_op(p, t!("settings.projects.title"), t!("settings.projects.description"), actions));
+    let mut head = col().w_full().gap(20.0).child(header_with_op(p, t!("settings.projects.title"), t!("settings.projects.description"), actions)).children(ops.subtabs(p));
     if searchable {
         head = head.child(ops.search_field(p, &s.settings_pages().projects.filter));
     }

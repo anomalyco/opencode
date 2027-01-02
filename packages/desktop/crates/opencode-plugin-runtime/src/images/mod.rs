@@ -7,8 +7,9 @@ pub mod load;
 mod surface;
 mod trim;
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -156,6 +157,8 @@ struct Entry {
     plugin: String,
     vm: Option<u64>,
     load: Load,
+    /// Shared by virtual rows waiting for this load to settle.
+    row_generation: OnceCell<Rc<Cell<u64>>>,
     encoding: ByteEncoding,
     source_key: Option<(String, Option<u32>)>,
     last_used: Cell<u64>,
@@ -475,6 +478,7 @@ impl Images {
             plugin: plugin.to_owned(),
             vm,
             load,
+            row_generation: OnceCell::new(),
             encoding,
             source_key,
             last_used: Cell::new(now),
@@ -638,7 +642,11 @@ impl Images {
             _ => {}
         }
         entry.load = next;
-        effect == Some(LoadEffect::Changed)
+        let changed = effect == Some(LoadEffect::Changed);
+        if changed && let Some(generation) = entry.row_generation.take() {
+            generation.set(1);
+        }
+        changed
     }
 
     /// Plugin `plugin`'s image `id`, if it has one by that id. Transparently re-hydrates
@@ -648,6 +656,13 @@ impl Images {
         self.rehydrate_if_needed(id);
         let entry = self.map.get(&id)?;
         self.touch(entry);
+        // Deferred rows run outside the surface's Dep::Image recording. Invalidate their
+        // cached placeholder even when the plugin keeps the same row version.
+        if matches!(entry.load, Load::Fetching | Load::Decoding { .. })
+            && rune::memo::build_scope().is_some_and(|(_, row)| row != 0)
+        {
+            rune::memo::track_generation(entry.row_generation.get_or_init(Default::default));
+        }
         Some(&entry.load)
     }
 

@@ -1,0 +1,1198 @@
+/// Mistral native Chat Completions wire codec (`namespace ai`, prefix `aims_`).
+/// Pure Sans-I/O codec matching `https://api.mistral.ai/v1/chat/completions` (Bearer auth) and
+/// upstream `packages/ai/src/protocols/mistral-chat.ts` plus `utils/mistral-tool-id.ts`.
+namespace ai
+
+/// Default Mistral API base URL.
+priv const MISTRAL_DEFAULT_BASE_URL: str = "https://api.mistral.ai/v1"
+
+/// Default Mistral Chat Completions endpoint URL.
+priv const MISTRAL_DEFAULT_ENDPOINT: str = "https://api.mistral.ai/v1/chat/completions"
+
+priv const AIMS_BASE36: str = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+/// Native per-request options for `mistral_chat_encode_request_with`.
+@derive(Eq, Show)
+priv struct MistralChatOptions {
+    pub safe_prompt: Option<bool> = .None,
+    pub document_image_limit: Option<u64> = .None,
+    pub document_page_limit: Option<u64> = .None,
+    pub parallel_tool_calls: Option<bool> = .None,
+    pub reasoning_effort: str = "",
+    pub prompt_mode: str = "",
+    pub prompt_cache_key: str = "",
+}
+
+@derive(Copy, Eq)
+priv enum AimsActiveKind {
+    Idle,
+    Text,
+    Reasoning,
+}
+
+priv struct AimsToolSlot {
+    key: str,
+    id: str,
+    name: str,
+    args: std.bytes.Bytes,
+    started: bool = false,
+    ended: bool = false,
+}
+
+/// Incremental decoder state for one Mistral `/chat/completions` SSE response stream.
+priv struct MistralChatState {
+    priv step_started: bool = false,
+    priv active_kind: AimsActiveKind = .Idle,
+    priv active_id: str = "",
+    priv next_content: u64 = 0u64,
+    priv tools: Vec<AimsToolSlot> = [],
+    priv tool_ids: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>(),
+    priv used_tool_ids: std.BTreeSet<str> = std.BTreeSet.new<str>(),
+    priv latest_tool_key: str = "",
+    priv has_latest_tool_key: bool = false,
+    priv generated_tools: u64 = 0u64,
+    priv finish_reason: Option<FinishReason> = .None,
+    priv raw_finish: str = "",
+    priv usage: Usage = Usage {},
+    priv done: bool = false,
+    priv finished: bool = false,
+    priv failed_error: Option<Error> = .None,
+}
+
+/// Allocates a fresh Mistral Chat streaming decoder state.
+priv fn mistral_chat_state_new() -> MistralChatState {
+    MistralChatState {}
+}
+
+/// Returns the decoded terminal finish reason, if received.
+priv fn mistral_chat_finish_reason(st: MistralChatState) -> Option<FinishReason> {
+    st.finish_reason
+}
+
+/// Returns the raw provider `finish_reason` string, or `""` when absent.
+priv fn mistral_chat_raw_finish(st: MistralChatState) -> str {
+    st.raw_finish.clone()
+}
+
+/// Returns the latest decoded token usage.
+priv fn mistral_chat_usage(st: MistralChatState) -> Usage {
+    st.usage
+}
+
+/// Returns `true` when `id` matches Mistral's required `/^[A-Za-z0-9]{9}$/` tool-call ID format.
+priv fn mistral_tool_id_is_valid(id: str) -> bool {
+    if id.len() != 9u64 { return false }
+    for i: u64 in 0u64..9u64 {
+        if !std.text.is_ascii_alnum(id.byte(i)) { return false }
+    }
+    true
+}
+
+/// Decodes one UTF-8 scalar at `pos` and returns `(first_utf16_code_unit, next_pos)` so the
+/// FNV-1a loop matches JavaScript `for (const char of value) ... char.charCodeAt(0)`.
+priv fn aims_next_utf16_head(s: str, pos: u64) -> (u64, u64) {
+    let b0: u64 = s.byte(pos).to_u64()
+    if b0 < 0x80u64 { return (b0, pos + 1u64) }
+    let n: u64 = s.len()
+    if (b0 & 0xE0u64) == 0xC0u64 && pos + 1u64 < n {
+        let cp: u64 = ((b0 & 0x1Fu64) << 6u64) | (s.byte(pos + 1u64).to_u64() & 0x3Fu64)
+        return (cp, pos + 2u64)
+    }
+    if (b0 & 0xF0u64) == 0xE0u64 && pos + 2u64 < n {
+        let cp: u64 = ((b0 & 0x0Fu64) << 12u64)
+            | ((s.byte(pos + 1u64).to_u64() & 0x3Fu64) << 6u64)
+            | (s.byte(pos + 2u64).to_u64() & 0x3Fu64)
+        return (cp, pos + 3u64)
+    }
+    if (b0 & 0xF8u64) == 0xF0u64 && pos + 3u64 < n {
+        let cp: u64 = ((b0 & 0x07u64) << 18u64)
+            | ((s.byte(pos + 1u64).to_u64() & 0x3Fu64) << 12u64)
+            | ((s.byte(pos + 2u64).to_u64() & 0x3Fu64) << 6u64)
+            | (s.byte(pos + 3u64).to_u64() & 0x3Fu64)
+        if cp >= 0x10000u64 {
+            let hi: u64 = 0xD800u64 + ((cp - 0x10000u64) >> 10u64)
+            return (hi, pos + 4u64)
+        }
+        return (cp, pos + 4u64)
+    }
+    (b0, pos + 1u64)
+}
+
+priv fn aims_fnv1a_base36_pad7(value: str, seed: u64) -> str {
+    let h: u64 = seed
+    let pos: u64 = 0u64
+    let n: u64 = value.len()
+    while pos < n {
+        let (cu, next): (u64, u64) = aims_next_utf16_head(value, pos)
+        h = ((h ^ cu) * 16_777_619u64) & 0xFFFF_FFFFu64
+        pos = next
+    }
+    let digits: [u8; 7] = ['0', '0', '0', '0', '0', '0', '0']
+    let rem: u64 = h
+    let idx: u64 = 7u64
+    while idx > 0u64 && rem > 0u64 {
+        idx -= 1u64
+        digits[idx] = AIMS_BASE36.byte(rem % 36u64)
+        rem = rem / 36u64
+    }
+    let out = std.bytes.Bytes.with_capacity(7u64)
+    for i: u64 in 0u64..7u64 {
+        out.push_byte(digits[i])
+    }
+    out.to_str() ?? "0000000"
+}
+
+/// Deterministically hashes an arbitrary tool-call ID into a 9-character `[0-9a-z]` Mistral ID,
+/// matching upstream `MistralToolID.hash` in `packages/ai/src/protocols/utils/mistral-tool-id.ts`.
+priv fn mistral_tool_id_hash(value: str) -> str {
+    let a: str = aims_fnv1a_base36_pad7(value, 2_166_136_261u64)
+    let b: str = aims_fnv1a_base36_pad7(value, 2_246_822_519u64)
+    let tail_a: str = a[5u64..7u64].clone()
+    "${tail_a}${b}"
+}
+
+priv fn aims_normalize_tool_id(
+    mut mapped: std.BTreeMap<str, str>,
+    mut used: std.BTreeSet<str>,
+    source: str,
+) -> str {
+    if mistral_tool_id_is_valid(source) {
+        let _ = used.insert(source.clone())
+        return source.clone()
+    }
+    if mapped.get_cloned(source) is .Some(prev) {
+        return prev
+    }
+    let attempt: u64 = 0u64
+    let cand: str = mistral_tool_id_hash(source)
+    while used.contains(cand) {
+        attempt += 1u64
+        cand = mistral_tool_id_hash("${source}:${attempt}")
+    }
+    let _ = used.insert(cand.clone())
+    mapped.insert(source.clone(), cand.clone())
+    cand
+}
+
+/// Resolves the Mistral Chat endpoint URL (defaults to `https://api.mistral.ai/v1/chat/completions`),
+/// preserving any trailing `?query` or `#fragment` suffix.
+priv fn mistral_chat_http_endpoint(base_url: str) -> str {
+    let trimmed: str = base_url.trim()
+    if trimmed.len() == 0u64 { return MISTRAL_DEFAULT_ENDPOINT }
+    let qpos_opt: Option<u64> = ais_find_from(trimmed, "?", 0u64)
+    let hpos_opt: Option<u64> = ais_find_from(trimmed, "#", 0u64)
+    let split_opt: Option<u64> = match (qpos_opt, hpos_opt) {
+        (.Some(q), .Some(h)) => .Some(if q < h { q } else { h }),
+        (.Some(q), .None) => .Some(q),
+        (.None, .Some(h)) => .Some(h),
+        (.None, .None) => .None,
+    }
+    let raw_path: str = ""
+    let suffix: str = ""
+    if split_opt is .Some(pos) {
+        if pos > 0u64 { raw_path = trimmed[0u64..pos].clone() }
+        suffix = trimmed[pos..trimmed.len()].clone()
+    } else {
+        raw_path = trimmed
+    }
+    let cleaned: str = ais_trim_trailing_slashes(raw_path)
+    let path: str = if cleaned.len() == 0u64 {
+        MISTRAL_DEFAULT_ENDPOINT
+    } else if url_path_ends_with(cleaned, "/chat/completions") {
+        cleaned
+    } else {
+        "${cleaned}/chat/completions"
+    }
+    if suffix.len() > 0u64 { return "${path}${suffix}" }
+    path
+}
+
+/// Builds Mistral Chat HTTP headers (`Content-Type: application/json` and optional `Authorization: Bearer`).
+priv fn mistral_chat_http_headers(api_key: str) -> Vec<Header> {
+    let hs: Vec<Header> = [Header { name: "Content-Type", value: "application/json" }]
+    if api_key.len() > 0u64 {
+        hs.push(Header { name: "Authorization", value: "Bearer ${api_key}" })
+    }
+    hs
+}
+
+@derive(std.Json)
+priv struct AimsSimpleMsgJson {
+    role: str,
+    content: str,
+}
+
+@derive(std.Json)
+priv struct AimsTextPartJson {
+    @std.Json(rename: "type") kind: str,
+    text: str,
+}
+
+@derive(std.Json)
+priv struct AimsImageUrlPartJson {
+    @std.Json(rename: "type") kind: str,
+    image_url: str,
+}
+
+@derive(std.Json)
+priv struct AimsDocUrlPartJson {
+    @std.Json(rename: "type") kind: str,
+    document_url: str,
+}
+
+@derive(std.Json)
+priv struct AimsInputAudioPartJson {
+    @std.Json(rename: "type") kind: str,
+    input_audio: str,
+}
+
+
+@derive(std.Json)
+priv struct AimsToolFnJson {
+    name: str,
+    arguments: str,
+}
+
+@derive(std.Json)
+priv struct AimsToolCallJson {
+    id: str,
+    @std.Json(rename: "type") kind: str,
+    function: AimsToolFnJson,
+}
+
+@derive(std.Json)
+priv struct AimsUserMsgJson {
+    role: str,
+    @std.Json(raw: true) content: str,
+}
+
+@derive(std.Json)
+priv struct AimsAssistantMsgJson {
+    role: str,
+    @std.Json(raw: true) content: str,
+    @std.Json(omit_empty: true) tool_calls: Vec<AimsToolCallJson>,
+    @std.Json(omit_empty: true) prefix: Option<bool>,
+}
+
+@derive(std.Json)
+priv struct AimsToolMsgJson {
+    role: str,
+    tool_call_id: str,
+    name: str,
+    @std.Json(raw: true) content: str,
+}
+
+@derive(std.Json)
+priv struct AimsToolDefFnJson {
+    name: str,
+    description: str,
+    @std.Json(raw: true) parameters: str,
+    strict: bool,
+}
+
+@derive(std.Json)
+priv struct AimsToolDefJson {
+    @std.Json(rename: "type") kind: str,
+    function: AimsToolDefFnJson,
+}
+
+@derive(std.Json)
+priv struct AimsNamedFnJson {
+    name: str,
+}
+
+@derive(std.Json)
+priv struct AimsNamedChoiceJson {
+    @std.Json(rename: "type") kind: str,
+    function: AimsNamedFnJson,
+}
+
+@derive(std.Json)
+priv struct AimsRequestJson {
+    model: str,
+    @std.Json(raw: true) messages: str,
+    @std.Json(omit_empty: true) tools: Vec<AimsToolDefJson>,
+    @std.Json(raw: true, omit_empty: true) tool_choice: str,
+    stream: bool,
+    @std.Json(omit_empty: true) max_tokens: Option<u64>,
+    @std.Json(omit_empty: true) random_seed: Option<u64>,
+    @std.Json(raw: true, omit_empty: true) temperature: str,
+    @std.Json(raw: true, omit_empty: true) top_p: str,
+    @std.Json(raw: true, omit_empty: true) frequency_penalty: str,
+    @std.Json(raw: true, omit_empty: true) presence_penalty: str,
+    @std.Json(omit_empty: true) stop: Vec<str>,
+    @std.Json(omit_empty: true) prompt_cache_key: str,
+    @std.Json(omit_empty: true) safe_prompt: Option<bool>,
+    @std.Json(omit_empty: true) document_image_limit: Option<u64>,
+    @std.Json(omit_empty: true) document_page_limit: Option<u64>,
+    @std.Json(omit_empty: true) parallel_tool_calls: Option<bool>,
+    @std.Json(omit_empty: true) reasoning_effort: str,
+    @std.Json(omit_empty: true) prompt_mode: str,
+}
+
+priv fn aims_encode_media_part(media: MediaPart) -> str fails { Error } {
+    match ais_media_inline(media) {
+        .Inline { media_type, data_base64, .. } => {
+            let mime: str = ais_media_base_type(media_type)
+            if mime.starts_with("audio/") {
+                return std.json.encode<AimsInputAudioPartJson>(AimsInputAudioPartJson {
+                    kind: "input_audio",
+                    input_audio: data_base64,
+                })
+            }
+            if mime.starts_with("image/") {
+                return std.json.encode<AimsImageUrlPartJson>(AimsImageUrlPartJson {
+                    kind: "image_url",
+                    image_url: ais_media_data_url(media_type, data_base64),
+                })
+            }
+            if mime == "application/pdf" {
+                return std.json.encode<AimsDocUrlPartJson>(AimsDocUrlPartJson {
+                    kind: "document_url",
+                    document_url: ais_media_data_url(media_type, data_base64),
+                })
+            }
+            fail ais_invalid_req("Mistral Chat does not support media type ${media_type}")
+        }
+        .Invalid => {
+            fail ais_invalid_req("Mistral Chat media has invalid inline data or media type")
+        }
+        .Absent => {
+            let mime: str = ais_media_base_type(media.media_type)
+            if mime.starts_with("audio/") {
+                fail ais_invalid_req("Mistral Chat audio media requires inline base64 data")
+            }
+            let http_url: str = ais_media_http_url(media)
+            if http_url.len() == 0u64 {
+                fail ais_invalid_req("Mistral Chat media requires inline base64 data or an http(s) URL")
+            }
+            if mime.starts_with("image/") {
+                return std.json.encode<AimsImageUrlPartJson>(AimsImageUrlPartJson {
+                    kind: "image_url",
+                    image_url: http_url,
+                })
+            }
+            if mime == "application/pdf" {
+                return std.json.encode<AimsDocUrlPartJson>(AimsDocUrlPartJson {
+                    kind: "document_url",
+                    document_url: http_url,
+                })
+            }
+            fail ais_invalid_req("Mistral Chat does not support media type ${media.media_type}")
+        }
+    }
+}
+
+priv fn aims_encode_user_msg(parts: Vec<Part>) -> str fails { Error } {
+    let text_b = std.bytes.Bytes.new()
+    let arr_b = std.bytes.Bytes.new()
+    let has_media: bool = false
+    for pi: u64 in 0u64..parts.len() {
+        match parts[pi] {
+            .Text { text, .. } => {
+                text_b.push_str(text)
+                ais_push_json_item(mut arr_b, std.json.encode<AimsTextPartJson>(AimsTextPartJson {
+                    kind: "text",
+                    text: text.clone(),
+                }))
+            }
+            .Media { media } => {
+                let raw: str = aims_encode_media_part(media)?
+                has_media = true
+                ais_push_json_item(mut arr_b, raw)
+            }
+            .Reasoning | .ToolCall | .ToolResult => {
+                fail ais_invalid_req("Mistral Chat user messages only support text and media parts")
+            }
+        }
+    }
+    let content_raw: str = if has_media {
+        ais_wrap_array(mut arr_b)
+    } else {
+        ais_json_str(text_b.to_str() ?? "")
+    }
+    std.json.encode<AimsUserMsgJson>(AimsUserMsgJson { role: "user", content: content_raw })
+}
+
+priv fn aims_is_native_thinking_json(sig: str) -> bool {
+    let trimmed: str = sig.trim()
+    if !trimmed.starts_with("{") { return false }
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.decode<std.json.Value>(trimmed)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let .Some(obj) = parsed else { return false }
+    if !obj.is_object() { return false }
+    let .Some(ty) = json_str(obj, "type") else { return false }
+    if ty != "thinking" { return false }
+    let .Some(tv) = obj.get_view("thinking") else { return false }
+    if !tv.is_array() { return false }
+    for i: u64 in 0u64..tv.len() {
+        let .Some(unit) = tv.at_view(i) else { return false }
+        if !unit.is_object() { return false }
+        if unit.get_view("type") is .Some(ut) {
+            if !(ut.kind() is .Str) { return false }
+        }
+        if unit.get_view("text") is .Some(ux) {
+            if !(ux.kind() is .Str) { return false }
+        }
+    }
+    true
+}
+
+priv fn aims_reasoning_chunk_json(field: str, signature: Option<str>, protocol: str) -> Option<str> {
+    if signature is .Some(sig) {
+        if (protocol == "mistral-chat" || protocol == "mistral" || field == "thinking") && aims_is_native_thinking_json(sig) {
+            return .Some(sig.trim())
+        }
+    }
+    .None
+}
+
+priv struct AimsEncodedMsg {
+    raw: str,
+    assistant_without_tools: bool = false,
+    assistant_content_raw: str = "",
+}
+
+priv fn aims_encode_assistant_msg(
+    parts: Vec<Part>,
+    mut mapped: std.BTreeMap<str, str>,
+    mut used: std.BTreeSet<str>,
+) -> Option<AimsEncodedMsg> fails { Error } {
+    let structured: bool = false
+    let has_tool_calls: bool = false
+    let text_b = std.bytes.Bytes.new()
+    for pi: u64 in 0u64..parts.len() {
+        match parts[pi] {
+            .Text { text, .. } => text_b.push_str(text),
+            .Reasoning { field, signature, protocol, .. } => {
+                if aims_reasoning_chunk_json(field, signature, protocol).is_some() {
+                    structured = true
+                }
+            }
+            .ToolCall => { has_tool_calls = true }
+            .ToolResult | .Media => {
+                fail ais_invalid_req("Mistral Chat assistant messages only support text, reasoning, and tool-call parts")
+            }
+        }
+    }
+    let joined_text: str = text_b.to_str() ?? ""
+    if !has_tool_calls && !structured && joined_text.trim().len() == 0u64 {
+        return .None
+    }
+    let arr_b = std.bytes.Bytes.new()
+    let tool_calls: Vec<AimsToolCallJson> = []
+    for pi: u64 in 0u64..parts.len() {
+        match parts[pi] {
+            .Text { text, .. } => {
+                if structured {
+                    ais_push_json_item(mut arr_b, std.json.encode<AimsTextPartJson>(AimsTextPartJson {
+                        kind: "text",
+                        text: text.clone(),
+                    }))
+                }
+            }
+            .Reasoning { field, signature, protocol, .. } => {
+                if structured {
+                    if aims_reasoning_chunk_json(field, signature, protocol) is .Some(chunk) {
+                        ais_push_json_item(mut arr_b, chunk)
+                    }
+                }
+            }
+            .ToolCall { id, name, arguments_json, .. } => {
+                let norm_id: str = aims_normalize_tool_id(mut mapped, mut used, id)
+                let args: str = if arguments_json.trim().len() == 0u64 { "{}" } else { arguments_json.clone() }
+                tool_calls.push(AimsToolCallJson {
+                    id: norm_id,
+                    kind: "function",
+                    function: AimsToolFnJson { name: name.clone(), arguments: args },
+                })
+            }
+            .ToolResult | .Media => (),
+        }
+    }
+    let content_raw: str = if structured { ais_wrap_array(mut arr_b) } else { ais_json_str(joined_text) }
+    let no_tools: bool = tool_calls.len() == 0u64
+    let raw: str = std.json.encode<AimsAssistantMsgJson>(AimsAssistantMsgJson {
+        role: "assistant",
+        content: content_raw.clone(),
+        tool_calls,
+        prefix: .None,
+    })
+    .Some(AimsEncodedMsg {
+        raw,
+        assistant_without_tools: no_tools,
+        assistant_content_raw: if no_tools { content_raw } else { "" },
+    })
+}
+
+priv fn aims_push_tool_msgs(
+    mut out: Vec<AimsEncodedMsg>,
+    parts: Vec<Part>,
+    mut mapped: std.BTreeMap<str, str>,
+    mut used: std.BTreeSet<str>,
+) fails { Error } {
+    for pi: u64 in 0u64..parts.len() {
+        match parts[pi] {
+            .ToolResult { call_id, tool_name, content, parts: rparts, .. } => {
+                let norm_id: str = aims_normalize_tool_id(mut mapped, mut used, call_id)
+                let content_raw: str = if rparts.len() > 0u64 {
+                    let arr_b = std.bytes.Bytes.new()
+                    let text_b = std.bytes.Bytes.new()
+                    let has_media: bool = false
+                    for ri: u64 in 0u64..rparts.len() {
+                        match rparts[ri] {
+                            .Text { text } => {
+                                text_b.push_str(text)
+                                ais_push_json_item(mut arr_b, std.json.encode<AimsTextPartJson>(AimsTextPartJson {
+                                    kind: "text",
+                                    text: text.clone(),
+                                }))
+                            }
+                            .Media { media } => {
+                                let raw_m: str = aims_encode_media_part(media)?
+                                has_media = true
+                                ais_push_json_item(mut arr_b, raw_m)
+                            }
+                        }
+                    }
+                    if has_media { ais_wrap_array(mut arr_b) } else { ais_json_str(text_b.to_str() ?? "") }
+                } else {
+                    ais_json_str(ais_tool_result_text(content, rparts))
+                }
+                let raw: str = std.json.encode<AimsToolMsgJson>(AimsToolMsgJson {
+                    role: "tool",
+                    tool_call_id: norm_id,
+                    name: tool_name.clone(),
+                    content: content_raw,
+                })
+                out.push(AimsEncodedMsg { raw })
+            }
+            .Text | .Reasoning | .ToolCall | .Media => {
+                fail ais_invalid_req("Mistral Chat tool messages only support tool result parts")
+            }
+        }
+    }
+}
+
+priv fn aims_encode_inner(req: Request, options: MistralChatOptions) -> str fails { Error } {
+    let effort: str = options.reasoning_effort.clone()
+    if options.prompt_mode.len() > 0u64 && options.prompt_mode != "reasoning" {
+        fail ais_invalid_req("Mistral Chat promptMode must be \"reasoning\"")
+    }
+    if effort.len() > 0u64 && options.prompt_mode.len() > 0u64 {
+        fail ais_invalid_req("Mistral Chat reasoningEffort and promptMode provider options are mutually exclusive")
+    }
+
+    // Reserve all already-valid 9-char alphanumeric IDs before projecting any history.
+    let used: std.BTreeSet<str> = std.BTreeSet.new<str>()
+    let mapped: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>()
+    for mi: u64 in 0u64..req.messages.len() {
+        for pi: u64 in 0u64..req.messages[mi].parts.len() {
+            match req.messages[mi].parts[pi] {
+                .ToolCall { id, .. } => {
+                    if mistral_tool_id_is_valid(id) { let _ = used.insert(id.clone()) }
+                }
+                .ToolResult { call_id, .. } => {
+                    if mistral_tool_id_is_valid(call_id) { let _ = used.insert(call_id.clone()) }
+                }
+                .Text | .Reasoning | .Media => (),
+            }
+        }
+    }
+
+    let encoded: Vec<AimsEncodedMsg> = []
+    if req.system.len() > 0u64 {
+        let sys = std.json.encode<AimsSimpleMsgJson>(AimsSimpleMsgJson {
+            role: "system",
+            content: req.system.clone(),
+        })
+        encoded.push(AimsEncodedMsg { raw: sys })
+    }
+    for mi: u64 in 0u64..req.messages.len() {
+        match req.messages[mi].role {
+            .System => {
+                for pi: u64 in 0u64..req.messages[mi].parts.len() {
+                    if !(req.messages[mi].parts[pi] is .Text) {
+                        fail ais_invalid_req("Mistral Chat system messages only support text parts")
+                    }
+                }
+                let wrapped: str = ais_wrap_system_update(req.messages[mi].parts)
+                if wrapped.len() > 0u64 {
+                    let raw = std.json.encode<AimsSimpleMsgJson>(AimsSimpleMsgJson { role: "user", content: wrapped })
+                    encoded.push(AimsEncodedMsg { raw })
+                }
+            }
+            .User => {
+                encoded.push(AimsEncodedMsg { raw: aims_encode_user_msg(req.messages[mi].parts)? })
+            }
+            .Assistant => {
+                if aims_encode_assistant_msg(req.messages[mi].parts, mut mapped, mut used)? is .Some(m) {
+                    encoded.push(move m)
+                }
+            }
+            .Tool => {
+                aims_push_tool_msgs(mut encoded, req.messages[mi].parts, mut mapped, mut used)?
+            }
+        }
+    }
+
+    // Trailing assistant message without tool_calls carries `prefix: true`.
+    let msgs_b = std.bytes.Bytes.with_capacity(256u64)
+    let em_len: u64 = encoded.len()
+    for ei: u64 in 0u64..em_len {
+        if ei + 1u64 == em_len && encoded[ei].assistant_without_tools {
+            let prefixed = std.json.encode<AimsAssistantMsgJson>(AimsAssistantMsgJson {
+                role: "assistant",
+                content: encoded[ei].assistant_content_raw.clone(),
+                tool_calls: [],
+                prefix: .Some(true),
+            })
+            ais_push_json_item(mut msgs_b, prefixed)
+        } else {
+            ais_push_json_item(mut msgs_b, encoded[ei].raw)
+        }
+    }
+
+    let tools: Vec<AimsToolDefJson> = []
+    for ti: u64 in 0u64..req.tools.len() {
+        tools.push(AimsToolDefJson {
+            kind: "function",
+            function: AimsToolDefFnJson {
+                name: req.tools[ti].name.clone(),
+                description: req.tools[ti].description.clone(),
+                parameters: ais_raw_json_object(req.tools[ti].parameters_json),
+                strict: false,
+            },
+        })
+    }
+
+    let tool_choice: str = match req.tool_choice {
+        .Some(.Auto) => "\"auto\"",
+        .Some(.Disabled) => "\"none\"",
+        .Some(.Required) => "\"any\"",
+        .Some(.Named { name }) => std.json.encode<AimsNamedChoiceJson>(AimsNamedChoiceJson {
+            kind: "function",
+            function: AimsNamedFnJson { name: name.clone() },
+        }),
+        .None => "",
+    }
+
+    let cache_disabled: bool = req.cache_policy is .Some(.Disabled)
+    let prompt_cache_key: str = if cache_disabled {
+        ""
+    } else if options.prompt_cache_key.len() > 0u64 {
+        options.prompt_cache_key.clone()
+    } else {
+        req.prompt_cache_key.clone()
+    }
+
+    let parallel_tool_calls: Option<bool> = match options.parallel_tool_calls {
+        .Some(v) => .Some(v),
+        .None => if req.disable_parallel_tool_use { .Some(false) } else { .None },
+    }
+
+    let stop: Vec<str> = []
+    for si: u64 in 0u64..req.stop_sequences.len() {
+        stop.push(req.stop_sequences[si].clone())
+    }
+
+    let body = AimsRequestJson {
+        model: req.model.clone(),
+        messages: ais_wrap_array(mut msgs_b),
+        tools,
+        tool_choice,
+        stream: true,
+        max_tokens: req.max_tokens,
+        random_seed: req.seed,
+        temperature: ais_opt_raw_num(req.temperature_raw),
+        top_p: ais_opt_raw_num(req.top_p_raw),
+        frequency_penalty: ais_opt_raw_num(req.frequency_penalty_raw),
+        presence_penalty: ais_opt_raw_num(req.presence_penalty_raw),
+        stop,
+        prompt_cache_key,
+        safe_prompt: options.safe_prompt,
+        document_image_limit: options.document_image_limit,
+        document_page_limit: options.document_page_limit,
+        parallel_tool_calls,
+        reasoning_effort: effort,
+        prompt_mode: options.prompt_mode.clone(),
+    }
+    std.json.encode<AimsRequestJson>(body)
+}
+
+/// Encodes a canonical `Request` as a streaming Mistral Chat JSON body with native options,
+/// failing with `InvalidRequest` on invalid/unsupported media, unsupported message parts, or
+/// mutually exclusive `reasoning_effort` and `prompt_mode`.
+priv fn mistral_chat_encode_request_with(req: Request, options: MistralChatOptions) -> str fails { Error } {
+    aims_encode_inner(req, options)?
+}
+
+/// Encodes a canonical `Request` as a streaming Mistral Chat JSON body with default options,
+/// failing with `InvalidRequest` on invalid/unsupported media or unsupported message parts.
+priv fn mistral_chat_encode_request(req: Request) -> str fails { Error } {
+    aims_encode_inner(req, MistralChatOptions {})?
+}
+
+priv fn aims_map_finish_reason(raw: str) -> FinishReason {
+    match raw {
+        "stop" => .Stop,
+        "length" | "model_length" => .Length,
+        "tool_calls" => .ToolCalls,
+        "content_filter" => .ContentFilter,
+        "error" | "network_error" => .Error,
+        _ => .Unknown,
+    }
+}
+
+priv fn aims_opt_u64_nullable(obj: std.json.Value, key: str, label: str) -> Option<u64> fails { Error } {
+    let .Some(v) = obj.get_view(key) else { return .None }
+    if v.is_null() { return .None }
+    if v.as_u64() is .Some(n) { return .Some(n) }
+    if v.as_f64() is .Some(f) {
+        if std.f64.is_finite(f) && f >= 0.0 && f <= 9007199254740991.0 {
+            return .Some(std.f64.floor(f).to_u64())
+        }
+    }
+    fail ais_invalid_out("invalid Mistral Chat ${label}")
+}
+
+priv fn aims_parse_usage(uv: std.json.Value) -> Usage fails { Error } {
+    if !uv.is_object() {
+        fail ais_invalid_out("Mistral Chat usage must be an object")
+    }
+    let input_opt: Option<u64> = aims_opt_u64_nullable(uv, "prompt_tokens", "usage.prompt_tokens")?
+    let output_opt: Option<u64> = aims_opt_u64_nullable(uv, "completion_tokens", "usage.completion_tokens")?
+    let total_opt: Option<u64> = aims_opt_u64_nullable(uv, "total_tokens", "usage.total_tokens")?
+    let reported_cached: Option<u64> = aims_opt_u64_nullable(uv, "num_cached_tokens", "usage.num_cached_tokens")?
+    if reported_cached.is_none() {
+        if uv.get_view("prompt_tokens_details") is .Some(ptd) {
+            if !ptd.is_null() {
+                if !ptd.is_object() { fail ais_invalid_out("Mistral Chat usage.prompt_tokens_details must be an object") }
+                reported_cached = aims_opt_u64_nullable(ptd, "cached_tokens", "usage.prompt_tokens_details.cached_tokens")?
+            }
+        }
+    }
+    if reported_cached.is_none() {
+        if uv.get_view("prompt_token_details") is .Some(ptd) {
+            if !ptd.is_null() {
+                if !ptd.is_object() { fail ais_invalid_out("Mistral Chat usage.prompt_token_details must be an object") }
+                reported_cached = aims_opt_u64_nullable(ptd, "cached_tokens", "usage.prompt_token_details.cached_tokens")?
+            }
+        }
+    }
+    let reasoning_tokens: u64 = 0u64
+    if uv.get_view("completion_tokens_details") is .Some(ctd) {
+        if !ctd.is_null() {
+            if !ctd.is_object() { fail ais_invalid_out("Mistral Chat usage.completion_tokens_details must be an object") }
+            reasoning_tokens = aims_opt_u64_nullable(ctd, "reasoning_tokens", "usage.completion_tokens_details.reasoning_tokens")? ?? 0u64
+        }
+    }
+    let input: u64 = input_opt ?? 0u64
+    let output: u64 = output_opt ?? 0u64
+    let cached: u64 = match (input_opt, reported_cached) {
+        (.Some(inp), .Some(rep)) => if rep > inp { inp } else { rep },
+        _ => 0u64,
+    }
+    let total: u64 = match total_opt {
+        .Some(t) => t,
+        .None => try {
+            std.u64.checked_add(input, output)?
+        } catch {
+            std.Overflow { .. } => fail ais_invalid_out("Mistral Chat usage total_tokens overflow"),
+        },
+    }
+    Usage {
+        input_tokens: input,
+        output_tokens: output,
+        reasoning_tokens,
+        cache_read_tokens: cached,
+        total_tokens: total,
+    }
+}
+
+priv fn aims_close_active(mut st: MistralChatState, mut out: Vec<StreamEvent>) {
+    match st.active_kind {
+        .Idle => (),
+        .Text => {
+            let id: str = std.mem.replace(mut st.active_id, "")
+            st.active_kind = .Idle
+            out.push(StreamEvent.TextEnd { id, thought_signature: .None })
+        }
+        .Reasoning => {
+            let id: str = std.mem.replace(mut st.active_id, "")
+            st.active_kind = .Idle
+            out.push(StreamEvent.ReasoningEnd { id, signature: .None })
+        }
+    }
+}
+
+priv fn aims_append_text(mut st: MistralChatState, text: str, mut out: Vec<StreamEvent>) {
+    if text.len() == 0u64 { return }
+    if st.active_kind != .Text {
+        aims_close_active(mut st, mut out)
+        stream_ensure_step(mut st.step_started, mut out)
+        let id: str = "text-${st.next_content}"
+        st.next_content += 1u64
+        st.active_kind = .Text
+        st.active_id = id.clone()
+        out.push(StreamEvent.TextStart { id })
+    }
+    out.push(StreamEvent.TextDelta { id: st.active_id.clone(), text: text.clone() })
+}
+
+priv fn aims_extract_thinking_text(part: std.json.Value) -> str {
+    let .Some(tv) = part.get_view("thinking") else { return "" }
+    if tv.as_str() is .Some(s) { return s }
+    if !tv.is_array() { return "" }
+    let b = std.bytes.Bytes.new()
+    let n: u64 = tv.len()
+    for i: u64 in 0u64..n {
+        if tv.at_view(i) is .Some(unit) {
+            if unit.is_object() {
+                if json_str(unit, "text") is .Some(t) {
+                    b.push_str(t)
+                }
+            }
+        }
+    }
+    b.to_str() ?? ""
+}
+
+priv fn aims_append_thinking(mut st: MistralChatState, part: std.json.Value, mut out: Vec<StreamEvent>) {
+    if st.active_kind != .Reasoning {
+        aims_close_active(mut st, mut out)
+        stream_ensure_step(mut st.step_started, mut out)
+        let id: str = "reasoning-${st.next_content}"
+        st.next_content += 1u64
+        st.active_kind = .Reasoning
+        st.active_id = id.clone()
+        out.push(StreamEvent.ReasoningStart { id, field: "thinking" })
+    }
+    let text: str = aims_extract_thinking_text(part)
+    if text.len() > 0u64 {
+        out.push(StreamEvent.ReasoningDelta { id: st.active_id.clone(), text, field: "thinking" })
+    }
+}
+
+priv fn aims_append_content(mut st: MistralChatState, cv: std.json.Value, mut out: Vec<StreamEvent>) fails { Error } {
+    if cv.is_null() { return }
+    if cv.as_str() is .Some(s) {
+        aims_append_text(mut st, s, mut out)
+        return
+    }
+    if !cv.is_array() {
+        fail ais_invalid_out("Mistral Chat delta.content must be a string or array")
+    }
+    let n: u64 = cv.len()
+    for i: u64 in 0u64..n {
+        let .Some(part) = cv.at_view(i) else { continue }
+        if !part.is_object() {
+            fail ais_invalid_out("Mistral Chat delta.content item must be an object")
+        }
+        let .Some(ptype) = json_str(part, "type") else {
+            fail ais_invalid_out("Mistral Chat delta.content item missing string type")
+        }
+        if ptype == "text" {
+            let txt: str = ais_opt_str_strict(part, "text", "delta.content text")? ?? ""
+            aims_append_text(mut st, txt, mut out)
+        } else if ptype == "thinking" {
+            aims_append_thinking(mut st, part, mut out)
+        } else {
+            aims_close_active(mut st, mut out)
+        }
+    }
+}
+
+priv fn aims_find_tool_slot(tools: Vec<AimsToolSlot>, key: str) -> Option<u64> {
+    for i: u64 in 0u64..tools.len() {
+        if tools[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn aims_tool_args_text(fn_opt: Option<std.json.Value>) -> str fails { Error } {
+    let .Some(fv) = fn_opt else { return "" }
+    let .Some(av) = fv.get_view("arguments") else { return "" }
+    if av.is_null() { return "" }
+    if av.as_str() is .Some(s) { return s }
+    if av.is_object() { return std.json.encode<std.json.Value>(av.to_owned()) }
+    fail ais_invalid_out("Mistral Chat tool_call function.arguments must be a string or object")
+}
+
+priv fn aims_append_tools(mut st: MistralChatState, tcv: std.json.Value, mut out: Vec<StreamEvent>) fails { Error } {
+    if tcv.is_null() { return }
+    if !tcv.is_array() {
+        fail ais_invalid_out("Mistral Chat delta.tool_calls must be an array")
+    }
+    let n: u64 = tcv.len()
+    if n == 0u64 { return }
+    aims_close_active(mut st, mut out)
+    for pos: u64 in 0u64..n {
+        let .Some(delta) = tcv.at_view(pos) else { continue }
+        if !delta.is_object() {
+            fail ais_invalid_out("Mistral Chat tool_call delta must be an object")
+        }
+        let idx_opt: Option<u64> = aims_opt_u64_nullable(delta, "index", "tool_call.index")?
+        let raw_id_opt: Option<str> = ais_opt_str_strict(delta, "id", "tool_call.id")?
+        let provided_id: str = match raw_id_opt {
+            .Some(rid) => {
+                let t: str = rid.trim()
+                if t == "null" { "" } else { t }
+            }
+            .None => "",
+        }
+        let has_provided: bool = provided_id.len() > 0u64
+        let key: str = match idx_opt {
+            .Some(idx) => "idx:${idx}",
+            .None => if has_provided {
+                "id:${provided_id}"
+            } else if n > 1u64 {
+                "position:${pos}"
+            } else if st.has_latest_tool_key {
+                st.latest_tool_key.clone()
+            } else {
+                "missing:${st.generated_tools}"
+            },
+        }
+        let source_key: str = match idx_opt {
+            .Some(idx) => "${idx}",
+            .None => key.clone(),
+        }
+        let fn_opt: Option<std.json.Value> = match delta.get_view("function") {
+            .Some(fv) => if fv.is_null() {
+                .None
+            } else if fv.is_object() {
+                .Some(fv.to_owned())
+            } else {
+                fail ais_invalid_out("Mistral Chat tool_call.function must be an object")
+            },
+            .None => .None,
+        }
+        let delta_name: str = match fn_opt {
+            .Some(fv) => (ais_opt_str_strict(fv, "name", "tool_call.function.name")? ?? "").trim(),
+            .None => "",
+        }
+        let delta_args: str = aims_tool_args_text(fn_opt)?
+        let slot_idx: u64 = match aims_find_tool_slot(st.tools, key) {
+            .Some(i) => i,
+            .None => {
+                let source: str = if has_provided { provided_id.clone() } else { "generated:${source_key}" }
+                let norm_id: str = aims_normalize_tool_id(mut st.tool_ids, mut st.used_tool_ids, source)
+                if !has_provided { st.generated_tools += 1u64 }
+                let new_i: u64 = st.tools.len()
+                st.tools.push(AimsToolSlot {
+                    key: key.clone(),
+                    id: norm_id,
+                    name: "",
+                    args: std.bytes.Bytes.new(),
+                })
+                new_i
+            }
+        }
+        st.latest_tool_key = key
+        st.has_latest_tool_key = true
+        if st.tools[slot_idx].name.len() == 0u64 && delta_name.len() > 0u64 {
+            st.tools[slot_idx].name = delta_name
+        }
+        if delta_args.len() > 0u64 {
+            st.tools[slot_idx].args.push_str(delta_args)
+        }
+        if st.tools[slot_idx].name.len() == 0u64 { continue }
+        let tid: str = st.tools[slot_idx].id.clone()
+        let tname: str = st.tools[slot_idx].name.clone()
+        if !st.tools[slot_idx].started {
+            stream_ensure_step(mut st.step_started, mut out)
+            st.tools[slot_idx].started = true
+            out.push(StreamEvent.ToolInputStart { id: tid.clone(), name: tname.clone() })
+            let buffered: str = st.tools[slot_idx].args.to_str() ?? ""
+            if buffered.len() > 0u64 {
+                out.push(StreamEvent.ToolInputDelta { id: tid, name: tname, text: buffered })
+            }
+        } else if delta_args.len() > 0u64 {
+            out.push(StreamEvent.ToolInputDelta { id: tid, name: tname, text: delta_args })
+        }
+    }
+}
+
+priv fn aims_has_late_content(root: std.json.Value) -> bool {
+    let .Some(choices) = root.get_view("choices") else { return false }
+    let .Some(c0) = choices.at_view(0u64) else { return false }
+    let .Some(delta) = c0.get_view("delta") else { return false }
+    if delta.get_view("content") is .Some(cv) {
+        if cv.as_str() is .Some(s) {
+            if s.len() > 0u64 { return true }
+        } else if cv.is_array() && cv.len() > 0u64 {
+            return true
+        }
+    }
+    if delta.get_view("tool_calls") is .Some(tcv) {
+        if tcv.is_array() {
+            for i: u64 in 0u64..tcv.len() {
+                if tcv.at_view(i) is .Some(tc) {
+                    if json_str(tc, "id") is .Some(id) {
+                        if id.len() > 0u64 { return true }
+                    }
+                    if tc.get_view("function") is .Some(fv) {
+                        if json_str(fv, "name") is .Some(nm) {
+                            if nm.len() > 0u64 { return true }
+                        }
+                        if fv.get_view("arguments").is_some() { return true }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn aims_feed_inner(mut st: MistralChatState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
+    if st.done || st.finished { return }
+    let trimmed: str = data.trim()
+    if trimmed.len() == 0u64 { return }
+    if trimmed == "[DONE]" {
+        st.done = true
+        return
+    }
+    let root: std.json.Value = ais_decode_json_obj(trimmed, "Mistral Chat SSE event")?
+    if root.get_view("error") is .Some(ev) {
+        if !ev.is_null() {
+            if !ev.is_object() { fail ais_invalid_out("Mistral Chat error must be an object") }
+            let .Some(msg) = json_str(ev, "message") else {
+                fail ais_invalid_out("Mistral Chat error missing string message")
+            }
+            fail ais_classify_sse_error(root, trimmed, msg)
+        }
+    }
+    if root.get_view("usage") is .Some(uv) {
+        if !uv.is_null() {
+            st.usage = aims_parse_usage(uv)?
+        }
+    }
+    if st.finish_reason.is_some() {
+        if aims_has_late_content(root) {
+            fail ais_invalid_out("Mistral Chat received content after the finish reason")
+        }
+        return
+    }
+    let .Some(choices) = root.get_view("choices") else { return }
+    if choices.is_null() { return }
+    if !choices.is_array() {
+        fail ais_invalid_out("Mistral Chat choices must be an array")
+    }
+    let .Some(choice) = choices.at_view(0u64) else { return }
+    if !choice.is_object() {
+        fail ais_invalid_out("Mistral Chat choice must be an object")
+    }
+    if choice.get_view("delta") is .Some(delta) {
+        if !delta.is_null() {
+            if !delta.is_object() { fail ais_invalid_out("Mistral Chat choice.delta must be an object") }
+            if delta.get_view("content") is .Some(cv) {
+                aims_append_content(mut st, cv, mut out)?
+            }
+            if delta.get_view("tool_calls") is .Some(tcv) {
+                aims_append_tools(mut st, tcv, mut out)?
+            }
+        }
+    }
+    let raw_fr: str = ais_opt_str_strict(choice, "finish_reason", "choice.finish_reason")? ?? ""
+    if raw_fr.len() == 0u64 { return }
+    let reason: FinishReason = aims_map_finish_reason(raw_fr)
+    if reason == .Error {
+        let kind: ErrorKind = if raw_fr == "network_error" { .ProviderInternal } else { .ProviderUnknown }
+        fail Error { kind, message: "Mistral Chat stopped with ${raw_fr}", retryable: true }
+    }
+    if can_finalize_tools(reason) {
+        for ti: u64 in 0u64..st.tools.len() {
+            if st.tools[ti].name.len() == 0u64 {
+                fail ais_invalid_out("Mistral Chat tool call delta is missing a name")
+            }
+        }
+    }
+    st.finish_reason = .Some(reason)
+    st.raw_finish = raw_fr
+}
+
+/// Feeds one complete Mistral Chat SSE `data` payload into `st`, appending decoded events to `out`.
+/// Latches any error so subsequent `feed` and `.RequireReason` `finish` calls replay it.
+priv fn mistral_chat_feed_data(mut st: MistralChatState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
+    if st.failed_error is .Some(prev) {
+        fail ais_copy_error(prev)
+    }
+    let err_opt: Option<Error> = try {
+        aims_feed_inner(mut st, data, mut out)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    if err_opt is .Some(err) {
+        st.failed_error = .Some(ais_copy_error(err))
+        fail err
+    }
+}
+
+/// Finalizes a Mistral Chat SSE stream according to `mode` (`.RequireReason` or `.AllowPartial`).
+priv fn mistral_chat_finish(mut st: MistralChatState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
+    if st.finished { return }
+    let require_reason: bool = mode is .RequireReason
+    if require_reason {
+        if st.failed_error is .Some(prev) {
+            fail ais_copy_error(prev)
+        }
+        if st.finish_reason.is_none() {
+            fail Error {
+                kind: .IncompleteStream,
+                message: "Mistral Chat stream ended without finish_reason",
+                retryable: true,
+            }
+        }
+    }
+    let failed: bool = st.failed_error.is_some()
+    let allow_tools: bool = !failed && require_reason && ais_reason_allows_tools(st.finish_reason)
+    st.finished = true
+    aims_close_active(mut st, mut out)
+    let emitted_tool_call: bool = false
+    if allow_tools {
+        for t in mut st.tools {
+            if t.name.len() == 0u64 { continue }
+            let tid: str = t.id.clone()
+            let tname: str = t.name.clone()
+            let args_s: str = t.args.to_str() ?? ""
+            if !t.started {
+                stream_ensure_step(mut st.step_started, mut out)
+                out.push(StreamEvent.ToolInputStart { id: tid.clone(), name: tname.clone() })
+                if args_s.len() > 0u64 {
+                    out.push(StreamEvent.ToolInputDelta { id: tid.clone(), name: tname.clone(), text: args_s.clone() })
+                }
+                t.started = true
+            }
+            out.push(StreamEvent.ToolInputEnd { id: tid.clone(), name: tname.clone() })
+            t.ended = true
+            if args_s.trim().len() == 0u64 {
+                emitted_tool_call = true
+                out.push(StreamEvent.ToolCall { id: tid, name: tname, arguments_json: "{}", thought_signature: .None })
+            } else if ais_is_valid_json_bytes(t.args.view_of()) {
+                emitted_tool_call = true
+                out.push(StreamEvent.ToolCall { id: tid, name: tname, arguments_json: args_s, thought_signature: .None })
+            } else {
+                out.push(StreamEvent.ToolInputError {
+                    id: tid,
+                    name: tname,
+                    raw_input: args_s,
+                    error: "invalid tool_call arguments JSON",
+                })
+            }
+        }
+    }
+    let base_reason: FinishReason = st.finish_reason ?? .Unknown
+    let reason: FinishReason = if base_reason == .Stop && emitted_tool_call { .ToolCalls } else { base_reason }
+    if st.finish_reason.is_some() {
+        st.finish_reason = .Some(reason)
+    }
+    if st.step_started {
+        out.push(StreamEvent.StepFinish { index: 0u32, reason, raw_reason: st.raw_finish.clone(), usage: st.usage })
+    }
+    out.push(StreamEvent.Finish { reason, raw_reason: st.raw_finish.clone(), usage: st.usage })
+}

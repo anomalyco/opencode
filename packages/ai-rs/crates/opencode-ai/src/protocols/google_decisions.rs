@@ -11,11 +11,11 @@ use serde_json::{Map, Value, json};
 use crate::api::{Api, DecisionProtocol};
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::media::decision::{DecisionPart, DecisionQuestion, DecisionRequest, DecisionResponse};
-use crate::protocols::shared::{ModalityTokens, merge_json_records, modality_usage, total_tokens};
+use crate::protocols::shared::{merge_json_records, modality_usage, total_tokens};
 use crate::protocols::system_one;
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
 
 const ID: &str = "google-decisions";
 const NAME: &str = "Google Decisions";
@@ -23,6 +23,7 @@ pub const PATH: &str = "/decisions";
 
 /// Typed options for Google `/decisions`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleDecisionOptions {
     /// Token budget for image and video inputs (`"low"`, `"medium"`, `"high"`, `"ultra_high"`).
     /// `"ultra_high"` applies to images only.
@@ -30,7 +31,20 @@ pub struct GoogleDecisionOptions {
     pub media_resolution: Option<String>,
 }
 
-impl From<GoogleDecisionOptions> for NativeOptions {
+impl GoogleDecisionOptions {
+    /// Create a new `GoogleDecisionOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set media resolution.
+    pub fn media_resolution(mut self, media_resolution: impl Into<String>) -> Self {
+        self.media_resolution = Some(media_resolution.into());
+        self
+    }
+}
+
+impl From<GoogleDecisionOptions> for NativeMap {
     fn from(opts: GoogleDecisionOptions) -> Self {
         match serde_json::to_value(opts) {
             Ok(Value::Object(map)) => map,
@@ -65,7 +79,7 @@ impl DecisionProtocol for GoogleDecisionsProtocol {
     fn encode_request(&self, request: &DecisionRequest) -> Result<Map<String, Value>> {
         let mut resolution: Option<String> = None;
         let mut passthrough = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if k == "mediaResolution" {
                 let s = v
                     .as_str()
@@ -155,7 +169,7 @@ impl DecisionProtocol for GoogleDecisionsProtocol {
             let input_tokens = u.get("total_input_tokens").and_then(Value::as_u64);
             let output_tokens = u.get("total_output_tokens").and_then(Value::as_u64);
             let reported_total = u.get("total_tokens").and_then(Value::as_u64);
-            let details: Vec<ModalityTokens> = u
+            let details: Vec<(String, Option<u64>)> = u
                 .get("input_tokens_by_modality")
                 .and_then(Value::as_array)
                 .map(|arr| {
@@ -164,13 +178,12 @@ impl DecisionProtocol for GoogleDecisionsProtocol {
                             let obj = item.as_object()?;
                             let modality = obj.get("modality")?.as_str()?.to_owned();
                             let tokens = obj.get("tokens").and_then(Value::as_u64);
-                            Some(ModalityTokens { modality, tokens })
+                            Some((modality, tokens))
                         })
                         .collect()
                 })
                 .unwrap_or_default();
-            let mod_usage =
-                modality_usage((!details.is_empty()).then_some(details.as_slice()), None);
+            let mod_usage = modality_usage(&details, &[]);
             Usage {
                 input_tokens,
                 output_tokens,
@@ -272,7 +285,11 @@ fn encode_media_part(
     }
 
     match &asset.source {
-        MediaSource::Url { url } if url.to_ascii_lowercase().starts_with("https://") => {
+        // Google fetches URLs itself, so one that needs our download credentials can't be forwarded.
+        MediaSource::Url { url }
+            if url.to_ascii_lowercase().starts_with("https://")
+                && asset.download_headers().is_empty() =>
+        {
             block.insert("uri".into(), Value::String(url.clone()));
             Ok(Value::Object(block))
         }

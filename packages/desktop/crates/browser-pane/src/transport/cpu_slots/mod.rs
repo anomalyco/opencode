@@ -568,7 +568,11 @@ impl SharedCpuSlots {
                 send_ack(&tx, tab_id, generation, slot_idx, seq, false, true);
                 return false;
             }
-            frame::push_shm_rgba(&surface, width, height, rgba, rects, seq, full)
+            let ok = frame::push_shm_rgba(&surface, width, height, rgba, rects, seq, full);
+            if ok && surface.luma().sample_rgba(rgba, width as usize, height as usize, (width as usize) * 4, false) {
+                surface.wake_if_set();
+            }
+            ok
         } else {
             if !matches!(&tab.staging, StagingBuffer::Bgra(_)) {
                 tab.staging = StagingBuffer::Bgra(DoubleBgra::default());
@@ -585,7 +589,11 @@ impl SharedCpuSlots {
                     send_ack(&tx, tab_id, generation, slot_idx, seq, false, true);
                     return false;
                 };
-                frame::push_shm_premul_bgra_downscaled(&surface, width, height, bgra, seq)
+                let ok = frame::push_shm_premul_bgra_downscaled(&surface, width, height, bgra, seq);
+                if ok && surface.luma().sample_bgra(bgra, width as usize, height as usize, (width as usize) * 4, true) {
+                    surface.wake_if_set();
+                }
+                ok
             } else {
                 let Some((bgra, recycler)) = double_bgra.stage_frame(
                     slot, width, height, stride, frame_bytes, seq, full, rects,
@@ -593,7 +601,14 @@ impl SharedCpuSlots {
                     send_ack(&tx, tab_id, generation, slot_idx, seq, false, true);
                     return false;
                 };
-                frame::push_shm_bgra(
+                let pending_luma = surface.luma().measure_bgra(
+                    &bgra,
+                    width as usize,
+                    height as usize,
+                    (width as usize) * 4,
+                    true,
+                );
+                let ok = frame::push_shm_bgra(
                     &surface,
                     width,
                     height,
@@ -604,7 +619,11 @@ impl SharedCpuSlots {
                     seq,
                     prev_applied_seq,
                     full,
-                )
+                );
+                if ok && let Some(luma) = pending_luma && surface.luma().store(luma) {
+                    surface.wake_if_set();
+                }
+                ok
             };
             if !ok {
                 double_bgra.reset();

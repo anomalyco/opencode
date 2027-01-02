@@ -2,7 +2,6 @@
 //!
 //! Port of `packages/ai/src/providers/amazon-bedrock.ts` and `amazon-bedrock/mantle/*`.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -19,10 +18,9 @@ use crate::protocols::shared::{openai_default_options, openai_responses_default_
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::options::{
-    ExplicitCacheCapability, HttpOptions, NativeOptions, TimeoutConfig, ToolUpdateKind,
-    deep_merge_json,
+    ExplicitCacheCapability, HttpOptions, NativeMap, TimeoutOptions, deep_merge_json,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, ExecutedResponse, RequestExecutor};
 
@@ -31,6 +29,10 @@ use crate::transport::{BoxFuture, ExecutedResponse, RequestExecutor};
 struct MantleMessagesProtocol;
 
 impl LanguageProtocol for MantleMessagesProtocol {
+    fn base(&self) -> Option<&dyn LanguageProtocol> {
+        Some(&AnthropicMessagesProtocol)
+    }
+
     fn id(&self) -> &'static str {
         AnthropicMessagesProtocol.id()
     }
@@ -39,56 +41,36 @@ impl LanguageProtocol for MantleMessagesProtocol {
         anthropic_messages::PATH
     }
 
-    fn path_for(&self, _request: &Request) -> Cow<'static, str> {
-        Cow::Borrowed(anthropic_messages::PATH)
-    }
-
-    fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
-        AnthropicMessagesProtocol.fixed_headers()
-    }
-
-    fn extra_headers(
-        &self,
-        request: &Request,
-        body: &Map<String, Value>,
-        existing_headers: &BTreeMap<String, String>,
-    ) -> BTreeMap<String, String> {
-        AnthropicMessagesProtocol.extra_headers(request, body, existing_headers)
-    }
-
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         if !AnthropicMessagesProtocol.supports_effort_updates(request) {
             return false;
         }
-        if request.model.capabilities().reasoning_updates.is_some() {
+        if request
+            .model
+            .capabilities()
+            .effective_reasoning_updates()
+            .is_some()
+        {
             return true;
         }
         claude_version(request.model.id())
             .is_some_and(|v| v.major > 5 || (v.major == 5 && v.minor >= 1))
     }
 
-    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
-        AnthropicMessagesProtocol.tool_update_kinds()
-    }
-
-    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
-        AnthropicMessagesProtocol.tool_update_placeable(request, index)
-    }
-
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         AnthropicMessagesProtocol.encode_request(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         AnthropicMessagesProtocol.decode_stream(request, response)
     }
 
     fn execute_stream<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
         AnthropicMessagesProtocol.execute_stream(request, compiled, executor, timeouts, options)
@@ -109,6 +91,7 @@ pub use crate::protocols::bedrock_converse::{
 };
 
 define_provider_handle! {
+    @without_api_key
     /// Typed Amazon Bedrock provider handle serving Converse (default) and Mantle
     /// (`responses`, `chat-completions`, `messages`).
     pub struct AmazonBedrock;
@@ -155,6 +138,15 @@ impl AmazonBedrock {
     pub fn from_env() -> Self {
         Self::from_provider(Self::builder().assemble())
     }
+
+    /// Return a modified copy with an explicit Bedrock bearer API key.
+    ///
+    /// Preserves an explicit empty key so requests fail with [`AiErrorReason::Authentication`]
+    /// instead of falling back to `AWS_BEARER_TOKEN_BEDROCK`, SigV4, or an earlier configured key.
+    pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
+        self.inner = self.inner.set_api_key(key.into());
+        self
+    }
 }
 
 /// Hand-written builder for the Amazon Bedrock provider (Converse + Mantle).
@@ -167,7 +159,7 @@ pub struct AmazonBedrockBuilder {
     top_p: Option<f64>,
     headers: BTreeMap<String, String>,
     http: HttpOptions,
-    native_defaults: NativeOptions,
+    native_defaults: NativeMap,
 }
 
 /// Credential configuration of an `AmazonBedrockBuilder`.
@@ -198,9 +190,6 @@ impl AmazonBedrockBuilder {
     /// Set a Bedrock bearer API key (takes precedence over SigV4 unless `auth_mode(AwsAuthMode::SigV4)`).
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         let secret = key.into();
-        if secret.expose().is_empty() {
-            return self;
-        }
         self.auth = match self.auth {
             AmazonBedrockAuth::Credential {
                 mode, credentials, ..
@@ -440,6 +429,10 @@ impl AmazonBedrockBuilder {
             pb = pb.header(k, v);
         }
 
+        #[cfg(feature = "catalog")]
+        {
+            pb = pb.catalog(crate::catalog::amazon_bedrock());
+        }
         pb.build_builtin()
     }
 }
@@ -448,7 +441,7 @@ impl AmazonBedrockBuilder {
 mod tests {
     use super::*;
     use crate::client::compile_request_standalone;
-    use crate::schema::request::Request;
+    use crate::schema::request::TextRequest;
 
     #[test]
     fn no_auth_builds_without_aws_credentials_and_keeps_caller_authorization() {
@@ -467,7 +460,7 @@ mod tests {
             provider.messages("anthropic.claude-local"),
         ] {
             assert!(matches!(model.auth(), AuthSource::None));
-            let compiled = compile_request_standalone(&Request::prompt(model, "hi"))
+            let compiled = compile_request_standalone(&TextRequest::prompt(model, "hi"))
                 .expect("compiled request");
             assert_eq!(
                 compiled
@@ -528,6 +521,106 @@ mod tests {
             AmazonBedrock::builder()
                 .credentials(credentials())
                 .no_auth(),
+        );
+        assert_conflict(AmazonBedrock::builder().no_auth().api_key(""));
+        assert_conflict(AmazonBedrock::builder().api_key("").no_auth());
+    }
+
+    #[test]
+    fn empty_api_key_fails_authentication_instead_of_falling_back() {
+        let creds = AwsCredentials::new("us-east-1", "AKIA", "secret");
+        let auto = AmazonBedrock::builder()
+            .region("us-east-1")
+            .api_key("")
+            .credentials(creds)
+            .build()
+            .expect("empty api_key builds and fails at request time");
+        let err = compile_request_standalone(&TextRequest::prompt(auto.model("m"), "hi"))
+            .expect_err("empty api_key must fail instead of signing with SigV4");
+        assert!(matches!(err.reason(), AiErrorReason::Authentication));
+
+        let bearer = AmazonBedrock::builder()
+            .region("us-east-1")
+            .auth_mode(AwsAuthMode::Bearer)
+            .api_key("")
+            .build()
+            .expect("empty api_key satisfies bearer presence check at build time");
+        let err = compile_request_standalone(&TextRequest::prompt(bearer.model("m"), "hi"))
+            .expect_err("empty bearer api_key must fail with Authentication");
+        assert!(matches!(err.reason(), AiErrorReason::Authentication));
+
+        let sigv4_err = AmazonBedrock::builder()
+            .region("us-east-1")
+            .auth_mode(AwsAuthMode::SigV4)
+            .api_key("")
+            .build()
+            .expect_err("SigV4 must reject explicit empty api_key");
+        assert!(matches!(
+            sigv4_err.reason(),
+            AiErrorReason::ProviderConfiguration { .. }
+        ));
+
+        let keyed = AmazonBedrock::builder()
+            .region("us-east-1")
+            .api_key("sk-provider")
+            .build()
+            .expect("keyed provider builds");
+        let err =
+            compile_request_standalone(&TextRequest::prompt(keyed.model("m"), "hi").api_key(""))
+                .expect_err("empty per-request api_key must not fall back to provider key");
+        assert!(matches!(err.reason(), AiErrorReason::Authentication));
+    }
+
+    #[test]
+    fn post_build_empty_api_key_fails_authentication_instead_of_falling_back() {
+        let creds = AwsCredentials::new("us-east-1", "AKIA", "secret");
+        let providers = [
+            AmazonBedrock::builder()
+                .region("us-east-1")
+                .build()
+                .expect("default provider builds")
+                .api_key(""),
+            AmazonBedrock::builder()
+                .region("us-east-1")
+                .credentials(creds)
+                .build()
+                .expect("credentialed provider builds")
+                .api_key(""),
+            AmazonBedrock::builder()
+                .region("us-east-1")
+                .api_key("sk-provider")
+                .build()
+                .expect("keyed provider builds")
+                .api_key(""),
+            AmazonBedrock::builder()
+                .region("us-east-1")
+                .no_auth()
+                .build()
+                .expect("no_auth provider builds")
+                .api_key(""),
+        ];
+
+        for provider in &providers {
+            for model in [provider.model("m"), provider.messages("m")] {
+                let err = compile_request_standalone(&TextRequest::prompt(model, "hi"))
+                    .expect_err("post-build empty api_key must fail with Authentication");
+                assert!(matches!(err.reason(), AiErrorReason::Authentication));
+                assert_eq!(err.message(), "Explicit API key is empty");
+            }
+        }
+
+        // A non-empty per-request key still overrides the empty handle key.
+        let compiled = compile_request_standalone(
+            &TextRequest::prompt(providers[2].model("m"), "hi").api_key("sk-req"),
+        )
+        .expect("per-request key overrides empty handle key");
+        assert_eq!(
+            compiled
+                .http_request
+                .headers
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer sk-req")
         );
     }
 }

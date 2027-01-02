@@ -1,6 +1,6 @@
-import { TestAI } from "@opencode/ai/testing"
+import { TestAI } from "../../ai/test/lib/testing"
 import { expect, test } from "bun:test"
-import { AIError, StreamEvent, Message, ToolDefinition, type LLMRequest } from "@opencode/ai/effect"
+import { AIError, StreamEvent, Message, ToolDefinition, type TextRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Google } from "@opencode/ai/providers/google"
 import { Database } from "@opencode/core/database/database"
@@ -47,10 +47,10 @@ import { asc, eq, inArray, sql } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
 import { languageModel } from "../../ai/test/lib/model"
 
-let requests: LLMRequest[] = []
+let requests: TextRequest[] = []
 /** Runs before a request's response streams; tests hold it back to keep a background summary in flight. */
 let beforeResponse: Effect.Effect<void> = Effect.void
-let reject: ((request: LLMRequest) => boolean) | undefined
+let reject: ((request: TextRequest) => boolean) | undefined
 const model = languageModel({
   id: "summary-model",
   provider: "test",
@@ -67,7 +67,7 @@ const cost = [
   },
 ]
 const client = TestAI.layer({
-  stream: (request: LLMRequest) => {
+  stream: (request: TextRequest) => {
     requests.push(request)
     if (reject?.(request)) {
       return Stream.fail(
@@ -460,7 +460,7 @@ it.effect("auto compaction estimates current content against the buffered prompt
       type: "tool",
       id: "call_read",
       name: "read",
-      state: { status: "completed", input: {}, content: [{ type: "text", text: "x".repeat(4_000) }] },
+      state: { status: "completed", input: {}, content: [{ type: "text", text: "x".repeat(3_500) }] },
       time: { created: DateTime.makeUnsafe(0), ran: DateTime.makeUnsafe(0) },
     })
     const grown = { ...input(89_000, contextLimited), messages: [{ ...assistant, content: [tool] }] }
@@ -472,21 +472,22 @@ it.effect("auto compaction estimates current content against the buffered prompt
 
     const interrupted = { ...assistant, id: SessionMessage.ID.create(), tokens: undefined }
     expect(SessionCompaction.estimateContext({ ...grown, messages: [...grown.messages, interrupted] })).toBe(90_001)
-    // Without provider usage, include 20 tokens for the system prompt, instructions, and tool definition.
-    expect(SessionCompaction.estimateContext({ ...grown, messages: [interrupted] })).toBe(21)
+    // Without provider usage, include 23 tokens for the system prompt, instructions, and tool definition.
+    expect(SessionCompaction.estimateContext({ ...grown, messages: [interrupted] })).toBe(24)
     // Another provider's usage is not trusted either.
     const foreign = { ...assistant, model: { ...assistant.model, providerID: Provider.ID.make("other") } }
-    expect(SessionCompaction.estimateContext({ ...grown, messages: [foreign] })).toBe(21)
+    expect(SessionCompaction.estimateContext({ ...grown, messages: [foreign] })).toBe(24)
     expect(
       SessionCompaction.estimateContext({
         ...grown,
         messages: [{ ...interrupted, tokens: input(0, contextLimited).messages[0].tokens }],
       }),
-    ).toBe(21)
+    ).toBe(24)
 
+    const pdf = Buffer.from(`%PDF-1.4\n${"a".repeat(74_984)}\n%%EOF\n`).toString("base64")
     const media = [
       { type: "file", mime: "image/png", uri: `data:image/png;base64,${"a".repeat(100_000)}` },
-      { type: "file", mime: "application/pdf", uri: `data:application/pdf;base64,${"a".repeat(100_000)}` },
+      { type: "file", mime: "application/pdf", uri: `data:application/pdf;base64,${pdf}` },
     ] as const
     const messages = [
       { ...assistant, content: [{ ...tool, state: { status: "completed" as const, input: {}, content: media } }] },
@@ -496,21 +497,25 @@ it.effect("auto compaction estimates current content against the buffered prompt
       id: SessionMessage.ID.create(),
       type: "user",
       text: "",
-      files: media.map((file) => ({ mime: file.mime, data: "a".repeat(100_000), source: { type: "inline" } })),
+      files: media.map((file) => ({
+        mime: file.mime,
+        data: file.mime === "application/pdf" ? pdf : "a".repeat(100_000),
+        source: { type: "inline" },
+      })),
       time: { created: 0 },
     })
     expect(SessionCompaction.estimateContext({ ...grown, messages: [...messages, user] })).toBe(96_000)
     for (const [modalities, tokens, fallback] of [
-      [["text", "image"], 92_040, 1_520],
-      [["text", "pdf"], 93_042, 2_021],
-      [["text"], 89_082, 41],
+      [["text", "image"], 92_046, 1_523],
+      [["text", "pdf"], 93_048, 2_024],
+      [["text"], 89_094, 47],
     ] as const) {
       const selected = {
         ...grown,
         model: { ...grown.model, capabilities: { ...grown.model.capabilities, input: modalities } },
       }
       expect(SessionCompaction.estimateContext({ ...selected, messages: [...messages, user] })).toBe(tokens)
-      expect(SessionCompaction.estimateContext({ ...selected, messages: [user] })).toBe(fallback + 20)
+      expect(SessionCompaction.estimateContext({ ...selected, messages: [user] })).toBe(fallback + 23)
     }
 
     // On a model that takes them, audio and video count by their size, a video at least as much as an image.
@@ -538,7 +543,7 @@ it.effect("auto compaction estimates current content against the buffered prompt
         ],
         time: { created: 0 },
       })
-      expect(SessionCompaction.estimateContext({ ...gemini, messages: [clip] })).toBe(tokens + 20)
+      expect(SessionCompaction.estimateContext({ ...gemini, messages: [clip] })).toBe(tokens + 26)
     }
 
     const checkpoint = Schema.decodeUnknownSync(SessionMessage.CompactionCompleted)({
@@ -825,7 +830,7 @@ it.effect("summary compaction past the ceiling keeps the conversation unchanged 
       SessionMessage.User.make({
         id: SessionMessage.ID.create(),
         type: "user",
-        text: `${label} ${"x".repeat(364_000)}`,
+        text: `${label} ${"x".repeat(318_500)}`,
         time: { created: DateTime.makeUnsafe(0) },
       }),
     )
@@ -849,8 +854,8 @@ it.effect(
       // About 190k estimated tokens in total, past the 184k left for the summary. The 160k before the retained
       // 30k latest exchange fits the 170k ceiling.
       const messages = [
-        ["older", 640_000],
-        ["latest", 120_000],
+        ["older", 560_000],
+        ["latest", 105_000],
       ].map(([label, size]) =>
         SessionMessage.User.make({
           id: SessionMessage.ID.create(),
@@ -969,7 +974,7 @@ it.effect("compaction keeps the output limit for a request that fits its target"
       SessionMessage.User.make({
         id: SessionMessage.ID.create(),
         type: "user",
-        text: "x".repeat(640_000),
+        text: "x".repeat(560_000),
         time: { created: DateTime.makeUnsafe(0) },
       }),
     ]
@@ -977,6 +982,20 @@ it.effect("compaction keeps the output limit for a request that fits its target"
     expect(yield* compactManually(session, messages)).toEqual({ status: "completed" })
     expect(requests).toHaveLength(1)
     expect(requests[0]?.maxTokens).toBe(30_000)
+  }),
+)
+
+it.effect("a buffer under the minimum reserve does not become the summary output limit", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    // Legacy `reserved: 2000` is read as this buffer.
+    yield* compaction.transform((editor) => editor.configure({ buffer: 2_000 }))
+    const session = yield* insertSession(Session.ID.make("ses_small_buffer_compaction"))
+
+    expect(yield* compactManually(session, [textUser("Short conversation")])).toEqual({ status: "completed" })
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.maxTokens).toBe(16_000)
   }),
 )
 
@@ -1194,6 +1213,7 @@ const summaryInput = summaryCeiling * 0.9 // Past precompute's trigger, below th
 const tokenText = (tokens: number) => "text".repeat(Math.ceil(tokens / Token.estimate("text")))
 const oldReasoning = (input = summaryInput) => ({
   ...measured("Earlier answer", input),
+  finish: "stop" as const,
   content: [{ type: "reasoning" as const, text: tokenText(summaryWindow * 3) }],
 })
 const summaryFixture = Effect.fnUntraced(function* (messages: readonly SessionMessage.Info[]) {
@@ -1283,8 +1303,8 @@ it.effect("summary measured recovery shrinks from the rejected measured size", (
       }),
     )
     expect(yield* fixture.run()).toEqual({ status: "completed" })
-    // The retained exchange fits the 85% and 70% targets; 50% of the measured input forces truncation.
-    expect(requests).toHaveLength(4)
+    // The retained exchange fits 85% of the measured input; the next retry aims below the rejected flattened text.
+    expect(requests).toHaveLength(3)
     expect(JSON.stringify(requests.at(-1)?.messages)).toContain("characters omitted")
   }),
 )
@@ -1460,6 +1480,32 @@ it.effect("automatic compaction waits for a background summary still being writt
 
     expect(yield* Fiber.join(compacting)).toEqual({ status: "completed" })
     expect(requests).toHaveLength(1)
+  }).pipe(Effect.ensuring(Effect.sync(() => (beforeResponse = Effect.void)))),
+)
+
+it.effect("cancelling stops a background summary still being written", () =>
+  Effect.gen(function* () {
+    requests = []
+    const never = yield* Deferred.make<void>()
+    const started = yield* Deferred.make<void>()
+    let calls = 0
+    // Only the background summary hangs, as on a slow provider; the compaction after it answers at once.
+    beforeResponse = Effect.suspend(() =>
+      calls++ === 0 ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(never))) : Effect.void,
+    )
+    const compaction = yield* SessionCompaction.Service
+    const session = yield* insertSession(Session.ID.make("ses_precompute_cancel"))
+    const history = precomputeHistory()
+
+    yield* compaction.precompute(Effect.succeed(loaded(session, history.near)))
+    yield* Deferred.await(started)
+    yield* compaction.cancel(session.id)
+
+    // Compaction no longer waits for the stopped summary and writes its own.
+    expect(yield* compaction.compact({ reason: "auto", context: loaded(session, history.due) })).toEqual({
+      status: "completed",
+    })
+    expect(calls).toBe(2)
   }).pipe(Effect.ensuring(Effect.sync(() => (beforeResponse = Effect.void)))),
 )
 

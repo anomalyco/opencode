@@ -37,6 +37,12 @@ const ringing = (sessionID: SessionSchema.ID) =>
   and(eq(SessionTable.id, sessionID), sql`${SessionTable.doorbell} = 1`, isNull(SessionTable.revert))
 
 /**
+ * 1 when a drain is claimed or ringing, so the Session's pending inbox rows will be processed; else 0.
+ * A doorbell muted by a staged revert does not count: nothing drains the Session until the user acts.
+ */
+export const owed = sql<number>`(${SessionTable.time_suspended} IS NOT NULL OR (${SessionTable.doorbell} = 1 AND ${SessionTable.revert} IS NULL))`
+
+/**
  * Records work that needs a drain. A reverted Session may ring: the doorbell stays muted until
  * the revert clears (or is cleared itself when the revert commits).
  */

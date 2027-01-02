@@ -1,0 +1,150 @@
+/// Recorded provider-error classification and WebSocket cassette replay (`namespace ai_replay`).
+namespace ai_replay
+
+priv const AIRO_WS_CHUNK_SIZES: [u64; 2] = [7u64, 64u64]
+
+priv fn airo_is_recorded_provider_error(kind: ai.ErrorKind) -> bool {
+    match kind {
+        .RateLimit
+        | .QuotaExceeded
+        | .ContextOverflow
+        | .PayloadTooLarge
+        | .MediaLimit
+        | .InvalidReasoning
+        | .InvalidRequest
+        | .Authentication
+        | .ContentFilter
+        | .ProviderInternal
+        | .ProviderUnknown => true,
+        .IncompleteStream
+        | .InvalidOutput
+        | .Timeout
+        | .Network
+        | .Cancelled
+        | .Unsupported => false,
+    }
+}
+
+priv enum AiroWsTurnOutcome {
+    Events { count: u64 },
+    ProviderError,
+    Failed { detail: str },
+}
+
+priv fn airo_ws_turn_from_meta(meta: AiroRunMeta) -> AiroWsTurnOutcome {
+    if meta.ok { return .Events { count: meta.events } }
+    let recorded = match meta.ai_error_kind {
+        .Some(kind) => airo_is_recorded_provider_error(kind),
+        .None => false,
+    }
+    if recorded {
+        .ProviderError
+    } else {
+        .Failed { detail: meta.error_msg.clone() }
+    }
+}
+
+priv fn airo_ws_chunk_mismatch(
+    step: u64,
+    base_bytes: [u8],
+    got_bytes: [u8],
+    base_meta: AiroRunMeta,
+    got_meta: AiroRunMeta,
+) -> Option<str> {
+    let .Some(diff_at) = airo_first_diff(base_bytes, got_bytes) else { return .None }
+    .Some(airo_format_safe_mismatch(step, base_bytes, got_bytes, diff_at, base_meta, got_meta))
+}
+
+priv fn airo_replay_ws_turn(
+    sse: str,
+    mut base_buf: std.bytes.Bytes,
+    mut cur_buf: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+) -> AiroWsTurnOutcome {
+    // [0, 7, 64] on the CLI (0 = whole body).
+    let base_meta = airo_run_sse_once(.WsResponses, sse, .WholeBody, .Skip, mut base_buf, mut tools_buf)
+    for ci in 0u64..2u64 {
+        let step = AIRO_WS_CHUNK_SIZES[ci]
+        let cur_meta = airo_run_sse_once(.WsResponses, sse, .Fixed(step), .Skip, mut cur_buf, mut tools_buf)
+        if airo_ws_chunk_mismatch(step, base_buf.view_of(), cur_buf.view_of(), base_meta, cur_meta) is .Some(detail) {
+            return .Failed { detail }
+        }
+    }
+    airo_ws_turn_from_meta(base_meta)
+}
+
+@derive(Copy, Eq)
+priv struct AiroWsCounts {
+    priv turns: u64 = 0u64,
+    priv events: u64 = 0u64,
+    priv errors: u64 = 0u64,
+}
+
+priv fn airo_record_ws_turn(
+    ix: WsInteraction,
+    ii: u64,
+    ti: u64,
+    mut base_buf: std.bytes.Bytes,
+    mut cur_buf: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+    mut counts: AiroWsCounts,
+) -> Option<str> {
+    let sse = ws_to_sse(ix)
+    match airo_replay_ws_turn(sse, mut base_buf, mut cur_buf, mut tools_buf) {
+        .Events { count } => {
+            counts.turns = counts.turns + 1u64
+            counts.events = counts.events + count
+            .None
+        },
+        .ProviderError => {
+            counts.turns = counts.turns + 1u64
+            counts.errors = counts.errors + 1u64
+            .None
+        },
+        .Failed { detail } => .Some("interaction ${ii} turn ${ti}: ${detail}"),
+    }
+}
+
+priv fn airo_replay_ws_text(json_text: str) -> AiroOutcome {
+    let ixs = try {
+        load_ws_cassette(json_text)?
+    } catch {
+        std.json.Bad { at, field, .. } => {
+            return .Invalid { message: format_cassette_json_bad(at, field) }
+        },
+        std.Malformed { at } => {
+            return .Invalid { message: "malformed websocket cassette at byte ${at}" }
+        },
+    }
+    let base_buf = std.bytes.Bytes.new()
+    let cur_buf = std.bytes.Bytes.new()
+    let tools_buf = std.bytes.Bytes.new()
+    let counts = AiroWsCounts {}
+    for ii in 0u64..ixs.len() {
+        let ev_len = ixs[ii].events.len()
+        if ev_len == 0u64 { continue }
+        let sends = airws_count_dir(ixs[ii], .Send)
+        let single_turn = sends == 0u64 || (sends == 1u64 && ixs[ii].events[0u64].dir == .Send)
+        if single_turn {
+            if airo_record_ws_turn(ixs[ii], ii, 0u64, mut base_buf, mut cur_buf, mut tools_buf, mut counts) is .Some(message) {
+                return .Failed { message }
+            }
+        } else {
+            let split = airws_split_turns(ixs[ii])
+            for ti in 0u64..split.len() {
+                if airo_record_ws_turn(split[ti], ii, ti, mut base_buf, mut cur_buf, mut tools_buf, mut counts) is .Some(message) {
+                    return .Failed { message }
+                }
+            }
+        }
+    }
+    if counts.turns == 0u64 {
+        return .Failed { message: "no WebSocket turns to replay" }
+    }
+    .Ok {
+        interactions: ixs.len(),
+        count: counts.turns,
+        extra: counts.events,
+        errors: counts.errors,
+    }
+}

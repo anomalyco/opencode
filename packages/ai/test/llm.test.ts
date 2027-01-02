@@ -5,7 +5,7 @@ import {
   ai,
   CacheHint,
   GenerationOptions,
-  type LLMRequestInput,
+  type TextRequestInput,
   Message,
   StreamEvent,
   ToolEntry,
@@ -17,13 +17,7 @@ import {
 import { OpenAI } from "../src/providers/openai.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
-import {
-  type LanguageModel,
-  SystemMessage,
-  ToolCallPart,
-  ToolDefinition,
-  UserMessage,
-} from "../src/schema/index.js"
+import { SystemMessage, ToolCallPart, ToolDefinition, UserMessage } from "../src/schema/index.js"
 import { fixedResponse } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 import { languageModel } from "./lib/model.js"
@@ -190,7 +184,7 @@ describe("llm constructors", () => {
 
   test("reads tool choice strings only as modes", () => {
     const model = languageModel({ id: "fake-model", provider: "fake", api: chatApi })
-    const choose = (toolChoice: LLMRequestInput["toolChoice"]) =>
+    const choose = (toolChoice: TextRequestInput["toolChoice"]) =>
       ai.request({ model, prompt: "Use tools if needed.", toolChoice }).toolChoice
 
     expect(choose("auto")).toEqual({ type: "auto" })

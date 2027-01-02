@@ -224,7 +224,7 @@ pub(super) fn group_tool_image_ids(steps: &[crate::turns::Step<'_>]) -> Vec<Stri
     let mut seen: Option<HashSet<&str>> = None;
     for st in steps {
         if let Some(t) = st.tool_ref()
-            && crate::images::shows(t.files)
+            && crate::images::shows_tool(t.name, t.payload, t.files)
         {
             let call_id = t.summary().raw_source_call_id().filter(|s| !s.is_empty()).unwrap_or(t.id);
             if seen.is_none() && tools.len() < DEDUP_HASH_THRESHOLD {
@@ -254,10 +254,12 @@ fn message_step(m: &Message) -> Option<&Assistant> {
     }
 }
 
-fn find_tool_files<'a>(messages: &'a [Message], tool_id: &str) -> Option<&'a [Attachment]> {
+fn find_tool_files<'a>(messages: &'a [Message], tool_id: &str) -> Option<Cow<'a, [Attachment]>> {
     messages.iter().find_map(|m| {
         message_step(m)?.parts.iter().find_map(|part| match part {
-            Part::Tool(t) if &*t.id == tool_id => Some(t.files()),
+            Part::Tool(t) if &*t.id == tool_id => {
+                Some(crate::images::shown_tool_files(&t.name, &t.payload, t.files()))
+            }
             _ => None,
         })
     })
@@ -265,18 +267,19 @@ fn find_tool_files<'a>(messages: &'a [Message], tool_id: &str) -> Option<&'a [At
 
 /// Visits the first matching `Part::Tool` slice in `messages` for each ID in `tools`,
 /// preserving `tools` order (including `Some(&[])` hits and `None` misses).
-fn for_each_tool_files<'a>(
-    messages: &'a [Message],
+fn for_each_tool_files(
+    messages: &[Message],
     tools: &[String],
-    visit: &mut dyn FnMut(Option<&'a [Attachment]>),
+    visit: &mut dyn FnMut(Option<&[Attachment]>),
 ) {
     if messages.is_empty() || tools.len() <= TOOL_INDEX_THRESHOLD {
         for tool_id in tools {
-            visit(find_tool_files(messages, tool_id));
+            let found = find_tool_files(messages, tool_id);
+            visit(found.as_deref());
         }
         return;
     }
-    let mut index: HashMap<&str, Option<&'a [Attachment]>> = HashMap::with_capacity(tools.len());
+    let mut index: HashMap<&str, Option<Cow<'_, [Attachment]>>> = HashMap::with_capacity(tools.len());
     for tool_id in tools {
         index.insert(tool_id.as_str(), None);
     }
@@ -288,7 +291,7 @@ fn for_each_tool_files<'a>(
                 && let Some(slot) = index.get_mut(&*t.id)
                 && slot.is_none()
             {
-                *slot = Some(t.files());
+                *slot = Some(crate::images::shown_tool_files(&t.name, &t.payload, t.files()));
                 remaining -= 1;
                 if remaining == 0 {
                     break 'messages;
@@ -297,7 +300,7 @@ fn for_each_tool_files<'a>(
         }
     }
     for tool_id in tools {
-        visit(index.get(tool_id.as_str()).copied().flatten());
+        visit(index.get(tool_id.as_str()).and_then(Option::as_deref));
     }
 }
 
@@ -321,7 +324,7 @@ pub(super) fn tool_images_stamp(messages: &[Message], tools: &[String]) -> u64 {
 /// `context-group.tsx:370-373`).
 pub(super) fn tool_images<S: TimelineHost>(s: &S, p: &Pal, messages: &[Message], tools: &[String]) -> El {
     let files: Cow<'_, [Attachment]> = if let [only] = tools {
-        Cow::Borrowed(find_tool_files(messages, only).unwrap_or(&[]))
+        find_tool_files(messages, only).unwrap_or(Cow::Borrowed(&[]))
     } else {
         let mut combined = Vec::new();
         for_each_tool_files(messages, tools, &mut |found| {

@@ -545,6 +545,40 @@ pub async fn info(http: &HttpBase, timeout: Duration) -> Result<ServerInfo, Requ
     finish_info(fetch_info(http, timeout).await)
 }
 
+/// Probes any [`crate::client::Server`] (HTTP or direct `blood-p2p`) with `GET /api/info`.
+pub async fn probe_server_conn(
+    server: &crate::client::Server,
+    timeout: Duration,
+    retries: u32,
+    delay: Duration,
+) -> ProbeResult {
+    let deadline = Instant::now() + timeout;
+    let mut count = 0;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return ProbeResult::Unreachable;
+        }
+        let res = finish_fetch_info(
+            server.get_json_within_with("/api/info", left, ServerInfo::parse_json_bytes).await,
+        );
+        match classify_probe_attempt(&server.base, res, &mut count, retries, delay, deadline) {
+            ProbeStep::Done(result) => return result,
+            ProbeStep::Retry(wait) => crate::async_task::sleep_async(wait).await,
+        }
+    }
+}
+
+/// Fetches `GET /api/info` from any [`crate::client::Server`] (HTTP or direct `blood-p2p`).
+pub async fn info_server(
+    server: &crate::client::Server,
+    timeout: Duration,
+) -> Result<ServerInfo, RequestError> {
+    finish_info(finish_fetch_info(
+        server.get_json_within_with("/api/info", timeout, ServerInfo::parse_json_bytes).await,
+    ))
+}
+
 /// `GET <url>/api/info` with Basic auth when the endpoint has a password, streamed directly into
 /// [`ServerInfo`] without building a `serde_json::Value` DOM.
 async fn fetch_info(http: &HttpBase, timeout: Duration) -> Result<Option<ServerInfo>, RequestError> {

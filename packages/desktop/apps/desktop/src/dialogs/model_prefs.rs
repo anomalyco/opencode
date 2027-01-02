@@ -12,6 +12,8 @@
 //! active session already carries an explicit model) stay [`HydrationState::Deferred`] until
 //! either `on_ready` runs immediately after Frame 0 or a caller demands them earlier.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use opencode_kernel::Slot;
 pub use opencode_pickers::{ModelPrefs, ModelPresetsStore};
 
@@ -31,12 +33,19 @@ pub fn load_presets() -> ModelPresetsStore {
     ModelPresetsStore::from_json(&v, crate::attended().then_some(write_presets as fn(String)))
 }
 
+/// Process-wide write generations for `opencode.global.dat`'s `model` and `model.presets` keys so
+/// sibling windows reload changes instead of keeping or saving stale in-memory copies.
+static MODEL_REV: AtomicU64 = AtomicU64::new(0);
+static PRESETS_REV: AtomicU64 = AtomicU64::new(0);
+
 fn write(body: String) {
     crate::storage::set(GLOBAL, "model", body);
+    MODEL_REV.fetch_add(1, Ordering::Release);
 }
 
 fn write_presets(body: String) {
     crate::storage::set(GLOBAL, "model.presets", body);
+    PRESETS_REV.fetch_add(1, Ordering::Release);
 }
 
 /// Explicit hydration state for one launch-restored store.
@@ -117,12 +126,16 @@ impl Store {
 
 struct LaunchHydration {
     states: [HydrationState; Store::ALL.len()],
+    model_rev: u64,
+    presets_rev: u64,
 }
 
 impl Default for LaunchHydration {
     fn default() -> Self {
         Self {
             states: [HydrationState::Loaded; Store::ALL.len()],
+            model_rev: 0,
+            presets_rev: 0,
         }
     }
 }
@@ -176,12 +189,22 @@ fn hydrate_store(s: &mut App, store: Store) {
     match store {
         Store::BootPreviews => crate::restore::stash_background_boot_previews(s),
         Store::ModelPrefs => {
+            let rev = MODEL_REV.load(Ordering::Acquire);
             s.composer_ext.pickers.prefs = load();
             s.composer_ext.pickers.clear_items_cache();
+            s.kernel
+                .slots
+                .get_or_default_mut_untracked(&LAUNCH_HYDRATION)
+                .model_rev = rev;
         }
         Store::ModelPresets => {
+            let rev = PRESETS_REV.load(Ordering::Acquire);
             s.composer_ext.pickers.presets_store = load_presets();
             s.composer_ext.pickers.clear_items_cache();
+            s.kernel
+                .slots
+                .get_or_default_mut_untracked(&LAUNCH_HYDRATION)
+                .presets_rev = rev;
         }
         Store::Pins => crate::tabs::pins::restore(s),
         Store::Sections => crate::tabs::sections::restore(s),
@@ -263,12 +286,50 @@ pub(crate) fn hydrate_or_defer_launch(
 }
 
 /// Hydrates deferred `model` and `model.presets` stores on demand (e.g. when opening the Model
-/// Picker before `on_ready`).
+/// Picker before `on_ready`) and reloads them if another window wrote a newer copy.
 pub(crate) fn ensure_loaded(s: &mut App) {
     for store in [Store::ModelPrefs, Store::ModelPresets] {
         if take_due(s, store) {
             hydrate_store(s, store);
         }
+    }
+    let _ = reload_if_stale(s);
+}
+
+/// Reloads already-hydrated `model` and `model.presets` stores when another window in this process
+/// wrote a newer revision. Returns `true` when either store was refreshed.
+pub(crate) fn reload_if_stale(s: &mut App) -> bool {
+    if !s.persists() {
+        return false;
+    }
+    let model_rev = MODEL_REV.load(Ordering::Acquire);
+    let presets_rev = PRESETS_REV.load(Ordering::Acquire);
+    let (need_model, need_presets) = match s.kernel.slots.try_untracked(&LAUNCH_HYDRATION) {
+        Some(slot) => (
+            slot.states[Store::ModelPrefs as usize] == HydrationState::Loaded
+                && slot.model_rev != model_rev,
+            slot.states[Store::ModelPresets as usize] == HydrationState::Loaded
+                && slot.presets_rev != presets_rev,
+        ),
+        None => (model_rev != 0, presets_rev != 0),
+    };
+    if need_model {
+        hydrate_store(s, Store::ModelPrefs);
+    }
+    if need_presets {
+        hydrate_store(s, Store::ModelPresets);
+    }
+    need_model || need_presets
+}
+
+/// Marks `s` current after writing `model` and pushes a reload to every other open window.
+pub(crate) fn notify_changed(s: &mut App) {
+    s.kernel
+        .slots
+        .get_or_default_mut_untracked(&LAUNCH_HYDRATION)
+        .model_rev = MODEL_REV.load(Ordering::Acquire);
+    if !s.window.id.is_empty() {
+        crate::windows::sync_model_prefs(&s.window.id);
     }
 }
 

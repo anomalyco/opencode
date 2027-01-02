@@ -60,6 +60,9 @@ pub struct Page {
     /// Range of the server page's sort key (`time.updated`, else `time.created`) among entries.
     /// Kept separate from `active_ms` because the server pages by `time.updated`.
     pub(super) range: Option<(i64, i64)>,
+    /// Whether the latest listed page contained fewer than `SESSION_INDEX_LIMIT` rows and has not
+    /// since had entries pruned.
+    complete: bool,
     pub(super) sends: HashMap<String, SendTime>,
     pub(super) receipts: VecDeque<(SharedStr, SharedStr)>,
     receipt_index: Option<Box<ReceiptIndex>>,
@@ -140,7 +143,14 @@ impl Page {
         total
     }
 
+    /// Whether the latest listed active-root page was complete (untruncated by the page limit and
+    /// not subsequently pruned).
+    pub fn is_complete(&self) -> bool {
+        self.complete
+    }
+
     pub(super) fn listed(&mut self, list: &[SessionInfo]) {
+        self.complete = list.len() < opencode_kit::client::SESSION_INDEX_LIMIT;
         self.entries.clear();
         if list.is_empty() {
             shrink_map(&mut self.entries);
@@ -361,7 +371,11 @@ impl Page {
     }
 
     pub(super) fn prune_dead_entries(&mut self, live: &HashSet<SharedStr>) {
+        let before = self.entries.len();
         self.entries.retain(|id, _| live.contains(id));
+        if self.entries.len() != before {
+            self.complete = false;
+        }
         shrink_map(&mut self.entries);
     }
 

@@ -458,6 +458,8 @@ impl App {
         crate::line_comments::forget_server(self, key, permanent, tx);
         crate::plugin_host::clear_server_resources(self, key, false);
         if permanent {
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::restore::copies::meta::forget_server_copies(self, key);
             crate::session_viewed::forget_server(self, key);
             if rune::Tracked::untracked(&self.turn_diffs).has_server(key) {
                 self.turn_diffs.forget_server(key);
@@ -483,7 +485,7 @@ impl App {
             crate::session::meta::flags::connection_replaced(self, key);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        crate::surfaces::browser::rpc::on_server_replaced(self, key, old_base);
+        crate::surfaces::browser::tunnel::on_server_replaced(self, key);
     }
 }
 
@@ -534,11 +536,11 @@ impl Feature<App> for ConnectFeature {
                 "provider.connect",
                 opencode_i18n::key!("command.provider.connect"),
                 crate::commands::order::PROVIDER_CONNECT,
-                |s, tx| s.open_connect(None, false, tx),
+                |s, tx| { let from_settings = s.settings_open(); s.open_connect(None, from_settings, tx); },
             )
             .describe(opencode_i18n::key!("command.provider.connect.description"))
             .slash("connect")
-            .when(App::has_composer),
+            .when(|s| s.has_composer() || s.live()),
         );
         builder.register_overlay(
             dialog_overlay!(OVERLAY_ID, crate::message_nav::JUMP_OVERLAY_ID, SplitOverlay::Connect)

@@ -497,7 +497,7 @@ impl crate::App {
                 HistoryEffect::WakeAfter(after) => tx.wake_after(after),
                 HistoryEffect::Settle => {
                     if self.route == crate::Route::here(id.to_owned()) {
-                        session_view::jump::settle(self, tx);
+                        session_view::jump::settle_in_place(self, tx);
                     }
                 }
                 HistoryEffect::Repaint => changed = true,
@@ -528,6 +528,7 @@ impl crate::App {
             self.open_now(&id, tx);
         }
         self.show_page_owned(*owned, false, tx);
+        crate::plugin_host::native::thread::refresh(self, &id);
         if speculative_routed
             && self.live()
             && !self.queue.starts.has(&id)

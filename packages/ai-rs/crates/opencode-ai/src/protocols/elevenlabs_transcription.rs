@@ -18,7 +18,7 @@ use crate::media::{MediaBody, MediaMode};
 use crate::protocols::speaker_turns::group_by_speaker;
 use crate::schema::events::{AudioMeter, Usage, UsageFlow};
 use crate::schema::media::media_type_extension;
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::NativeMap;
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/v1/speech-to-text";
@@ -35,6 +35,7 @@ const RESERVED_FORM_FIELDS: &[&str] = &[
 
 /// Typed provider-native options for ElevenLabs Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ElevenLabsTranscriptionOptions {
     /// Tag audio events.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,9 +69,74 @@ pub struct ElevenLabsTranscriptionOptions {
     pub use_speaker_library: Option<bool>,
 }
 
-impl ElevenLabsTranscriptionOptions {}
+impl ElevenLabsTranscriptionOptions {
+    /// Create a new `ElevenLabsTranscriptionOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
 
-impl From<ElevenLabsTranscriptionOptions> for NativeOptions {
+    /// Set tag audio events.
+    pub fn tag_audio_events(mut self, tag_audio_events: bool) -> Self {
+        self.tag_audio_events = Some(tag_audio_events);
+        self
+    }
+
+    /// Set timestamps granularity.
+    pub fn timestamps_granularity(mut self, timestamps_granularity: impl Into<String>) -> Self {
+        self.timestamps_granularity = Some(timestamps_granularity.into());
+        self
+    }
+
+    /// Set diarization threshold.
+    pub fn diarization_threshold(mut self, diarization_threshold: f64) -> Self {
+        self.diarization_threshold = Some(diarization_threshold);
+        self
+    }
+
+    /// Set file format.
+    pub fn file_format(mut self, file_format: impl Into<String>) -> Self {
+        self.file_format = Some(file_format.into());
+        self
+    }
+
+    /// Set temperature.
+    pub fn temperature(mut self, temperature: f64) -> Self {
+        self.temperature = Some(temperature);
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set keyterms.
+    pub fn keyterms(mut self, keyterms: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.keyterms = Some(keyterms.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Set no verbatim.
+    pub fn no_verbatim(mut self, no_verbatim: bool) -> Self {
+        self.no_verbatim = Some(no_verbatim);
+        self
+    }
+
+    /// Set detect speaker roles.
+    pub fn detect_speaker_roles(mut self, detect_speaker_roles: bool) -> Self {
+        self.detect_speaker_roles = Some(detect_speaker_roles);
+        self
+    }
+
+    /// Set use speaker library.
+    pub fn use_speaker_library(mut self, use_speaker_library: bool) -> Self {
+        self.use_speaker_library = Some(use_speaker_library);
+        self
+    }
+}
+
+impl From<ElevenLabsTranscriptionOptions> for NativeMap {
     fn from(options: ElevenLabsTranscriptionOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -89,10 +155,8 @@ fn diarizes(request: &TranscriptionRequest) -> bool {
 }
 
 fn merged_overlay(request: &TranscriptionRequest) -> Result<Map<String, Value>> {
-    let mut overlay = request.native.clone();
-    if let Some(http_body) = request.http.body_object()? {
-        deep_merge_json(&mut overlay, http_body.clone());
-    }
+    let mut overlay = request.native_raw.clone();
+    request.http.merge_body_into(&mut overlay)?;
     Ok(overlay)
 }
 

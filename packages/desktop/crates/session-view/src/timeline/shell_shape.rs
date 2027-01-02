@@ -84,10 +84,9 @@ fn range_steps<'a>(
     start: usize,
     end: usize,
     locs: &[turns::Loc],
-    script_diffs: bool,
 ) -> Option<Vec<Step<'a>>> {
     let hi = end.min(t.messages.len());
-    group_hash::steps_from_locs(locs, t.messages.get(start..hi)?, script_diffs)
+    group_hash::steps_from_locs(locs, t.messages.get(start..hi)?)
 }
 
 fn nested_work_matches(
@@ -143,7 +142,6 @@ pub(crate) fn shell_event_row_shape<S: TimelineHost>(
     item_index: Option<usize>,
 ) -> ShellEventRowShape {
     let tiles = s.timeline_tiles();
-    let script_diffs = s.full_codemode(session);
     s.with_transcript(session, |t| {
         let proj = rows(s, t);
         if nested {
@@ -159,7 +157,7 @@ pub(crate) fn shell_event_row_shape<S: TimelineHost>(
             };
             return match &detail.kind {
                 TurnRowKind::Group { group, fold: None, .. } => {
-                    range_steps(t, *start, *end, group, script_diffs).map_or(
+                    range_steps(t, *start, *end, group).map_or(
                         ShellEventRowShape::Absent,
                         |steps| nested_work_matches(&steps, nid, shell_id, item_index),
                     )
@@ -198,7 +196,7 @@ pub(crate) fn shell_event_row_shape<S: TimelineHost>(
             };
             return match &detail.kind {
                 TurnRowKind::Group { group, fold: Some(f), .. } if &**f == parent => {
-                    let Some(steps) = range_steps(t, *start, *end, group, script_diffs) else {
+                    let Some(steps) = range_steps(t, *start, *end, group) else {
                         return ShellEventRowShape::Absent;
                     };
                     let evs = crate::activity::label::work_events(&steps);
@@ -222,7 +220,7 @@ pub(crate) fn shell_event_row_shape<S: TimelineHost>(
         let TurnRowKind::Events { group } = &detail.kind else {
             return ShellEventRowShape::Absent;
         };
-        let Some(steps) = range_steps(t, *start, *end, group, script_diffs) else {
+        let Some(steps) = range_steps(t, *start, *end, group) else {
             return ShellEventRowShape::Absent;
         };
         let evs: Vec<_> = steps.iter().filter_map(crate::activity::label::step_event).collect();

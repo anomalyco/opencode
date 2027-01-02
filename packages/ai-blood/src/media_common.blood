@@ -1,0 +1,307 @@
+/// Shared pure Sans-I/O helpers for media codecs (`namespace ai`, prefix `aim_`).
+/// Depends only on `std`, `src/schema.blood`, `src/json_util.blood`, and `src/transport.blood`.
+namespace ai
+
+/// Reads the next SSE event's joined `data:` payload into `event_data` (handling LF and CRLF,
+/// stripping one optional space after `data:`, ignoring non-`data:` lines, and flushing a trailing
+/// unterminated block). Shared by image and audio SSE decoders in `namespace ai`.
+priv fn aim_next_sse_event(body: str, mut pos: u64, mut event_data: std.bytes.Bytes) -> bool {
+    event_data.clear()
+    let n: u64 = body.len()
+    let has_data: bool = false
+    while pos < n {
+        let line_start: u64 = pos
+        let line_end: u64 = match ais_find_from(body, "\n", line_start) {
+            .Some(nl) => nl,
+            .None => n,
+        }
+        pos = if line_end < n { line_end + 1u64 } else { n }
+        let trimmed_end: u64 = if line_end > line_start && body.byte(line_end - 1u64) == '\r' {
+            line_end - 1u64
+        } else {
+            line_end
+        }
+        if trimmed_end == line_start {
+            if has_data { return true }
+        } else if std.text.matches_at(body, line_start, "data:") {
+            let data_start: u64 = line_start + 5u64
+            if data_start < trimmed_end && body.byte(data_start) == ' ' {
+                data_start += 1u64
+            }
+            if has_data {
+                event_data.push_byte('\n')
+            }
+            if trimmed_end > data_start {
+                event_data.push_str_range(body, data_start, trimmed_end - data_start)
+            }
+            has_data = true
+        }
+    }
+    has_data
+}
+
+/// Maps the common non-zero MiniMax `base_resp.status_code` values shared by MiniMax image and
+/// video decoders (`1002`, `1004`, `1008`, `1026`, `2013`, `2049`) to an `Error`. Video-only
+/// codes (`1027`, `1039`) are layered on top in `src/video.blood`.
+priv fn aim_minimax_status_error(label: str, code: i64, msg: str) -> Error {
+    let code_s: str = ais_fmt_i64(code)
+    let detail: str = "${label} failed (${code_s}): ${msg}"
+    match code {
+        1026i64 => Error { kind: .ContentFilter, message: detail },
+        1008i64 => Error { kind: .QuotaExceeded, message: detail },
+        1002i64 => Error { kind: .RateLimit, retryable: true, message: detail },
+        1004i64 | 2049i64 => Error { kind: .Authentication, message: detail },
+        2013i64 => Error { kind: .InvalidRequest, message: detail },
+        _ => Error { kind: .ProviderUnknown, message: detail },
+    }
+}
+
+@derive(Copy, Eq)
+priv struct AimDims {
+    width: u64,
+    height: u64,
+}
+
+/// Parses a pair of non-zero unsigned integers separated by a single occurrence of `sep_a`,
+/// `sep_b`, or `sep_c`, trimming ASCII whitespace around each side.
+priv fn aim_parse_dim_pair(s: str, sep_a: u8, sep_b: u8, sep_c: u8) -> Option<AimDims> {
+    let n: u64 = s.len()
+    let sep_at: Option<u64> = .None
+    for i: u64 in 0u64..n {
+        let b: u8 = s.byte(i)
+        if b == sep_a || b == sep_b || b == sep_c {
+            if sep_at.is_some() { return .None }
+            sep_at = .Some(i)
+        }
+    }
+    let .Some(at) = sep_at else { return .None }
+    if at == 0u64 || at + 1u64 >= n { return .None }
+    let left: str = s[0u64..at].clone()
+    let r0: u64 = at + 1u64
+    let right: str = s[r0..n].clone()
+    let .Some(w) = ais_parse_u64_opt(left.trim()) else { return .None }
+    let .Some(h) = ais_parse_u64_opt(right.trim()) else { return .None }
+    if w == 0u64 || h == 0u64 { return .None }
+    .Some(AimDims { width: w, height: h })
+}
+
+@derive(Copy, Eq)
+priv enum AimGoogleModelPrefix {
+    ModelsOnly,
+    ModelsOrEndpoints,
+}
+
+/// Preserves a recognized `models/` prefix (and `endpoints/` under `.ModelsOrEndpoints`) and
+/// percent-encodes the remaining model or endpoint ID as a single path segment via
+/// `ait_encode_google_model` so `?`, `#`, `/`, `\`, and standalone `.`/`..` cannot alter routing.
+priv fn aim_encode_google_model_path(model: str, policy: AimGoogleModelPrefix) -> str {
+    let endpoints_prefix: str = "endpoints/"
+    let models_prefix: str = "models/"
+    let (prefix, strip_len): (str, u64) = if policy == .ModelsOrEndpoints
+        && model.starts_with(endpoints_prefix)
+    {
+        ("endpoints", endpoints_prefix.len())
+    } else if model.starts_with(models_prefix) {
+        ("models", models_prefix.len())
+    } else {
+        ("models", 0u64)
+    }
+    let rest: str = if model.len() > strip_len {
+        model[strip_len..model.len()].clone()
+    } else {
+        ""
+    }
+    "${prefix}/${ait_encode_google_model(rest)}"
+}
+
+/// Returns an unsigned integer at `v[parent][key]`, or `.None` when either field is absent,
+/// not an object, or not a `u64`.
+priv fn json_nested_u64(v: std.json.Value, parent: str, key: str) -> Option<u64> {
+    let .Some(inner) = v.get_view(parent) else { return .None }
+    let .Some(fv) = inner.get_view(key) else { return .None }
+    fv.as_u64()
+}
+
+// Callers sniff short prefixes (48-64 bytes), so cap `ftyp` size instead of requiring the full
+// box to be present. 1024 bytes allows 252 compatible brands, forces two leading NUL bytes
+// (rejecting plain text), and bounds scans.
+priv const AIM_MAX_FTYP_BOX_SIZE: u64 = 1024u64
+
+priv fn aim_bytes_match4(bytes: [u8], at: u64, b0: u8, b1: u8, b2: u8, b3: u8) -> bool {
+    bytes.len() >= 4u64
+        && at <= bytes.len() - 4u64
+        && bytes[at] == b0
+        && bytes[at + 1u64] == b1
+        && bytes[at + 2u64] == b2
+        && bytes[at + 3u64] == b3
+}
+
+priv fn aim_is_avif_brand(bytes: [u8], at: u64) -> bool {
+    aim_bytes_match4(bytes, at, 'a', 'v', 'i', 'f')
+        || aim_bytes_match4(bytes, at, 'a', 'v', 'i', 's')
+}
+
+priv fn aim_is_heic_brand(bytes: [u8], at: u64) -> bool {
+    aim_bytes_match4(bytes, at, 'h', 'e', 'i', 'c')
+        || aim_bytes_match4(bytes, at, 'h', 'e', 'i', 'x')
+        || aim_bytes_match4(bytes, at, 'h', 'e', 'v', 'c')
+        || aim_bytes_match4(bytes, at, 'h', 'e', 'v', 'x')
+}
+
+priv fn aim_is_mp4_brand(bytes: [u8], at: u64) -> bool {
+    if bytes.len() < 4u64 || at > bytes.len() - 4u64 { return false }
+    let b0: u8 = bytes[at]
+    let b1: u8 = bytes[at + 1u64]
+    let b2: u8 = bytes[at + 2u64]
+    let b3: u8 = bytes[at + 3u64]
+    if b0 == 'm' && b1 == 'p' && b2 == '4' { return true }
+    if b0 == 'i' && b1 == 's' && b2 == 'o' && (b3 == 'm' || (b3 >= '2' && b3 <= '9')) {
+        return true
+    }
+    aim_bytes_match4(bytes, at, 'a', 'v', 'c', '1')
+        || aim_bytes_match4(bytes, at, 'M', '4', 'V', ' ')
+        || aim_bytes_match4(bytes, at, 'd', 'a', 's', 'h')
+        || aim_bytes_match4(bytes, at, 'f', '4', 'v', ' ')
+}
+
+priv fn aim_sniff_ftyp(bytes: [u8]) -> Option<str> {
+    if bytes.len() < 12u64 || !aim_bytes_match4(bytes, 4u64, 'f', 't', 'y', 'p') {
+        return .None
+    }
+    let box_size: u64 = (bytes[0u64].to_u64() << 24u64)
+        | (bytes[1u64].to_u64() << 16u64)
+        | (bytes[2u64].to_u64() << 8u64)
+        | bytes[3u64].to_u64()
+    if box_size < 12u64 || box_size % 4u64 != 0u64 || box_size > AIM_MAX_FTYP_BOX_SIZE {
+        return .None
+    }
+    let box_end: u64 = if box_size < bytes.len() { box_size } else { bytes.len() }
+    let generic: bool = aim_bytes_match4(bytes, 8u64, 'm', 'i', 'f', '1')
+        || aim_bytes_match4(bytes, 8u64, 'm', 's', 'f', '1')
+    if aim_is_avif_brand(bytes, 8u64) { return .Some("image/avif") }
+    let has_compat_avif: bool = false
+    let has_compat_mp4: bool = false
+    let off: u64 = 16u64
+    while box_end >= 4u64 && off <= box_end - 4u64 {
+        if aim_is_avif_brand(bytes, off) { has_compat_avif = true }
+        if aim_is_mp4_brand(bytes, off) { has_compat_mp4 = true }
+        off += 4u64
+    }
+    if generic && has_compat_avif { return .Some("image/avif") }
+    if generic || aim_is_heic_brand(bytes, 8u64) { return .Some("image/heic") }
+    if aim_bytes_match4(bytes, 8u64, 'q', 't', ' ', ' ') { return .Some("video/quicktime") }
+    if aim_bytes_match4(bytes, 8u64, 'M', '4', 'A', ' ') { return .Some("audio/mp4") }
+    if aim_is_mp4_brand(bytes, 8u64) || has_compat_mp4 { return .Some("video/mp4") }
+    .None
+}
+
+priv fn aim_has_matroska_doctype(bytes: [u8]) -> bool {
+    let limit: u64 = if bytes.len() < 64u64 { bytes.len() } else { 64u64 }
+    if limit < 15u64 { return false }
+    let i: u64 = 4u64
+    while i + 11u64 <= limit {
+        if bytes[i] == 0x42u8
+            && bytes[i + 1u64] == 0x82u8
+            && bytes[i + 2u64] == 0x88u8
+            && aim_bytes_match4(bytes, i + 3u64, 'm', 'a', 't', 'r')
+            && aim_bytes_match4(bytes, i + 7u64, 'o', 's', 'k', 'a')
+        {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Sniffs a media type from leading magic bytes, matching upstream `detectMediaType` in
+/// `packages/ai/src/utils/media-type.ts`. Returns `.None` for unrecognized payloads.
+priv fn detect_media_type(bytes: [u8]) -> Option<str> {
+    if bytes.len() >= 8u64
+        && aim_bytes_match4(bytes, 0u64, 0x89u8, 0x50u8, 0x4Eu8, 0x47u8)
+        && aim_bytes_match4(bytes, 4u64, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8)
+    {
+        return .Some("image/png")
+    }
+    if bytes.len() >= 3u64 && bytes[0u64] == 0xFFu8 && bytes[1u64] == 0xD8u8 && bytes[2u64] == 0xFFu8 {
+        return .Some("image/jpeg")
+    }
+    if bytes.len() >= 6u64
+        && aim_bytes_match4(bytes, 0u64, 'G', 'I', 'F', '8')
+        && (bytes[4u64] == '7' || bytes[4u64] == '9')
+        && bytes[5u64] == 'a'
+    {
+        return .Some("image/gif")
+    }
+    if bytes.len() >= 12u64 && aim_bytes_match4(bytes, 0u64, 'R', 'I', 'F', 'F') {
+        if aim_bytes_match4(bytes, 8u64, 'W', 'E', 'B', 'P') { return .Some("image/webp") }
+        if aim_bytes_match4(bytes, 8u64, 'W', 'A', 'V', 'E') { return .Some("audio/wav") }
+        if aim_bytes_match4(bytes, 8u64, 'A', 'V', 'I', ' ') { return .Some("video/x-msvideo") }
+    }
+    if bytes.len() >= 12u64
+        && aim_bytes_match4(bytes, 0u64, 'F', 'O', 'R', 'M')
+        && (aim_bytes_match4(bytes, 8u64, 'A', 'I', 'F', 'F')
+            || aim_bytes_match4(bytes, 8u64, 'A', 'I', 'F', 'C'))
+    {
+        return .Some("audio/aiff")
+    }
+    if bytes.len() >= 5u64
+        && aim_bytes_match4(bytes, 0u64, '%', 'P', 'D', 'F')
+        && bytes[4u64] == '-'
+    {
+        return .Some("application/pdf")
+    }
+    if aim_sniff_ftyp(bytes) is .Some(mt) {
+        return .Some(mt)
+    }
+    if aim_bytes_match4(bytes, 0u64, 0x1Au8, 0x45u8, 0xDFu8, 0xA3u8) {
+        return if aim_has_matroska_doctype(bytes) {
+            .Some("video/x-matroska")
+        } else {
+            .Some("video/webm")
+        }
+    }
+    if bytes.len() >= 4u64
+        && bytes[0u64] == 'I'
+        && bytes[1u64] == 'D'
+        && bytes[2u64] == '3'
+        && bytes[3u64] >= 2u8
+        && bytes[3u64] <= 4u8
+    {
+        return .Some("audio/mpeg")
+    }
+    if bytes.len() >= 3u64 && bytes[0u64] == 0xFFu8 {
+        if (bytes[1u64] & 0xF6u8) == 0xF0u8 { return .Some("audio/aac") }
+        let layer: u8 = (bytes[1u64] >> 1u8) & 0x03u8
+        if (bytes[1u64] & 0xE0u8) == 0xE0u8
+            && ((bytes[1u64] >> 3u8) & 0x03u8) != 1u8
+            && (layer == 1u8 || layer == 2u8)
+            && (bytes[2u64] >> 4u8) != 0x0Fu8
+            && ((bytes[2u64] >> 2u8) & 0x03u8) != 0x03u8
+        {
+            return .Some("audio/mpeg")
+        }
+    }
+    if bytes.len() >= 5u64
+        && aim_bytes_match4(bytes, 0u64, 'O', 'g', 'g', 'S')
+        && bytes[4u64] == 0x00u8
+    {
+        let is_theora: bool = bytes.len() >= 35u64
+            && bytes[28u64] == 0x80u8
+            && aim_bytes_match4(bytes, 29u64, 't', 'h', 'e', 'o')
+            && bytes[33u64] == 'r'
+            && bytes[34u64] == 'a'
+        return if is_theora { .Some("video/ogg") } else { .Some("audio/ogg") }
+    }
+    // FLAC stream marker followed by the mandatory 34-byte STREAMINFO metadata block header
+    // (RFC 9639 section 8.1).
+    if bytes.len() >= 8u64
+        && aim_bytes_match4(bytes, 0u64, 'f', 'L', 'a', 'C')
+        && (bytes[4u64] & 0x7Fu8) == 0u8
+        && bytes[5u64] == 0x00u8
+        && bytes[6u64] == 0x00u8
+        && bytes[7u64] == 0x22u8
+    {
+        return .Some("audio/flac")
+    }
+    .None
+}

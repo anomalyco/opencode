@@ -1,0 +1,790 @@
+/// Unit tests for `embeddings.blood`.
+namespace ai
+
+@derive(Copy, Eq, Show)
+priv enum AiembDecodeOutcome {
+    Ok { count: u64 },
+    BadJson,
+    BadShape { kind: ErrorKind },
+}
+
+priv fn aiemb_decode_status_outcome(proto: EmbeddingProtocol, status: u16, raw: str) -> AiembDecodeOutcome {
+    let out: AiembDecodeOutcome = try {
+        let resp: EmbeddingResponse = embedding_decode_response(proto, status, raw)?
+        .Ok { count: resp.vectors.len() }
+    } catch {
+        std.json.Bad { .. } => .BadJson,
+        Error { kind, .. } => .BadShape { kind },
+    }
+    out
+}
+
+priv fn aiemb_decode_outcome(proto: EmbeddingProtocol, raw: str) -> AiembDecodeOutcome {
+    aiemb_decode_status_outcome(proto, 200u16, raw)
+}
+
+priv fn aiemb_test_decode_err_is(proto: EmbeddingProtocol, want_status: u16, raw: str, want_kind: ErrorKind) -> bool {
+    let out: bool = try {
+        let _: EmbeddingResponse = embedding_decode_response(proto, want_status, raw)?
+        false
+    } catch {
+        std.json.Bad { .. } => false,
+        Error { kind, status, .. } => kind == want_kind && status == want_status,
+    }
+    out
+}
+
+priv fn aiemb_test_vertex_err_is(want_status: u16, raw: str, want_kind: ErrorKind) -> bool {
+    let out: bool = try {
+        let _: EmbeddingResponse = embedding_decode_vertex_predict(want_status, raw)?
+        false
+    } catch {
+        std.json.Bad { .. } => false,
+        Error { kind, status, .. } => kind == want_kind && status == want_status,
+    }
+    out
+}
+
+priv fn aiemb_near(got: f64, want: f64) -> bool {
+    if !std.f64.is_finite(got) || !std.f64.is_finite(want) { return false }
+    let scale: f64 = if want.abs() < 1.0 { 1.0 } else { want.abs() }
+    (got - want).abs() <= 1.0e-12 * scale
+}
+
+priv fn aiemb_test_vec_near(got: Vec<f64>, want: Vec<f64>) -> bool {
+    if got.len() != want.len() { return false }
+    for i: u64 in 0u64..got.len() {
+        if !aiemb_near(got[i], want[i]) { return false }
+    }
+    true
+}
+
+priv fn aiemb_test_list_len(v: std.json.Value, key: str) -> Option<u64> {
+    match json_get(v, key) {
+        .Some(.List { items }) => .Some(items.len()),
+        .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) | .None => .None,
+    }
+}
+
+priv fn aiemb_test_eq_str_at(v: std.json.Value, key: str, idx: u64, want: str) -> bool {
+    let .Some(arr) = json_get(v, key) else { return false }
+    match ais_opt_at(arr, idx) {
+        .Some(.Str { value }) => value == want,
+        .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.List) | .Some(.Object) | .None => false,
+    }
+}
+
+priv fn aiemb_test_opt_str_is(opt: Option<str>, want: str) -> bool {
+    match opt {
+        .Some(s) => s == want,
+        .None => false,
+    }
+}
+
+priv fn aiemb_test_google_text_is(item: std.json.Value, want: str) -> bool {
+    let .Some(content) = json_get(item, "content") else { return false }
+    let .Some(parts) = json_get(content, "parts") else { return false }
+    let .Some(part0) = ais_opt_at(parts, 0u64) else { return false }
+    aiemb_test_opt_str_is(json_str(part0, "text"), want)
+}
+
+priv fn aiemb_test_google_batch_item_matches(
+    root: std.json.Value,
+    idx: u64,
+    model_want: str,
+    text_want: str,
+    task_want: Option<str>,
+    dims_want: Option<u64>,
+) -> bool {
+    let .Some(reqs) = json_get(root, "requests") else { return false }
+    let .Some(item) = ais_opt_at(reqs, idx) else { return false }
+    let model_ok: bool = aiemb_test_opt_str_is(json_str(item, "model"), model_want)
+    let text_ok: bool = aiemb_test_google_text_is(item, text_want)
+    let task_ok: bool = json_str(item, "taskType") == task_want
+    let dims_ok: bool = json_u64(item, "outputDimensionality") == dims_want
+    model_ok && text_ok && task_ok && dims_ok
+}
+
+test "encodes openai embedding requests with escaping and optional dimensions" {
+    let tricky: str = "line \"1\"\\path\nline\t2"
+    let single_json: str = embedding_encode_request(.OpenAi, EmbeddingRequest {
+        model: "test-embed",
+        inputs: [tricky.clone()],
+        input_type: "query",
+    })
+    let sroot: std.json.Value = std.json.decode<std.json.Value>(single_json)?
+    assert json_str(sroot, "model") == .Some("test-embed")
+    assert json_str(sroot, "encoding_format") == .Some("float")
+    assert aiemb_test_list_len(sroot, "input") == .Some(1u64)
+    assert aiemb_test_eq_str_at(sroot, "input", 0u64, tricky)
+    assert json_get(sroot, "dimensions").is_none()
+    assert json_get(sroot, "input_type").is_none()
+    assert json_get(sroot, "task_type").is_none()
+
+    let batch_json: str = embedding_encode_request(.OpenAi, EmbeddingRequest {
+        model: "test-embed",
+        inputs: ["first", "second"],
+        dimensions: .Some(256u64),
+    })
+    let broot: std.json.Value = std.json.decode<std.json.Value>(batch_json)?
+    assert aiemb_test_list_len(broot, "input") == .Some(2u64)
+    assert aiemb_test_eq_str_at(broot, "input", 0u64, "first")
+    assert aiemb_test_eq_str_at(broot, "input", 1u64, "second")
+    assert json_u64(broot, "dimensions") == .Some(256u64)
+}
+
+test "encodes google embedding requests for single, batch, task_type, and input_type" {
+    let single_json: str = embedding_encode_request(.Google, EmbeddingRequest {
+        model: "test-google",
+        inputs: ["hello \"world\""],
+        dimensions: .Some(128u64),
+        input_type: "query",
+    })
+    let sroot: std.json.Value = std.json.decode<std.json.Value>(single_json)?
+    assert json_get(sroot, "requests").is_none()
+    assert json_str(sroot, "model") == .Some("models/test-google")
+    assert aiemb_test_google_text_is(sroot, "hello \"world\"")
+    assert json_str(sroot, "taskType") == .Some("RETRIEVAL_QUERY")
+    assert json_u64(sroot, "outputDimensionality") == .Some(128u64)
+
+    let batch_json: str = embedding_encode_request(.Google, EmbeddingRequest {
+        model: "models/test-google",
+        inputs: ["doc-a", "doc-b"],
+        input_type: "document",
+    })
+    let broot: std.json.Value = std.json.decode<std.json.Value>(batch_json)?
+    assert aiemb_test_list_len(broot, "requests") == .Some(2u64)
+    assert aiemb_test_google_batch_item_matches(broot, 0u64, "models/test-google", "doc-a", .Some("RETRIEVAL_DOCUMENT"), .None)
+    assert aiemb_test_google_batch_item_matches(broot, 1u64, "models/test-google", "doc-b", .Some("RETRIEVAL_DOCUMENT"), .None)
+
+    let override_json: str = embedding_encode_request(.Google, EmbeddingRequest {
+        model: "test-google",
+        inputs: ["q"],
+        task_type: "CODE_RETRIEVAL_QUERY",
+        input_type: "query",
+    })
+    let oroot: std.json.Value = std.json.decode<std.json.Value>(override_json)?
+    assert json_str(oroot, "taskType") == .Some("CODE_RETRIEVAL_QUERY")
+    assert json_get(oroot, "outputDimensionality").is_none()
+
+    let bare_json: str = embedding_encode_request(.Google, EmbeddingRequest {
+        model: "test-google",
+        inputs: ["plain"],
+    })
+    let bare_root: std.json.Value = std.json.decode<std.json.Value>(bare_json)?
+    assert json_get(bare_root, "taskType").is_none()
+
+    let empty_req = EmbeddingRequest {
+        model: "test-google",
+        inputs: [],
+    }
+    assert embedding_req_uses_batch(empty_req)
+    let empty_base: str = "https://generativelanguage.googleapis.com/v1beta"
+    assert embedding_endpoint(.Google, empty_base, empty_req) == "${empty_base}/models/test-google:batchEmbedContents"
+    let empty_json: str = embedding_encode_request(.Google, empty_req)
+    let empty_root: std.json.Value = std.json.decode<std.json.Value>(empty_json)?
+    assert aiemb_test_list_len(empty_root, "requests") == .Some(0u64)
+}
+
+test "google embedding single-input respects batch flag and uses_batch" {
+    let base: str = "https://generativelanguage.googleapis.com/v1beta"
+    let single_req = EmbeddingRequest {
+        model: "test-google",
+        inputs: ["only-one"],
+        input_type: "query",
+    }
+    assert !embedding_req_uses_batch(single_req)
+    assert embedding_endpoint(.Google, base, single_req) == "${base}/models/test-google:embedContent"
+    let single_root: std.json.Value = std.json.decode<std.json.Value>(embedding_encode_request(.Google, single_req))?
+    assert json_get(single_root, "requests").is_none()
+    assert aiemb_test_google_text_is(single_root, "only-one")
+
+    let batch_one_req = EmbeddingRequest {
+        model: "test-google",
+        inputs: ["only-one"],
+        input_type: "query",
+        batch: true,
+    }
+    assert embedding_req_uses_batch(batch_one_req)
+    assert embedding_endpoint(.Google, base, batch_one_req) == "${base}/models/test-google:batchEmbedContents"
+    let batch_one_root: std.json.Value = std.json.decode<std.json.Value>(embedding_encode_request(.Google, batch_one_req))?
+    assert aiemb_test_list_len(batch_one_root, "requests") == .Some(1u64)
+    assert aiemb_test_google_batch_item_matches(batch_one_root, 0u64, "models/test-google", "only-one", .Some("RETRIEVAL_QUERY"), .None)
+
+    let multi_req = EmbeddingRequest {
+        model: "test-google",
+        inputs: ["a", "b"],
+    }
+    assert embedding_req_uses_batch(multi_req)
+
+    let oai_a: str = embedding_encode_request(.OpenAi, EmbeddingRequest { model: "test-oai", inputs: ["x"] })
+    let oai_b: str = embedding_encode_request(.OpenAi, EmbeddingRequest { model: "test-oai", inputs: ["x"], batch: true })
+    assert oai_a == oai_b
+}
+
+priv fn aiemb_test_google_batch_item_title(root: std.json.Value, idx: u64) -> Option<str> {
+    let .Some(reqs) = json_get(root, "requests") else { return .None }
+    let .Some(item) = ais_opt_at(reqs, idx) else { return .None }
+    json_str(item, "title")
+}
+
+test "encodes nonempty google embedding title on single and batch items" {
+    let single_json: str = embedding_encode_request(.Google, EmbeddingRequest {
+        model: "test-google",
+        inputs: ["doc"],
+        input_type: "document",
+        title: "Guide \"A\"",
+    })
+    let sroot: std.json.Value = std.json.decode<std.json.Value>(single_json)?
+    assert json_str(sroot, "title") == .Some("Guide \"A\"")
+
+    let batch_json: str = embedding_encode_request(.Google, EmbeddingRequest {
+        model: "test-google",
+        inputs: ["doc-a", "doc-b"],
+        input_type: "document",
+        title: "Release Notes",
+    })
+    let broot: std.json.Value = std.json.decode<std.json.Value>(batch_json)?
+    assert aiemb_test_google_batch_item_title(broot, 0u64) == .Some("Release Notes")
+    assert aiemb_test_google_batch_item_title(broot, 1u64) == .Some("Release Notes")
+
+    let empty_single: std.json.Value = std.json.decode<std.json.Value>(embedding_encode_request(.Google, EmbeddingRequest {
+        model: "test-google",
+        inputs: ["plain"],
+    }))?
+    assert json_get(empty_single, "title").is_none()
+
+    let empty_batch: std.json.Value = std.json.decode<std.json.Value>(embedding_encode_request(.Google, EmbeddingRequest {
+        model: "test-google",
+        inputs: ["a", "b"],
+    }))?
+    assert aiemb_test_google_batch_item_title(empty_batch, 0u64).is_none()
+    assert aiemb_test_google_batch_item_title(empty_batch, 1u64).is_none()
+}
+
+test "encodes cohere v2 embedding requests with optional input_type and output_dimension" {
+    let min_json: str = embedding_encode_request(.Cohere, EmbeddingRequest {
+        model: "test-cohere",
+        inputs: ["alpha"],
+    })
+    let mroot: std.json.Value = std.json.decode<std.json.Value>(min_json)?
+    assert json_str(mroot, "model") == .Some("test-cohere")
+    assert aiemb_test_list_len(mroot, "texts") == .Some(1u64)
+    assert aiemb_test_eq_str_at(mroot, "texts", 0u64, "alpha")
+    assert aiemb_test_list_len(mroot, "embedding_types") == .Some(1u64)
+    assert aiemb_test_eq_str_at(mroot, "embedding_types", 0u64, "float")
+    assert json_get(mroot, "input_type").is_none()
+    assert json_get(mroot, "output_dimension").is_none()
+
+    let full_json: str = embedding_encode_request(.Cohere, EmbeddingRequest {
+        model: "test-cohere",
+        inputs: ["a\nb", "c"],
+        dimensions: .Some(512u64),
+        input_type: "search_document",
+    })
+    let froot: std.json.Value = std.json.decode<std.json.Value>(full_json)?
+    assert aiemb_test_list_len(froot, "texts") == .Some(2u64)
+    assert aiemb_test_eq_str_at(froot, "texts", 0u64, "a\nb")
+    assert aiemb_test_eq_str_at(froot, "texts", 1u64, "c")
+    assert json_str(froot, "input_type") == .Some("search_document")
+    assert json_u64(froot, "output_dimension") == .Some(512u64)
+}
+
+test "decodes openai embedding responses, sorts by index, and parses usage" {
+    let raw: str = "{\"object\":\"list\",\"model\":\"test-embed\",\"data\":[{\"object\":\"embedding\",\"index\":1,\"embedding\":[-0.25,1.5e-2]},{\"object\":\"embedding\",\"index\":0,\"embedding\":[0,0.5]}],\"usage\":{\"prompt_tokens\":9,\"total_tokens\":9}}"
+    let resp: EmbeddingResponse = embedding_decode_response(.OpenAi, 200u16, raw)?
+    assert resp.model == "test-embed"
+    assert resp.vectors.len() == 2u64
+    assert resp.vectors[0u64].index == 0u64
+    assert aiemb_test_vec_near(resp.vectors[0u64].values, [0.0, 0.5])
+    assert resp.vectors[1u64].index == 1u64
+    assert aiemb_test_vec_near(resp.vectors[1u64].values, [-0.25, 0.015])
+    assert resp.usage == EmbeddingUsage { input_tokens: 9u64, total_tokens: 9u64 }
+
+    let minimal: EmbeddingResponse = embedding_decode_response(.OpenAi, 200u16, "{\"data\":[{\"embedding\":[1.0]},{\"embedding\":[2.0]}]}")?
+    assert minimal.model == ""
+    assert minimal.vectors.len() == 2u64
+    assert minimal.vectors[0u64].index == 0u64
+    assert minimal.vectors[1u64].index == 1u64
+    assert minimal.usage == EmbeddingUsage {}
+}
+
+test "decodes google single and batch embedding responses with optional usageMetadata" {
+    let single_raw: str = "{\"embedding\":{\"values\":[0.1,-0.2,3]},\"usageMetadata\":{\"promptTokenCount\":4,\"totalTokenCount\":4}}"
+    let single: EmbeddingResponse = embedding_decode_response(.Google, 200u16, single_raw)?
+    assert single.model == ""
+    assert single.vectors.len() == 1u64
+    assert single.vectors[0u64].index == 0u64
+    assert aiemb_test_vec_near(single.vectors[0u64].values, [0.1, -0.2, 3.0])
+    assert single.usage == EmbeddingUsage { input_tokens: 4u64, total_tokens: 4u64 }
+
+    let batch_raw: str = "{\"embeddings\":[{\"values\":[0.5,0.25]},{\"values\":[-0.5,0.75]}],\"usageMetadata\":{\"promptTokenCount\":14,\"promptTokenDetails\":[{\"modality\":\"TEXT\",\"tokenCount\":14}]}}"
+    let batch: EmbeddingResponse = embedding_decode_response(.Google, 200u16, batch_raw)?
+    assert batch.vectors.len() == 2u64
+    assert batch.vectors[0u64].index == 0u64
+    assert aiemb_test_vec_near(batch.vectors[0u64].values, [0.5, 0.25])
+    assert batch.vectors[1u64].index == 1u64
+    assert aiemb_test_vec_near(batch.vectors[1u64].values, [-0.5, 0.75])
+    assert batch.usage == EmbeddingUsage { input_tokens: 14u64, total_tokens: 0u64 }
+
+    let no_usage: EmbeddingResponse = embedding_decode_response(.Google, 200u16, "{\"embeddings\":[{\"values\":[1.0]}]}")?
+    assert no_usage.vectors.len() == 1u64
+    assert no_usage.usage == EmbeddingUsage {}
+}
+
+test "decodes cohere v2 float, flat matrix, and compatibility data embedding responses" {
+    let v2_raw: str = "{\"id\":\"emb-1\",\"embeddings\":{\"float\":[[0.1,0.2],[0.3,0.4]]},\"meta\":{\"tokens\":{\"input_tokens\":11},\"billed_units\":{\"input_tokens\":10}}}"
+    let v2: EmbeddingResponse = embedding_decode_response(.Cohere, 200u16, v2_raw)?
+    assert v2.vectors.len() == 2u64
+    assert v2.vectors[0u64].index == 0u64
+    assert aiemb_test_vec_near(v2.vectors[0u64].values, [0.1, 0.2])
+    assert v2.vectors[1u64].index == 1u64
+    assert aiemb_test_vec_near(v2.vectors[1u64].values, [0.3, 0.4])
+    assert v2.usage == EmbeddingUsage { input_tokens: 11u64, total_tokens: 0u64 }
+
+    let flat_raw: str = "{\"id\":\"emb-2\",\"embeddings\":[[1.0,-1.0]],\"meta\":{\"billed_units\":{\"input_tokens\":6}}}"
+    let flat: EmbeddingResponse = embedding_decode_response(.Cohere, 200u16, flat_raw)?
+    assert flat.vectors.len() == 1u64
+    assert flat.vectors[0u64].index == 0u64
+    assert aiemb_test_vec_near(flat.vectors[0u64].values, [1.0, -1.0])
+    assert flat.usage == EmbeddingUsage { input_tokens: 6u64, total_tokens: 0u64 }
+
+    let compat_raw: str = "{\"id\":\"emb-3\",\"object\":\"list\",\"model\":\"test-cohere\",\"data\":[{\"index\":0,\"object\":\"embedding\",\"embedding\":[0.25,0.75]}],\"usage\":{\"prompt_tokens\":8,\"completion_tokens\":0,\"total_tokens\":8,\"text_tokens\":8}}"
+    let compat: EmbeddingResponse = embedding_decode_response(.Cohere, 200u16, compat_raw)?
+    assert compat.model == "test-cohere"
+    assert compat.vectors.len() == 1u64
+    assert aiemb_test_vec_near(compat.vectors[0u64].values, [0.25, 0.75])
+    assert compat.usage == EmbeddingUsage { input_tokens: 8u64, total_tokens: 8u64 }
+}
+
+test "rejects malformed json with std.json.Bad and invalid shapes or non-finite values with Error" {
+    assert aiemb_decode_outcome(.OpenAi, "") == .BadJson
+    assert aiemb_decode_outcome(.OpenAi, "{bad") == .BadJson
+    assert aiemb_decode_outcome(.Google, "{\"embedding\":{\"values\":[NaN]}}") == .BadJson
+    assert aiemb_decode_outcome(.Cohere, "{\"embeddings\":{\"float\":[[Infinity]]}}") == .BadJson
+
+    assert aiemb_decode_outcome(.OpenAi, "[]") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Google, "null") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Cohere, "123") == .BadShape { kind: .InvalidOutput }
+
+    assert aiemb_decode_outcome(.OpenAi, "{}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.OpenAi, "{\"data\":null}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.OpenAi, "{\"data\":[123]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.OpenAi, "{\"data\":[{\"index\":0}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.OpenAi, "{\"data\":[{\"index\":0,\"embedding\":\"AAAA\"}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.OpenAi, "{\"data\":[{\"index\":0,\"embedding\":[\"bad\"]}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.OpenAi, "{\"data\":[{\"index\":0,\"embedding\":[\"NaN\"]}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.OpenAi, "{\"data\":[{\"index\":0,\"embedding\":[true]}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.OpenAi, "{\"data\":[{\"index\":0,\"embedding\":[null]}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.OpenAi, "{\"data\":[{\"index\":0,\"embedding\":[[1.0]]}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.OpenAi, "{\"data\":[{\"index\":0,\"embedding\":[1e400]}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.OpenAi, "{\"data\":[{\"index\":0,\"embedding\":[-1e400]}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.OpenAi, "{\"data\":[{\"index\":-1,\"embedding\":[0.1]}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.OpenAi, "{\"data\":[{\"index\":1.5,\"embedding\":[0.1]}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.OpenAi, "{\"data\":[{\"index\":\"0\",\"embedding\":[0.1]}]}") == .BadShape { kind: .InvalidOutput }
+
+    assert aiemb_decode_outcome(.Google, "{}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Google, "{\"embedding\":[]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Google, "{\"embedding\":{}}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Google, "{\"embedding\":{\"values\":[\"x\"]}}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Google, "{\"embeddings\":null}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Google, "{\"embeddings\":[{\"values\":[1e400]}]}") == .BadShape { kind: .InvalidOutput }
+
+    assert aiemb_decode_outcome(.Cohere, "{}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Cohere, "{\"embeddings\":null}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Cohere, "{\"embeddings\":123}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Cohere, "{\"embeddings\":{\"int8\":[[1]]}}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Cohere, "{\"embeddings\":{\"float\":[[\"bad\"]]}}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Cohere, "{\"embeddings\":[[1.0,1e400]]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Cohere, "{\"data\":null}") == .BadShape { kind: .InvalidOutput }
+}
+
+test "resolves embedding endpoint URLs across protocols, batch mode, and trailing slashes" {
+    assert embedding_endpoint(.OpenAi, "https://api.openai.com/v1", EmbeddingRequest { model: "test-embed", inputs: ["x"] }) == "https://api.openai.com/v1/embeddings"
+    assert embedding_endpoint(.OpenAi, "https://api.openai.com/v1/", EmbeddingRequest { model: "test-embed", inputs: ["x"], batch: true }) == "https://api.openai.com/v1/embeddings"
+    assert embedding_endpoint(.OpenAi, "https://api.cohere.ai/compatibility/v1///", EmbeddingRequest { model: "test-cohere", inputs: ["x"] }) == "https://api.cohere.ai/compatibility/v1/embeddings"
+
+    assert embedding_endpoint(.Google, "https://generativelanguage.googleapis.com/v1beta", EmbeddingRequest { model: "test-google", inputs: ["x"] }) == "https://generativelanguage.googleapis.com/v1beta/models/test-google:embedContent"
+    assert embedding_endpoint(.Google, "https://generativelanguage.googleapis.com/v1beta/", EmbeddingRequest { model: "test-google", inputs: ["x"], batch: true }) == "https://generativelanguage.googleapis.com/v1beta/models/test-google:batchEmbedContents"
+    assert embedding_endpoint(.Google, "https://generativelanguage.googleapis.com/v1beta", EmbeddingRequest { model: "models/test-google", inputs: ["x", "y"] }) == "https://generativelanguage.googleapis.com/v1beta/models/test-google:batchEmbedContents"
+
+    assert embedding_endpoint(.Cohere, "https://api.cohere.com/v2", EmbeddingRequest { model: "test-cohere", inputs: ["x"] }) == "https://api.cohere.com/v2/embed"
+    assert embedding_endpoint(.Cohere, "https://api.cohere.com/v2/", EmbeddingRequest { model: "test-cohere", inputs: ["x"], batch: true }) == "https://api.cohere.com/v2/embed"
+}
+
+priv fn aiemb_test_has_json_ct(post: HttpPost) -> bool {
+    post.headers.len() == 1u64
+        && post.headers[0u64].name == "Content-Type"
+        && post.headers[0u64].value == "application/json"
+}
+
+test "build_embedding_request pairs endpoint URL and JSON body across protocols" {
+    let g_base: str = "https://generativelanguage.googleapis.com/v1beta/"
+    let g_one: HttpPost = build_embedding_request(.Google, g_base, EmbeddingRequest {
+        model: "test-google",
+        inputs: ["only-one"],
+        batch: false,
+    })
+    assert aiemb_test_has_json_ct(g_one)
+    assert g_one.url == "https://generativelanguage.googleapis.com/v1beta/models/test-google:embedContent"
+    let g_one_root: std.json.Value = std.json.decode<std.json.Value>(g_one.body)?
+    assert json_get(g_one_root, "requests").is_none()
+    assert aiemb_test_google_text_is(g_one_root, "only-one")
+
+    let g_one_batch: HttpPost = build_embedding_request(.Google, g_base, EmbeddingRequest {
+        model: "test-google",
+        inputs: ["only-one"],
+        batch: true,
+    })
+    assert aiemb_test_has_json_ct(g_one_batch)
+    assert g_one_batch.url == "https://generativelanguage.googleapis.com/v1beta/models/test-google:batchEmbedContents"
+    let g_one_batch_root: std.json.Value = std.json.decode<std.json.Value>(g_one_batch.body)?
+    assert aiemb_test_list_len(g_one_batch_root, "requests") == .Some(1u64)
+    assert aiemb_test_google_batch_item_matches(g_one_batch_root, 0u64, "models/test-google", "only-one", .None, .None)
+
+    let g_two: HttpPost = build_embedding_request(.Google, g_base, EmbeddingRequest {
+        model: "test-google",
+        inputs: ["first", "second"],
+    })
+    assert aiemb_test_has_json_ct(g_two)
+    assert g_two.url == "https://generativelanguage.googleapis.com/v1beta/models/test-google:batchEmbedContents"
+    let g_two_root: std.json.Value = std.json.decode<std.json.Value>(g_two.body)?
+    assert aiemb_test_list_len(g_two_root, "requests") == .Some(2u64)
+    assert aiemb_test_google_batch_item_matches(g_two_root, 0u64, "models/test-google", "first", .None, .None)
+    assert aiemb_test_google_batch_item_matches(g_two_root, 1u64, "models/test-google", "second", .None, .None)
+
+    let oai_req = EmbeddingRequest { model: "test-oai", inputs: ["hi"] }
+    let oai: HttpPost = build_embedding_request(.OpenAi, "https://api.openai.com/v1/", oai_req)
+    assert aiemb_test_has_json_ct(oai)
+    assert oai.url == "https://api.openai.com/v1/embeddings"
+    assert oai.body == embedding_encode_request(.OpenAi, oai_req)
+
+    let co_req = EmbeddingRequest { model: "test-cohere", inputs: ["hi"] }
+    let co: HttpPost = build_embedding_request(.Cohere, "https://api.cohere.com/v2/", co_req)
+    assert aiemb_test_has_json_ct(co)
+    assert co.url == "https://api.cohere.com/v2/embed"
+    assert co.body == embedding_encode_request(.Cohere, co_req)
+
+    let vx_req = EmbeddingRequest { model: "test-vertex", inputs: ["hi"] }
+    let vx: HttpPost = build_embedding_request(.Vertex, "https://aiplatform.googleapis.com/v1/publishers/google/", vx_req)
+    assert aiemb_test_has_json_ct(vx)
+    assert vx.url == "https://aiplatform.googleapis.com/v1/publishers/google/models/test-vertex:predict"
+    assert vx.body == embedding_encode_request(.Vertex, vx_req)
+}
+
+priv fn aiemb_vertex_predict_outcome(raw: str) -> AiembDecodeOutcome {
+    let out: AiembDecodeOutcome = try {
+        let resp: EmbeddingResponse = embedding_decode_vertex_predict(200u16, raw)?
+        .Ok { count: resp.vectors.len() }
+    } catch {
+        std.json.Bad { .. } => .BadJson,
+        Error { kind, .. } => .BadShape { kind },
+    }
+    out
+}
+
+priv fn aiemb_test_vertex_instance_matches(
+    root: std.json.Value,
+    idx: u64,
+    content_want: str,
+    task_want: Option<str>,
+    title_want: Option<str>,
+) -> bool {
+    let .Some(insts) = json_get(root, "instances") else { return false }
+    let .Some(item) = ais_opt_at(insts, idx) else { return false }
+    let content_ok: bool = aiemb_test_opt_str_is(json_str(item, "content"), content_want)
+    let task_ok: bool = json_str(item, "task_type") == task_want
+    let title_ok: bool = json_str(item, "title") == title_want
+    content_ok && task_ok && title_ok
+}
+
+priv fn aiemb_test_vertex_params_match(
+    root: std.json.Value,
+    dims_want: Option<u64>,
+    auto_truncate_want: Option<bool>,
+) -> bool {
+    let .Some(params) = json_get(root, "parameters") else { return false }
+    json_u64(params, "outputDimensionality") == dims_want
+        && json_bool(params, "autoTruncate") == auto_truncate_want
+}
+
+test "encodes vertex predict embedding requests with instances, task_type, title, and parameters" {
+    let single_json: str = embedding_encode_request(.Vertex, EmbeddingRequest {
+        model: "test-vertex",
+        inputs: ["The invoice was charged twice."],
+        dimensions: .Some(256u64),
+        input_type: "document",
+    })
+    assert single_json == "{\"instances\":[{\"content\":\"The invoice was charged twice.\",\"task_type\":\"RETRIEVAL_DOCUMENT\"}],\"parameters\":{\"outputDimensionality\":256}}"
+    let sroot: std.json.Value = std.json.decode<std.json.Value>(single_json)?
+    assert json_get(sroot, "model").is_none()
+    assert aiemb_test_list_len(sroot, "instances") == .Some(1u64)
+    assert aiemb_test_vertex_instance_matches(sroot, 0u64, "The invoice was charged twice.", .Some("RETRIEVAL_DOCUMENT"), .None)
+    assert aiemb_test_vertex_params_match(sroot, .Some(256u64), .None)
+
+    let multi_json: str = embedding_encode_request(.Vertex, EmbeddingRequest {
+        model: "test-vertex",
+        inputs: ["The invoice was charged twice.", "Refund the duplicate payment."],
+        dimensions: .Some(256u64),
+        input_type: "document",
+    })
+    assert multi_json == "{\"instances\":[{\"content\":\"The invoice was charged twice.\",\"task_type\":\"RETRIEVAL_DOCUMENT\"},{\"content\":\"Refund the duplicate payment.\",\"task_type\":\"RETRIEVAL_DOCUMENT\"}],\"parameters\":{\"outputDimensionality\":256}}"
+
+    let query_json: str = embedding_encode_request(.Vertex, EmbeddingRequest {
+        model: "test-vertex",
+        inputs: ["find invoice"],
+        input_type: "query",
+    })
+    let qroot: std.json.Value = std.json.decode<std.json.Value>(query_json)?
+    assert aiemb_test_vertex_instance_matches(qroot, 0u64, "find invoice", .Some("RETRIEVAL_QUERY"), .None)
+    assert json_get(qroot, "parameters").is_none()
+
+    let tricky: str = "line \"1\"\\path\nline\t2"
+    let override_json: str = embedding_encode_request(.Vertex, EmbeddingRequest {
+        model: "test-vertex",
+        inputs: [tricky.clone()],
+        task_type: "CODE_RETRIEVAL_QUERY",
+        input_type: "query",
+        title: "Billing FAQ",
+        auto_truncate: .Some(false),
+    })
+    let oroot: std.json.Value = std.json.decode<std.json.Value>(override_json)?
+    assert aiemb_test_vertex_instance_matches(oroot, 0u64, tricky, .Some("CODE_RETRIEVAL_QUERY"), .Some("Billing FAQ"))
+    assert aiemb_test_vertex_params_match(oroot, .None, .Some(false))
+
+    let both_json: str = embedding_encode_request(.Vertex, EmbeddingRequest {
+        model: "test-vertex",
+        inputs: ["a"],
+        dimensions: .Some(64u64),
+        auto_truncate: .Some(true),
+    })
+    let broot: std.json.Value = std.json.decode<std.json.Value>(both_json)?
+    assert aiemb_test_vertex_params_match(broot, .Some(64u64), .Some(true))
+
+    let bare_json: str = embedding_encode_request(.Vertex, EmbeddingRequest {
+        model: "test-vertex",
+        inputs: ["plain"],
+    })
+    assert bare_json == "{\"instances\":[{\"content\":\"plain\"}]}"
+
+    let empty_json: str = embedding_encode_request(.Vertex, EmbeddingRequest {
+        model: "test-vertex",
+        inputs: [],
+    })
+    assert empty_json == "{\"instances\":[]}"
+}
+
+test "decodes vertex predict single and multi-prediction responses with statistics and truncated" {
+    let single_raw: str = "{\"predictions\":[{\"embeddings\":{\"values\":[0.0067660585045814514,-0.0085647013038396835,-7.8917153587099165e-05],\"statistics\":{\"truncated\":false,\"token_count\":6}}}],\"metadata\":{\"billableCharacterCount\":26}}"
+    let single: EmbeddingResponse = embedding_decode_vertex_predict(200u16, single_raw)?
+    assert single.model == ""
+    assert single.vectors.len() == 1u64
+    assert single.vectors[0u64].index == 0u64
+    assert !single.vectors[0u64].truncated
+    assert !single.truncated
+    assert aiemb_test_vec_near(single.vectors[0u64].values, [0.006766058504581451, -0.008564701303839684, -0.00007891715358709916])
+    assert single.usage == EmbeddingUsage { input_tokens: 6u64, total_tokens: 0u64 }
+
+    let multi_raw: str = "{\"predictions\":[{\"embeddings\":{\"statistics\":{\"truncated\":false,\"token_count\":6},\"values\":[0.1,-0.2]}},{\"embeddings\":{\"values\":[0.3,0.4],\"statistics\":{\"truncated\":true,\"token_count\":5}}}],\"metadata\":{\"billableCharacterCount\":52}}"
+    let multi: EmbeddingResponse = embedding_decode_response(.Vertex, 200u16, multi_raw)?
+    assert multi.vectors.len() == 2u64
+    assert multi.vectors[0u64].index == 0u64
+    assert !multi.vectors[0u64].truncated
+    assert aiemb_test_vec_near(multi.vectors[0u64].values, [0.1, -0.2])
+    assert multi.vectors[1u64].index == 1u64
+    assert multi.vectors[1u64].truncated
+    assert aiemb_test_vec_near(multi.vectors[1u64].values, [0.3, 0.4])
+    assert multi.truncated
+    assert multi.usage == EmbeddingUsage { input_tokens: 11u64, total_tokens: 0u64 }
+
+    let no_stats: EmbeddingResponse = embedding_decode_vertex_predict(200u16, "{\"predictions\":[{\"embeddings\":{\"values\":[1.0,2.0]}}]}")?
+    assert no_stats.vectors.len() == 1u64
+    assert !no_stats.truncated
+    assert no_stats.usage == EmbeddingUsage {}
+
+    let partial_a: EmbeddingResponse = embedding_decode_vertex_predict(200u16, "{\"predictions\":[{\"embeddings\":{\"values\":[1.0],\"statistics\":{\"token_count\":6}}},{\"embeddings\":{\"values\":[2.0],\"statistics\":{\"truncated\":true}}}]}")?
+    assert partial_a.vectors.len() == 2u64
+    assert partial_a.usage == EmbeddingUsage {}
+    assert !partial_a.vectors[0u64].truncated
+    assert partial_a.vectors[1u64].truncated
+    assert partial_a.truncated
+
+    let partial_b: EmbeddingResponse = embedding_decode_vertex_predict(200u16, "{\"predictions\":[{\"embeddings\":{\"values\":[1.0]}},{\"embeddings\":{\"values\":[2.0],\"statistics\":{\"token_count\":4}}}]}")?
+    assert partial_b.usage == EmbeddingUsage {}
+    assert !partial_b.truncated
+
+    let null_stats: EmbeddingResponse = embedding_decode_vertex_predict(200u16, "{\"predictions\":[{\"embeddings\":{\"values\":[0.5],\"statistics\":null}},{\"embeddings\":{\"values\":[-0.5],\"statistics\":{\"token_count\":null,\"truncated\":null}}}]}")?
+    assert null_stats.vectors.len() == 2u64
+    assert null_stats.usage == EmbeddingUsage {}
+    assert !null_stats.truncated
+
+    let empty_preds: EmbeddingResponse = embedding_decode_vertex_predict(200u16, "{\"predictions\":[]}")?
+    assert empty_preds.vectors.len() == 0u64
+    assert empty_preds.usage == EmbeddingUsage {}
+    assert !empty_preds.truncated
+}
+
+test "rejects empty, malformed, invalid-shape, and non-finite vertex predict responses" {
+    assert aiemb_vertex_predict_outcome("{\"predictions\":[{\"embeddings\":{\"values\":[0.5]}}]}") == .Ok { count: 1u64 }
+    assert aiemb_vertex_predict_outcome("") == .BadJson
+    assert aiemb_vertex_predict_outcome("{bad") == .BadJson
+    assert aiemb_decode_outcome(.Vertex, "") == .BadJson
+    assert aiemb_decode_outcome(.Vertex, "{bad") == .BadJson
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[NaN]}}]}") == .BadJson
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[Infinity]}}]}") == .BadJson
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[-Infinity]}}]}") == .BadJson
+
+    assert aiemb_vertex_predict_outcome("{}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "[]") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "null") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "123") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":null}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":{}}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[123]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":null}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":[]}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{}}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":\"AAAA\"}}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[\"bad\"]}}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[\"NaN\"]}}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[null]}}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[true]}}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[1e400]}}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[-1e400]}}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_vertex_predict_outcome("{\"predictions\":[{\"embeddings\":{\"values\":[1e400]}}]}") == .BadShape { kind: .InvalidOutput }
+
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[0.1],\"statistics\":123}}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[0.1],\"statistics\":[]}}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[0.1],\"statistics\":{\"token_count\":-1}}}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[0.1],\"statistics\":{\"token_count\":1.5}}}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[0.1],\"statistics\":{\"token_count\":\"6\"}}}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[0.1],\"statistics\":{\"token_count\":18446744073709551616}}}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_vertex_predict_outcome("{\"predictions\":[{\"embeddings\":{\"values\":[0.1],\"statistics\":{\"token_count\":18446744073709551615}}},{\"embeddings\":{\"values\":[0.2],\"statistics\":{\"token_count\":1}}}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[0.1],\"statistics\":{\"truncated\":\"true\"}}}]}") == .BadShape { kind: .InvalidOutput }
+    assert aiemb_decode_outcome(.Vertex, "{\"predictions\":[{\"embeddings\":{\"values\":[0.1],\"statistics\":{\"truncated\":1}}}]}") == .BadShape { kind: .InvalidOutput }
+}
+
+test "resolves vertex predict endpoint URLs for models, tuned endpoints, and trailing slashes" {
+    assert embedding_endpoint(.Vertex, "https://aiplatform.googleapis.com/v1/publishers/google", EmbeddingRequest { model: "test-vertex", inputs: ["x"] }) == "https://aiplatform.googleapis.com/v1/publishers/google/models/test-vertex:predict"
+    assert embedding_endpoint(.Vertex, "https://aiplatform.googleapis.com/v1/publishers/google///", EmbeddingRequest { model: "test-vertex", inputs: ["x"], batch: true }) == "https://aiplatform.googleapis.com/v1/publishers/google/models/test-vertex:predict"
+    assert embedding_endpoint(.Vertex, "https://aiplatform.googleapis.com/v1/publishers/google", EmbeddingRequest { model: "models/test-vertex", inputs: ["x"] }) == "https://aiplatform.googleapis.com/v1/publishers/google/models/test-vertex:predict"
+    assert embedding_endpoint(.Vertex, "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/test-project/locations/us-central1/", EmbeddingRequest { model: "endpoints/1234567890", inputs: ["x"] }) == "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/test-project/locations/us-central1/endpoints/1234567890:predict"
+    assert embedding_endpoint(.Vertex, "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/test-project/locations/us-central1", EmbeddingRequest { model: "endpoints/1234567890", inputs: ["x"], batch: true }) == "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/test-project/locations/us-central1/endpoints/1234567890:predict"
+}
+
+test "embedding_decode_response classifies non-2xx HTTP status and accepts 200..=299" {
+    assert aiemb_test_decode_err_is(.OpenAi, 401u16, "{\"error\":{\"message\":\"bad key\"}}", .Authentication)
+    assert aiemb_test_decode_err_is(.OpenAi, 429u16, "{\"error\":{\"message\":\"rate_limit_exceeded\"}}", .RateLimit)
+    assert aiemb_test_decode_err_is(.Google, 500u16, "internal error", .ProviderInternal)
+    assert aiemb_test_decode_err_is(.Cohere, 503u16, "", .ProviderInternal)
+    assert aiemb_test_decode_err_is(.OpenAi, 500u16, "{not-json", .ProviderInternal)
+    assert aiemb_test_decode_err_is(.OpenAi, 400u16, "{\"error\":{\"code\":\"content_policy_violation\",\"message\":\"blocked\"}}", .ContentFilter)
+    assert aiemb_test_decode_err_is(.Cohere, 400u16, "{\"error\":{\"message\":\"bad input\"}}", .InvalidRequest)
+    assert aiemb_test_decode_err_is(.OpenAi, 199u16, "{}", .ProviderUnknown)
+    assert aiemb_test_decode_err_is(.Google, 300u16, "{}", .ProviderUnknown)
+    assert aiemb_test_decode_err_is(.OpenAi, 302u16, "redirect", .ProviderUnknown)
+    assert aiemb_test_vertex_err_is(429u16, "{\"error\":{\"message\":\"rate_limit_exceeded\"}}", .RateLimit)
+    assert aiemb_test_vertex_err_is(500u16, "boom", .ProviderInternal)
+
+    assert aiemb_decode_status_outcome(.OpenAi, 200u16, "{\"data\":[{\"embedding\":[1.0]}]}") == .Ok { count: 1u64 }
+    assert aiemb_decode_status_outcome(.OpenAi, 201u16, "{\"data\":[{\"embedding\":[1.0]}]}") == .Ok { count: 1u64 }
+    assert aiemb_decode_status_outcome(.Google, 299u16, "{\"embedding\":{\"values\":[0.5]}}") == .Ok { count: 1u64 }
+    let vx_ok: EmbeddingResponse = embedding_decode_vertex_predict(202u16, "{\"predictions\":[{\"embeddings\":{\"values\":[0.5]}}]}")?
+    assert vx_ok.vectors.len() == 1u64
+}
+
+test "embedding_decode_response rejects status zero" {
+    assert aiemb_test_decode_err_is(.OpenAi, 0u16, "{\"data\":[{\"embedding\":[1.0]}]}", .ProviderUnknown)
+    assert aiemb_test_decode_err_is(.OpenAi, 0u16, "{\"error\":{\"message\":\"rate_limit_exceeded\"}}", .RateLimit)
+    assert aiemb_test_decode_err_is(.Google, 0u16, "", .ProviderUnknown)
+    assert aiemb_test_decode_err_is(.Cohere, 0u16, "{not-json", .ProviderUnknown)
+    assert aiemb_test_vertex_err_is(0u16, "{\"predictions\":[{\"embeddings\":{\"values\":[0.5]}}]}", .ProviderUnknown)
+    assert aiemb_test_vertex_err_is(0u16, "{\"error\":{\"message\":\"rate_limit_exceeded\"}}", .RateLimit)
+}
+
+test "embedding_endpoint encodes google and vertex model and endpoint path segments" {
+    let g_base: str = "https://generativelanguage.googleapis.com/v1beta"
+    let g_hash: str = embedding_endpoint(.Google, g_base, EmbeddingRequest { model: "m#x", inputs: ["x"] })
+    let g_query: str = embedding_endpoint(.Google, g_base, EmbeddingRequest { model: "m?q", inputs: ["x"] })
+    let g_dotdot: str = embedding_endpoint(.Google, g_base, EmbeddingRequest { model: "../x", inputs: ["x"] })
+    let g_pref: str = embedding_endpoint(.Google, g_base, EmbeddingRequest { model: "models/m?q", inputs: ["x"], batch: true })
+    let g_dot: str = embedding_endpoint(.Google, g_base, EmbeddingRequest { model: ".", inputs: ["x"] })
+    let g_dots: str = embedding_endpoint(.Google, g_base, EmbeddingRequest { model: "..", inputs: ["x"] })
+    let g_ep: str = embedding_endpoint(.Google, g_base, EmbeddingRequest { model: "endpoints/123", inputs: ["x"] })
+    assert g_hash == "${g_base}/models/m%23x:embedContent"
+    assert g_query == "${g_base}/models/m%3Fq:embedContent"
+    assert g_dotdot == "${g_base}/models/%2E%2E%2Fx:embedContent"
+    assert g_pref == "${g_base}/models/m%3Fq:batchEmbedContents"
+    assert g_dot == "${g_base}/models/%2E:embedContent"
+    assert g_dots == "${g_base}/models/%2E%2E:embedContent"
+    assert g_ep == "${g_base}/models/endpoints%2F123:embedContent"
+
+    let v_base: str = "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/p/locations/us-central1"
+    let v_hash: str = embedding_endpoint(.Vertex, v_base, EmbeddingRequest { model: "m#x", inputs: ["x"] })
+    let v_query: str = embedding_endpoint(.Vertex, v_base, EmbeddingRequest { model: "m?q", inputs: ["x"] })
+    let v_dotdot: str = embedding_endpoint(.Vertex, v_base, EmbeddingRequest { model: "../x", inputs: ["x"] })
+    let v_pref: str = embedding_endpoint(.Vertex, v_base, EmbeddingRequest { model: "models/m?q", inputs: ["x"] })
+    let v_ep: str = embedding_endpoint(.Vertex, v_base, EmbeddingRequest { model: "endpoints/123", inputs: ["x"] })
+    let v_ep_trav: str = embedding_endpoint(.Vertex, v_base, EmbeddingRequest { model: "endpoints/../x", inputs: ["x"] })
+    let v_ep_qf: str = embedding_endpoint(.Vertex, v_base, EmbeddingRequest { model: "endpoints/123?q#f", inputs: ["x"] })
+    assert v_hash == "${v_base}/models/m%23x:predict"
+    assert v_query == "${v_base}/models/m%3Fq:predict"
+    assert v_dotdot == "${v_base}/models/%2E%2E%2Fx:predict"
+    assert v_pref == "${v_base}/models/m%3Fq:predict"
+    assert v_ep == "${v_base}/endpoints/123:predict"
+    assert v_ep_trav == "${v_base}/endpoints/%2E%2E%2Fx:predict"
+    assert v_ep_qf == "${v_base}/endpoints/123%3Fq%23f:predict"
+
+    let all: Vec<str> = [
+        g_hash, g_query, g_dotdot, g_pref, g_dot, g_dots, g_ep,
+        v_hash, v_query, v_dotdot, v_pref, v_ep, v_ep_trav, v_ep_qf,
+    ]
+    for u in all {
+        assert !u.contains("?") && !u.contains("#") && !u.contains("..")
+    }
+}
+
+priv struct AiembModelEdgeCase {
+    priv proto: EmbeddingProtocol,
+    priv model: str,
+    priv want_suffix: str,
+    priv want_body_model: Option<str>,
+}
+
+test "build_embedding_request pins blank, padded, and prefix-only Google and Vertex model IDs" {
+    let cases: Vec<AiembModelEdgeCase> = [
+        AiembModelEdgeCase { proto: .Google, model: "", want_suffix: "/models/:embedContent", want_body_model: .Some("models/") },
+        AiembModelEdgeCase { proto: .Google, model: "   ", want_suffix: "/models/%20%20%20:embedContent", want_body_model: .Some("models/   ") },
+        AiembModelEdgeCase { proto: .Google, model: " m ", want_suffix: "/models/%20m%20:embedContent", want_body_model: .Some("models/ m ") },
+        AiembModelEdgeCase { proto: .Google, model: " models/m ", want_suffix: "/models/%20models%2Fm%20:embedContent", want_body_model: .Some("models/ models/m ") },
+        AiembModelEdgeCase { proto: .Google, model: "models/ m ", want_suffix: "/models/%20m%20:embedContent", want_body_model: .Some("models/ m ") },
+        AiembModelEdgeCase { proto: .Google, model: "models/", want_suffix: "/models/:embedContent", want_body_model: .Some("models/") },
+        AiembModelEdgeCase { proto: .Google, model: "endpoints/", want_suffix: "/models/endpoints%2F:embedContent", want_body_model: .Some("models/endpoints/") },
+        AiembModelEdgeCase { proto: .Vertex, model: "", want_suffix: "/models/:predict", want_body_model: .None },
+        AiembModelEdgeCase { proto: .Vertex, model: "   ", want_suffix: "/models/%20%20%20:predict", want_body_model: .None },
+        AiembModelEdgeCase { proto: .Vertex, model: " m ", want_suffix: "/models/%20m%20:predict", want_body_model: .None },
+        AiembModelEdgeCase { proto: .Vertex, model: " models/m ", want_suffix: "/models/%20models%2Fm%20:predict", want_body_model: .None },
+        AiembModelEdgeCase { proto: .Vertex, model: " endpoints/123 ", want_suffix: "/models/%20endpoints%2F123%20:predict", want_body_model: .None },
+        AiembModelEdgeCase { proto: .Vertex, model: "models/", want_suffix: "/models/:predict", want_body_model: .None },
+        AiembModelEdgeCase { proto: .Vertex, model: "endpoints/", want_suffix: "/endpoints/:predict", want_body_model: .None },
+    ]
+    for i in 0u64..cases.len() {
+        let base = if cases[i].proto == .Google {
+            "https://generativelanguage.googleapis.com/v1beta"
+        } else {
+            "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/p/locations/us-central1"
+        }
+        let post = build_embedding_request(cases[i].proto, base, EmbeddingRequest {
+            model: cases[i].model.clone(),
+            inputs: ["x"],
+        })
+        assert aiemb_test_has_json_ct(post)
+        assert post.url == "${base}${cases[i].want_suffix}"
+        match cases[i].want_body_model {
+            .Some(want_m) => assert post.body == "{\"model\":\"${want_m}\",\"content\":{\"parts\":[{\"text\":\"x\"}]}}",
+            .None => assert post.body == "{\"instances\":[{\"content\":\"x\"}]}",
+        }
+    }
+}

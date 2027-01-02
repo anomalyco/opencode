@@ -14,7 +14,6 @@ use crate::palette::Pal;
 pub(super) struct ReplyStripCtx<'a> {
     pub(super) index: Option<&'a crate::media::index::ReplyIndex>,
     pub(super) directory: Option<&'a str>,
-    pub(super) script_diffs: bool,
     pub(super) transcript_media: bool,
     pub(super) knobs: &'a rune_knobs::Knobs,
     pub(super) detail: crate::detail::Detail,
@@ -168,7 +167,7 @@ pub(super) fn reply_strip_in(
                 for tool_id in tools {
                     if let Some(files) = find_tool_files(slice, tool_id) {
                         let shown = if ctx.transcript_media {
-                            crate::media::turn::shown_tool_images(files, &named)
+                            crate::media::turn::shown_tool_images(&files, &named)
                         } else {
                             files.iter().collect()
                         };
@@ -199,7 +198,7 @@ pub(super) fn reply_strip_in(
                     let msg_idx = *start + first_loc.entry as usize;
                     let slice_end = (msg_idx + 1).min(end).min(t.messages.len());
                     if let Some(slice) = t.messages.get(*start..slice_end)
-                        && let Some(step) = first_loc.step(slice, ctx.script_diffs)
+                        && let Some(step) = first_loc.step(slice)
                         && let Some(tool) = step.tool_ref()
                         && !crate::tools::media::own_media(tool.name, tool.status, tool.payload)
                     {
@@ -213,10 +212,11 @@ pub(super) fn reply_strip_in(
                         } else {
                             Vec::new()
                         };
+                        let files = crate::images::shown_tool_files(tool.name, tool.payload, tool.files);
                         let shown = if ctx.transcript_media {
-                            crate::media::turn::shown_tool_images(tool.files, &named)
+                            crate::media::turn::shown_tool_images(&files, &named)
                         } else {
-                            tool.files.iter().collect()
+                            files.iter().collect()
                         };
                         let mut idx = 0usize;
                         push_attachments(

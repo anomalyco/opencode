@@ -127,22 +127,39 @@ export type ResumedSession<R = never> = {
   readonly programs: ReadonlyArray<{ readonly runId: string; readonly program: Program<R, SnapshotError> }>
 }
 
+/** Options for one cell of a session: `Session.eval` and `Session.program`. */
+export type CellOptions<R = never> = {
+  readonly runId?: string
+  /**
+   * A runtime made by `CodeMode.make` whose tools this cell's `tools` and `search` reach, while it runs; the
+   * session's own by default. Other cells, running at the same time or not, keep theirs. The session keeps its own
+   * extensions, hooks and limits.
+   */
+  readonly tools?: Runtime<R>
+}
+
 export type Session<R = never> = {
-  readonly eval: (
+  readonly eval: <R2 = never>(
     code: string,
     bindings?: Readonly<Record<string, DataValue>>,
-    options?: { readonly runId?: string },
-  ) => Effect.Effect<Result, SnapshotError, R>
-  readonly program: (
+    options?: CellOptions<R2>,
+  ) => Effect.Effect<Result, SnapshotError, R | R2>
+  readonly program: <R2 = never>(
     code: string,
     bindings?: Readonly<Record<string, DataValue>>,
-    options?: { readonly runId?: string },
-  ) => Program<R, SnapshotError>
+    options?: CellOptions<R2>,
+  ) => Program<R | R2, SnapshotError>
   readonly suspend: (options?: SuspendOptions) => Effect.Effect<Suspended, SuspendError>
   readonly unload: (names?: ReadonlyArray<string>) => Effect.Effect<UnloadResult, SuspendError>
   readonly trim: (options?: TrimOptions) => Effect.Effect<TrimResult, SuspendError>
   readonly save: (options?: SuspendOptions) => Effect.Effect<Snapshot, SuspendError>
   readonly bindings: () => ReadonlyArray<SessionBinding>
+  /**
+   * Replaces the session's default `tools` and `search` table in place with one from a runtime `CodeMode.make` made,
+   * without saving or restoring user state. Call only when the session is idle so running or resumed cells using the
+   * default table keep theirs. The session keeps its own extensions, hooks and limits.
+   */
+  readonly setTools: (tools: Runtime<R>) => void
 }
 
 type UnlistedResolver = (path: string) => ToolRuntime.Unlisted<any> | undefined
@@ -317,10 +334,12 @@ export function make<
   Unlisted extends UnlistedResolver = UnlistedResolver,
 >(options: Options<Provided, Extensions, Unlisted> = {}): Runtime<Environment<Provided, Extensions, Unlisted>> {
   type R = Environment<Provided, Extensions, Unlisted>
-  const prepared = ToolRuntime.prepare<R>((options.tools ?? {}) as Tools<Services<Provided>>)
+  const table: ToolRuntime.Table<R> = {
+    prepared: ToolRuntime.prepare<R>((options.tools ?? {}) as Tools<Services<Provided>>),
+    unlisted: options.unlisted as ((path: string) => ToolRuntime.Unlisted<R> | undefined) | undefined,
+  }
   const limits = resolveExecutionLimits(options.limits)
   const hooks = options.hooks ?? {}
-  const unlisted = options.unlisted as ((path: string) => ToolRuntime.Unlisted<R> | undefined) | undefined
   const extensions: ReadonlyArray<Extension> = options.extensions ?? []
   const bound = new Set([...globalNames, "tools", "search"])
   for (const extension of extensions) {
@@ -331,8 +350,9 @@ export function make<
   }
   // One language runtime for each set of the runtime's extensions a run picks, made when first picked.
   const runtimes = new Map<string, Language.Runtime<R>>()
-  // Captures the Run handle passed synchronously into Language.make's globals(run) during session creation/restore/resume.
-  let createdRun: Run | undefined
+  // Passes the initial tool table and captures the Run handle synchronously during session creation/restore/resume,
+  // then clears `table` so psychoscript's retained setup.globals closure does not pin it after `Session.setTools`.
+  const sessionSlot: SessionSlot<R> = { table: undefined, run: undefined, active: 0 }
   const runtimeFor = (selected: ReadonlyArray<Extension> = extensions, globalObject = false) => {
     for (const extension of selected) {
       if (!extensions.includes(extension)) {
@@ -344,40 +364,21 @@ export function make<
     const key = `${globalObject ? "global:" : ""}${picked.map((extension) => extensions.indexOf(extension)).join(",")}`
     const known = runtimes.get(key)
     if (known !== undefined) return known
-    // The tools' and extensions' environment, which the language runtime can't infer through them.
-    const made = Language.make({
-      globals: (run) => {
-        createdRun = run
-        return {
-          ...ToolRuntime.globals(prepared, hooks, run, limits.maxToolCalls, unlisted),
-          ...Object.fromEntries(
-            picked.flatMap((extension) =>
-              Object.entries(extension.globals).map(([name, value]) => [
-                name,
-                extensionValue(extension, name, value, hooks, run),
-              ]),
-            ),
-          ),
-        }
-      },
-      // A later extension's module name wins over an earlier one's.
-      modules: Object.assign({}, ...picked.map((extension) => extension.modules ?? {})),
-      // psychoscript's maximum; real JSON such as accessibility trees nests past its default of 32.
-      limits: { timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxOutputBytes, maxValueDepth: 256 },
-      // Tool arguments are checked separately for JSON compatibility.
-      translate: { functions: "drop", promises: "await", arrayBuffers: "preserve" },
-      // Sessions get a real `globalThis`: a name nothing declares reads and writes its own properties, as in a script.
-      globalObject: globalObject ? { name: "globalThis" } : undefined,
-      typescript: true,
-    }) as unknown as Language.Runtime<R>
+    const made = makeLanguageRuntime(
+      globalObject ? sessionSlot : { table, run: undefined, active: 1 },
+      picked,
+      hooks,
+      limits,
+      globalObject,
+    )
     runtimes.set(key, made)
     return made
   }
   const program: Runtime<R>["program"] = (code, bindings, programOptions) =>
     reported(runtimeFor(programOptions?.extensions).program(code, { bindings, runId: programOptions?.runId }))
-  return {
+  const runtime: Runtime<R> = {
     get catalog() {
-      return prepared.catalog
+      return table.prepared.catalog
     },
     execute: (code, bindings, runOptions) =>
       Effect.suspend(() =>
@@ -394,37 +395,41 @@ export function make<
     resume: (state, runOptions) => reported(runtimeFor(runOptions?.extensions).resume(state)),
     experimental: {
       session: (bindings, sessionOptions) => {
-        createdRun = undefined
-        const session = runtimeFor(sessionOptions?.extensions, true).experimental.session({
-          bindings,
-          runId: sessionOptions?.runId,
-          store: sessionOptions?.store,
-        })
-        const sessionRun = createdRun
-        createdRun = undefined
-        return reportedSession(session, sessionRun)
+        const target = runtimeFor(sessionOptions?.extensions, true)
+        sessionSlot.active++
+        sessionSlot.table = table
+        sessionSlot.run = undefined
+        try {
+          const session = target.experimental.session({
+            bindings,
+            runId: sessionOptions?.runId,
+            store: sessionOptions?.store,
+          })
+          return reportedSession(session, sessionSlot.run)
+        } finally {
+          sessionSlot.run = undefined
+          if (--sessionSlot.active === 0) sessionSlot.table = undefined
+        }
       },
       restore: (state, restoreOptions) =>
-        Effect.suspend(() => {
-          createdRun = undefined
-          return Effect.map(
+        withSessionSlot(sessionSlot, table, () =>
+          Effect.map(
             runtimeFor(restoreOptions?.extensions, true).experimental.restore(state, { store: restoreOptions?.store }),
             (session) => {
-              const sessionRun = createdRun
-              createdRun = undefined
+              const sessionRun = sessionSlot.run
+              sessionSlot.run = undefined
               if (sessionRun !== undefined) ToolRuntime.retainRuns(sessionRun.metadata, new Set())
               return reportedSession(session, sessionRun)
             },
-          )
-        }),
+          ),
+        ),
       resume: (state, restoreOptions) =>
-        Effect.suspend(() => {
-          createdRun = undefined
-          return Effect.map(
+        withSessionSlot(sessionSlot, table, () =>
+          Effect.map(
             runtimeFor(restoreOptions?.extensions, true).experimental.resume(state, { store: restoreOptions?.store }),
             (resumed) => {
-              const sessionRun = createdRun
-              createdRun = undefined
+              const sessionRun = sessionSlot.run
+              sessionSlot.run = undefined
               if (sessionRun !== undefined) {
                 ToolRuntime.retainRuns(sessionRun.metadata, new Set(resumed.programs.map((item) => item.runId)))
               }
@@ -441,10 +446,108 @@ export function make<
                 programs,
               }
             },
-          )
-        }),
+          ),
+        ),
     },
   }
+  tables.set(runtime, table)
+  return runtime
+}
+
+type SessionSlot<R> = {
+  table: ToolRuntime.Table<R> | undefined
+  run: Run | undefined
+  active: number
+}
+
+// Built at module scope so `globals` does not capture `CodeMode.make`'s lexical environment (and its initial `table`).
+const makeLanguageRuntime = <R>(
+  slot: SessionSlot<R>,
+  picked: ReadonlyArray<Extension>,
+  hooks: ToolRuntime.Hooks<R>,
+  limits: ResolvedExecutionLimits,
+  globalObject: boolean,
+): Language.Runtime<R> =>
+  // The tools' and extensions' environment, which the language runtime can't infer through them.
+  Language.make({
+    globals: (run) => {
+      if (globalObject) slot.run = run
+      const binding: ToolRuntime.Binding<R> = { base: slot.table!, cells: new Map() }
+      cellTables.set(run, binding as ToolRuntime.Binding<unknown>)
+      return {
+        ...ToolRuntime.globals(binding, hooks, run, limits.maxToolCalls),
+        ...Object.fromEntries(
+          picked.flatMap((extension) =>
+            Object.entries(extension.globals).map(([name, value]) => [
+              name,
+              extensionValue(extension, name, value, hooks, run),
+            ]),
+          ),
+        ),
+      }
+    },
+    // A later extension's module name wins over an earlier one's.
+    modules: Object.assign({}, ...picked.map((extension) => extension.modules ?? {})),
+    // psychoscript's maximum; real JSON such as accessibility trees nests past its default of 32.
+    limits: { timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxOutputBytes, maxValueDepth: 256 },
+    // Tool arguments are checked separately for JSON compatibility.
+    translate: { functions: "drop", promises: "await", arrayBuffers: "preserve" },
+    // Sessions get a real `globalThis`: a name nothing declares reads and writes its own properties, as in a script.
+    globalObject: globalObject ? { name: "globalThis" } : undefined,
+    typescript: true,
+  }) as unknown as Language.Runtime<R>
+
+const withSessionSlot = <R, A, E>(
+  slot: SessionSlot<R>,
+  table: ToolRuntime.Table<R>,
+  use: () => Effect.Effect<A, E>,
+): Effect.Effect<A, E> =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      slot.active++
+      slot.table = table
+      slot.run = undefined
+    }),
+    use,
+    () =>
+      Effect.sync(() => {
+        slot.run = undefined
+        if (--slot.active === 0) slot.table = undefined
+      }),
+  )
+
+// Each runtime's tool table, and for a session's run, its default table and running-cell overrides by run ID.
+const tables = new WeakMap<object, ToolRuntime.Table<unknown>>()
+const cellTables = new WeakMap<Run, ToolRuntime.Binding<unknown>>()
+
+const requireBinding = (sessionRun: Run | undefined, runtime: object, owner: "cell" | "session") => {
+  const table = tables.get(runtime)
+  const session = sessionRun === undefined ? undefined : cellTables.get(sessionRun)
+  if (table === undefined || session === undefined)
+    throw new TypeError(`A ${owner}'s tools must come from a runtime CodeMode.make made, in a session one made.`)
+  return { table, session }
+}
+
+/** Gives cell `runId` the tools of `runtime` while `effect` runs; skips storing the session's own table. */
+const withTools = <A, E, R>(
+  sessionRun: Run | undefined,
+  runId: string | undefined,
+  runtime: object | undefined,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> => {
+  if (runtime === undefined || runId === undefined) return effect
+  return Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const { table, session } = requireBinding(sessionRun, runtime, "cell")
+      if (table === session.base) return undefined
+      session.cells.set(runId, table)
+      return () => {
+        if (session.cells.get(runId) === table) session.cells.delete(runId)
+      }
+    }),
+    () => effect,
+    (release) => (release === undefined ? Effect.void : Effect.sync(release)),
+  )
 }
 
 /**
@@ -541,8 +644,9 @@ const lowered = (value: unknown): unknown => {
   }
   if (value instanceof Host.Namespace)
     return Host.namespace({
-      keys: (path) => value.keys(path),
-      resolve: (path) => lowered(value.resolve(path)) as Host.Fn<unknown> | Host.DurableFn<unknown> | Host.Failure,
+      keys: (path, runId) => value.keys(path, runId),
+      resolve: (path, runId) =>
+        lowered(value.resolve(path, runId)) as Host.Fn<unknown> | Host.DurableFn<unknown> | Host.Failure,
     })
   if (typeof value === "function") return extensionPlain(value)
   if (typeof value !== "object" || value === null) return value
@@ -594,7 +698,12 @@ const cloneSuspended = (ended: Language.Suspended): Suspended => {
 
 // A language program whose outcomes report the run's tool calls in place of its metadata, in a scope so extension
 // finalizers always run when the program finishes, throws, times out, suspends, or is interrupted.
-const reported = <R, E>(program: Language.Program<R, E>, runId?: string, sessionRun?: Run): Program<R, E> => {
+const reported = <R, E>(
+  program: Language.Program<R, E>,
+  runId?: string,
+  sessionRun?: Run,
+  tools?: object,
+): Program<R, E> => {
   // Memoize non-suspended results so concurrent run() / suspend() callers don't double-drain takeToolCalls.
   let cachedResult: Result | undefined
   const convert = (ended: Language.Outcome): Outcome => {
@@ -604,7 +713,7 @@ const reported = <R, E>(program: Language.Program<R, E>, runId?: string, session
   }
   return {
     run: () => {
-      const base = Effect.map(program.run(), convert).pipe(Effect.scoped)
+      const base = withTools(sessionRun, runId, tools, Effect.map(program.run(), convert).pipe(Effect.scoped))
       if (runId === undefined || sessionRun === undefined) return base
       return base.pipe(
         Effect.onExit((exit) =>
@@ -622,8 +731,11 @@ const reported = <R, E>(program: Language.Program<R, E>, runId?: string, session
 const reportedSession = <R>(session: Language.Session<R>, sessionRun?: Run): Session<R> => ({
   eval: (code, bindings, evalOptions) => {
     const runId = evalOptions?.runId ?? crypto.randomUUID()
-    const base = Effect.map(session.eval(code, { bindings, runId }), (ended) => resultOf(ended, runId)).pipe(
-      Effect.scoped,
+    const base = withTools(
+      sessionRun,
+      runId,
+      evalOptions?.tools,
+      Effect.map(session.eval(code, { bindings, runId }), (ended) => resultOf(ended, runId)).pipe(Effect.scoped),
     )
     return sessionRun === undefined
       ? base
@@ -637,13 +749,17 @@ const reportedSession = <R>(session: Language.Session<R>, sessionRun?: Run): Ses
   },
   program: (code, bindings, evalOptions) => {
     const runId = evalOptions?.runId ?? crypto.randomUUID()
-    return reported(session.program(code, { bindings, runId }), runId, sessionRun)
+    return reported(session.program(code, { bindings, runId }), runId, sessionRun, evalOptions?.tools)
   },
   suspend: (options) => Effect.map(session.suspend(options), cloneSuspended),
   unload: (names) => session.unload(names),
   trim: (options) => session.trim(options),
   save: (options) => session.save(options),
   bindings: () => session.bindings(),
+  setTools: (tools) => {
+    const { table, session: binding } = requireBinding(sessionRun, tools, "session")
+    binding.base = table
+  },
 })
 const resultOf = (ended: Language.Result, runId?: string): Result => {
   const { metadata, ...result } = ended

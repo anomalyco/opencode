@@ -26,7 +26,7 @@ use opencode_kit::model::SharedStr;
 use opencode_kit::servers::ServerKey;
 
 use crate::App;
-pub(crate) use row_actions::{EYE_OFF, apply_hide, hide_menu};
+pub(crate) use row_actions::{EYE_OFF, apply_hide, hide_menu, quick_hide};
 
 pub(crate) static NEW_NAV: Slot<NavState> = Slot::new();
 
@@ -43,7 +43,7 @@ struct NavInputStamp {
     pending: CellVer,
     inboxes: CellVer,
     /// A new session's start and prompts sent (`App::run_expected`).
-    run_expected: (CellVer, CellVer),
+    run_expected: (CellVer, CellVer, CellVer),
     sidebar_inbox: CellVer,
     sidebar_inbox_branches: CellVer,
     recent_page: CellVer,
@@ -102,7 +102,7 @@ pub(crate) struct ReplyPruneStamp {
     pending: CellVer,
     inboxes: CellVer,
     /// A new session's start and prompts sent (`App::run_expected`).
-    run_expected: (CellVer, CellVer),
+    run_expected: (CellVer, CellVer, CellVer),
     sidebar_inbox: CellVer,
     recent_page: CellVer,
     tabs: CellVer,
@@ -503,7 +503,7 @@ pub(crate) fn reply_prune_stamp(s: &App) -> ReplyPruneStamp {
         requests: untracked_ver(&s.requests),
         pending: untracked_ver(&s.pending),
         inboxes: untracked_ver(&s.inboxes),
-        run_expected: (untracked_ver(&s.queue.starts), untracked_ver(&s.unsent)),
+        run_expected: (untracked_ver(&s.queue.starts), untracked_ver(&s.unsent), untracked_ver(&s.stops)),
         sidebar_inbox: untracked_ver(s.sidebar_inbox.state_tracked()),
         recent_page: untracked_ver(&s.recent_page),
         tabs: untracked_ver(&s.tabs),
@@ -641,7 +641,7 @@ pub(crate) fn read_cache_stamp(s: &App) -> NavCacheStamp {
             requests: tracked(&s.requests),
             pending: tracked(&s.pending),
             inboxes: tracked(&s.inboxes),
-            run_expected: (tracked(&s.queue.starts), tracked(&s.unsent)),
+            run_expected: (tracked(&s.queue.starts), tracked(&s.unsent), tracked(&s.stops)),
             sidebar_inbox: tracked(s.sidebar_inbox.state_tracked()),
             sidebar_inbox_branches: tracked(&s.sidebar_inbox.branches),
             recent_page: untracked_ver(&s.recent_page),

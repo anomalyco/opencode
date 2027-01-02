@@ -1,0 +1,14 @@
+/// Workspace for `ai`, its `ai_replay` cassette oracle, and `ai_bench`.
+Workspace {
+    toolchain: "0.0.30"
+    members: [
+        ".",
+        "bench",
+        "replay",
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

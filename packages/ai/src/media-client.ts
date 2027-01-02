@@ -12,6 +12,7 @@ import {
 import type { Api } from "./api.js"
 import { routeOf } from "./media-model.js"
 import type { Model } from "./model.js"
+import { isUnexecuted, retryEffect, retryStream, type RetryOptions } from "./retry.js"
 import type { MediaRoute } from "./route/media.js"
 import { AIError, type ProviderID } from "./schema/index.js"
 
@@ -22,9 +23,15 @@ export interface ModelRequest extends MediaRoute.MediaRequest {
 
 /** `start`, `status`, `result` and `cancel` fail with `Unsupported` on inline and stream routes. */
 export interface Interface<Req extends ModelRequest, Event, Response> {
-  readonly generate: (request: Req, options?: AwaitOptions) => Effect.Effect<Response, AIError>
-  readonly stream: (request: Req, options?: AwaitOptions) => Stream.Stream<Event | Observation, AIError>
-  readonly start: (request: Req) => Effect.Effect<Job, AIError>
+  readonly generate: (
+    request: Req,
+    options?: AwaitOptions & { readonly retry?: boolean | RetryOptions },
+  ) => Effect.Effect<Response, AIError>
+  readonly stream: (
+    request: Req,
+    options?: AwaitOptions & { readonly retry?: boolean | RetryOptions },
+  ) => Stream.Stream<Event | Observation, AIError>
+  readonly start: (request: Req, options?: { readonly retry?: boolean | RetryOptions }) => Effect.Effect<Job, AIError>
   readonly status: (model: Req["model"], id: string, options?: JobOptions) => Effect.Effect<Status, AIError>
   readonly result: (model: Req["model"], id: string, options?: JobOptions) => Effect.Effect<Response, AIError>
   readonly cancel: (model: Req["model"], id: string, options?: JobOptions) => Effect.Effect<void, AIError>
@@ -74,27 +81,34 @@ export const operations = <Req extends ModelRequest, Event, Response>(
   return {
     generate: (request, options) => {
       const route = routeFor(request.model, request.apiKey)
-      if (route.kind !== "queued") return route.generate(request, execute)
+      if (route.kind !== "queued") return retryEffect(route.generate(request, execute), options?.retry, isUnexecuted)
       return polling(options).pipe(
-        Effect.flatMap((poll) => route.start(request, execute).pipe(Effect.flatMap((started) => wait(started, poll)))),
+        Effect.flatMap((poll) =>
+          retryEffect(route.start(request, execute), options?.retry, isUnexecuted).pipe(
+            Effect.flatMap((started) => wait(started, poll)),
+          ),
+        ),
       )
     },
     stream: (request, options) => {
       const route = routeFor(request.model, request.apiKey)
-      if (route.kind === "stream") return route.stream(request, execute)
+      if (route.kind === "stream") return retryStream(route.stream(request, execute), options?.retry, isUnexecuted)
       if (route.kind === "queued")
         return Stream.unwrap(
           polling(options).pipe(
             Effect.flatMap((poll) =>
-              route
-                .start(request, execute)
-                .pipe(Effect.map((started) => resultEvents(started, input.responseEvents, poll))),
+              retryEffect(route.start(request, execute), options?.retry, isUnexecuted).pipe(
+                Effect.map((started) => resultEvents(started, input.responseEvents, poll)),
+              ),
             ),
           ),
         )
-      return Stream.fromIterableEffect(Effect.map(route.generate(request, execute), input.responseEvents))
+      return Stream.fromIterableEffect(
+        Effect.map(retryEffect(route.generate(request, execute), options?.retry, isUnexecuted), input.responseEvents),
+      )
     },
-    start: (request) => start(request).pipe(Effect.map((started) => ({ id: started.id }))),
+    start: (request, options) =>
+      retryEffect(start(request), options?.retry, isUnexecuted).pipe(Effect.map((started) => ({ id: started.id }))),
     status: (model, id, options) => attach(model, id, "status", options).pipe(Effect.flatMap((route) => route.status)),
     result: (model, id, options) => attach(model, id, "result", options).pipe(Effect.flatMap((route) => route.result)),
     cancel: (model, id, options) =>

@@ -4,7 +4,7 @@ import { ai, StreamEvent, tool, Message } from "../src/effect.js"
 import { AI, AIError } from "../src/index.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAI } from "../src/providers/openai.js"
-import { TestLLM } from "../src/testing.js"
+import { TestLLM } from "./lib/testing.js"
 import { testEffect } from "./lib/effect.js"
 import { handlerFetch } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
@@ -92,6 +92,7 @@ test("AIError encodes and decodes its partial", () => {
 describe("AIError.partial from the promise client", () => {
   test("rejects with the root-exported AIError carrying partial", async () => {
     const client = AI.make({
+      retry: false,
       fetch: handlerFetch((input) =>
         Effect.succeed(
           input.respond(

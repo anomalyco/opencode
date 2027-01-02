@@ -1,0 +1,167 @@
+/// Rotating worker log writer (`worker.log`, rotating to `worker.log.old` at 1 MiB).
+namespace worker_app
+
+/// Maximum size of `worker.log` before rotating to `worker.log.old` (1 MiB).
+pub const MAX_LOG_BYTES: u64 = 1024u64 * 1024u64
+pub const LOG_FILE: str = "worker.log"
+pub const OLD_LOG_FILE: str = "worker.log.old"
+
+pub struct FileLogger {
+    pub path: str,
+    pub old_path: str,
+    pub cap: u64,
+}
+
+pub enum WorkerLogger {
+    Stderr,
+    File { inner: FileLogger },
+    Both { inner: FileLogger },
+}
+
+priv fn push_2d(mut out: std.bytes.Bytes, v: u64) {
+    out.push_byte((48u64 + (v / 10u64) % 10u64).to_u8())
+    out.push_byte((48u64 + v % 10u64).to_u8())
+}
+
+priv fn push_4d(mut out: std.bytes.Bytes, v: i64) {
+    let n: u64 = if v < 0i64 { 0u64 } else { v.to_u64() }
+    out.push_byte((48u64 + (n / 1000u64) % 10u64).to_u8())
+    out.push_byte((48u64 + (n / 100u64) % 10u64).to_u8())
+    out.push_byte((48u64 + (n / 10u64) % 10u64).to_u8())
+    out.push_byte((48u64 + n % 10u64).to_u8())
+}
+
+/// Howard Hinnant's civil-from-days algorithm (days since 1970-01-01).
+pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719468i64
+    let era = if z >= 0i64 { z / 146097i64 } else { (z - 146096i64) / 146097i64 }
+    let doe = (z - era * 146097i64).to_u64()
+    let yoe = (doe - doe / 1460u64 + doe / 36524u64 - doe / 146096u64) / 365u64
+    let y = yoe.to_i64() + era * 400i64
+    let doy = doe - (365u64 * yoe + yoe / 4u64 - yoe / 100u64)
+    let mp = (5u64 * doy + 2u64) / 153u64
+    let d = doy - (153u64 * mp + 2u64) / 5u64 + 1u64
+    let m = if mp < 10u64 { mp + 3u64 } else { mp - 9u64 }
+    let year = if m <= 2u64 { y + 1i64 } else { y }
+    (year, m.to_u32(), d.to_u32())
+}
+
+/// Format a Unix timestamp in seconds as `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn format_utc_timestamp(unix_secs: u64) -> str {
+    let days = (unix_secs / 86400u64).to_i64()
+    let rem = unix_secs % 86400u64
+    let hour = rem / 3600u64
+    let min = (rem % 3600u64) / 60u64
+    let sec = rem % 60u64
+    let (year, month, day) = civil_from_days(days)
+    let out = std.bytes.Bytes.with_capacity(20u64)
+    push_4d(mut out, year)
+    out.push_byte(45u8)
+    push_2d(mut out, month.to_u64())
+    out.push_byte(45u8)
+    push_2d(mut out, day.to_u64())
+    out.push_byte(84u8)
+    push_2d(mut out, hour)
+    out.push_byte(58u8)
+    push_2d(mut out, min)
+    out.push_byte(58u8)
+    push_2d(mut out, sec)
+    out.push_byte(90u8)
+    std.bytes.to_str(out.view_of()) catch {
+        std.Malformed { .. } => "1970-01-01T00:00:00Z"
+    }
+}
+
+priv fn utc_timestamp_now() -> str needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    let secs: u64 = if ts.ns <= 0i64 { 0u64 } else { (ts.ns / 1000000000i64).to_u64() }
+    format_utc_timestamp(secs)
+}
+
+pub fn FileLogger.open(state_dir: str, cap: u64) -> FileLogger needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(state_dir)?
+    let path = std.path.join(state_dir, LOG_FILE)
+    let old_path = std.path.join(state_dir, OLD_LOG_FILE)
+    let fd = std.sys.Fs.open(path, .Append)?
+    std.sys.Fs.close_quiet(move fd)
+    FileLogger { path, old_path, cap }
+}
+
+pub fn FileLogger.write_line(fl: FileLogger, message: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let line = "${utc_timestamp_now()} ${message}\n"
+    let raw = std.bytes.of_str(line)
+    let fd = std.sys.Fs.open(fl.path, .Append)?
+    let cur_len = std.sys.Fs.size(fd) catch {
+        std.sys.IoError { .. } => 0u64
+    }
+    if cur_len > 0u64 && cur_len.saturating_add(raw.len()) > fl.cap {
+        std.sys.Fs.close_quiet(move fd)
+        let _ = try {
+            std.sys.Fs.rename(fl.path, fl.old_path)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        let fresh = std.sys.Fs.open(fl.path, .Append)?
+        let wr_res: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.write_all(fresh, raw.view_of())?
+            .Ok(())
+        } catch {
+            e => .Err(e)
+        }
+        std.sys.Fs.close_quiet(move fresh)
+        if wr_res is .Err(e) { fail e }
+        return ()
+    }
+    let wr_res: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.write_all(fd, raw.view_of())?
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if wr_res is .Err(e) { fail e }
+}
+
+pub fn WorkerLogger.stderr() -> WorkerLogger {
+    WorkerLogger.Stderr
+}
+
+pub fn WorkerLogger.open_with_cap(state_dir: str, cap: u64, mirror_stderr: bool) -> WorkerLogger needs { std.sys.Fs } fails { std.sys.IoError } {
+    let inner = FileLogger.open(state_dir, cap)?
+    if mirror_stderr {
+        WorkerLogger.Both { inner }
+    } else {
+        WorkerLogger.File { inner }
+    }
+}
+
+pub fn WorkerLogger.both(state_dir: str) -> WorkerLogger needs { std.sys.Fs } fails { std.sys.IoError } {
+    WorkerLogger.open_with_cap(state_dir, MAX_LOG_BYTES, true)?
+}
+
+pub fn WorkerLogger.log(logger: WorkerLogger, message: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    match logger {
+        .Stderr => std.sys.Stdio.eprintln(message),
+        .File { inner } => {
+            let _ = try {
+                inner.write_line(message)?
+                true
+            } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln(message)
+                    false
+                }
+            }
+        }
+        .Both { inner } => {
+            std.sys.Stdio.eprintln(message)
+            let _ = try {
+                inner.write_line(message)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+        }
+    }
+}

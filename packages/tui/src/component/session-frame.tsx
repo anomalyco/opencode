@@ -121,11 +121,13 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
   const toggleSidebar = () => {
     batch(() => {
       const visible = rightPane() === "sidebar"
-      void config
-        .update((draft) => {
-          draft.session = { ...draft.session, sidebar: visible ? "hide" : "auto" }
-        })
-        .catch(toast.error)
+      // On a narrow terminal the sidebar is a temporary overlay, so toggling it leaves the saved preference alone.
+      if (wide())
+        void config
+          .update((draft) => {
+            draft.session = { ...draft.session, sidebar: visible ? "hide" : "auto" }
+          })
+          .catch(toast.error)
       setSidebarOpen(!visible)
       if (!visible && activePanel()) panels.close()
       if (!visible && selectedTerminal()) void sessions.selectTerminal(props.sessionID, null).catch(toast.error)
@@ -141,7 +143,8 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
   const focusRightPane = () => {
     setActivePane("right")
     if (activePanel()) {
-      panelNode?.focus()
+      // Panels with their own input (such as /btw) focus it once interactive; don't steal focus back to the container.
+      if (!within(renderer.currentFocusedRenderable, panelNode)) panelNode?.focus()
       return
     }
     focusTerminal?.()

@@ -1,0 +1,1203 @@
+/// Unit tests for `images.blood`.
+namespace ai
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+priv const AII_TEST_PNG_B64: str = "iVBORw0KGgo="
+priv const AII_TEST_JPEG_B64: str = "/9j/4AAQ"
+priv const AII_TEST_WEBP_B64: str = "UklGRgAAAABXRUJQ"
+priv const AII_TEST_AVIF_B64: str = "AAAAEGZ0eXBhdmlmAAAAAA=="
+
+priv fn aii_test_near(got: f64, want: f64) -> bool {
+    if !std.f64.is_finite(got) || !std.f64.is_finite(want) { return false }
+    let scale: f64 = if want.abs() < 1.0 { 1.0 } else { want.abs() }
+    (got - want).abs() <= 1.0e-12 * scale
+}
+
+priv fn aii_test_encode_err(proto: ImageProtocol, req: ImageRequest) -> Option<ErrorKind> {
+    let r: Option<ErrorKind> = try {
+        let _: str = encode_image_request(proto, req)?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+    r
+}
+
+priv fn aii_test_decode_status_err(proto: ImageProtocol, status: u16, ct: str, body: str) -> Option<ErrorKind> {
+    let r: Option<ErrorKind> = try {
+        let _: ImageResponse = decode_image_response(proto, status, ct, body)?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+    r
+}
+
+priv fn aii_test_decode_err_is(proto: ImageProtocol, want_status: u16, ct: str, body: str, want_kind: ErrorKind) -> bool {
+    let r: bool = try {
+        let _: ImageResponse = decode_image_response(proto, want_status, ct, body)?
+        false
+    } catch {
+        Error { kind, status, .. } => kind == want_kind && status == want_status,
+    }
+    r
+}
+
+priv fn aii_test_decode_err(proto: ImageProtocol, ct: str, body: str) -> Option<ErrorKind> {
+    aii_test_decode_status_err(proto, 200u16, ct, body)
+}
+
+
+priv fn image_decode_err_retryable(proto: ImageProtocol, ct: str, body: str, want_kind: ErrorKind, want_retryable: bool) -> bool {
+    let r: bool = try {
+        let _: ImageResponse = decode_image_response(proto, 200u16, ct, body)?
+        false
+    } catch {
+        Error { kind, retryable, .. } => kind == want_kind && retryable == want_retryable,
+    }
+    r
+}
+
+test "aii_detect_protocol_covers_all_providers_and_skips_non_image" {
+    assert detect_image_protocol("https://api.openai.com/v1/images/generations", "", "application/json") == .Some(.OpenAi)
+    assert detect_image_protocol("https://api.openai.com/v1/images/edits?api-version=1", "", "application/json") == .Some(.OpenAi)
+    assert detect_image_protocol("https://api.openai.com/v1/images/generations", "", "text/event-stream; charset=utf-8") == .Some(.OpenAi)
+    assert detect_image_protocol("https://openrouter.ai/api/v1/images/generations", "", "application/json") == .Some(.OpenAi)
+    assert detect_image_protocol("https://ai-gateway.vercel.sh/v1/images/generations", "", "application/json") == .Some(.OpenAi)
+    assert detect_image_protocol("https://api.x.ai/v1/images/generations", "", "application/json") == .Some(.Xai)
+    assert detect_image_protocol("https://api.x.ai/v1/images/edits", "", "application/json") == .Some(.Xai)
+    assert detect_image_protocol("https://opencode.ai/inference/xai/v1/images/generations", "", "application/json") == .Some(.Xai)
+    assert detect_image_protocol("https://api.meta.ai/v1/images/generations", "", "application/json") == .Some(.Meta)
+    assert detect_image_protocol("https://api.meta.ai/v1/images/edits", "", "application/json") == .Some(.Meta)
+    assert detect_image_protocol("https://api.z.ai/api/paas/v4/images/generations", "", "application/json; charset=UTF-8") == .Some(.Zai)
+    assert detect_image_protocol("https://generativelanguage.googleapis.com/v1beta/models/gemini-image:generateContent", "", "application/json; charset=UTF-8") == .Some(.Google)
+    assert detect_image_protocol("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-image:generateContent", "", "application/json") == .Some(.Google)
+    assert detect_image_protocol("https://generativelanguage.googleapis.com/v1beta/interactions", "", "application/json") == .Some(.GoogleInteractions)
+    assert detect_image_protocol("https://generativelanguage.googleapis.com/v1beta/interactions/v1_abc", "", "application/json") == .Some(.GoogleInteractions)
+    assert detect_image_protocol(
+        "https://generativelanguage.googleapis.com/v1beta/interactions/v1_abc/cancel",
+        "{\"id\":\"v1_abc\",\"status\":\"cancelled\",\"object\":\"interaction\"}",
+        "application/json",
+    ) == .Some(.GoogleInteractions)
+    assert detect_image_protocol("https://api.cloudflare.com/client/v4/accounts/acc/ai/run/@cf/org/model", "", "image/png") == .Some(.CloudflareWorkersAi)
+    assert detect_image_protocol("https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation", "", "application/json") == .Some(.Alibaba)
+    assert detect_image_protocol("https://dashscope.aliyuncs.com/api/v1/services/aigc/text2image/image-synthesis", "", "application/json") == .Some(.Alibaba)
+    assert detect_image_protocol("https://dashscope-intl.aliyuncs.com/api/v1/tasks/t1", "", "application/json") == .Some(.Alibaba)
+    assert detect_image_protocol("https://api.minimax.io/v1/image_generation", "", "application/json; charset=utf-8") == .Some(.Minimax)
+
+    // Non-image, auxiliary delete, and empty cancel endpoints return .None.
+    assert detect_image_protocol("https://api.openai.com/v1/responses", "", "text/event-stream") == .None
+    assert detect_image_protocol("https://api.meta.ai/v1/responses", "", "text/event-stream") == .None
+    assert detect_image_protocol("https://api.openai.com/v1/files/file_1", "", "application/json") == .None
+    assert detect_image_protocol("https://generativelanguage.googleapis.com/v1beta/interactions/v1_abc/cancel", "", "application/json") == .None
+    assert detect_image_protocol("https://generativelanguage.googleapis.com/v1beta/interactions/v1_abc", "{}", "application/json") == .None
+    assert detect_image_protocol("https://generativelanguage.googleapis.com/v1beta/interactions/v1_abc", "{\"deleted\":true}", "application/json") == .None
+    assert detect_image_protocol(
+        "https://generativelanguage.googleapis.com/v1beta/interactions/v1_vid",
+        "{\"id\":\"v1_vid\",\"status\":\"in_progress\",\"response_format\":{\"type\":\"video\"}}",
+        "application/json",
+    ) == .None
+    assert detect_image_protocol(
+        "https://api.cloudflare.com/client/v4/accounts/acc/ai/run",
+        "{\"model\":\"m\",\"input\":{\"questions\":{}}}",
+        "application/json",
+    ) == .None
+    assert detect_image_protocol("https://dashscope-intl.aliyuncs.com/api/v1/tasks/t1/cancel", "", "application/json") == .None
+    assert detect_image_protocol("", "not json", "text/plain") == .None
+
+    // Body-only and binary content-type fallbacks.
+    assert detect_image_protocol("", "{\"data\":[{\"b64_json\":\"AQID\"}]}", "application/json") == .Some(.OpenAi)
+    assert detect_image_protocol("", "{\"data\":[{\"b64_json\":\"AQID\"}],\"usage\":{\"cost_in_usd_ticks\":10}}", "application/json") == .Some(.Xai)
+    assert detect_image_protocol("", "{\"result\":{\"image\":\"AQID\"}}", "application/json") == .Some(.CloudflareWorkersAi)
+    assert detect_image_protocol("", "{\"data\":{\"image_base64\":[\"AQID\"]}}", "application/json") == .Some(.Minimax)
+    assert detect_image_protocol("", AII_TEST_PNG_B64, "image/png") == .Some(.CloudflareWorkersAi)
+}
+
+test "aii_encode_request_all_protocols" {
+    let oai_raw: str = encode_image_request(.OpenAi, ImageRequest {
+        model: "gpt-image-1",
+        prompt: "a red \"circle\"",
+        n: 2u64,
+        aspect_ratio: .Some("16:9"),
+        quality: .Some("high"),
+        response_format: .Some("b64_json"),
+    })?
+    let oai: std.json.Value = std.json.decode<std.json.Value>(oai_raw)?
+    assert json_str(oai, "model") == .Some("gpt-image-1")
+    assert json_str(oai, "prompt") == .Some("a red \"circle\"")
+    assert json_u64(oai, "n") == .Some(2u64)
+    assert json_str(oai, "size") == .Some("1536x1024")
+    assert json_str(oai, "quality") == .Some("high")
+    assert json_str(oai, "response_format") == .Some("b64_json")
+
+    let g_raw: str = encode_image_request(.Google, ImageRequest {
+        model: "gemini-image",
+        prompt: "blue square",
+        aspect_ratio: .Some("1:1"),
+        size: .Some("0.5k"),
+        seed: .Some(42i64),
+    })?
+    let g: std.json.Value = std.json.decode<std.json.Value>(g_raw)?
+    let gc: std.json.Value = g.get("generationConfig")?
+    let ic: std.json.Value = gc.get("imageConfig")?
+    assert json_str(ic, "aspectRatio") == .Some("1:1")
+    assert json_str(ic, "imageSize") == .Some("512")
+    assert json_u64(gc, "seed") == .Some(42u64)
+
+    let x_raw: str = encode_image_request(.Xai, ImageRequest {
+        model: "grok-image",
+        prompt: "diamond",
+        aspect_ratio: .Some("16:9"),
+        size: .Some("2K"),
+    })?
+    let x: std.json.Value = std.json.decode<std.json.Value>(x_raw)?
+    assert json_str(x, "resolution") == .Some("2k")
+    assert json_str(x, "response_format") == .Some("b64_json")
+    assert json_str(x, "aspect_ratio") == .Some("16:9")
+
+    let gi_raw: str = encode_image_request(.GoogleInteractions, ImageRequest {
+        model: "gemini-image",
+        prompt: "",
+        aspect_ratio: .Some("1:1"),
+        size: .Some("1k"),
+        response_format: .Some("jpeg"),
+        seed: .Some(9i64),
+    })?
+    let gi: std.json.Value = std.json.decode<std.json.Value>(gi_raw)?
+    assert json_get(gi, "input").is_none()
+    assert json_bool(gi, "background") == .Some(true)
+    assert json_bool(gi, "store") == .Some(true)
+    let gi_rf: std.json.Value = gi.get("response_format")?
+    assert json_str(gi_rf, "type") == .Some("image")
+    assert json_str(gi_rf, "image_size") == .Some("1K")
+    assert json_str(gi_rf, "mime_type") == .Some("image/jpeg")
+
+    let cf_raw: str = encode_image_request(.CloudflareWorkersAi, ImageRequest {
+        model: "@cf/org/model",
+        prompt: "apple",
+        size: .Some("256x512"),
+        seed: .Some(3i64),
+    })?
+    let cf: std.json.Value = std.json.decode<std.json.Value>(cf_raw)?
+    assert json_u64(cf, "width") == .Some(256u64)
+    assert json_u64(cf, "height") == .Some(512u64)
+    assert json_u64(cf, "seed") == .Some(3u64)
+
+    let ali_raw: str = encode_image_request(.Alibaba, ImageRequest {
+        model: "qwen-image",
+        prompt: "circle",
+        n: 2u64,
+        size: .Some("512x512"),
+        seed: .Some(7i64),
+    })?
+    let ali: std.json.Value = std.json.decode<std.json.Value>(ali_raw)?
+    let ali_p: std.json.Value = ali.get("parameters")?
+    assert json_str(ali_p, "size") == .Some("512*512")
+    assert json_u64(ali_p, "n") == .Some(2u64)
+    assert json_u64(ali_p, "seed") == .Some(7u64)
+
+    let meta_raw: str = encode_image_request(.Meta, ImageRequest {
+        model: "meta-image",
+        prompt: "square",
+        size: .Some("256x256"),
+        response_format: .Some("png"),
+    })?
+    let meta: std.json.Value = std.json.decode<std.json.Value>(meta_raw)?
+    assert json_str(meta, "output_format") == .Some("png")
+    assert json_str(meta, "size") == .Some("256x256")
+
+    let mm_raw: str = encode_image_request(.Minimax, ImageRequest {
+        model: "image-01",
+        prompt: "circle",
+        size: .Some("512x512"),
+    })?
+    let mm: std.json.Value = std.json.decode<std.json.Value>(mm_raw)?
+    assert json_u64(mm, "width") == .Some(512u64)
+    assert json_u64(mm, "height") == .Some(512u64)
+    assert json_str(mm, "response_format") == .Some("base64")
+
+    let zai_raw: str = encode_image_request(.Zai, ImageRequest {
+        model: "cogview-4",
+        prompt: "circle",
+        size: .Some("1024*1024"),
+        quality: .Some("standard"),
+    })?
+    let zai: std.json.Value = std.json.decode<std.json.Value>(zai_raw)?
+    assert json_str(zai, "size") == .Some("1024x1024")
+    assert json_str(zai, "quality") == .Some("standard")
+
+    // Invalid and unsupported request inputs.
+    assert aii_test_encode_err(.OpenAi, ImageRequest { model: "m", prompt: "p", n: 0u64 }) == .Some(.InvalidRequest)
+    assert aii_test_encode_err(.OpenAi, ImageRequest { model: " ", prompt: "p" }) == .Some(.InvalidRequest)
+    assert aii_test_encode_err(.Google, ImageRequest { model: "m", prompt: "p", n: 2u64 }) == .Some(.Unsupported)
+    assert aii_test_encode_err(.GoogleInteractions, ImageRequest { model: "m", prompt: "p", n: 2u64 }) == .Some(.Unsupported)
+    assert aii_test_encode_err(.CloudflareWorkersAi, ImageRequest { model: "m", prompt: "p", n: 2u64 }) == .Some(.Unsupported)
+    assert aii_test_encode_err(.Zai, ImageRequest { model: "m", prompt: "p", n: 2u64 }) == .Some(.Unsupported)
+    assert aii_test_encode_err(.CloudflareWorkersAi, ImageRequest { model: "m", prompt: "p", size: .Some("bad") }) == .Some(.InvalidRequest)
+    assert aii_test_encode_err(.Minimax, ImageRequest { model: "m", prompt: "p", size: .Some("bad") }) == .Some(.InvalidRequest)
+}
+
+test "aii_decode_openai_sse_xai_meta_and_zai" {
+    let oai_body: str = "{\"data\":[{\"b64_json\":\"${AII_TEST_JPEG_B64}\",\"revised_prompt\":\"refined\"}],\"output_format\":\"jpeg\",\"usage\":{\"input_tokens\":18,\"output_tokens\":272,\"total_tokens\":290}}"
+    let oai: ImageResponse = decode_image_response(.OpenAi, 200u16, "application/json", oai_body)?
+    assert oai.protocol == .OpenAi
+    assert oai.status == "completed"
+    assert oai.images.len() == 1u64
+    assert oai.images[0u64].media_type == "image/jpeg"
+    assert oai.images[0u64].revised_prompt == .Some("refined")
+    let .Some(ou) = oai.usage else { assert false; return }
+    assert ou.input_tokens == 18u64 && ou.output_tokens == 272u64 && ou.total_tokens == 290u64
+
+    // OpenRouter-shaped prompt_tokens/completion_tokens/cost and item media_type.
+    let or_body: str = "{\"data\":[{\"b64_json\":\"${AII_TEST_PNG_B64}\",\"media_type\":\"image/png\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":1680,\"total_tokens\":1692,\"cost\":0.05}}"
+    let or_resp: ImageResponse = decode_image_response(.OpenAi, 200u16, "application/json", or_body)?
+    assert or_resp.images[0u64].media_type == "image/png"
+    let .Some(oru) = or_resp.usage else { assert false; return }
+    assert oru.input_tokens == 12u64 && oru.has_cost && aii_test_near(oru.cost_usd, 0.05)
+    let nz_resp: ImageResponse = decode_image_response(.OpenAi, 200u16, "application/json", "{\"data\":[{\"b64_json\":\"${AII_TEST_PNG_B64}\"}],\"usage\":{\"cost\":-0.0}}")?
+    let .Some(nzu) = nz_resp.usage else { assert false; return }
+    assert nzu.has_cost && nzu.cost_usd.to_bits() == 0u64
+    let neg_resp: ImageResponse = decode_image_response(.OpenAi, 200u16, "application/json", "{\"data\":[{\"b64_json\":\"${AII_TEST_PNG_B64}\"}],\"usage\":{\"cost\":-0.05}}")?
+    assert neg_resp.usage.is_none()
+
+    // OpenAI SSE skips partial preview and captures completed image + usage.
+    let sse_body: str = "event: image_generation.partial_image\ndata: {\"type\":\"image_generation.partial_image\",\"b64_json\":\"${AII_TEST_JPEG_B64}\",\"output_format\":\"jpeg\",\"partial_image_index\":0}\n\nevent: image_generation.completed\ndata: {\"type\":\"image_generation.completed\",\"b64_json\":\"${AII_TEST_PNG_B64}\",\"output_format\":\"png\",\"usage\":{\"input_tokens\":5,\"output_tokens\":20,\"total_tokens\":25}}\n\n"
+    let sse: ImageResponse = decode_image_response(.OpenAi, 200u16, "text/event-stream; charset=utf-8", sse_body)?
+    assert sse.images.len() == 1u64
+    assert sse.images[0u64].media_type == "image/png"
+    assert sse.images[0u64].b64_json == AII_TEST_PNG_B64
+
+    // OpenAI SSE ignores exact proxy keepalive data frames ("null" and ": keepalive") but rejects padded " null ".
+    let sse_ka_body: str = "data: : keepalive\n\ndata: null\n\nevent: image_generation.completed\ndata: {\"type\":\"image_generation.completed\",\"b64_json\":\"${AII_TEST_PNG_B64}\",\"output_format\":\"png\"}\n\ndata: [DONE]\n\ndata: null\n\n"
+    let sse_ka: ImageResponse = decode_image_response(.OpenAi, 200u16, "text/event-stream", sse_ka_body)?
+    assert sse_ka.images.len() == 1u64 && sse_ka.images[0u64].b64_json == AII_TEST_PNG_B64
+    assert aii_test_decode_err(.OpenAi, "text/event-stream", "data:  null \n\n") == .Some(.InvalidOutput)
+
+    // xAI drops moderated item and computes cost_in_usd_ticks / 1e10.
+    let xai_body: str = "{\"data\":[{\"respect_moderation\":false},{\"b64_json\":\"${AII_TEST_JPEG_B64}\",\"mime_type\":\"image/jpeg\"}],\"usage\":{\"cost_in_usd_ticks\":200000000}}"
+    let xai: ImageResponse = decode_image_response(.Xai, 200u16, "application/json", xai_body)?
+    assert xai.protocol == .Xai
+    assert xai.images.len() == 1u64
+    let .Some(xu) = xai.usage else { assert false; return }
+    assert xu.has_cost && aii_test_near(xu.cost_usd, 0.02)
+    assert xu.input_tokens == 0u64 && xu.output_tokens == 0u64 && xu.total_tokens == 0u64
+
+    // Meta defaults to image/webp when output_format is omitted.
+    let meta_body: str = "{\"data\":[{\"b64_json\":\"${AII_TEST_WEBP_B64}\"}]}"
+    let meta: ImageResponse = decode_image_response(.Meta, 200u16, "application/json", meta_body)?
+    assert meta.protocol == .Meta
+    assert meta.images[0u64].media_type == "image/webp"
+
+    // Z.ai returns URL and request_id fallback as job_id.
+    let zai_body: str = "{\"data\":[{\"url\":\"https://example.com/out.png\"}],\"request_id\":\"req-99\"}"
+    let zai: ImageResponse = decode_image_response(.Zai, 200u16, "application/json", zai_body)?
+    assert zai.protocol == .Zai
+    assert zai.images[0u64].url == "https://example.com/out.png"
+    assert zai.job_id == .Some("req-99")
+}
+
+test "aii_decode_xai_usage_preserves_tokens_and_tick_cost" {
+    // Both cost_in_usd_ticks and token counts survive, with total_tokens computed when omitted.
+    let both_body: str = "{\"data\":[{\"b64_json\":\"${AII_TEST_JPEG_B64}\",\"mime_type\":\"image/jpeg\"}],\"usage\":{\"cost_in_usd_ticks\":250000000,\"input_tokens\":14,\"output_tokens\":320}}"
+    let both: ImageResponse = decode_image_response(.Xai, 200u16, "application/json", both_body)?
+    let .Some(bu) = both.usage else { assert false; return }
+    assert bu.input_tokens == 14u64 && bu.output_tokens == 320u64 && bu.total_tokens == 334u64
+    assert bu.has_cost && aii_test_near(bu.cost_usd, 0.025)
+
+    // cost_in_usd_ticks overlays a sibling cost field while preserving token counts.
+    let overlay_body: str = "{\"data\":[{\"b64_json\":\"${AII_TEST_JPEG_B64}\"}],\"usage\":{\"cost_in_usd_ticks\":100000000,\"cost\":9.99,\"input_tokens\":5,\"output_tokens\":10,\"total_tokens\":15}}"
+    let overlay: ImageResponse = decode_image_response(.Xai, 200u16, "application/json", overlay_body)?
+    let .Some(ovu) = overlay.usage else { assert false; return }
+    assert ovu.input_tokens == 5u64 && ovu.output_tokens == 10u64 && ovu.total_tokens == 15u64
+    assert ovu.has_cost && aii_test_near(ovu.cost_usd, 0.01)
+
+    // Ticks-only produces cost with zero token counts.
+    let ticks_body: str = "{\"data\":[{\"b64_json\":\"${AII_TEST_JPEG_B64}\"}],\"usage\":{\"cost_in_usd_ticks\":500000000}}"
+    let ticks: ImageResponse = decode_image_response(.Xai, 200u16, "application/json", ticks_body)?
+    let .Some(tu) = ticks.usage else { assert false; return }
+    assert tu.input_tokens == 0u64 && tu.output_tokens == 0u64 && tu.total_tokens == 0u64
+    assert tu.has_cost && aii_test_near(tu.cost_usd, 0.05)
+
+    // Tokens-only preserves counts with has_cost == false.
+    let tok_body: str = "{\"data\":[{\"b64_json\":\"${AII_TEST_JPEG_B64}\"}],\"usage\":{\"input_tokens\":8,\"output_tokens\":120}}"
+    let tok: ImageResponse = decode_image_response(.Xai, 200u16, "application/json", tok_body)?
+    let .Some(tku) = tok.usage else { assert false; return }
+    assert tku.input_tokens == 8u64 && tku.output_tokens == 120u64 && tku.total_tokens == 128u64
+    assert !tku.has_cost && tku.cost_usd == 0.0
+
+    // Empty usage object yields .None.
+    let empty_body: str = "{\"data\":[{\"b64_json\":\"${AII_TEST_JPEG_B64}\"}],\"usage\":{}}"
+    let empty: ImageResponse = decode_image_response(.Xai, 200u16, "application/json", empty_body)?
+    assert empty.usage.is_none()
+}
+
+test "aii_decode_google_and_interactions_async_states" {
+    // Google ignores thought draft parts and sums thoughts into output_tokens.
+    let g_body: str = "{\"responseId\":\"rid-1\",\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"${AII_TEST_PNG_B64}\"}},{\"inlineData\":{\"mimeType\":\"image/jpeg\",\"data\":\"${AII_TEST_JPEG_B64}\"}}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":13,\"candidatesTokenCount\":100,\"thoughtsTokenCount\":20,\"totalTokenCount\":133}}"
+    let g: ImageResponse = decode_image_response(.Google, 200u16, "application/json; charset=UTF-8", g_body)?
+    assert g.job_id == .Some("rid-1")
+    assert g.images.len() == 1u64
+    assert g.images[0u64].media_type == "image/jpeg"
+    let .Some(gu) = g.usage else { assert false; return }
+    assert gu.output_tokens == 120u64 && gu.reasoning_tokens == 20u64
+
+    // Google Interactions in_progress, cancelled, failed preserve job_id and status.
+    let gi_prog: ImageResponse = decode_image_response(.GoogleInteractions, 200u16, "application/json", "{\"id\":\"int-1\",\"status\":\"in_progress\"}")?
+    assert gi_prog.job_id == .Some("int-1") && gi_prog.status == "in_progress" && gi_prog.images.len() == 0u64
+
+    let gi_cancel: ImageResponse = decode_image_response(.GoogleInteractions, 200u16, "application/json", "{\"id\":\"int-1\",\"status\":\"cancelled\"}")?
+    assert gi_cancel.job_id == .Some("int-1") && gi_cancel.status == "cancelled" && gi_cancel.images.len() == 0u64
+
+    let gi_fail: ImageResponse = decode_image_response(.GoogleInteractions, 200u16, "application/json", "{\"id\":\"int-1\",\"status\":\"failed\",\"errors\":[{\"code\":\"INTERNAL\",\"message\":\"boom\"}]}")?
+    assert gi_fail.job_id == .Some("int-1") && gi_fail.status == "failed" && gi_fail.images.len() == 0u64
+
+    // Google Interactions completed ignores thought/user_input steps and reads model_output.
+    let gi_done_body: str = "{\"id\":\"int-1\",\"status\":\"completed\",\"steps\":[{\"type\":\"user_input\",\"content\":[{\"type\":\"image\",\"data\":\"${AII_TEST_PNG_B64}\",\"mime_type\":\"image/png\"}]},{\"type\":\"thought\",\"signature\":\"abc\"},{\"type\":\"model_output\",\"content\":[{\"type\":\"image\",\"data\":\"${AII_TEST_AVIF_B64}\"}]}],\"usage\":{\"total_input_tokens\":10,\"total_output_tokens\":200,\"total_thought_tokens\":30,\"total_tokens\":240}}"
+    let gi_done: ImageResponse = decode_image_response(.GoogleInteractions, 200u16, "application/json", gi_done_body)?
+    assert gi_done.status == "completed"
+    assert gi_done.images.len() == 1u64
+    assert gi_done.images[0u64].media_type == "image/avif"
+    let .Some(giu) = gi_done.usage else { assert false; return }
+    assert giu.output_tokens == 230u64 && giu.total_tokens == 240u64
+}
+
+test "aii_decode_cloudflare_binary_alibaba_async_and_minimax" {
+    // Cloudflare JSON envelope sniffs JPEG magic bytes.
+    let cf_json: ImageResponse = decode_image_response(.CloudflareWorkersAi, 200u16, "application/json", "{\"result\":{\"image\":\"${AII_TEST_JPEG_B64}\"},\"success\":true}")?
+    assert cf_json.images.len() == 1u64 && cf_json.images[0u64].media_type == "image/jpeg"
+
+    // Cloudflare raw binary cassette body (base64 JPEG served as image/png header).
+    let cf_bin: ImageResponse = decode_image_response(.CloudflareWorkersAi, 200u16, "image/png", AII_TEST_JPEG_B64)?
+    assert cf_bin.images.len() == 1u64
+    assert cf_bin.images[0u64].b64_json == AII_TEST_JPEG_B64
+    assert cf_bin.images[0u64].media_type == "image/jpeg"
+
+    // Raw ASCII GIF bytes and SVG text get base64-encoded.
+    let cf_gif: ImageResponse = decode_image_response(.CloudflareWorkersAi, 200u16, "image/gif", "GIF89a")?
+    assert cf_gif.images[0u64].b64_json == "R0lGODlh" && cf_gif.images[0u64].media_type == "image/gif"
+    let cf_svg: ImageResponse = decode_image_response(.OpenAi, 200u16, "image/svg+xml; charset=utf-8", "<svg></svg>")?
+    assert cf_svg.images[0u64].b64_json == "PHN2Zz48L3N2Zz4=" && cf_svg.images[0u64].media_type == "image/svg+xml"
+    let cf_raw: ImageResponse = decode_image_response(.CloudflareWorkersAi, 200u16, "image/png", "raw-png-bytes")?
+    assert cf_raw.images[0u64].b64_json == "cmF3LXBuZy1ieXRlcw==" && cf_raw.images[0u64].media_type == "image/png"
+
+    // Alibaba sync multi-choice and async task states.
+    let ali_sync: ImageResponse = decode_image_response(.Alibaba, 200u16, "application/json", "{\"request_id\":\"r1\",\"output\":{\"choices\":[{\"message\":{\"content\":[{\"image\":\"https://example.com/1.png\"}]}},{\"message\":{\"content\":[{\"image\":\"https://example.com/2.png\"}]}}]}}")?
+    assert ali_sync.job_id == .Some("r1") && ali_sync.images.len() == 2u64
+    let ali_pend: ImageResponse = decode_image_response(.Alibaba, 200u16, "application/json", "{\"output\":{\"task_id\":\"t1\",\"task_status\":\"PENDING\"}}")?
+    assert ali_pend.job_id == .Some("t1") && ali_pend.status == "pending" && ali_pend.images.len() == 0u64
+    let ali_run: ImageResponse = decode_image_response(.Alibaba, 200u16, "application/json", "{\"output\":{\"task_id\":\"t1\",\"task_status\":\"RUNNING\"}}")?
+    assert ali_run.status == "in_progress"
+    let ali_ok: ImageResponse = decode_image_response(.Alibaba, 200u16, "application/json", "{\"output\":{\"task_id\":\"t1\",\"task_status\":\"SUCCEEDED\",\"results\":[{\"url\":\"https://example.com/a.png\",\"actual_prompt\":\"better\"}]}}")?
+    assert ali_ok.status == "completed" && ali_ok.images.len() == 1u64 && ali_ok.images[0u64].revised_prompt == .Some("better")
+    let ali_can: ImageResponse = decode_image_response(.Alibaba, 200u16, "application/json", "{\"output\":{\"task_id\":\"t1\",\"task_status\":\"CANCELED\"}}")?
+    assert ali_can.status == "cancelled"
+
+    // MiniMax success with base64 and URL.
+    let mm_body: str = "{\"id\":\"mm-1\",\"data\":{\"image_base64\":[\"${AII_TEST_JPEG_B64}\"],\"image_urls\":[\"https://example.com/m.jpg\"]},\"metadata\":{\"failed_count\":\"0\",\"success_count\":\"2\"},\"base_resp\":{\"status_code\":0,\"status_msg\":\"success\"}}"
+    let mm: ImageResponse = decode_image_response(.Minimax, 200u16, "application/json; charset=utf-8", mm_body)?
+    assert mm.job_id == .Some("mm-1") && mm.images.len() == 2u64
+    assert mm.images[0u64].media_type == "image/jpeg"
+    assert mm.images[1u64].url == "https://example.com/m.jpg"
+}
+
+test "aii_decode_rejects_malformed_empty_and_filtered" {
+    assert aii_test_decode_err(.OpenAi, "application/json", "{not json") == .Some(.InvalidOutput)
+    assert aii_test_decode_err(.OpenAi, "application/json", "[]") == .Some(.InvalidOutput)
+    assert aii_test_decode_err(.OpenAi, "application/json", "{\"data\":[]}") == .Some(.InvalidOutput)
+    assert aii_test_decode_err(.OpenAi, "application/json", "{\"data\":[{}]}") == .Some(.InvalidOutput)
+    assert aii_test_decode_err(.OpenAi, "application/json", "{\"data\":[{\"b64_json\":\"not!b64!\"}]}") == .Some(.InvalidOutput)
+    assert image_decode_err_retryable(.OpenAi, "text/event-stream", "data: {\"type\":\"image_generation.partial_image\",\"b64_json\":\"AQID\"}\n\n", .IncompleteStream, true)
+    assert aii_test_decode_err(.Google, "application/json", "{\"candidates\":[{\"finishReason\":\"IMAGE_SAFETY\"}]}") == .Some(.ContentFilter)
+    assert aii_test_decode_err(.Google, "application/json", "{\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}") == .Some(.ContentFilter)
+    assert aii_test_decode_err(.Google, "application/json", "{\"candidates\":[]}") == .Some(.InvalidOutput)
+    assert aii_test_decode_err(.Xai, "application/json", "{\"data\":[{\"respect_moderation\":false}]}") == .Some(.ContentFilter)
+    assert aii_test_decode_err(.GoogleInteractions, "application/json", "{\"id\":\"i1\",\"status\":\"completed\",\"steps\":[]}") == .Some(.InvalidOutput)
+    assert aii_test_decode_err(.GoogleInteractions, "application/json", "{\"id\":\"i1\",\"status\":\"completed\",\"errors\":[{\"code\":\"google.rpc.Code/CONTENT_BLOCKED\"}]}") == .Some(.ContentFilter)
+    assert aii_test_decode_err(.CloudflareWorkersAi, "image/png", "") == .Some(.InvalidOutput)
+    assert aii_test_decode_err(.CloudflareWorkersAi, "application/json", "{\"result\":{}}") == .Some(.InvalidOutput)
+    assert aii_test_decode_err(.Alibaba, "application/json", "{\"output\":{\"task_id\":\"t1\",\"task_status\":\"SUCCEEDED\",\"results\":[]}}") == .Some(.InvalidOutput)
+    assert aii_test_decode_err(.Minimax, "application/json", "{\"base_resp\":{\"status_code\":1026,\"status_msg\":\"blocked\"}}") == .Some(.ContentFilter)
+    // 1027 and 1039 are video-only in upstream minimax-images.ts and stay ProviderUnknown here.
+    assert aii_test_decode_err(.Minimax, "application/json", "{\"base_resp\":{\"status_code\":1027,\"status_msg\":\"output blocked\"}}") == .Some(.ProviderUnknown)
+    assert aii_test_decode_err(.Minimax, "application/json", "{\"base_resp\":{\"status_code\":1008,\"status_msg\":\"no balance\"}}") == .Some(.QuotaExceeded)
+    assert aii_test_decode_err(.Minimax, "application/json", "{\"base_resp\":{\"status_code\":1002,\"status_msg\":\"rpm\"}}") == .Some(.RateLimit)
+    assert aii_test_decode_err(.Minimax, "application/json", "{\"base_resp\":{\"status_code\":1039,\"status_msg\":\"tpm\"}}") == .Some(.ProviderUnknown)
+    assert aii_test_decode_err(.Minimax, "application/json", "{\"base_resp\":{\"status_code\":1004,\"status_msg\":\"auth\"}}") == .Some(.Authentication)
+    assert aii_test_decode_err(.Minimax, "application/json", "{\"base_resp\":{\"status_code\":2049,\"status_msg\":\"bad key\"}}") == .Some(.Authentication)
+    assert aii_test_decode_err(.Minimax, "application/json", "{\"base_resp\":{\"status_code\":2013,\"status_msg\":\"bad param\"}}") == .Some(.InvalidRequest)
+    assert aii_test_decode_err(.Minimax, "application/json", "{\"base_resp\":{\"status_code\":9999,\"status_msg\":\"other\"}}") == .Some(.ProviderUnknown)
+    let mm_rl_ok: bool = try {
+        let _: ImageResponse = decode_image_response(.Minimax, 200u16, "application/json", "{\"base_resp\":{\"status_code\":1002,\"status_msg\":\"rpm\"}}")?
+        false
+    } catch {
+        Error { kind, retryable, message, .. } => kind == .RateLimit && retryable && message == "MiniMax Images failed (1002): rpm",
+    }
+    assert mm_rl_ok
+    let mm_1039_ok: bool = try {
+        let _: ImageResponse = decode_image_response(.Minimax, 200u16, "application/json", "{\"base_resp\":{\"status_code\":1039,\"status_msg\":\"tpm\"}}")?
+        false
+    } catch {
+        Error { kind, retryable, message, .. } => kind == .ProviderUnknown && !retryable && message == "MiniMax Images failed (1039): tpm",
+    }
+    assert mm_1039_ok
+    assert aii_test_decode_err(.Minimax, "application/json", "{\"base_resp\":{\"status_code\":0},\"metadata\":{\"failed_count\":\"1\"}}") == .Some(.ContentFilter)
+    assert aii_test_decode_err(.Zai, "application/json", "{\"data\":[]}") == .Some(.InvalidOutput)
+}
+
+test "aii_responses_hosted_image_generation_detection_and_decode" {
+    // Text-only /responses (even mentioning "image_generation_call" in prose) is ignored.
+    let text_only: str = "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_t1\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"image_generation_call\"}]}]}}\n\n"
+    assert detect_image_protocol("https://api.openai.com/v1/responses", text_only, "text/event-stream") == .None
+    assert detect_image_protocol("https://api.openai.com/v1/responses", "{\"id\":\"resp_t2\",\"output\":[{\"type\":\"message\"}]}", "application/json") == .None
+
+    // Meta Responses delivers image_generation_call only inside response.completed without output_format.
+    let meta_sse: str = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_m1\",\"output\":[]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_m1\",\"output\":[{\"type\":\"image_generation_call\",\"id\":\"ig_m1\",\"status\":\"completed\",\"result\":\"${AII_TEST_WEBP_B64}\"}],\"usage\":{\"input_tokens\":4015,\"input_tokens_details\":{\"cached_tokens\":3968},\"output_tokens\":299,\"output_tokens_details\":{\"reasoning_tokens\":66},\"total_tokens\":4314}}}\n\ndata: [DONE]\n\n"
+    assert detect_image_protocol("https://api.meta.ai/v1/responses", meta_sse, "text/event-stream") == .Some(.Meta)
+    let meta_resp: ImageResponse = decode_image_response(.Meta, 200u16, "text/event-stream", meta_sse)?
+    assert meta_resp.protocol == .Meta
+    assert meta_resp.job_id == .Some("resp_m1")
+    assert meta_resp.images.len() == 1u64
+    assert meta_resp.images[0u64].media_type == "image/webp"
+    let .Some(mu) = meta_resp.usage else { assert false; return }
+    assert mu.cache_read_tokens == 3968u64 && mu.reasoning_tokens == 66u64
+
+    // OpenAI Responses emits the same image_generation_call id in output_item.done and response.completed.
+    let oai_sse: str = "event: response.image_generation_call.partial_image\ndata: {\"type\":\"response.image_generation_call.partial_image\",\"item_id\":\"ig_o1\",\"partial_image_b64\":\"${AII_TEST_PNG_B64}\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"image_generation_call\",\"id\":\"ig_o1\",\"status\":\"completed\",\"output_format\":\"jpeg\",\"revised_prompt\":\"flat black triangle\",\"result\":\"${AII_TEST_JPEG_B64}\"}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_o1\",\"output\":[{\"type\":\"image_generation_call\",\"id\":\"ig_o1\",\"status\":\"completed\",\"output_format\":\"jpeg\",\"revised_prompt\":\"flat black triangle\",\"result\":\"${AII_TEST_JPEG_B64}\"}],\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cache_write_tokens\":2},\"output_tokens\":20,\"output_tokens_details\":{\"reasoning_tokens\":7},\"total_tokens\":30}}}\n\n"
+    let oai_resp: ImageResponse = decode_image_response(.OpenAi, 200u16, "text/event-stream; charset=utf-8", oai_sse)?
+    assert oai_resp.protocol == .OpenAi
+    assert oai_resp.job_id == .Some("resp_o1")
+    assert oai_resp.images.len() == 1u64
+    assert oai_resp.images[0u64].media_type == "image/jpeg"
+    assert oai_resp.images[0u64].revised_prompt == .Some("flat black triangle")
+    let .Some(ou) = oai_resp.usage else { assert false; return }
+    assert ou.cache_write_tokens == 2u64 && ou.reasoning_tokens == 7u64
+
+    // Non-streaming Responses JSON with hosted image_generation_call.
+    let oai_json: str = "{\"id\":\"resp_j1\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"image_generation_call\",\"id\":\"ig_j1\",\"status\":\"completed\",\"result\":\"${AII_TEST_PNG_B64}\"}]}"
+    let json_resp: ImageResponse = decode_image_response(.OpenAi, 200u16, "application/json", oai_json)?
+    assert json_resp.protocol == .OpenAi && json_resp.job_id == .Some("resp_j1") && json_resp.images.len() == 1u64
+    assert json_resp.images[0u64].media_type == "image/png"
+
+    // Incomplete, missing-result, and failed Responses image streams report errors.
+    let trunc_sse: str = "event: response.image_generation_call.in_progress\ndata: {\"type\":\"response.image_generation_call.in_progress\",\"item_id\":\"ig_x\"}\n\n"
+    assert detect_image_protocol("https://api.openai.com/v1/responses", trunc_sse, "text/event-stream") == .Some(.OpenAi)
+    assert image_decode_err_retryable(.OpenAi, "text/event-stream", trunc_sse, .IncompleteStream, true)
+    let empty_res: str = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_e\",\"output\":[{\"type\":\"image_generation_call\",\"id\":\"ig_e\",\"status\":\"completed\",\"result\":null}]}}\n\n"
+    assert aii_test_decode_err(.Meta, "text/event-stream", empty_res) == .Some(.InvalidOutput)
+    let failed_sse: str = "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_f\",\"error\":{\"code\":\"server_error\",\"message\":\"boom\"}}}\n\n"
+    assert aii_test_decode_err(.OpenAi, "text/event-stream", failed_sse).is_some()
+}
+
+test "aii_decode_classifies_non_2xx_http_status" {
+    assert aii_test_decode_err_is(.OpenAi, 401u16, "application/json", "{\"error\":{\"message\":\"bad key\"}}", .Authentication)
+    assert aii_test_decode_err_is(.OpenAi, 429u16, "application/json", "{\"error\":{\"message\":\"rate_limit_exceeded\"}}", .RateLimit)
+    assert aii_test_decode_err_is(.Google, 500u16, "text/plain", "internal error", .ProviderInternal)
+    assert aii_test_decode_err_is(.OpenAi, 400u16, "application/json", "{\"error\":{\"code\":\"content_policy_violation\",\"message\":\"blocked\"}}", .ContentFilter)
+    assert aii_test_decode_err_is(.Xai, 400u16, "application/json", "{\"error\":{\"message\":\"bad size\"}}", .InvalidRequest)
+    assert aii_test_decode_err_is(.CloudflareWorkersAi, 500u16, "image/png", "", .ProviderInternal)
+    assert aii_test_decode_status_err(.OpenAi, 302u16, "text/plain", "redirect") == .Some(.ProviderUnknown)
+    let accepted: ImageResponse = decode_image_response(.GoogleInteractions, 202u16, "application/json", "{\"id\":\"int-2\",\"status\":\"in_progress\"}")?
+    assert accepted.job_id == .Some("int-2") && accepted.status == "in_progress"
+}
+
+test "aii_decode_rejects_status_zero" {
+    assert aii_test_decode_err_is(.OpenAi, 0u16, "application/json", "{\"data\":[{\"url\":\"https://example.com/a.png\"}]}", .ProviderUnknown)
+    assert aii_test_decode_err_is(.OpenAi, 0u16, "application/json", "{\"error\":{\"message\":\"rate_limit_exceeded\"}}", .RateLimit)
+}
+
+test "aii_decode_data_url_edge_cases" {
+    // Uppercase MIME, internal whitespace, and omitted padding normalize via ais_parse_data_url.
+    let norm: ImageResponse = decode_image_response(
+        .OpenAi,
+        200u16,
+        "application/json",
+        "{\"data\":[{\"url\":\"data:IMAGE/PNG;base64, iVBO\\nRw0KGgo \"}]}",
+    )?
+    assert norm.images.len() == 1u64
+    assert norm.images[0u64].media_type == "image/png" && norm.images[0u64].b64_json == AII_TEST_PNG_B64
+
+    let ali: ImageResponse = decode_image_response(
+        .Alibaba,
+        200u16,
+        "application/json",
+        "{\"output\":{\"choices\":[{\"message\":{\"content\":[{\"image\":\"data:image/png;base64, YQ \"}]}}]}}",
+    )?
+    assert ali.images.len() == 1u64 && ali.images[0u64].media_type == "image/png" && ali.images[0u64].b64_json == "YQ=="
+
+    // Invalid MIME, whitespace-only payload, bad padding, non-base64, and missing comma fail InvalidOutput.
+    let bad_urls: Vec<str> = [
+        "data:image;base64,AQID",
+        "data:image/png ;base64,AQID",
+        "data:data:image/png;base64,AQID",
+        "data:;base64,AQID",
+        "data:image/png,raw",
+        "data:image/png;base64,not!b64!",
+        "data:image/png;base64,YQ=",
+        "data:image/png;base64,   ",
+        "data:image/png;base64",
+    ]
+    for u in bad_urls {
+        assert aii_test_decode_err(.OpenAi, "application/json", "{\"data\":[{\"url\":\"${u}\"}]}") == .Some(.InvalidOutput)
+        assert aii_test_decode_err(.Alibaba, "application/json", "{\"output\":{\"task_id\":\"t1\",\"task_status\":\"SUCCEEDED\",\"results\":[{\"url\":\"${u}\"}]}}") == .Some(.InvalidOutput)
+    }
+}
+
+priv fn image_build_err(proto: ImageProtocol, req: ImageRequest) -> Option<ErrorKind> {
+    try {
+        let _ = build_image_request(proto, req)?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+}
+
+priv fn image_poll_err(
+    proto: ImageProtocol,
+    job_id: str,
+    polling_url: str,
+) -> Option<ErrorKind> {
+    try {
+        let _ = build_image_poll_request(proto, job_id, polling_url)?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+}
+
+priv fn image_cancel_err(proto: ImageProtocol, job_id: str) -> Option<ErrorKind> {
+    try {
+        let _ = build_image_cancel_request(proto, job_id)?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+}
+
+priv fn image_poll_action_err(
+    status: ImageJobStatus,
+    attempt: u64,
+    policy: PollPolicy,
+) -> Option<ErrorKind> {
+    try {
+        let _ = next_image_poll_action(status, attempt, policy)?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+}
+
+test "ImageJobStatus parse, wire, is_terminal, and decoded responses" {
+    assert image_job_status_parse(" queued ") == .Queued
+    assert image_job_status_parse("PENDING") == .Queued
+    assert image_job_status_parse("PRE-PROCESSING") == .Queued
+    assert image_job_status_parse("in_progress") == .InProgress
+    assert image_job_status_parse("RUNNING") == .InProgress
+    assert image_job_status_parse("requires_continuation") == .InProgress
+    assert image_job_status_parse("completed") == .Completed
+    assert image_job_status_parse("SUCCEEDED") == .Completed
+    assert image_job_status_parse("incomplete") == .Completed
+    assert image_job_status_parse("failed") == .Failed
+    assert image_job_status_parse("expired") == .Failed
+    assert image_job_status_parse("EXPIRED") == .Failed
+    assert image_job_status_parse("CANCELED") == .Cancelled
+    assert image_job_status_parse("cancelled") == .Cancelled
+    assert image_job_status_parse("suspended") == .Unknown
+    assert image_job_status_parse("") == .Unknown
+
+    assert image_job_status_wire(.Queued) == "queued"
+    assert image_job_status_wire(.InProgress) == "in_progress"
+    assert image_job_status_wire(.Completed) == "completed"
+    assert image_job_status_wire(.Failed) == "failed"
+    assert image_job_status_wire(.Cancelled) == "cancelled"
+    assert image_job_status_wire(.Unknown) == "unknown"
+
+    assert !ImageJobStatus.is_terminal(.Queued)
+    assert !ImageJobStatus.is_terminal(.InProgress)
+    assert !ImageJobStatus.is_terminal(.Unknown)
+    assert ImageJobStatus.is_terminal(.Completed)
+    assert ImageJobStatus.is_terminal(.Failed)
+    assert ImageJobStatus.is_terminal(.Cancelled)
+
+    let gi_run = decode_image_response(
+        .GoogleInteractions,
+        200u16,
+        "application/json",
+        "{\"id\":\"job-1\",\"status\":\"in_progress\"}",
+    )?
+    assert gi_run.status == "in_progress" && gi_run.job_status == .Some(.InProgress)
+
+    let gi_can = decode_image_response(
+        .GoogleInteractions,
+        200u16,
+        "application/json",
+        "{\"id\":\"job-1\",\"status\":\"cancelled\"}",
+    )?
+    assert gi_can.job_status == .Some(.Cancelled)
+
+    // Google Interactions derives completion from ImageJobStatus, so "succeeded" with 0 images fails.
+    assert aii_test_decode_err(
+        .GoogleInteractions,
+        "application/json",
+        "{\"id\":\"job-1\",\"status\":\"succeeded\"}",
+    ) == .Some(.InvalidOutput)
+
+    let ali_pend = decode_image_response(
+        .Alibaba,
+        200u16,
+        "application/json",
+        "{\"output\":{\"task_id\":\"task-1\",\"task_status\":\"PENDING\"}}",
+    )?
+    assert ali_pend.status == "pending" && ali_pend.job_status == .Some(.Queued)
+
+    let ali_susp = decode_image_response(
+        .Alibaba,
+        200u16,
+        "application/json",
+        "{\"output\":{\"task_id\":\"task-2\",\"task_status\":\"SUSPENDED\"}}",
+    )?
+    assert ali_susp.status == "suspended" && ali_susp.job_status == .Some(.Unknown)
+
+    let oai_ok = decode_image_response(
+        .OpenAi,
+        200u16,
+        "application/json",
+        "{\"data\":[{\"b64_json\":\"${AII_TEST_PNG_B64}\"}]}",
+    )?
+    assert oai_ok.status == "completed" && oai_ok.job_status == .Some(.Completed)
+}
+
+test "image edit encoding and build_image_request across protocols" {
+    let jpeg_src = MediaPart { media_type: "image/jpeg", data_base64: AII_TEST_JPEG_B64 }
+    let png_mask = MediaPart { media_type: "image/png", data_base64: AII_TEST_PNG_B64 }
+    let url_src = MediaPart { media_type: "image/png", url: "https://example.com/in.png" }
+    let file_src = MediaPart { media_type: "image/png", file_uri: "file_abc123" }
+
+    // OpenAI non-edit -> /images/generations.
+    let oai_gen = build_image_request(.OpenAi, ImageRequest {
+        model: "gpt-image-1",
+        prompt: "sunset",
+    })?
+    assert oai_gen.path == "/images/generations"
+
+    // OpenAI default .Edits with mixed inline + file_id -> JSON /images/edits.
+    let oai_http = build_image_request(.OpenAi, ImageRequest {
+        model: "gpt-image-1",
+        prompt: "recolor",
+        images: [jpeg_src, file_src],
+        mask: .Some(png_mask),
+    })?
+    assert oai_http.method == "POST"
+    assert oai_http.path == "/images/edits"
+    assert oai_http.content_type == "application/json"
+    let oai = std.json.decode<std.json.Value>(oai_http.body)?
+    let oai_imgs = oai.get("images")?
+    let oai_0 = oai_imgs.at(0u64)?
+    let oai_1 = oai_imgs.at(1u64)?
+    assert json_str(oai_0, "image_url") == .Some("data:image/jpeg;base64,${AII_TEST_JPEG_B64}")
+    assert json_str(oai_1, "file_id") == .Some("file_abc123")
+    let oai_mask = oai.get("mask")?
+    assert json_str(oai_mask, "image_url") == .Some("data:image/png;base64,${AII_TEST_PNG_B64}")
+
+    // OpenAI .JsonEdits allows all-inline JSON edits on /images/edits.
+    let oai_je = build_image_request(.OpenAi, ImageRequest {
+        model: "gpt-image-1",
+        prompt: "recolor",
+        images: [MediaPart { media_type: "image/jpeg", data_base64: AII_TEST_JPEG_B64 }],
+        openai_image_input: .JsonEdits,
+    })?
+    assert oai_je.path == "/images/edits"
+
+    // OpenAI .References (e.g. OpenRouter) -> /images/generations with input_references.
+    let oai_ref = build_image_request(.OpenAi, ImageRequest {
+        model: "org/image",
+        prompt: "recolor",
+        images: [MediaPart { media_type: "image/png", url: "https://example.com/ref.png" }],
+        openai_image_input: .References,
+    })?
+    assert oai_ref.path == "/images/generations"
+    let oai_ref_json = std.json.decode<std.json.Value>(oai_ref.body)?
+    assert json_get(oai_ref_json, "images").is_none()
+    let ref_0 = oai_ref_json.get("input_references")?.at(0u64)?
+    assert json_str(ref_0, "type") == .Some("image_url")
+    assert json_str(ref_0.get("image_url")?, "url") == .Some("https://example.com/ref.png")
+
+    // Google: text part first, then inlineData / fileData; also `models/`-prefixed ID.
+    let g_http = build_image_request(.Google, ImageRequest {
+        model: "gemini-image",
+        prompt: "make it bright",
+        images: [
+            MediaPart { media_type: "image/jpeg", data_base64: AII_TEST_JPEG_B64 },
+            MediaPart { media_type: "image/png", file_uri: "gs://bucket/src.png" },
+        ],
+    })?
+    assert g_http.path == "/models/gemini-image:generateContent"
+    let g = std.json.decode<std.json.Value>(g_http.body)?
+    let g_parts = g.get("contents")?.at(0u64)?.get("parts")?
+    assert json_str(g_parts.at(0u64)?, "text") == .Some("make it bright")
+    let g_in = g_parts.at(1u64)?.get("inlineData")?
+    assert json_str(g_in, "mimeType") == .Some("image/jpeg")
+    assert json_str(g_in, "data") == .Some(AII_TEST_JPEG_B64)
+    let g_fd = g_parts.at(2u64)?.get("fileData")?
+    assert json_str(g_fd, "fileUri") == .Some("gs://bucket/src.png")
+
+    let g_pref = build_image_request(
+        .Google,
+        ImageRequest { model: "models/gemini-image", prompt: "bright" },
+    )?
+    assert g_pref.path == "/models/gemini-image:generateContent"
+
+    // Google Interactions: images + mask annotations before text, plus previous_interaction_id.
+    let gi_http = build_image_request(.GoogleInteractions, ImageRequest {
+        model: "gemini-image",
+        prompt: "turn green",
+        images: [
+            MediaPart { media_type: "image/jpeg", data_base64: AII_TEST_JPEG_B64 },
+            MediaPart {
+                media_type: "image/png",
+                file_uri: "https://generativelanguage.googleapis.com/v1beta/files/abc",
+            },
+        ],
+        mask: .Some(MediaPart { media_type: "image/png", data_base64: AII_TEST_PNG_B64 }),
+        previous_interaction_id: "int-prev-1",
+    })?
+    assert gi_http.path == "/interactions"
+    let gi = std.json.decode<std.json.Value>(gi_http.body)?
+    assert json_str(gi, "previous_interaction_id") == .Some("int-prev-1")
+    assert json_bool(gi, "background") == .Some(true)
+    assert json_bool(gi, "store") == .Some(true)
+    let gi_inp = gi.get("input")?
+    let gi_base = gi_inp.at(0u64)?
+    assert json_str(gi_base, "type") == .Some("image")
+    assert json_str(gi_base, "data") == .Some(AII_TEST_JPEG_B64)
+    assert json_str(gi_base, "mime_type") == .Some("image/jpeg")
+    let gi_base_ann = gi_base.get("annotations")?.at(0u64)?
+    assert json_str(gi_base_ann, "reference_type") == .Some("base_image")
+    let gi_ref = gi_inp.at(1u64)?
+    assert json_str(gi_ref, "uri")
+        == .Some("https://generativelanguage.googleapis.com/v1beta/files/abc")
+    assert json_str(gi_ref, "mime_type") == .Some("image/png")
+    let gi_mask_ann = gi_inp.at(2u64)?.get("annotations")?.at(0u64)?
+    assert json_str(gi_mask_ann, "reference_type") == .Some("mask")
+    assert json_str(gi_inp.at(3u64)?, "type") == .Some("text")
+    assert json_str(gi_inp.at(3u64)?, "text") == .Some("turn green")
+
+    // xAI: single image uses `image`, multiple use `images`.
+    let x1_http = build_image_request(.Xai, ImageRequest {
+        model: "grok-imagine-image",
+        prompt: "purple",
+        images: [url_src],
+    })?
+    assert x1_http.path == "/images/edits"
+    let x1 = std.json.decode<std.json.Value>(x1_http.body)?
+    assert json_str(x1.get("image")?, "url") == .Some("https://example.com/in.png")
+    assert json_str(x1.get("image")?, "type") == .Some("image_url")
+    assert json_get(x1, "images").is_none()
+
+    let x2_raw = encode_image_request(.Xai, ImageRequest {
+        model: "grok-imagine-image",
+        prompt: "blend",
+        images: [
+            MediaPart { media_type: "image/png", url: "https://example.com/a.png" },
+            MediaPart { media_type: "image/png", file_uri: "file_x2" },
+        ],
+    })?
+    let x2 = std.json.decode<std.json.Value>(x2_raw)?
+    assert json_get(x2, "image").is_none()
+    assert json_str(x2.get("images")?.at(1u64)?, "file_id") == .Some("file_x2")
+
+    // Alibaba: image items precede text; relative path resolves against `.../api/v1`.
+    let ali_http = build_image_request(.Alibaba, ImageRequest {
+        model: "qwen-image",
+        prompt: "purple",
+        images: [MediaPart { media_type: "image/jpeg", data_base64: AII_TEST_JPEG_B64 }],
+    })?
+    assert ali_http.path == "/services/aigc/multimodal-generation/generation"
+    let ali = std.json.decode<std.json.Value>(ali_http.body)?
+    let ali_c = ali.get("input")?.get("messages")?.at(0u64)?.get("content")?
+    assert json_str(ali_c.at(0u64)?, "image")
+        == .Some("data:image/jpeg;base64,${AII_TEST_JPEG_B64}")
+    assert json_str(ali_c.at(1u64)?, "text") == .Some("purple")
+
+    // Meta, MiniMax, Cloudflare (relative to Run API base URL), and Z.ai.
+    let meta_http = build_image_request(.Meta, ImageRequest {
+        model: "meta-image",
+        prompt: "purple",
+        images: [MediaPart { media_type: "image/png", url: "https://example.com/m.png" }],
+    })?
+    assert meta_http.path == "/images/edits"
+    let meta = std.json.decode<std.json.Value>(meta_http.body)?
+    assert json_str(meta.get("images")?.at(0u64)?, "image_url")
+        == .Some("https://example.com/m.png")
+
+    let mm_http = build_image_request(.Minimax, ImageRequest {
+        model: "image-01",
+        prompt: "portrait",
+        images: [MediaPart { media_type: "image/png", url: "https://example.com/p.png" }],
+    })?
+    assert mm_http.path == "/image_generation"
+    let mm = std.json.decode<std.json.Value>(mm_http.body)?
+    let mm_ref = mm.get("subject_reference")?.at(0u64)?
+    assert json_str(mm_ref, "type") == .Some("character")
+    assert json_str(mm_ref, "image_file") == .Some("https://example.com/p.png")
+
+    let cf_http = build_image_request(.CloudflareWorkersAi, ImageRequest {
+        model: " @cf/org/img2img ",
+        prompt: "sketch",
+        images: [MediaPart { media_type: "image/png", data_base64: AII_TEST_PNG_B64 }],
+    })?
+    assert cf_http.path == "/@cf/org/img2img"
+    let cf = std.json.decode<std.json.Value>(cf_http.body)?
+    assert json_str(cf, "image_b64") == .Some(AII_TEST_PNG_B64)
+
+    let zai_http = build_image_request(.Zai, ImageRequest {
+        model: "cogview-4",
+        prompt: "lantern",
+    })?
+    assert zai_http.path == "/images/generations"
+}
+
+test "image edit validation separates Unsupported capabilities from InvalidRequest inputs" {
+    // Unsupported protocol capabilities and multipart-only requests.
+    assert aii_test_encode_err(.Zai, ImageRequest {
+        model: "m",
+        prompt: "p",
+        images: [MediaPart { media_type: "image/png", data_base64: AII_TEST_PNG_B64 }],
+    }) == .Some(.Unsupported)
+    assert aii_test_encode_err(.Xai, ImageRequest {
+        model: "m",
+        prompt: "p",
+        images: [MediaPart { media_type: "image/png", data_base64: AII_TEST_PNG_B64 }],
+        mask: .Some(MediaPart { media_type: "image/png", data_base64: AII_TEST_PNG_B64 }),
+    }) == .Some(.Unsupported)
+    assert aii_test_encode_err(.OpenAi, ImageRequest {
+        model: "gpt-image-1",
+        prompt: "p",
+        images: [MediaPart { media_type: "image/png", data_base64: AII_TEST_PNG_B64 }],
+    }) == .Some(.Unsupported)
+    assert aii_test_encode_err(.OpenAi, ImageRequest {
+        model: "org/image",
+        prompt: "p",
+        images: [MediaPart { media_type: "image/png", url: "https://example.com/a.png" }],
+        mask: .Some(MediaPart { media_type: "image/png", data_base64: AII_TEST_PNG_B64 }),
+        openai_image_input: .References,
+    }) == .Some(.Unsupported)
+    assert aii_test_encode_err(.Xai, ImageRequest {
+        model: "m",
+        prompt: "p",
+        openai_image_input: .References,
+    }) == .Some(.Unsupported)
+    // FLUX.2 requires multipart for both prompt-only generation (trimmed) and edits.
+    assert image_build_err(
+        .CloudflareWorkersAi,
+        ImageRequest { model: " @cf/black-forest-labs/flux-2-dev ", prompt: "p" },
+    ) == .Some(.Unsupported)
+    assert aii_test_encode_err(.CloudflareWorkersAi, ImageRequest {
+        model: "@cf/black-forest-labs/flux-2-dev",
+        prompt: "p",
+        images: [MediaPart { media_type: "image/png", data_base64: AII_TEST_PNG_B64 }],
+    }) == .Some(.Unsupported)
+    assert aii_test_encode_err(.CloudflareWorkersAi, ImageRequest {
+        model: "@cf/org/img2img",
+        prompt: "p",
+        images: [
+            MediaPart { media_type: "image/png", data_base64: AII_TEST_PNG_B64 },
+            MediaPart { media_type: "image/png", data_base64: AII_TEST_PNG_B64 },
+        ],
+    }) == .Some(.Unsupported)
+    assert aii_test_encode_err(.Minimax, ImageRequest {
+        model: "image-01",
+        prompt: "p",
+        images: [
+            MediaPart { media_type: "image/png", url: "https://example.com/1.png" },
+            MediaPart { media_type: "image/png", url: "https://example.com/2.png" },
+        ],
+    }) == .Some(.Unsupported)
+    assert aii_test_encode_err(.OpenAi, ImageRequest {
+        model: "m",
+        prompt: "p",
+        previous_interaction_id: "int-1",
+    }) == .Some(.Unsupported)
+
+    // Malformed inputs stay InvalidRequest (including before .Unsupported on all-inline .Edits).
+    assert aii_test_encode_err(.OpenAi, ImageRequest {
+        model: "gpt-image-1",
+        prompt: "p",
+        images: [MediaPart { media_type: "image/png", data_base64: "!!!not-base64!!!" }],
+    }) == .Some(.InvalidRequest)
+    assert aii_test_encode_err(.OpenAi, ImageRequest {
+        model: "m",
+        prompt: "p",
+        mask: .Some(MediaPart { media_type: "image/png", data_base64: AII_TEST_PNG_B64 }),
+    }) == .Some(.InvalidRequest)
+    assert aii_test_encode_err(.OpenAi, ImageRequest {
+        model: "org/image",
+        prompt: "p",
+        images: [MediaPart { media_type: "image/png", file_uri: "file_abc" }],
+        openai_image_input: .References,
+    }) == .Some(.InvalidRequest)
+    assert aii_test_encode_err(.GoogleInteractions, ImageRequest {
+        model: "m",
+        prompt: "p",
+        mask: .Some(MediaPart { media_type: "image/png", data_base64: AII_TEST_PNG_B64 }),
+    }) == .Some(.InvalidRequest)
+    // Google & Google Interactions reject plain remote image URLs, non-http(s)/gs URIs, and bad MIME.
+    assert aii_test_encode_err(.GoogleInteractions, ImageRequest {
+        model: "m",
+        prompt: "p",
+        images: [MediaPart { media_type: "image/png", url: "https://example.com/in.png" }],
+    }) == .Some(.InvalidRequest)
+    assert aii_test_encode_err(.Google, ImageRequest {
+        model: "m",
+        prompt: "p",
+        images: [MediaPart { media_type: "image/png", url: "https://example.com/in.png" }],
+    }) == .Some(.InvalidRequest)
+    for bad_uri in ["file:///etc/passwd", "ftp://example.com/a.png", "gs://"] {
+        assert aii_test_encode_err(.Google, ImageRequest {
+            model: "m",
+            prompt: "p",
+            images: [MediaPart { media_type: "image/png", file_uri: bad_uri.clone() }],
+        }) == .Some(.InvalidRequest)
+        assert aii_test_encode_err(.GoogleInteractions, ImageRequest {
+            model: "m",
+            prompt: "p",
+            images: [MediaPart { media_type: "image/png", file_uri: bad_uri.clone() }],
+        }) == .Some(.InvalidRequest)
+    }
+    assert aii_test_encode_err(.GoogleInteractions, ImageRequest {
+        model: "m",
+        prompt: "p",
+        images: [MediaPart { media_type: "not a mime", file_uri: "gs://bucket/a.png" }],
+    }) == .Some(.InvalidRequest)
+}
+
+test "build_image_poll_request, build_image_cancel_request, and next_image_poll_action" {
+    let gi_poll = build_image_poll_request(.GoogleInteractions, "int/1 2", "")?
+    assert gi_poll.method == "GET"
+    assert gi_poll.path == "/interactions/int%2F1%202"
+    assert gi_poll.body == ""
+
+    let gi_cancel = build_image_cancel_request(.GoogleInteractions, "int-9")?
+    assert gi_cancel.method == "POST"
+    assert gi_cancel.path == "/interactions/int-9/cancel"
+    assert gi_cancel.body == ""
+
+    let ali_poll = build_image_poll_request(.Alibaba, "task-42", "")?
+    assert ali_poll.path == "/tasks/task-42"
+
+    let ali_cancel = build_image_cancel_request(.Alibaba, "task-42")?
+    assert ali_cancel.method == "POST"
+    assert ali_cancel.path == "/tasks/task-42/cancel"
+
+    let custom = build_image_poll_request(.GoogleInteractions, "", " https://example.com/poll/1 ")?
+    assert custom.method == "GET" && custom.path == "https://example.com/poll/1"
+
+    assert image_poll_err(.GoogleInteractions, " ", "") == .Some(.InvalidRequest)
+    assert image_poll_err(.GoogleInteractions, ".", "") == .Some(.InvalidRequest)
+    assert image_poll_err(.GoogleInteractions, "..", "") == .Some(.InvalidRequest)
+    assert image_poll_err(.Alibaba, " .. ", "") == .Some(.InvalidRequest)
+    assert build_image_poll_request(.GoogleInteractions, "%2e%2e", "")?.path
+        == "/interactions/%252e%252e"
+    assert image_poll_err(.OpenAi, "id-1", "") == .Some(.Unsupported)
+    assert image_poll_err(.OpenAi, "", "https://example.com/poll/1") == .Some(.Unsupported)
+    assert image_cancel_err(.GoogleInteractions, "") == .Some(.InvalidRequest)
+    assert image_cancel_err(.GoogleInteractions, ".") == .Some(.InvalidRequest)
+    assert image_cancel_err(.GoogleInteractions, "..") == .Some(.InvalidRequest)
+    assert image_cancel_err(.Alibaba, " .. ") == .Some(.InvalidRequest)
+    assert image_cancel_err(.Xai, "id-1") == .Some(.Unsupported)
+
+    let exp = PollPolicy {
+        interval_ms: 1_000u64,
+        max_interval_ms: 5_000u64,
+        max_attempts: 5u64,
+        backoff_num: 3u64,
+        backoff_den: 2u64,
+    }
+    assert next_image_poll_action(.Queued, 0u64, exp)?
+        == .Wait { delay_ms: 1_000u64, next_attempt: 1u64 }
+    assert next_image_poll_action(.InProgress, 1u64, exp)?
+        == .Wait { delay_ms: 1_500u64, next_attempt: 2u64 }
+    assert next_image_poll_action(.InProgress, 4u64, exp)?
+        == .Wait { delay_ms: 5_000u64, next_attempt: 5u64 }
+    assert next_image_poll_action(.InProgress, 5u64, exp)? == .TimedOut
+    assert next_image_poll_action(.Completed, 5u64, exp)? == .Done
+    assert next_image_poll_action(.Failed, 0u64, exp)? == .Failed
+    assert next_image_poll_action(.Cancelled, 0u64, exp)? == .Cancelled
+    assert image_poll_action_err(.Unknown, 0u64, exp) == .Some(.InvalidOutput)
+}
+
+test "build_image_request encodes google and cloudflare model path segments" {
+    let g_hash = build_image_request(.Google, ImageRequest { model: "m#x", prompt: "p" })?
+    let g_query = build_image_request(.Google, ImageRequest { model: "m?q", prompt: "p" })?
+    let g_dotdot = build_image_request(.Google, ImageRequest { model: "../x", prompt: "p" })?
+    let g_pref = build_image_request(.Google, ImageRequest { model: "models/m?q", prompt: "p" })?
+    let g_dot = build_image_request(.Google, ImageRequest { model: ".", prompt: "p" })?
+    let g_dots = build_image_request(.Google, ImageRequest { model: "..", prompt: "p" })?
+    let g_ep = build_image_request(.Google, ImageRequest { model: "endpoints/123", prompt: "p" })?
+    let g_ep_trav = build_image_request(.Google, ImageRequest { model: "endpoints/../x", prompt: "p" })?
+    assert g_hash.path == "/models/m%23x:generateContent"
+    assert g_query.path == "/models/m%3Fq:generateContent"
+    assert g_dotdot.path == "/models/%2E%2E%2Fx:generateContent"
+    assert g_pref.path == "/models/m%3Fq:generateContent"
+    assert g_dot.path == "/models/%2E:generateContent"
+    assert g_dots.path == "/models/%2E%2E:generateContent"
+    assert g_ep.path == "/models/endpoints%2F123:generateContent"
+    assert g_ep_trav.path == "/models/endpoints%2F%2E%2E%2Fx:generateContent"
+
+    let g_paths: Vec<str> = [
+        g_hash.path.clone(), g_query.path.clone(), g_dotdot.path.clone(), g_pref.path.clone(),
+        g_dot.path.clone(), g_dots.path.clone(), g_ep.path.clone(), g_ep_trav.path.clone(),
+    ]
+    for p in g_paths {
+        assert p.ends_with(":generateContent")
+        assert !p.contains("?") && !p.contains("#") && !p.contains("..")
+    }
+
+    let cf_ok = build_image_request(.CloudflareWorkersAi, ImageRequest { model: "@cf/org/m?q#x", prompt: "p" })?
+    assert cf_ok.path == "/@cf/org/m%3Fq%23x"
+    assert !cf_ok.path.contains("?") && !cf_ok.path.contains("#")
+
+    let cf_bad: Vec<str> = ["../x", "@cf/../x", "@cf/./x", "@cf//x", "/@cf/org/m", "@cf/org/"]
+    for bad in cf_bad {
+        assert image_build_err(
+            .CloudflareWorkersAi,
+            ImageRequest { model: bad.clone(), prompt: "p" },
+        ) == .Some(.InvalidRequest)
+    }
+}
+
+test "fit_aspect scales both edges proportionally and rounds away from limits" {
+    // Matches upstream ImageSizing.fit({ aspect: "16:9" }, { multiple: 32, minEdge: 1024, maxEdge: 2048 }).
+    assert aii_fit_aspect("16:9", 32u64, 1024u64, 2048u64) == .Some(AimDims { width: 1824u64, height: 1024u64 })
+    assert aii_fit_aspect("9:16", 32u64, 1024u64, 2048u64) == .Some(AimDims { width: 1024u64, height: 1824u64 })
+    // Unconstrained 16:9 stays near 1024^2 and snaps to 16.
+    assert aii_fit_aspect("16:9", 16u64, 256u64, 2048u64) == .Some(AimDims { width: 1360u64, height: 768u64 })
+    // Down-scaling for max_edge scales the short edge proportionally instead of clamping only width.
+    assert aii_fit_aspect("8:1", 16u64, 256u64, 2048u64) == .Some(AimDims { width: 2048u64, height: 256u64 })
+    assert aii_fit_aspect("4:1", 16u64, 256u64, 2048u64) == .Some(AimDims { width: 2048u64, height: 512u64 })
+    // Unbounded max_edge (0) keeps proportional dimensions.
+    assert aii_fit_aspect("16:9", 16u64, 0u64, 0u64) == .Some(AimDims { width: 1360u64, height: 768u64 })
+
+    // End-to-end Z.ai glm-image request uses proportional scaling (not 1376x1024).
+    let zai_raw: str = encode_image_request(.Zai, ImageRequest {
+        model: "glm-image",
+        prompt: "wide",
+        aspect_ratio: .Some("16:9"),
+    })?
+    let zai: std.json.Value = std.json.decode<std.json.Value>(zai_raw)?
+    assert json_str(zai, "size") == .Some("1824x1024")
+}
+
+test "responses image_generation_call classifies item.error instead of outer event" {
+    // moderation_blocked is matched only via structured error.code, not outer body text.
+    let item_err_sse: str = "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"image_generation_call\",\"id\":\"ig_1\",\"status\":\"failed\",\"error\":{\"code\":\"moderation_blocked\",\"message\":\"declined\"}}}\n\n"
+    assert image_decode_err_retryable(.OpenAi, "text/event-stream", item_err_sse, .ContentFilter, false)
+
+    // Sibling output prose in the outer response must not override item.error classification.
+    let sibling_sse: str = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"rate limit exceeded\"}]},{\"type\":\"image_generation_call\",\"id\":\"ig_2\",\"status\":\"failed\",\"error\":{\"code\":\"invalid_prompt\",\"message\":\"bad\"}}]}}\n\n"
+    assert image_decode_err_retryable(.OpenAi, "text/event-stream", sibling_sse, .InvalidRequest, false)
+
+    // Non-streaming Responses JSON also classifies item.error directly.
+    let item_err_json: str = "{\"id\":\"r2\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"image_generation_call\",\"id\":\"ig_3\",\"status\":\"failed\",\"error\":{\"code\":\"moderation_blocked\",\"message\":\"declined\"}}]}"
+    assert image_decode_err_retryable(.OpenAi, "application/json", item_err_json, .ContentFilter, false)
+}
+
+test "async image decoders skip collecting images until status is completed" {
+    // Google Interactions in_progress/failed/cancelled ignore partial or placeholder model_output images.
+    let gi_partial: str = "{\"id\":\"int-p\",\"status\":\"in_progress\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"image\",\"data\":\"${AII_TEST_PNG_B64}\"},{\"type\":\"image\"}]}]}"
+    let gi_run: ImageResponse = decode_image_response(.GoogleInteractions, 200u16, "application/json", gi_partial)?
+    assert gi_run.job_status == .Some(.InProgress) && gi_run.images.len() == 0u64
+
+    let gi_failed: str = "{\"id\":\"int-f\",\"status\":\"failed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"image\",\"data\":\"${AII_TEST_PNG_B64}\"}]}]}"
+    let gi_f: ImageResponse = decode_image_response(.GoogleInteractions, 200u16, "application/json", gi_failed)?
+    assert gi_f.job_status == .Some(.Failed) && gi_f.images.len() == 0u64
+
+    // Non-array steps still fails schema validation even while in_progress.
+    assert aii_test_decode_err(.GoogleInteractions, "application/json", "{\"id\":\"int-b\",\"status\":\"in_progress\",\"steps\":\"bad\"}") == .Some(.InvalidOutput)
+
+    // Alibaba async task snapshots also keep images empty until completed.
+    let ali_partial: str = "{\"output\":{\"task_id\":\"t-p\",\"task_status\":\"RUNNING\",\"results\":[{\"url\":\"https://example.com/partial.png\"}]}}"
+    let ali_run: ImageResponse = decode_image_response(.Alibaba, 200u16, "application/json", ali_partial)?
+    assert ali_run.job_status == .Some(.InProgress) && ali_run.images.len() == 0u64
+}
+
+test "detect_media_type validates ftyp box size/brands, GIF87a/89a, PDF, and FLAC STREAMINFO" {
+    assert detect_media_type(std.bytes.of_str("GIF87a").view_of()) == .Some("image/gif")
+    assert detect_media_type(std.bytes.of_str("GIF89a").view_of()) == .Some("image/gif")
+    assert detect_media_type(std.bytes.of_str("GIF80a").view_of()).is_none()
+    assert detect_media_type(std.bytes.of_str("GIF8").view_of()).is_none()
+
+    assert detect_media_type(std.bytes.of_str("%PDF-1.7").view_of()) == .Some("application/pdf")
+    assert detect_media_type(std.bytes.of_str("%PDF 1.7").view_of()).is_none()
+    assert detect_media_type(std.bytes.of_str("%PDF").view_of()).is_none()
+
+    // FLAC requires 34-byte (0x000022) STREAMINFO (block type 0, last-metadata bit allowed).
+    let flac_ok: Vec<u8> = ['f', 'L', 'a', 'C', 0x00u8, 0x00u8, 0x00u8, 0x22u8]
+    let flac_last: Vec<u8> = ['f', 'L', 'a', 'C', 0x80u8, 0x00u8, 0x00u8, 0x22u8]
+    let flac_bad_len: Vec<u8> = ['f', 'L', 'a', 'C', 0x00u8, 0x00u8, 0x00u8, 0x20u8]
+    let flac_bad_type: Vec<u8> = ['f', 'L', 'a', 'C', 0x01u8, 0x00u8, 0x00u8, 0x22u8]
+    assert detect_media_type(flac_ok.view_of()) == .Some("audio/flac")
+    assert detect_media_type(flac_last.view_of()) == .Some("audio/flac")
+    assert detect_media_type(flac_bad_len.view_of()).is_none()
+    assert detect_media_type(flac_bad_type.view_of()).is_none()
+    assert detect_media_type(std.bytes.of_str("fLaC").view_of()).is_none()
+
+    // ftyp valid box sizes (12..=1024, multiple of 4) and known MP4 brands.
+    let mp4_isom: Vec<u8> = [0x00u8, 0x00u8, 0x00u8, 0x10u8, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0u8, 0u8, 0u8, 0u8]
+    let mp4_iso9: Vec<u8> = [0x00u8, 0x00u8, 0x00u8, 0x0Cu8, 'f', 't', 'y', 'p', 'i', 's', 'o', '9']
+    let mp4_avc1: Vec<u8> = [0x00u8, 0x00u8, 0x00u8, 0x0Cu8, 'f', 't', 'y', 'p', 'a', 'v', 'c', '1']
+    let mp4_m4v: Vec<u8> = [0x00u8, 0x00u8, 0x00u8, 0x0Cu8, 'f', 't', 'y', 'p', 'M', '4', 'V', ' ']
+    let mp4_dash: Vec<u8> = [0x00u8, 0x00u8, 0x00u8, 0x0Cu8, 'f', 't', 'y', 'p', 'd', 'a', 's', 'h']
+    let mp4_f4v: Vec<u8> = [0x00u8, 0x00u8, 0x00u8, 0x0Cu8, 'f', 't', 'y', 'p', 'f', '4', 'v', ' ']
+    let mp4_compat: Vec<u8> = [
+        0x00u8, 0x00u8, 0x00u8, 0x14u8, 'f', 't', 'y', 'p', 'x', 'x', 'x', 'x',
+        0u8, 0u8, 0u8, 0u8, 'm', 'p', '4', '2',
+    ]
+    let mp4_max: Vec<u8> = [0x00u8, 0x00u8, 0x04u8, 0x00u8, 'f', 't', 'y', 'p', 'm', 'p', '4', '1']
+    assert detect_media_type(mp4_isom.view_of()) == .Some("video/mp4")
+    assert detect_media_type(mp4_iso9.view_of()) == .Some("video/mp4")
+    assert detect_media_type(mp4_avc1.view_of()) == .Some("video/mp4")
+    assert detect_media_type(mp4_m4v.view_of()) == .Some("video/mp4")
+    assert detect_media_type(mp4_dash.view_of()) == .Some("video/mp4")
+    assert detect_media_type(mp4_f4v.view_of()) == .Some("video/mp4")
+    assert detect_media_type(mp4_compat.view_of()) == .Some("video/mp4")
+    assert detect_media_type(mp4_max.view_of()) == .Some("video/mp4")
+
+    // Invalid ftyp box sizes (too small, misaligned, > 1024, plain text) and unknown brands.
+    let ftyp_small: Vec<u8> = [0x00u8, 0x00u8, 0x00u8, 0x08u8, 'f', 't', 'y', 'p', 'a', 'v', 'i', 'f']
+    let ftyp_odd: Vec<u8> = [0x00u8, 0x00u8, 0x00u8, 0x0Eu8, 'f', 't', 'y', 'p', 'a', 'v', 'i', 'f']
+    let ftyp_big: Vec<u8> = [0x00u8, 0x00u8, 0x04u8, 0x04u8, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm']
+    let ftyp_unk: Vec<u8> = [0x00u8, 0x00u8, 0x00u8, 0x0Cu8, 'f', 't', 'y', 'p', 'i', 's', 'o', '1']
+    assert detect_media_type(ftyp_small.view_of()).is_none()
+    assert detect_media_type(ftyp_odd.view_of()).is_none()
+    assert detect_media_type(ftyp_big.view_of()).is_none()
+    assert detect_media_type(ftyp_unk.view_of()).is_none()
+    assert detect_media_type(std.bytes.of_str("testftypisom").view_of()).is_none()
+}
+
+test "openai images maps svg output_format to image/svg+xml and preserves svg_usage_json" {
+    let svg_b64: str = "PHN2Zz48L3N2Zz4="
+    let body = "{\"data\":[{\"b64_json\":\"${svg_b64}\"}],\"output_format\":\"svg\",\"svg_usage\":{\"model\":\"svg-1\",\"input_tokens\":10,\"output_tokens\":40,\"total_tokens\":50}}"
+    let resp = decode_image_response(.OpenAi, 200u16, "application/json", body)?
+    assert resp.images.len() == 1u64
+    assert resp.images[0u64].media_type == "image/svg+xml"
+    assert resp.usage.is_none()
+    let .Some(su_raw) = resp.svg_usage_json else { assert false; return }
+    let su = std.json.decode<std.json.Value>(su_raw)?
+    assert json_str(su, "model") == .Some("svg-1")
+    assert json_u64(su, "total_tokens") == .Some(50u64)
+
+    let null_body = "{\"data\":[{\"b64_json\":\"${svg_b64}\"}],\"output_format\":\"SVG\",\"svg_usage\":null}"
+    let null_resp = decode_image_response(.OpenAi, 200u16, "application/json", null_body)?
+    assert null_resp.images[0u64].media_type == "image/svg+xml"
+    assert null_resp.svg_usage_json.is_none()
+
+    let bad_body = "{\"data\":[{\"b64_json\":\"${svg_b64}\"}],\"output_format\":\"svg\",\"svg_usage\":\"bad\"}"
+    assert aii_test_decode_err(.OpenAi, "application/json", bad_body) == .Some(.InvalidOutput)
+
+    let sse_body = "event: image_generation.completed\ndata: {\"type\":\"image_generation.completed\",\"b64_json\":\"${svg_b64}\",\"output_format\":\"svg\"}\n\n"
+    let sse_resp = decode_image_response(.OpenAi, 200u16, "text/event-stream", sse_body)?
+    assert sse_resp.images[0u64].media_type == "image/svg+xml"
+}

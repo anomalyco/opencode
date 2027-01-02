@@ -1,0 +1,419 @@
+/// Portable reasoning-effort lowering (`namespace ai`, prefix `airs_`).
+/// Mirrors upstream `packages/ai/src/reasoning.ts` (`lowerReasoning`) and the `include` merge in
+/// `packages/ai/src/route/client.ts`. Pure Sans-I/O, zero dependencies, zero `needs {}`.
+namespace ai
+
+/// Optional inclusive token-budget bounds from `capabilities.reasoning.budget`.
+@derive(Copy, Eq, Show)
+priv struct ReasoningBudgetBounds {
+    pub min: Option<u64> = .None,
+    pub max: Option<u64> = .None,
+}
+
+/// Model reasoning capabilities used by `lower_reasoning`
+/// (mirrors upstream `Capabilities["reasoning"]`).
+@derive(Eq, Show)
+priv struct ReasoningCapabilities {
+    /// `.Some(false)` marks a non-reasoning model; `.None` and `.Some(true)` allow lowering.
+    pub supported: Option<bool> = .None,
+    pub toggle: bool = false,
+    pub effort: Vec<str> = [],
+    pub budget: Option<ReasoningBudgetBounds> = .None,
+}
+
+/// Result of lowering a portable reasoning level for a target protocol and model.
+@derive(Eq, Show)
+priv struct LoweredReasoning {
+    /// Exact upstream `NativeOptions` JSON object produced by `lowerReasoning`.
+    pub native_json: str,
+    /// Typed `RequestReasoning` equivalent when representable in `Request.reasoning`.
+    /// `.None` for shapes outside `RequestReasoning` (such as Gemini `thinkingBudget: -1` or
+    /// Bedrock Nova `reasoningConfig: { type }`, which are carried in `native_json`).
+    pub reasoning: Option<RequestReasoning> = .None,
+    /// Additional Responses `include` entries (for example `["reasoning.encrypted_content"]`).
+    pub include: Vec<str> = [],
+    /// Google Interactions `thinking_summaries` value (for example `"auto"`), or `""`.
+    pub thinking_summaries: str = "",
+}
+
+priv enum AirsResolved {
+    Disabled,
+    Enabled,
+    Effort { value: str },
+    Budget { tokens: u64 },
+}
+
+priv fn airs_effort_rank(effort: ReasoningEffort) -> u64 {
+    match effort {
+        .Off => 0u64,
+        .Minimal => 1u64,
+        .Low => 2u64,
+        .Medium => 3u64,
+        .High => 4u64,
+        .XHigh => 5u64,
+        .Max => 6u64,
+    }
+}
+
+priv fn airs_default_budget(effort: ReasoningEffort) -> u64 {
+    match effort {
+        .Off | .Minimal => 1_024u64,
+        .Low => 2_048u64,
+        .Medium => 8_192u64,
+        .High | .XHigh | .Max => 16_384u64,
+    }
+}
+
+priv fn airs_contains_str(items: Vec<str>, target: str) -> bool {
+    for i in 0u64..items.len() {
+        if items[i] == target { return true }
+    }
+    false
+}
+
+priv fn airs_clamp_level(requested: ReasoningEffort, available: Vec<ReasoningEffort>) -> ReasoningEffort {
+    let req_rank: u64 = airs_effort_rank(requested)
+    for i in 0u64..available.len() {
+        if available[i] == requested { return requested }
+    }
+    // `available` is filtered in ascending canonical order: search up first, then down.
+    for i in 0u64..available.len() {
+        if airs_effort_rank(available[i]) > req_rank { return available[i] }
+    }
+    available[available.len() - 1u64]
+}
+
+priv fn airs_clamp_budget(tokens: u64, bounds: ReasoningBudgetBounds) -> u64 {
+    let floored: u64 = match bounds.min {
+        .Some(lo) => if lo > tokens { lo } else { tokens },
+        .None => tokens,
+    }
+    match bounds.max {
+        .Some(hi) => if hi < floored { hi } else { floored },
+        .None => floored,
+    }
+}
+
+priv fn airs_resolve(
+    requested: str,
+    capabilities: Option<ReasoningCapabilities>,
+) -> Option<AirsResolved> {
+    if capabilities is .Some(caps) {
+        if caps.supported == .Some(false) { return .None }
+    }
+    let .Some(known) = ReasoningEffort.parse(requested) else {
+        return .Some(.Effort { value: requested.clone() })
+    }
+    let toggle: bool = match capabilities {
+        .Some(caps) => caps.toggle,
+        .None => false,
+    }
+    if capabilities is .Some(caps) {
+        if caps.effort.len() > 0u64 {
+            let order: Vec<ReasoningEffort> = [.Off, .Minimal, .Low, .Medium, .High, .XHigh, .Max]
+            let available: Vec<ReasoningEffort> = []
+            for i in 0u64..order.len() {
+                let lvl: ReasoningEffort = order[i]
+                if airs_contains_str(caps.effort, lvl.wire()) || (lvl == .Off && toggle) {
+                    available.push(lvl)
+                }
+            }
+            let picked: ReasoningEffort = if available.len() == 0u64 {
+                known
+            } else {
+                airs_clamp_level(known, available)
+            }
+            return if picked == .Off {
+                .Some(.Disabled)
+            } else {
+                .Some(.Effort { value: picked.wire() })
+            }
+        }
+        if caps.budget is .Some(bounds) {
+            if known == .Off {
+                if toggle || bounds.min == .Some(0u64) {
+                    return .Some(.Disabled)
+                }
+                let base: u64 = bounds.min ?? 1_024u64
+                return .Some(.Budget { tokens: airs_clamp_budget(base, bounds) })
+            }
+            return .Some(.Budget { tokens: airs_clamp_budget(airs_default_budget(known), bounds) })
+        }
+    }
+    if toggle {
+        return if known == .Off { .Some(.Disabled) } else { .Some(.Enabled) }
+    }
+    if known == .Off {
+        .Some(.Disabled)
+    } else {
+        .Some(.Effort { value: known.wire() })
+    }
+}
+
+// Claude 4.6+ pairs effort with adaptive thinking; earlier Claude models (such as 4.5) are
+// manual-only. Non-Claude models reusing `anthropic-messages` accept adaptive thinking.
+priv fn airs_supports_adaptive_thinking(model_id: str) -> bool {
+    match parse_claude_version(model_id) {
+        .None => true,
+        .Some((maj, min)) => maj > 4u64 || (maj == 4u64 && min >= 6u64),
+    }
+}
+
+priv fn airs_raw(native_json: str) -> LoweredReasoning {
+    LoweredReasoning { native_json: native_json.clone() }
+}
+
+priv fn airs_effort(value: str) -> LoweredReasoning {
+    let vq: str = std.json.encode<str>(value)
+    LoweredReasoning {
+        native_json: "{\"effort\":${vq}}",
+        reasoning: .Some(RequestReasoning { enabled: true, effort: value.clone() }),
+    }
+}
+
+priv fn airs_reasoning_effort(value: str, wire: ReasoningWire) -> LoweredReasoning {
+    let vq: str = std.json.encode<str>(value)
+    LoweredReasoning {
+        native_json: "{\"reasoningEffort\":${vq}}",
+        reasoning: .Some(RequestReasoning { enabled: true, effort: value.clone(), wire }),
+    }
+}
+
+priv fn airs_thinking_off(wire: ReasoningWire) -> LoweredReasoning {
+    LoweredReasoning {
+        native_json: "{\"thinking\":{\"type\":\"disabled\"}}",
+        reasoning: .Some(RequestReasoning { enabled: false, wire }),
+    }
+}
+
+priv fn airs_thinking_on(wire: ReasoningWire) -> LoweredReasoning {
+    LoweredReasoning {
+        native_json: "{\"thinking\":{\"type\":\"enabled\"}}",
+        reasoning: .Some(RequestReasoning { enabled: true, wire }),
+    }
+}
+
+priv fn airs_thinking_adaptive() -> LoweredReasoning {
+    LoweredReasoning {
+        native_json: "{\"thinking\":{\"type\":\"adaptive\"}}",
+        reasoning: .Some(RequestReasoning { enabled: true, adaptive: true }),
+    }
+}
+
+priv fn airs_thinking_budget(tokens: u64) -> LoweredReasoning {
+    LoweredReasoning {
+        native_json: "{\"thinking\":{\"type\":\"enabled\",\"budgetTokens\":${tokens}}}",
+        reasoning: .Some(RequestReasoning { enabled: true, budget_tokens: .Some(tokens) }),
+    }
+}
+
+priv fn airs_openrouter_off() -> LoweredReasoning {
+    LoweredReasoning {
+        native_json: "{\"reasoning\":{\"enabled\":false}}",
+        reasoning: .Some(RequestReasoning { enabled: false, wire: .OpenRouter }),
+    }
+}
+
+priv fn airs_openrouter_on() -> LoweredReasoning {
+    LoweredReasoning {
+        native_json: "{\"reasoning\":{\"enabled\":true}}",
+        reasoning: .Some(RequestReasoning { enabled: true, wire: .OpenRouter }),
+    }
+}
+
+priv fn airs_interactions_level(value: str) -> LoweredReasoning {
+    let vq: str = std.json.encode<str>(value)
+    LoweredReasoning {
+        native_json: "{\"thinkingLevel\":${vq},\"thinkingSummaries\":\"auto\"}",
+        reasoning: .Some(RequestReasoning { enabled: true, level: value.clone() }),
+        thinking_summaries: "auto",
+    }
+}
+
+priv fn airs_lower_anthropic(resolved: AirsResolved, model_id: str) -> LoweredReasoning {
+    match resolved {
+        .Disabled => airs_thinking_off(.Auto),
+        .Enabled => LoweredReasoning {
+            native_json: "{\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"}}",
+            reasoning: .Some(RequestReasoning { enabled: true, adaptive: true, display: "summarized" }),
+        },
+        .Effort { value } => {
+            if !airs_supports_adaptive_thinking(model_id) { return airs_effort(value) }
+            let vq: str = std.json.encode<str>(value)
+            LoweredReasoning {
+                native_json: "{\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"},\"effort\":${vq}}",
+                reasoning: .Some(RequestReasoning {
+                    enabled: true,
+                    effort: value.clone(),
+                    adaptive: true,
+                    display: "summarized",
+                }),
+            }
+        }
+        .Budget { tokens } => airs_thinking_budget(tokens),
+    }
+}
+
+priv fn airs_to_native(
+    resolved: AirsResolved,
+    protocol_id: str,
+    model_id: str,
+) -> Option<LoweredReasoning> {
+    match protocol_id {
+        "anthropic-messages" => .Some(airs_lower_anthropic(resolved, model_id)),
+        "bedrock-converse" => {
+            if model_id.contains("anthropic") { return .Some(airs_lower_anthropic(resolved, model_id)) }
+            let is_nova: bool = model_id.contains("amazon.nova")
+            match resolved {
+                .Effort { value } => .Some(airs_effort(value)),
+                .Budget => .None,
+                .Disabled => .Some(if is_nova { airs_raw("{\"reasoningConfig\":{\"type\":\"disabled\"}}") } else { airs_effort("none") }),
+                .Enabled => .Some(if is_nova { airs_raw("{\"reasoningConfig\":{\"type\":\"enabled\"}}") } else { airs_effort("high") }),
+            }
+        }
+        "meta-messages" | "alibaba-messages" | "zai-messages" => match resolved {
+            // Meta's /v1/messages rejects `thinking: { type: "disabled" }` with HTTP 400.
+            .Disabled => if protocol_id == "meta-messages" { .None } else { .Some(airs_thinking_off(.Auto)) },
+            .Enabled => .Some(if protocol_id == "meta-messages" { airs_thinking_adaptive() } else { airs_thinking_on(.Auto) }),
+            .Effort { value } => .Some(airs_effort(value)),
+            .Budget { tokens } => if protocol_id == "zai-messages" { .None } else { .Some(airs_thinking_budget(tokens)) },
+        },
+        "gemini" => match resolved {
+            .Disabled => .Some(LoweredReasoning {
+                native_json: "{\"thinkingConfig\":{\"thinkingBudget\":0,\"includeThoughts\":false}}",
+                reasoning: .Some(RequestReasoning { enabled: false, budget_tokens: .Some(0u64), include_thoughts: .Some(false) }),
+            }),
+            .Enabled => .Some(airs_raw("{\"thinkingConfig\":{\"thinkingBudget\":-1}}")),
+            .Effort { value } => {
+                let vq: str = std.json.encode<str>(value)
+                .Some(LoweredReasoning {
+                    native_json: "{\"thinkingConfig\":{\"thinkingLevel\":${vq}}}",
+                    reasoning: .Some(RequestReasoning { enabled: true, level: value.clone() }),
+                })
+            }
+            .Budget { tokens } => .Some(LoweredReasoning {
+                native_json: "{\"thinkingConfig\":{\"thinkingBudget\":${tokens}}}",
+                reasoning: .Some(RequestReasoning { enabled: true, budget_tokens: .Some(tokens) }),
+            }),
+        },
+        "google-interactions" => match resolved {
+            .Disabled => .Some(LoweredReasoning {
+                native_json: "{\"thinkingLevel\":\"minimal\"}",
+                reasoning: .Some(RequestReasoning { enabled: true, level: "minimal" }),
+            }),
+            .Enabled => .Some(airs_interactions_level("high")),
+            .Effort { value } => .Some(airs_interactions_level(value)),
+            .Budget => .None,
+        },
+        "openai-responses"
+        | "open-responses"
+        | "openrouter-responses"
+        | "xai-responses"
+        | "meta-responses"
+        | "vercel-ai-gateway-responses" => match resolved {
+            .Disabled => .Some(airs_reasoning_effort("none", .Auto)),
+            .Effort { value } => {
+                if value == "none" { return .Some(airs_reasoning_effort("none", .Auto)) }
+                let vq: str = std.json.encode<str>(value)
+                .Some(LoweredReasoning {
+                    native_json: "{\"reasoningEffort\":${vq},\"reasoningSummary\":\"auto\",\"include\":[\"reasoning.encrypted_content\"]}",
+                    reasoning: .Some(RequestReasoning { enabled: true, effort: value.clone(), summary: "auto" }),
+                    include: ["reasoning.encrypted_content"],
+                })
+            }
+            .Enabled | .Budget => .None,
+        },
+        "openrouter-chat" => match resolved {
+            .Disabled => .Some(airs_openrouter_off()),
+            .Enabled => .Some(airs_openrouter_on()),
+            .Effort { value } => {
+                let vq: str = std.json.encode<str>(value)
+                .Some(LoweredReasoning {
+                    native_json: "{\"reasoning\":{\"effort\":${vq}}}",
+                    reasoning: .Some(RequestReasoning { enabled: true, effort: value.clone(), wire: .OpenRouter }),
+                })
+            }
+            .Budget { tokens } => .Some(LoweredReasoning {
+                native_json: "{\"reasoning\":{\"max_tokens\":${tokens}}}",
+                reasoning: .Some(RequestReasoning { enabled: true, budget_tokens: .Some(tokens), wire: .OpenRouter }),
+            }),
+        },
+        "venice-chat" => match resolved {
+            .Disabled => .Some(airs_openrouter_off()),
+            .Enabled => .Some(airs_openrouter_on()),
+            .Effort { value } => .Some(airs_reasoning_effort(value, .OpenAiEffort)),
+            .Budget => .None,
+        },
+        "alibaba-chat" | "alibaba-responses" => match resolved {
+            .Disabled => .Some(airs_raw("{\"enableThinking\":false}")),
+            .Enabled => .Some(airs_raw("{\"enableThinking\":true}")),
+            .Effort { value } => {
+                let wire: ReasoningWire = if protocol_id == "alibaba-chat" { .OpenAiEffort } else { .Auto }
+                .Some(airs_reasoning_effort(value, wire))
+            }
+            .Budget { tokens } => if protocol_id == "alibaba-chat" {
+                .Some(airs_raw("{\"enableThinking\":true,\"thinkingBudget\":${tokens}}"))
+            } else {
+                .None
+            },
+        },
+        "zai-chat" | "moonshot-chat" => match resolved {
+            .Disabled => .Some(airs_thinking_off(.DeepSeekThinking)),
+            .Enabled => .Some(airs_thinking_on(.DeepSeekThinking)),
+            .Effort { value } => .Some(airs_reasoning_effort(value, .OpenAiEffort)),
+            .Budget => .None,
+        },
+        "minimax-chat" => match resolved {
+            .Disabled => .Some(airs_raw("{\"thinking\":{\"type\":\"disabled\"}}")),
+            .Enabled => .Some(airs_raw("{\"thinking\":{\"type\":\"adaptive\"}}")),
+            .Effort { value } => .Some(airs_reasoning_effort(value, .OpenAiEffort)),
+            .Budget => .None,
+        },
+        "cohere-chat" => match resolved {
+            .Disabled => .Some(airs_raw("{\"thinking\":{\"type\":\"disabled\"}}")),
+            .Enabled => .Some(airs_raw("{\"thinking\":{\"type\":\"enabled\"}}")),
+            .Budget { tokens } => .Some(airs_raw("{\"thinking\":{\"type\":\"enabled\",\"tokenBudget\":${tokens}}}")),
+            .Effort => .None,
+        },
+        "vercel-ai-gateway-chat" | "vercel-ai-gateway-messages" => match resolved {
+            .Disabled => .Some(airs_thinking_off(.Auto)),
+            .Enabled => .Some(airs_thinking_adaptive()),
+            .Effort { value } => .Some(airs_reasoning_effort(value, .OpenAiEffort)),
+            .Budget { tokens } => .Some(airs_thinking_budget(tokens)),
+        },
+        _ => match resolved {
+            .Disabled => .Some(airs_reasoning_effort("none", .OpenAiEffort)),
+            .Effort { value } => .Some(airs_reasoning_effort(value, .OpenAiEffort)),
+            .Enabled | .Budget => .None,
+        },
+    }
+}
+
+/// Lowers a portable `requested` reasoning effort (`"none"`, `"minimal"`, `"low"`, `"medium"`,
+/// `"high"`, `"xhigh"`, `"max"`, or an unknown string passed through unclamped) into the target
+/// protocol's native options using `capabilities`, `protocol_id`, and `model_id`.
+/// Returns `.None` when nothing should be emitted.
+priv fn lower_reasoning(
+    requested: str,
+    capabilities: Option<ReasoningCapabilities>,
+    protocol_id: str,
+    model_id: str,
+) -> Option<LoweredReasoning> {
+    let .Some(resolved) = airs_resolve(requested, capabilities) else { return .None }
+    airs_to_native(resolved, protocol_id, model_id)
+}
+
+/// Merges `lowered_include` onto `model_include`, preserving `model_include` order and skipping
+/// entries already present (mirrors upstream `resolveRequestOptions` in `route/client.ts`).
+priv fn merge_reasoning_include(model_include: Vec<str>, lowered_include: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0u64..model_include.len() {
+        out.push(model_include[i].clone())
+    }
+    for i in 0u64..lowered_include.len() {
+        if !airs_contains_str(model_include, lowered_include[i]) {
+            out.push(lowered_include[i].clone())
+        }
+    }
+    out
+}

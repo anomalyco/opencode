@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -20,15 +19,17 @@ use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::anthropic_threads::{self, ThreadObserver};
 use crate::protocols::prepare::{
-    adds_tools, effort_update, fit_thinking_budget, parse_partial_json, reported_billing,
-    resolve_effort_updates, tools_update, wrap_system_update,
+    adds_tools, effort_update, resolve_effort_updates, tools_update, wrap_system_update,
 };
-use crate::protocols::shared::{can_finalize_tools, flatten_tools, json_number_f64, sum_tokens};
+use crate::protocols::shared::{
+    can_finalize_tools, fit_thinking_budget, flatten_tools, is_http_url, json_number_f64,
+    reported_billing, sum_tokens,
+};
+use crate::protocols::stream_driver::{JsonStreamMachine, drive_json_sse};
 use crate::schema::events::{
-    EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
-    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
-    ToolInputDeltaEvent, ToolInputEndEvent, ToolInputErrorEvent, ToolInputStartEvent,
-    ToolResultEvent, Usage,
+    EventStream, FinishEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent,
+    StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent, ToolInputDeltaEvent,
+    ToolInputEndEvent, ToolInputErrorEvent, ToolInputStartEvent, ToolResultEvent, Usage,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::{MediaAsset, MediaSource};
@@ -37,25 +38,25 @@ use crate::schema::messages::{
     ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{
-    CacheHint, CacheHintKind, ExplicitCacheCapability, NativeMetadata, NativeOptions,
-    TimeoutConfig, ToolUpdateKind, deep_merge_json, is_valid_cache_ttl,
+    CacheHint, CacheHintKind, ExplicitCacheCapability, NativeMap, NativeMetadata, TimeoutOptions,
+    ToolUpdateKind, deep_merge_json, is_valid_cache_ttl,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{
     ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue,
 };
-use crate::transport::sse::{SseOptions, SseStream};
+use crate::transport::sse::SseOptions;
 use crate::transport::{BoxFuture, ExecutedResponse, RequestExecutor};
 
 pub const ADAPTER: &str = "anthropic-messages";
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com/v1";
 pub const PATH: &str = "/messages";
 pub const DEFAULT_MAX_TOKENS: u64 = 32_000;
-const MIN_THINKING_BUDGET: u64 = 1_024;
-const DEFAULT_EFFORT: &str = "high";
+const MIN_THINKING_BUDGET: i64 = 1_024;
 const ANTHROPIC_BREAKPOINT_CAP: usize = 4;
 pub const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 pub const THINKING_TITLES_BETA: &str = "thinking-display-titles-2026-12-01";
+pub const THINKING_UPDATES_BETA: &str = "thinking-display-updates-2026-08-18";
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 const SSE_EVENTS: &[&str] = &[
@@ -82,15 +83,30 @@ const TOOL_UPDATE_KINDS: &[ToolUpdateKind] = &[
 
 /// Thinking block binding.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ThinkingBlockBinding {
     /// Prefix mismatch behavior.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefix_mismatch_behavior: Option<String>,
 }
 
+impl ThinkingBlockBinding {
+    /// Create a new `ThinkingBlockBinding`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set prefix mismatch behavior.
+    pub fn prefix_mismatch_behavior(mut self, prefix_mismatch_behavior: impl Into<String>) -> Self {
+        self.prefix_mismatch_behavior = Some(prefix_mismatch_behavior.into());
+        self
+    }
+}
+
 /// Anthropic thinking.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum AnthropicThinking {
     /// Enabled variant.
     Enabled {
@@ -186,6 +202,7 @@ impl AnthropicThinking {
 
 /// JSON output format.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct JsonOutputFormat {
     /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
@@ -206,6 +223,7 @@ impl JsonOutputFormat {
 
 /// Output config.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OutputConfig {
     /// Requested reasoning effort level.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -215,17 +233,51 @@ pub struct OutputConfig {
     pub format: Option<JsonOutputFormat>,
 }
 
+impl OutputConfig {
+    /// Create a new `OutputConfig`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set effort.
+    pub fn effort(mut self, effort: impl Into<String>) -> Self {
+        self.effort = Some(effort.into());
+        self
+    }
+
+    /// Set format.
+    pub fn format(mut self, format: JsonOutputFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+}
+
 /// Anthropic metadata.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AnthropicMetadata {
     /// User ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
 }
 
+impl AnthropicMetadata {
+    /// Create a new `AnthropicMetadata`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set user id.
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+}
+
 /// Anthropic container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum AnthropicContainer {
     /// ID variant.
     Id(String),
@@ -242,6 +294,7 @@ pub enum AnthropicContainer {
 
 /// Context management trigger.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ContextManagementTrigger {
     /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
@@ -262,6 +315,7 @@ impl ContextManagementTrigger {
 
 /// Context management edit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ContextManagementEdit {
     /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
@@ -290,17 +344,52 @@ impl ContextManagementEdit {
             instructions: None,
         }
     }
+
+    /// Set the trigger threshold.
+    pub fn trigger(mut self, trigger: ContextManagementTrigger) -> Self {
+        self.trigger = Some(trigger);
+        self
+    }
+
+    /// Set whether to pause after compaction.
+    pub fn pause_after_compaction(mut self, pause_after_compaction: bool) -> Self {
+        self.pause_after_compaction = Some(pause_after_compaction);
+        self
+    }
+
+    /// Set compaction instructions.
+    pub fn instructions(mut self, instructions: impl Into<String>) -> Self {
+        self.instructions = Some(instructions.into());
+        self
+    }
 }
 
 /// Context management.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ContextManagement {
     /// Edits.
     pub edits: Vec<ContextManagementEdit>,
 }
 
+impl ContextManagement {
+    /// Create a new `ContextManagement` with the given edits.
+    pub fn new(edits: impl IntoIterator<Item = ContextManagementEdit>) -> Self {
+        Self {
+            edits: edits.into_iter().collect(),
+        }
+    }
+
+    /// Append a context management edit.
+    pub fn edit(mut self, edit: ContextManagementEdit) -> Self {
+        self.edits.push(edit);
+        self
+    }
+}
+
 /// Anthropic cache control.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AnthropicCacheControl {
     /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
@@ -432,7 +521,7 @@ impl AnthropicOptions {
     }
 }
 
-impl From<AnthropicOptions> for NativeOptions {
+impl From<AnthropicOptions> for NativeMap {
     fn from(options: AnthropicOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -520,15 +609,44 @@ fn parse_claude_version_at(rest: &str) -> Option<ClaudeVersion> {
     })
 }
 
-pub fn supports_thinking_block_binding(request: &Request) -> bool {
-    if let Some(override_val) = request.model.capabilities().reasoning_block_binding {
+pub fn supports_thinking_block_binding(request: &TextRequest) -> bool {
+    if let Some(override_val) = request
+        .model
+        .capabilities()
+        .effective_reasoning_block_binding()
+    {
         return override_val;
     }
     claude_version(request.model.id())
         .is_some_and(|v| v.major > 5 || (v.major == 5 && v.minor >= 1))
 }
 
-fn supports_native_system_updates(request: &Request) -> bool {
+// Anthropic rejects `effort: null` on mid-conversation resets, so resolve the model's actual default.
+fn default_claude_effort(request: &TextRequest) -> &str {
+    if let Some(effort) = request
+        .model
+        .capabilities()
+        .reasoning
+        .as_ref()
+        .and_then(|r| r.default.as_ref())
+        .filter(|d| d.kind.as_deref() == Some("effort"))
+        .and_then(|d| d.value.as_ref())
+        .and_then(Value::as_str)
+    {
+        return effort;
+    }
+    let Some(v) = claude_version(request.model.id()) else {
+        return "high";
+    };
+    let is_medium = match v.family.as_str() {
+        "opus" | "haiku" => (v.major, v.minor) >= (5, 5),
+        "sonnet" => (v.major, v.minor) >= (5, 6),
+        _ => false,
+    };
+    if is_medium { "medium" } else { "high" }
+}
+
+fn supports_native_system_updates(request: &TextRequest) -> bool {
     if let Some(override_val) = request.model.capabilities().system_updates {
         return override_val;
     }
@@ -563,11 +681,26 @@ pub fn api() -> Api {
 }
 
 /// Plain HTTP/SSE Messages API without Anthropic-only beta headers or message threads,
-/// used by compatible hosts (Moonshot, MiniMax).
-#[cfg(any(feature = "minimax", feature = "moonshot"))]
+/// used by compatible hosts (Moonshot, MiniMax, Vercel AI Gateway).
+#[cfg(any(
+    feature = "alibaba",
+    feature = "meta",
+    feature = "minimax",
+    feature = "moonshot",
+    feature = "vercel-ai-gateway",
+    feature = "zai-coding-plan"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VersionHeader {
+    #[cfg_attr(
+        not(any(feature = "alibaba", feature = "minimax", feature = "zai-coding-plan")),
+        allow(dead_code)
+    )]
     Send,
+    #[cfg_attr(
+        not(any(feature = "meta", feature = "moonshot", feature = "vercel-ai-gateway")),
+        allow(dead_code)
+    )]
     Omit,
 }
 
@@ -582,12 +715,26 @@ pub(crate) fn api_plain(version_header: VersionHeader) -> Api {
     })
 }
 
-#[cfg(any(feature = "minimax", feature = "moonshot"))]
-struct PlainAnthropicMessagesProtocol {
-    version_header: VersionHeader,
+#[cfg(any(
+    feature = "alibaba",
+    feature = "meta",
+    feature = "minimax",
+    feature = "moonshot",
+    feature = "vercel-ai-gateway",
+    feature = "zai-coding-plan"
+))]
+pub(crate) struct PlainAnthropicMessagesProtocol {
+    pub(crate) version_header: VersionHeader,
 }
 
-#[cfg(any(feature = "minimax", feature = "moonshot"))]
+#[cfg(any(
+    feature = "alibaba",
+    feature = "meta",
+    feature = "minimax",
+    feature = "moonshot",
+    feature = "vercel-ai-gateway",
+    feature = "zai-coding-plan"
+))]
 impl LanguageProtocol for PlainAnthropicMessagesProtocol {
     fn id(&self) -> &'static str {
         ADAPTER
@@ -604,7 +751,7 @@ impl LanguageProtocol for PlainAnthropicMessagesProtocol {
         }
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         AnthropicMessagesProtocol.supports_effort_updates(request)
     }
 
@@ -612,26 +759,26 @@ impl LanguageProtocol for PlainAnthropicMessagesProtocol {
         AnthropicMessagesProtocol.tool_update_kinds()
     }
 
-    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
+    fn tool_update_placeable(&self, request: &TextRequest, index: usize) -> bool {
         AnthropicMessagesProtocol.tool_update_placeable(request, index)
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_anthropic_request(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         decode_anthropic_stream(request, response, None)
     }
 }
 
 #[cfg(any(feature = "alibaba", feature = "meta", feature = "zai-coding-plan"))]
-pub(crate) fn encode_request(request: &Request) -> Result<Map<String, Value>> {
+pub(crate) fn encode_request(request: &TextRequest) -> Result<Map<String, Value>> {
     encode_anthropic_request(request)
 }
 
 #[cfg(any(feature = "alibaba", feature = "meta", feature = "zai-coding-plan"))]
-pub(crate) fn decode_stream(request: &Request, response: ExecutedResponse) -> EventStream {
+pub(crate) fn decode_stream(request: &TextRequest, response: ExecutedResponse) -> EventStream {
     decode_anthropic_stream(request, response, None)
 }
 
@@ -644,7 +791,7 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         PATH
     }
 
-    fn path_for(&self, request: &Request) -> Cow<'static, str> {
+    fn path_for(&self, request: &TextRequest) -> Cow<'static, str> {
         if request.model.provider() == "anthropic" {
             Cow::Borrowed("/messages?beta=true")
         } else {
@@ -658,7 +805,7 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
 
     fn extra_headers(
         &self,
-        _request: &Request,
+        _request: &TextRequest,
         body: &Map<String, Value>,
         existing_headers: &BTreeMap<String, String>,
     ) -> BTreeMap<String, String> {
@@ -685,11 +832,11 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         out
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
-        if is_thinking_off_value(request.native.get("thinking")) {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
+        if is_thinking_off_value(request.native_raw.get("thinking")) {
             return false;
         }
-        if let Some(override_val) = request.model.capabilities().reasoning_updates {
+        if let Some(override_val) = request.model.capabilities().effective_reasoning_updates() {
             return override_val;
         }
         let Some(v) = claude_version(request.model.id()) else {
@@ -705,7 +852,7 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         TOOL_UPDATE_KINDS
     }
 
-    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
+    fn tool_update_placeable(&self, request: &TextRequest, index: usize) -> bool {
         if !supports_native_system_updates(request) {
             return false;
         }
@@ -714,35 +861,42 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
             .iter()
             .enumerate()
             .skip(index + 1)
-            .find_map(|(i, m)| matches!(m, Message::Assistant(_)).then_some(i))
+            .find_map(|(i, m)| {
+                (matches!(m, Message::Assistant(_)) && emits_message(request, m)).then_some(i)
+            })
             .unwrap_or(request.messages.len());
         let last_non_system = request.messages[..end]
             .iter()
             .rev()
-            .find(|m| !matches!(m, Message::System(_)));
+            .find(|m| emits_message(request, m));
         matches!(last_non_system, Some(Message::User(_) | Message::Tool(_)))
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_anthropic_request(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         decode_anthropic_stream(request, response, None)
     }
 
     fn execute_stream<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
         Box::pin(async move {
             let (response, observer) =
                 anthropic_threads::execute(request, compiled, executor, timeouts, options).await?;
-            Ok(decode_anthropic_stream(request, response, observer))
+            let http_ctx = response.http_context();
+            Ok(crate::api::guard_http_stream(
+                request,
+                decode_anthropic_stream(request, response, observer),
+                http_ctx,
+            ))
         })
     }
 }
@@ -824,8 +978,10 @@ fn required_beta_headers(body: &Map<String, Value>) -> Vec<&'static str> {
             if thinking.get("block_binding").is_some_and(|v| !v.is_null()) {
                 betas.push(THINKING_BINDING_BETA);
             }
-            if thinking.get("display").and_then(Value::as_str) == Some("titles") {
-                betas.push(THINKING_TITLES_BETA);
+            match thinking.get("display").and_then(Value::as_str) {
+                Some("titles") => betas.push(THINKING_TITLES_BETA),
+                Some("updates") => betas.push(THINKING_UPDATES_BETA),
+                _ => {}
             }
         }
     }
@@ -851,7 +1007,7 @@ struct DecodedOptions {
     output_config_format: Option<Value>,
 }
 
-fn decode_native_options(native: &NativeOptions) -> Result<DecodedOptions> {
+fn decode_native_options(native: &NativeMap) -> Result<DecodedOptions> {
     let context_management = match native.get("contextManagement") {
         None | Some(Value::Null) => None,
         Some(v) => Some(decode_context_management(v)?),
@@ -1202,15 +1358,21 @@ impl Breakpoints {
     }
 }
 
-fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
-    let options = decode_native_options(&request.native)?;
+fn encode_anthropic_request(request: &TextRequest) -> Result<Map<String, Value>> {
+    let options = decode_native_options(&request.native_raw)?;
     let requested_effort = options
         .effort
         .as_deref()
         .or(options.output_config_effort.as_deref());
     let (resolved_messages, effective_effort) = resolve_effort_updates(request, requested_effort);
 
-    let mut breakpoints = Breakpoints::new(ANTHROPIC_BREAKPOINT_CAP);
+    // Top-level cache_control counts against the same 4-breakpoint limit.
+    let inline_breakpoint_cap = if options.cache_control.is_some() {
+        ANTHROPIC_BREAKPOINT_CAP - 1
+    } else {
+        ANTHROPIC_BREAKPOINT_CAP
+    };
+    let mut breakpoints = Breakpoints::new(inline_breakpoint_cap);
 
     let definitions = flatten_tools(&request.tools);
     let tools: Option<Vec<Value>> = if definitions.is_empty() {
@@ -1264,8 +1426,13 @@ fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
             display,
             block_binding,
         } => AnthropicThinking::Enabled {
-            budget_tokens: budget_tokens
-                .map(|b| fit_thinking_budget(b, Some(max_tokens), MIN_THINKING_BUDGET)),
+            budget_tokens: budget_tokens.map(|b| {
+                fit_thinking_budget(
+                    i64::try_from(b).unwrap_or(i64::MAX),
+                    Some(max_tokens),
+                    MIN_THINKING_BUDGET,
+                ) as u64
+            }),
             display,
             block_binding,
         },
@@ -1377,7 +1544,7 @@ fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
 }
 
 fn apply_thinking_binding_default(
-    request: &Request,
+    request: &TextRequest,
     thinking: Option<AnthropicThinking>,
 ) -> Option<AnthropicThinking> {
     if thinking.as_ref().is_some_and(AnthropicThinking::is_off) {
@@ -1532,6 +1699,7 @@ fn lower_server_tool_result(part: &ToolResultPart, metadata_key: &str) -> Result
         .as_ref()
         .and_then(|m| m.get(metadata_key))
         .and_then(|m| m.get("result"))
+        .filter(|v| !v.is_null())
         .cloned()
         .unwrap_or_else(|| match &part.result {
             ToolResultValue::Json { value } => value.clone(),
@@ -1559,7 +1727,7 @@ fn tool_result_text(part: &ToolResultPart) -> String {
     }
 }
 
-fn lower_tool_result_content(part: &ToolResultPart, request: &Request) -> Result<Value> {
+fn lower_tool_result_content(part: &ToolResultPart, request: &TextRequest) -> Result<Value> {
     let ToolResultValue::Content { value } = &part.result else {
         return Ok(Value::String(tool_result_text(part)));
     };
@@ -1588,24 +1756,9 @@ fn lower_tool_result_content(part: &ToolResultPart, request: &Request) -> Result
 }
 
 fn tool_file_to_media(uri: Option<&str>, data: Option<&str>, mime: &str) -> Result<MediaAsset> {
-    if let Some(u) = uri {
-        if let Some(mut parsed) = MediaAsset::parse_data_url(u) {
-            parsed.media_type = mime.to_owned();
-            return Ok(parsed);
-        }
-        return Ok(MediaAsset::from_url(u).media_type(mime));
-    }
-    if let Some(b64) = data {
-        return Ok(MediaAsset::from_base64(b64, mime));
-    }
-    Err(AiError::invalid_request(
-        "Tool result file item must specify either `uri` or `data`",
-    ))
-}
-
-fn is_http_url(value: &str) -> bool {
-    let lower = value.trim().to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
+    MediaAsset::from_tool_file(uri, data, mime).ok_or_else(|| {
+        AiError::invalid_request("Tool result file item must specify either `uri` or `data`")
+    })
 }
 
 struct MediaOptions {
@@ -1673,7 +1826,7 @@ fn decode_media_options(raw: Option<&Map<String, Value>>) -> Result<MediaOptions
 
 fn lower_media(
     part: &MediaPart,
-    request: &Request,
+    request: &TextRequest,
     breakpoints: Option<&mut Breakpoints>,
 ) -> Result<Value> {
     let mime = part.media.media_type.to_ascii_lowercase();
@@ -1733,7 +1886,11 @@ fn lower_media(
         if let Some(cc) = &cache_ctrl {
             obj.insert("cache_control".into(), cc.clone());
         }
-        if let Some(title) = options.title.as_deref().or(part.filename.as_deref()) {
+        if let Some(title) = options
+            .title
+            .as_deref()
+            .or_else(|| part.filename.as_deref().filter(|s| !s.is_empty()))
+        {
             obj.insert("title".into(), Value::String(title.to_owned()));
         }
         if let Some(ctx) = &options.context {
@@ -1745,7 +1902,7 @@ fn lower_media(
         Value::Object(obj)
     };
 
-    if let Some(file_id) = &options.file_id {
+    if let Some(file_id) = options.file_id.as_deref().filter(|s| !s.is_empty()) {
         let source = json!({ "type": "file", "file_id": file_id });
         return Ok(if mime.starts_with("image/") {
             build_image(source)
@@ -1802,12 +1959,12 @@ fn lower_media(
 
     Ok(build_image(json!({
         "type": "base64",
-        "media_type": part.media.media_type,
+        "media_type": mime,
         "data": b64,
     })))
 }
 
-fn require_thinking_signature(request: &Request, signature: Option<&str>) -> bool {
+fn require_thinking_signature(request: &TextRequest, signature: Option<&str>) -> bool {
     if let Some(explicit) = request.model.compatibility().require_signature {
         return explicit;
     }
@@ -1989,8 +2146,41 @@ fn redacted_data_from_metadata<'a>(
     metadata?.get(key)?.get("redactedData")?.as_str()
 }
 
+fn emits_message(request: &TextRequest, message: &Message) -> bool {
+    match message {
+        Message::System(_) => false,
+        Message::User(user) => user.content.iter().any(|part| match part {
+            UserContentPart::Text(t) => !t.text.trim().is_empty(),
+            UserContentPart::Media(_) => true,
+        }),
+        Message::Tool(tool) => !tool.content.is_empty(),
+        Message::Assistant(assistant) => {
+            let metadata_key = request.model.metadata_key();
+            assistant.content.iter().any(|part| match part {
+                AssistantContentPart::Text(t) => !t.text.trim().is_empty(),
+                AssistantContentPart::Reasoning(r) => {
+                    let signature = r
+                        .encrypted
+                        .as_deref()
+                        .or_else(|| signature_from_metadata(r.native.as_ref(), metadata_key));
+                    if signature.is_none()
+                        && redacted_data_from_metadata(r.native.as_ref(), metadata_key).is_some()
+                    {
+                        return true;
+                    }
+                    if signature.is_some_and(|sig| !sig.trim().is_empty()) {
+                        return true;
+                    }
+                    !r.text.trim().is_empty() && !require_thinking_signature(request, signature)
+                }
+                _ => true,
+            })
+        }
+    }
+}
+
 fn lower_messages(
-    request: &Request,
+    request: &TextRequest,
     input_messages: &[Message],
     breakpoints: &mut Breakpoints,
 ) -> Result<Vec<Value>> {
@@ -2008,7 +2198,7 @@ fn lower_messages(
                         .effort
                         .as_ref()
                         .map(|e| e.as_str())
-                        .unwrap_or(DEFAULT_EFFORT);
+                        .unwrap_or_else(|| default_claude_effort(request));
                     messages.push(json!({
                         "role": "system",
                         "content": [],
@@ -2227,12 +2417,6 @@ fn lower_messages(
 // Streaming SSE Parser State Machine
 // =============================================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DecodePhase {
-    Reading,
-    Done,
-}
-
 fn deserialize_non_null_cow<'de, D>(
     deserializer: D,
 ) -> std::result::Result<Option<Cow<'de, str>>, D::Error>
@@ -2360,12 +2544,53 @@ struct WireAnthropicEvent<'a> {
     error: Option<WireStreamError<'a>>,
 }
 
+struct AnthropicStreamMachine {
+    state: ParserState,
+    observer: Option<ThreadObserver>,
+}
+
+impl JsonStreamMachine for AnthropicStreamMachine {
+    fn try_step_str(
+        &mut self,
+        raw_str: &str,
+        out: &mut VecDeque<StreamEvent>,
+    ) -> Option<Result<()>> {
+        if self.observer.is_some() {
+            return None;
+        }
+        Some(
+            self.state
+                .step_str(raw_str)
+                .map(|events| out.extend(events)),
+        )
+    }
+
+    fn step_json(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
+        if let Some(obs) = self.observer.as_mut() {
+            obs.observe(raw);
+        }
+        self.state.step_value(raw, raw_str)
+    }
+
+    fn invalid_json(&self, raw_str: String, _err: serde_json::Error) -> AiError {
+        self.state.invalid_event_raw(&raw_str)
+    }
+
+    fn finish(&mut self) -> Result<Vec<StreamEvent>> {
+        if self.state.saw_message_stop
+            && let Some(obs) = self.observer.as_ref()
+        {
+            obs.complete();
+        }
+        Ok(Vec::new())
+    }
+}
+
 fn decode_anthropic_stream(
-    request: &Request,
+    request: &TextRequest,
     response: ExecutedResponse,
     observer: Option<ThreadObserver>,
 ) -> EventStream {
-    let include_raw = request.include_raw;
     let http_ctx = HttpContext {
         url: response.url,
         status: response.status,
@@ -2376,83 +2601,15 @@ fn decode_anthropic_stream(
         request.model.metadata_key().to_owned(),
         http_ctx,
     );
-    let sse = SseStream::new(
+    drive_json_sse(
         response.body,
         SseOptions {
             include_done: false,
             allowed_events: Some(SSE_EVENTS.to_vec()),
         },
-    );
-
-    let stream = futures_util::stream::unfold(
-        (
-            sse,
-            state,
-            observer,
-            VecDeque::<StreamEvent>::new(),
-            DecodePhase::Reading,
-            include_raw,
-        ),
-        |(mut sse, mut state, mut observer, mut pending, mut phase, include_raw)| async move {
-            loop {
-                if let Some(ev) = pending.pop_front() {
-                    return Some((Ok(ev), (sse, state, observer, pending, phase, include_raw)));
-                }
-                if phase == DecodePhase::Done {
-                    return None;
-                }
-                match sse.next().await {
-                    Some(Ok(frame)) => {
-                        let step_result = if include_raw || observer.is_some() {
-                            match serde_json::from_str::<Value>(&frame.data) {
-                                Ok(raw_json) => {
-                                    if let Some(obs) = observer.as_mut() {
-                                        obs.observe(&raw_json);
-                                    }
-                                    if include_raw {
-                                        pending.push_back(StreamEvent::Raw(RawEvent {
-                                            data: raw_json.clone(),
-                                        }));
-                                    }
-                                    state.step_value(&raw_json, &frame.data)
-                                }
-                                Err(_) => Err(state.invalid_event_raw(&frame.data)),
-                            }
-                        } else {
-                            state.step_str(&frame.data)
-                        };
-                        match step_result {
-                            Ok(events) => pending.extend(events),
-                            Err(err) => {
-                                phase = DecodePhase::Done;
-                                return Some((
-                                    Err(err),
-                                    (sse, state, observer, pending, phase, include_raw),
-                                ));
-                            }
-                        }
-                    }
-                    Some(Err(err)) => {
-                        phase = DecodePhase::Done;
-                        return Some((
-                            Err(err),
-                            (sse, state, observer, pending, phase, include_raw),
-                        ));
-                    }
-                    None => {
-                        if state.saw_message_stop
-                            && let Some(obs) = observer.as_ref()
-                        {
-                            obs.complete();
-                        }
-                        return None;
-                    }
-                }
-            }
-        },
-    );
-
-    EventStream::new(stream)
+        AnthropicStreamMachine { state, observer },
+        request.include_raw,
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -2938,13 +3095,11 @@ impl ParserState {
                     && let Some(OpenBlock::Tool(tool)) = self.blocks.get_mut(&idx)
                 {
                     tool.input.push_str(&partial);
-                    let parsed = parse_partial_json(&tool.input);
                     events.push(StreamEvent::ToolInputDelta(ToolInputDeltaEvent {
                         id: tool.id.clone(),
                         name: tool.name.clone(),
                         namespace: None,
                         text: partial.into_owned(),
-                        input: Some(parsed),
                     }));
                 }
             }
@@ -3554,7 +3709,13 @@ fn map_usage(value: &Value, metadata_key: &str, frame: Option<&Value>) -> Option
             .and_then(Value::as_object)
             .and_then(|d| d.get("thinking_tokens"))
             .and_then(Value::as_u64)
-    }));
+    }))
+    .or_else(|| {
+        obj.get("output_tokens_details")
+            .and_then(Value::as_object)
+            .and_then(|d| d.get("thinking_tokens"))
+            .and_then(Value::as_u64)
+    });
 
     let context_tokens = iterations_arr
         .and_then(|arr| arr.last())
@@ -3575,13 +3736,22 @@ fn map_usage(value: &Value, metadata_key: &str, frame: Option<&Value>) -> Option
         });
 
     let total_tokens = sum_tokens(input_tokens, output_tokens);
-    let cost = reported_billing(value, frame);
+    let cost = match frame {
+        Some(frame) => reported_billing(obj, &[value, frame]),
+        None => reported_billing(obj, &[value]),
+    };
     let web_searches = sum_opt_slice(items.iter().map(|it| {
         it.get("server_tool_use")
             .and_then(Value::as_object)
             .and_then(|s| s.get("web_search_requests"))
             .and_then(Value::as_u64)
-    }));
+    }))
+    .or_else(|| {
+        obj.get("server_tool_use")
+            .and_then(Value::as_object)
+            .and_then(|s| s.get("web_search_requests"))
+            .and_then(Value::as_u64)
+    });
 
     let mut native = NativeMetadata::new();
     native.insert(metadata_key.to_owned(), obj.clone());
@@ -3701,5 +3871,96 @@ mod tests {
             })
         );
         assert_eq!(claude_version("gpt-5"), None);
+    }
+
+    fn test_request() -> TextRequest {
+        let model = crate::provider::Provider::builder("anthropic")
+            .base_url("https://api.anthropic.com/v1")
+            .api(api())
+            .build_builtin()
+            .try_model("claude-sonnet-4-6")
+            .unwrap();
+        TextRequest::prompt(model, "hi")
+    }
+
+    #[test]
+    fn tool_file_to_media_treats_bare_base64_uri_as_inline() {
+        let req = test_request();
+        let img = tool_file_to_media(Some("AQID"), None, "image/png").unwrap();
+        let img_block = lower_media(&MediaPart::new(img), &req, None).unwrap();
+        assert_eq!(
+            img_block["source"],
+            json!({ "type": "base64", "media_type": "image/png", "data": "AQID" })
+        );
+
+        let vid = tool_file_to_media(Some("AQID"), None, "video/mp4").unwrap();
+        let vid_block = lower_media(&MediaPart::new(vid), &req, None).unwrap();
+        assert_eq!(
+            vid_block["source"],
+            json!({ "type": "base64", "media_type": "video/mp4", "data": "AQID" })
+        );
+
+        let url = tool_file_to_media(Some("https://example.com/a.png"), None, "image/png").unwrap();
+        assert!(matches!(url.source, MediaSource::Url { .. }));
+    }
+
+    #[test]
+    fn lower_media_lowercases_inline_image_media_type() {
+        let req = test_request();
+        let part = MediaPart::new(MediaAsset::from_base64("AQID", "image/PNG"));
+        let block = lower_media(&part, &req, None).unwrap();
+        assert_eq!(
+            block["source"],
+            json!({ "type": "base64", "media_type": "image/png", "data": "AQID" })
+        );
+    }
+
+    #[test]
+    fn lower_server_tool_result_falls_back_when_native_result_is_null() {
+        let mut inner = Map::new();
+        inner.insert("result".into(), Value::Null);
+        let mut native = NativeMetadata::new();
+        native.insert("anthropic".into(), inner);
+        let part = ToolResultPart::new(
+            "srvtoolu_1",
+            "web_search",
+            ToolResultValue::Json {
+                value: json!([{ "type": "web_search_result", "url": "https://example.com" }]),
+            },
+        )
+        .provider_executed(true)
+        .native(native);
+        let block = lower_server_tool_result(&part, "anthropic").unwrap();
+        assert_eq!(
+            block["content"],
+            json!([{ "type": "web_search_result", "url": "https://example.com" }])
+        );
+    }
+
+    #[test]
+    fn lower_media_ignores_empty_filename_and_file_id() {
+        let req = test_request();
+        let mut inner = Map::new();
+        inner.insert("file_id".into(), Value::String(String::new()));
+        let mut native = NativeMetadata::new();
+        native.insert("anthropic".into(), inner);
+
+        let mut part = MediaPart::new(MediaAsset::from_base64("JVBERi0=", "application/pdf"));
+        part.filename = Some(String::new());
+        part.native = Some(native);
+        let block = lower_media(&part, &req, None).unwrap();
+        assert_eq!(block.get("title"), None);
+        assert_eq!(
+            block["source"],
+            json!({ "type": "base64", "media_type": "application/pdf", "data": "JVBERi0=" })
+        );
+
+        let mut titled = Map::new();
+        titled.insert("title".into(), Value::String(String::new()));
+        let mut titled_native = NativeMetadata::new();
+        titled_native.insert("anthropic".into(), titled);
+        part.native = Some(titled_native);
+        let block = lower_media(&part, &req, None).unwrap();
+        assert_eq!(block.get("title"), Some(&json!("")));
     }
 }

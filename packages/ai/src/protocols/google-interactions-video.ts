@@ -1,9 +1,10 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import type { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
-import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { VideoResponse, type VideoRequest } from "../video.js"
 import { GoogleInteractions } from "./google-interactions.js"
 import { InteractionsJob } from "./utils/interactions-job.js"
 
@@ -39,7 +40,7 @@ export type GoogleVideoOptions = {
   }
 } & Record<string, unknown>
 
-export type Request = VideoRequest<VideoModel<GoogleVideoOptions>>
+export type Request = VideoRequest<Model<"video", GoogleVideoOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Token and response schemas

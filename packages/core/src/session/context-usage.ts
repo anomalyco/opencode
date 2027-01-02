@@ -8,7 +8,7 @@ import { Provider } from "@opencode/schema/provider"
 import type { SessionContextUsage as SCU } from "@opencode/schema/session-context-usage"
 import { Global } from "@opencode/util/global"
 import { isRecord } from "@opencode/util/record"
-import { and, asc, desc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
 import { CodeModeCatalog } from "../codemode/catalog.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
@@ -36,7 +36,6 @@ import { SessionContext } from "./context.js"
 import { SessionErrors } from "./error.js"
 import { SessionHistory } from "./history.js"
 import { SessionMessage } from "./message.js"
-import { SessionRecentText } from "./recent-text.js"
 import { toLLMMessages } from "./runner/to-llm-message.js"
 import type { SessionSchema } from "./schema.js"
 import type { BlobStore } from "../blob-store.js"
@@ -103,9 +102,6 @@ const safeJson = (v: unknown) => {
 }
 const isFileEntry = (v: unknown): v is { path: string; content: string } =>
   isRecord(v) && typeof v.path === "string" && typeof v.content === "string"
-const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
-// Matches `isMediaAttachment` in `./runner/to-llm-message.ts` so skipped images (e.g. image/bmp) don't shift file indices.
-const isMediaMime = (mime: string) => IMAGE_MIMES.has(mime) || mime === "application/pdf" || Mime.audioVideo.has(mime)
 const isNative = (m: SessionMessage.MediaInfo) => m.type === "compaction" && SessionHistory.isNativeCompaction(m)
 const toRole = (r: Message["role"]): SCU.RawRole => (r === "system" || r === "assistant" || r === "tool" ? r : "user")
 const toolsLen = (tools: readonly SCU.PromptPart[]) =>
@@ -118,7 +114,7 @@ const toModelRef = (v: { id: string; providerID: string; variant?: string }): Mo
 const stubFile = (file: Attachment): FileAttachment => {
   if (!("uri" in file)) return file
   const { uri, bytes: _b, width: _w, height: _h, ...rest } = file
-  return { ...rest, data: isMediaMime(file.mime) ? uri : "" }
+  return { ...rest, data: Mime.isMedia(file.mime) ? uri : "" }
 }
 const stubMsg = (msg: SessionMessage.MediaInfo): SessionMessage.Info => {
   if (msg.type !== "user") return msg
@@ -158,11 +154,11 @@ const resolvePrompt = Effect.fnUntraced(function* (
 ): Effect.fn.Return<ResolvedPrompt> {
   const sc = Option.getOrUndefined(yield* Effect.serviceOption(SessionContext.Service))
   const loc = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
-  const mounted = Boolean(sc && loc && loc.directory === directory && loc.workspaceID === workspaceID)
+  const mounted = loc && loc.directory === directory && loc.workspaceID === workspaceID ? sc : undefined
   const catalog = Option.getOrUndefined(yield* Effect.serviceOption(Model.Service))
   const info = model && catalog ? yield* catalog.get(model.providerID, model.id) : undefined
   const modelName = info?.name ?? model?.id
-  const sel = mounted ? yield* sc!.select(sessionID).pipe(Effect.orElseSucceed(() => undefined)) : undefined
+  const sel = mounted ? yield* mounted.select(sessionID).pipe(Effect.orElseSucceed(() => undefined)) : undefined
 
   let values = rawValues
   if (sel && Object.keys(values).length === 0) {
@@ -178,16 +174,11 @@ const resolvePrompt = Effect.fnUntraced(function* (
     }
   }
 
-  const toolNames = sel
-    ? sel.tools.definitions.map((t) => t.name)
-    : Object.hasOwn(values, "core/codemode")
-      ? ["execute"]
-      : []
-  const rawBase = sel?.agent.info.system ?? SessionSystemPrompt.make(toolNames)
+  const rawBase = sel?.agent.info.system ?? SessionSystemPrompt.BASE_PROMPT
   const baseText =
     sel?.agent.info.system || !model
       ? rawBase
-      : OptimizePlugin.apply(rawBase, { id: model.id, name: modelName, family: info?.family }, toolNames)
+      : OptimizePlugin.apply(rawBase, { id: model.id, name: modelName, family: info?.family })
   const baseSrc = sel?.agent.info.system
     ? `agent/${sel.agent.id}`
     : baseText !== rawBase
@@ -298,27 +289,10 @@ const hydrateRecentText = Effect.fnUntraced(function* (
 ) {
   const keepID = cmp.metadata?.keepID
   if (!isMessageID(keepID)) return cmp
-  const byS = eq(SessionMessageTable.session_id, sessionID)
-  const start = yield* db
-    .select({ seq: SessionMessageTable.seq })
-    .from(SessionMessageTable)
-    .where(and(byS, eq(SessionMessageTable.id, keepID)))
-    .get()
-    .pipe(Effect.orDie)
-  if (!start) return cmp
-  const where = and(byS, gte(SessionMessageTable.seq, start.seq), lt(SessionMessageTable.seq, firstSeq))
-  const rows = yield* db
-    .select()
-    .from(SessionMessageTable)
-    .where(where)
-    .orderBy(asc(SessionMessageTable.seq))
-    .all()
-    .pipe(Effect.orDie)
-  const kept = yield* SessionHistory.decodeMessageRowsWithRefs(db, rows)
-  const recent = kept
-    .map((m) => SessionRecentText.messageToText(stubMsg(m)))
-    .filter(Boolean)
-    .join("\n\n")
+  const recent = yield* SessionHistory.recentText(db, sessionID, keepID, firstSeq, (db, rows) =>
+    SessionHistory.decodeMessageRowsWithRefs(db, rows).pipe(Effect.map((messages) => messages.map(stubMsg))),
+  )
+  if (recent === undefined) return cmp
   return { ...cmp, metadata: { ...cmp.metadata, recent } }
 })
 
@@ -378,7 +352,7 @@ function projectMessages(
       const skills = (m.skills ?? []).map((s, index) => ({ s, index })).filter((x) => x.s.text !== undefined)
       const seen = new Map<string, Set<string>>()
       const files = (m.files ?? []).flatMap((file, index) => {
-        if (isMediaMime(file.mime) && file.source.type === "inline" && file.mention?.text) {
+        if (Mime.isMedia(file.mime) && file.source.type === "inline" && file.mention?.text) {
           const meta = JSON.stringify([file.mime, file.name ?? null, file.description ?? null, file.mention.text])
           const payload = "uri" in file ? file.uri : file.data
           const set = seen.get(meta) ?? new Set<string>()
@@ -408,7 +382,7 @@ function projectMessages(
           const chars = p.text.length + (hit && "uri" in hit.file ? (hit.file.bytes ?? 0) : 0)
           put("files", hit?.file.name || "attachment", chars, estimateTokens(chars), msgRef(m.id, fileRefOpts(hit)))
         } else if (p.type === "text") {
-          const hit = pick((f) => isMediaMime(f.mime), false)
+          const hit = pick((f) => Mime.isMedia(f.mime), false)
           put(
             "files",
             hit?.file.name || snip(p.text) || "attachment",
@@ -417,7 +391,7 @@ function projectMessages(
             msgRef(m.id, fileRefOpts(hit)),
           )
         } else if (p.type === "media") {
-          const hit = pick((f) => isMediaMime(f.mime), true)
+          const hit = pick((f) => Mime.isMedia(f.mime), true)
           const f = hit?.file
           const mime = f?.mime ?? p.media.mediaType
           const isRef = f !== undefined && "uri" in f

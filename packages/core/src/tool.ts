@@ -25,7 +25,7 @@ export type {
   Result,
 } from "@opencode/schema/tool"
 
-import { ToolDefinition, type ToolCall } from "@opencode/ai/effect"
+import { ToolDefinition, type ToolCallEvent } from "@opencode/ai/effect"
 import { CodeMode } from "@opencode/codemode"
 import { RegistrationError, Tool } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
@@ -64,6 +64,8 @@ import {
   normalizeContent,
   settle,
   settleError,
+  toToolError,
+  encodeMetadata,
 } from "./tool/runtime.js"
 
 type RegisteredTool = Tool.Info & { readonly id: string }
@@ -100,11 +102,11 @@ export interface Policy {
 export interface SnapshotOptions {
   /** How this request runs Code Mode; plain Code Mode by default. */
   readonly mode?: CodeModeTool.Mode
-  /** The session's Location and file services, which full Code Mode's `path` and `Bun` globals act through. */
+  /** The session's Location and file services, which full Code Mode's `Bun` global acts through. */
   readonly services?: Context.Context<CodeModeTool.Services>
-  /** What `opencode://` fetch sends requests through; see the `opencode_api` flag. */
+  /** What `opencode://` fetch sends requests through; gated by the `opencode_api` permission. */
   readonly api?: Context.Context<CodeModeTool.Api>
-  /** What runs Code Mode's agent() and llm() with `mode.agents`. */
+  /** What runs Code Mode's agent() and agent.start() with `mode.agents`. */
   readonly agents?: CodeModeAgents.Interface
   readonly tools?: Policy
 }
@@ -164,7 +166,7 @@ export interface Snapshot {
     readonly sessionID: SessionSchema.ID
     readonly agent: Agent.ID
     readonly messageID: SessionMessage.ID
-    readonly call: ToolCall
+    readonly call: ToolCallEvent
     readonly progress?: (update: Tool.Metadata) => Effect.Effect<void>
     /** Completes when the user asks the call to stop; see `Tool.Context.cancel`. */
     readonly cancel?: Effect.Effect<void>
@@ -296,10 +298,13 @@ const layer = Layer.effect(
       }
       yield* hooks.trigger("tool", "execute.after", afterEvent)
       const afterContent = yield* normalizeImages(normalizeContent(afterEvent.result.content, afterEvent.result.output))
+      // Re-normalize metadata so an execute.after hook cannot reintroduce undefined or non-JSON values.
+      const afterMetadata =
+        afterEvent.result.metadata === undefined ? undefined : yield* encodeMetadata(afterEvent.result.metadata)
       return {
         ...(afterEvent.result.output === undefined ? {} : { output: afterEvent.result.output }),
         content: afterContent,
-        ...(afterEvent.result.metadata === undefined ? {} : { metadata: afterEvent.result.metadata }),
+        ...(afterMetadata === undefined ? {} : { metadata: afterMetadata }),
       }
     })
 
@@ -323,10 +328,7 @@ const layer = Layer.effect(
       // Only execute saves its run ID on the running part for a restarted server to wait on; any other durable call
       // runs the durable execute itself, which always cancels on failure.
       const runnable =
-        phases === undefined ||
-        tool.name !== "execute" ||
-        context.codemode === true ||
-        !flags.current().full_codemode.enabled
+        phases === undefined || tool.name !== "execute" || context.codemode === true
           ? tool
           : { ...tool, execute: (decoded: unknown, call: Tool.Context) => runDurable(phases, decoded, call) }
       const execution = yield* execute(runnable, input, { ...context, tool: calls(reachable, context) }).pipe(toResult)
@@ -644,7 +646,8 @@ const layer = Layer.effect(
           const codemode = !codeModeEnabled
             ? undefined
             : (() => {
-                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
+                const fetch = !PermissionPolicy.isActionDenied(policy, "webfetch")
+                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}${fetch ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
                 // Discovery is immutable for a registry revision and visible tool set. Keep executors
                 // fresh, but share the inventory, whose prepared runtime and much larger rendered catalog
                 // are cached by identity, and the execute tool's definition across steps.
@@ -672,6 +675,7 @@ const layer = Layer.effect(
                   db: database?.db,
                   repl,
                   offers: (id) => direct.has(id),
+                  fetch,
                 })
                 const entry = cached ?? {
                   inventory,
@@ -718,7 +722,7 @@ const layer = Layer.effect(
                 initial,
                 input.call.input,
                 initialCodemode ? { ...context, codemode: true } : context,
-              )
+              ).pipe(Effect.provideService(CodeModeTool.DirectOffers, (id) => direct.has(id)))
               const requested = input.definitions?.get(event.tool)
               // Preserve session context removal and alias resolution, now after the repair hook.
               if (!requested && input.definitions && (direct.has(event.tool) || codemode?.tool.name === event.tool))
@@ -754,13 +758,21 @@ const layer = Layer.effect(
                   )
                 const background = yield* CodeModeJob.Current
                 if (!background) return yield* run(context)
-                if (found) return yield* background(context, run)
+                if (found)
+                  return yield* background(
+                    context,
+                    run,
+                    // Repair strips `background` against shell's Code Mode schema, so read the original call input.
+                    found.id === "shell" && isRecord(input.call.input) && input.call.input.background === true
+                      ? { background: true }
+                      : undefined,
+                  )
                 // Decoded as the tool will and prepared before a job starts, so bad code fails on this call.
                 const call: Option.Option<CodeMode.Input & CodeModeJob.Options> = Schema.decodeUnknownOption(
                   codemode.tool.input,
                 )(event.input)
                 if (Option.isNone(call) || !CodeModeTool.prepare(call.value.code).ok) return yield* run(context)
-                return yield* background(context, run, mode.full ? call.value : undefined)
+                return yield* background(context, run, call.value)
               }
               const tool = direct.get(name)
               if (tool) return yield* executeTool(tool, name, event.input, context, reachable)
@@ -908,14 +920,42 @@ function commit(editor: Data, id: string, input: RegisteredTool) {
     })
     return
   }
-  editor.tools.set(id, tool)
+  editor.tools.set(id, { ...tool, execute: wrapExecute(tool.execute) })
   editor.definitions.set(id, registered.success)
+}
+
+const wrappedExecutes = new WeakSet<Tool.Execute>()
+
+// Built-ins fail with `@opencode/ai`'s standalone `ToolFailure`; convert it at registration so plugins wrapping a tool
+// via `editor.update` (or reading `editor.get`) always catch a real `Tool.Error` with its `error` and `metadata`.
+function wrapExecute(execute: Tool.Execute): Tool.Execute {
+  if (wrappedExecutes.has(execute)) return execute
+  const phases = Tool.durablePhases(execute)
+  const wrapped: Tool.Execute =
+    phases !== undefined
+      ? Tool.durable({
+          start: (input, context) => phases.start(input, context).pipe(Effect.mapError(toToolError)),
+          wait: (data, context) => phases.wait(data, context).pipe(Effect.mapError(toToolError)),
+          cancel: (data, context) => phases.cancel(data, context).pipe(Effect.mapError(toToolError)),
+        })
+      : Tool.isIdempotent(execute)
+        ? Tool.idempotent((input, context) => execute(input, context).pipe(Effect.mapError(toToolError)))
+        : function (this: unknown, input, context) {
+            return execute.call(this, input, context).pipe(Effect.mapError(toToolError))
+          }
+  wrappedExecutes.add(wrapped)
+  return wrapped
 }
 
 function* codeModeTools(registered: Data["tools"], paths: ReadonlyArray<string>) {
   for (const path of paths) {
     const tool = registered.get(path.replaceAll(".", "_"))
-    if (tool && defaultCodeMode(tool) && CodeModeTool.qualifiedName(tool) === path) yield [path, tool] as const
+    if (
+      tool &&
+      defaultCodeMode(tool) &&
+      (CodeModeTool.qualifiedName(tool) === path || CodeModeTool.legacyPaths.has(path))
+    )
+      yield [path, tool] as const
   }
 }
 

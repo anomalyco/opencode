@@ -673,3 +673,14 @@ impl Feature<App> for SessionMenuFeature {
             .after("session_menu.poll_rename");
     }
 }
+
+/// Whether a delete request for `(server, id)` has been committed and is still in flight.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_deleting(s: &App, server: &ServerKey, id: &str) -> bool {
+    s.kernel
+        .slots
+        .untracked(&DELETED_TABS)
+        .in_flight
+        .iter()
+        .any(|(srv, sid, _)| sid == id && crate::servers::runtime::same_peer_key(srv, server))
+}

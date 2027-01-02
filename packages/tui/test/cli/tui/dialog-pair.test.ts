@@ -1,0 +1,35 @@
+import { describe, expect, test } from "bun:test"
+import { buildPairView } from "../../../src/component/dialog-pair"
+
+describe("DialogPair.buildPairView", () => {
+  test("detects device pairing via id and uses reachable URLs in QR payload with loopback fallback", () => {
+    const code = "ABEiM0RVZneImaq7zN3u_w"
+    const loopback = buildPairView(
+      { urls: ["http://127.0.0.1:4096"] },
+      { id: "pair_1", code, expires_in: 300 },
+    )
+    expect(loopback.devices).toBe(true)
+    expect(loopback.code).toBe(code)
+    expect(loopback.links).toEqual([`http://127.0.0.1:4096/auth/connect/${code}`])
+    expect(loopback.qrPayload).toBe(JSON.stringify({ code, urls: ["http://127.0.0.1:4096"] }))
+
+    const mixed = buildPairView(
+      { urls: ["http://127.0.0.1:4096", "http://192.168.1.20:4096"] },
+      { id: "pair_2", code, expires_in: 300 },
+    )
+    expect(mixed.devices).toBe(true)
+    expect(mixed.qrPayload).toBe(JSON.stringify({ code, urls: ["http://192.168.1.20:4096"] }))
+  })
+
+  test("preserves legacy pairing view when id is absent (even for 22-char base64url codes)", () => {
+    const code = "ABEiM0RVZneImaq7zN3u_w"
+    const legacy = buildPairView(
+      { urls: ["http://127.0.0.1:4096"] },
+      { code, expires_in: 300 },
+    )
+    expect(legacy.devices).toBe(false)
+    expect(legacy.loopback).toBe(true)
+    expect(legacy.localhost).toBe(`http://localhost:4096/auth/connect/${code}`)
+    expect(legacy.qrPayload).toBe(`http://127.0.0.1:4096/auth/connect/${code}`)
+  })
+})

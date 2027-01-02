@@ -10,7 +10,7 @@ which fills the screen in TypeScript too, so a route lays out as TypeScript's do
 they leave out the footer's row, which differs by design, and the row under it (`crates/tui/tests/all/app.rs`,
 `footer_masked`). A few recordings that row does not fit run without it or allow the cells it moves (`fit`): the
 terminal, whose PTY gets the whole height and whose session leaves out its prompt's rows of the session column, a
-plugin's line under the home footer, and the fullscreen diff viewer. What those rows no longer compare in a session: the
+narrow home screen (under 44 columns, where TypeScript hides the home footer and its blank row too), a plugin's line under the home footer, and the fullscreen diff viewer. What those rows no longer compare in a session: the
 footer's hints, usage, live items, goal and its slot plugins. The model picker and slash list differ too:
 E16-model-picker and X03-automations-dialog.
 
@@ -131,10 +131,10 @@ E16-model-picker and X03-automations-dialog.
 
 ## Showing and hiding the sidebar is layout, not config
 
-- TypeScript: the sidebar toggle writes `session.sidebar` (`hide` or `auto`) to the user's config
-  (`packages/tui/src/component/session-frame.tsx:123`), and the palette calls it "Toggle sidebar"
+- TypeScript: when wide enough to dock, the sidebar toggle writes `session.sidebar` (`hide` or `auto`) to the user's
+  config (`packages/tui/src/component/session-frame.tsx:125`), and the palette calls it "Toggle sidebar"
   (`packages/tui/src/config/keybind.ts:96`).
-- Rust: the toggle, the handle and Escape on the overlay keep the same value in the TUI's `layout` storage
+- Rust: when wide enough to dock, the toggle and the handle keep the same value in the TUI's `layout` storage
   (below), which the sidebar reads before the config (`crates/tui/src/routes/session/sidebar.rs`, `setting`). The
   config is left as it is. A later change of `session.sidebar`, from the settings dialog or the file, clears that
   value, so the setting takes effect until the next toggle (`frame::follow_sidebar_setting`). The palette says "Show

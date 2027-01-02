@@ -1,17 +1,17 @@
 import { Cause, Context, Effect, Exit, Option, Result, Stream } from "effect"
 import { HttpBody, HttpClientRequest, HttpClientResponse } from "effect/http"
-import type { HttpMiddleware } from "./route/executor-service.js"
+import type { RequestExecutor } from "./route/executor.js"
 
 /**
  * Wraps a provider request with standard fetch types: change the `Request`, inspect or replace the `Response`, or answer
  * without calling `next`. Response bodies stream through unread, and `request.signal` aborts when the call does.
  */
-export type FetchMiddleware = (request: Request, next: (request: Request) => Promise<Response>) => Promise<Response>
+export type HttpMiddleware = (request: Request, next: (request: Request) => Promise<Response>) => Promise<Response>
 
 // Hands `middleware` a web `Request` that aborts with the call, and maps each `Request` it forwards and the `Response`
 // it returns back to the executor's types. Response bodies are converted as streams, never buffered.
 export const fromFetch =
-  (middleware: FetchMiddleware): HttpMiddleware =>
+  (middleware: HttpMiddleware): RequestExecutor.HttpMiddleware =>
   (request, handler) =>
     Effect.contextWith((context) => {
       const sent = new WeakMap<Response, HttpClientRequest.HttpClientRequest>()

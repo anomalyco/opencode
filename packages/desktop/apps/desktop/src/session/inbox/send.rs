@@ -336,7 +336,8 @@ impl App {
         if clear_draft {
             self.flush_pending_draft();
         }
-        // Commands take no path attachments or quotes; they wait in the composer for the next prompt.
+        // Commands take no quotes or selection context; they wait in the composer for the next prompt.
+        // Path attachments stay in `attach.paths` until `send_command` moves them into `PendingExec`.
         let mut refs = if command.is_none() { std::mem::take(&mut self.composer_ext.attach.paths) } else { Vec::new() };
         for r in &mut refs {
             r.mentions = wire
@@ -345,7 +346,7 @@ impl App {
                 .cloned()
                 .unwrap_or_default();
         }
-        let quotes = if command.is_none() { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
+        let mut quotes = if command.is_none() { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
         // A file comment attaches its lines (`request.ts:186-207`), before the file context.
         // Comments touching removed diff lines omit the file attachment on all targets (the
         // prompt text carries the path and side, and the working-tree file lacks removed lines
@@ -371,14 +372,24 @@ impl App {
         });
         let saved_context = if command.is_none() { self.composer_ext.attach.context.clone() } else { Vec::new() };
         let context: Vec<_> = if command.is_none() { commented.chain(crate::add_selection::take(self)).collect() } else { Vec::new() };
-        let text = match &command {
+        let mut text = match &command {
             Some((_, args)) => args.clone(),
             None => opencode_kit::quote::model_text(&attachments::path_lines(&wire.text, &refs), &quotes),
         };
+        let app_ctx = if command.is_none() && clear_draft { crate::surfaces::mcp_apps::take_for_prompt(self, &mut text, &mut quotes) } else { Default::default() };
         // Direct sends from a floating/inline comment field launch from that field; otherwise a
         // prompt of only composer quote chips leaves from its first chip, and any other from `"prompt"`.
         let from = origin.launch_from().map_or_else(|| self.composer_launch_from(&wire.display), str::to_owned);
         let (agent, model) = self.picked_choice();
+        let command_paths = if command.is_some() {
+            opencode_kit::prompt::path_attachment_inputs(
+                &directory,
+                &self.composer_ext.attach.paths,
+                &wire.attachment_mentions,
+            )
+        } else {
+            Vec::new()
+        };
         // The server's user message takes this id, so it replaces the local copy below.
         let prompt = Prompt {
             id: Some(opencode_kit::client::message_id()),
@@ -387,6 +398,7 @@ impl App {
                 .files
                 .into_iter()
                 .chain(context)
+                .chain(command_paths)
                 .chain(opencode_kit::prompt::attachment_inputs_with_mentions(
                     &self.composer_ext.attach.files,
                     &wire.attachment_mentions,
@@ -395,6 +407,7 @@ impl App {
             agents: wire.agents,
             skills: wire.skills,
             display_text: Some(wire.display.clone()),
+            catalog_mentions: wire.catalog_mentions,
             delivery: None,
             attachments: refs,
             command: command.map(|(name, _)| name),
@@ -402,14 +415,8 @@ impl App {
             agent,
             model,
         };
-        // The person's prompt goes out from this window, so its session's browser is this
-        // window's (`packages/gui-plugins/src/browser/model.ts` `ready`).
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Route::Session { id, .. } = (*self.route).clone() {
-            crate::surfaces::browser::rpc::person_came(self, &id);
-        }
         if prompt.command.is_some() {
-            // `send_command` moves `composer_ext.attach.files` into `PendingExec` on send so
+            // `send_command` moves `attach.files` and `attach.paths` into `PendingExec` on send so
             // they never leak into the next prompt and restore cleanly if the command fails.
             return self.send_command(prompt, alternate, tx);
         }
@@ -419,11 +426,12 @@ impl App {
             && (self.busy(&id) || self.steers_waiting(&id))
         {
             let local = prompt.id.clone().unwrap_or_default();
+            let was_busy = self.busy(&id);
             // Alt+Enter always queues first while busy (`#63109`); Enter does what Settings ›
             // Follow-up behavior says and ⌘⏎ the other; with no run to queue behind, both send
             // as a steer does.
-            let queue_first = mode == SubmitMode::QueueFirst && self.busy(&id);
-            let queue = queue_first || ((alternate != (self.settings.follow_up == crate::settings::FollowUp::Queue)) && self.busy(&id));
+            let queue_first = mode == SubmitMode::QueueFirst && was_busy;
+            let queue = queue_first || ((alternate != (self.settings.follow_up == crate::settings::FollowUp::Queue)) && was_busy);
             if !queue {
                 self.note_pick(&local, &prompt);
             }
@@ -447,14 +455,19 @@ impl App {
                 && prompt.agents.is_empty() && prompt.skills.is_empty() && wire.display == text;
             let admitted = self.admit_with(&id, prompt, if queue { Delivery::Queue } else { Delivery::Steer }, queue_first);
             if admitted {
+                if !app_ctx.is_empty() { opencode_kit::model::set_user_comments(&local, quotes); }
+                if !queue && !was_busy {
+                    self.note_idle_send(&id, &local, false);
+                }
                 if clear_draft {
                     self.cancel_pending_draft_blobs(&id);
                 }
                 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
                 if !saved_context.is_empty() { crate::queue::split::attach_pending_context(self, &local, saved_context); }
                 crate::plugin_host::composer_submitted(self, Some(id.clone()), sub_dir.clone(), sub_mode);
-            } else if !saved_context.is_empty() {
-                self.composer_ext.attach.context.extend(saved_context);
+            } else {
+                if !saved_context.is_empty() { self.composer_ext.attach.context.extend(saved_context); }
+                crate::surfaces::mcp_apps::restore_for_prompt(self, app_ctx);
             }
             if queue {
                 // Sent in place, the reader stays where they are.
@@ -530,12 +543,12 @@ impl App {
                     if journal {
                         let paths=sent.paths.clone();
                         rune::marks::mark("send.enqueue");
-                        if !self.enqueue_prompt(sent,w) {self.composer_ext.attach.paths.extend(paths);self.composer_ext.attach.context.extend(saved_context);return;}
+                        if !self.enqueue_prompt(sent,w) {self.composer_ext.attach.paths.extend(paths);self.composer_ext.attach.context.extend(saved_context);crate::surfaces::mcp_apps::restore_for_prompt(self, app_ctx);return;}
                         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
                         if !saved_context.is_empty() { crate::queue::split::attach_pending_context(self, &local, saved_context); }
                         rune::marks::mark("send.enqueued");
                     } else {
-                        if !self.write(w) {self.composer_ext.attach.paths.extend(sent.paths);self.composer_ext.attach.context.extend(saved_context);return;}
+                        if !self.write(w) {self.composer_ext.attach.paths.extend(sent.paths);self.composer_ext.attach.context.extend(saved_context);crate::surfaces::mcp_apps::restore_for_prompt(self, app_ctx);return;}
                         self.unsent.note(sent);
                         self.composer_ext.attach.echoes.push((id.clone(), local.clone(), text.clone()));
                     }
@@ -578,7 +591,7 @@ impl App {
                 let sent = format!("msg_zzzzsent{send_no:04}");
                 // A server admits every prompt to its inbox as a steer, then delivers it once
                 // the run takes it up, as a live one does.
-                let item = serde_json::json!({ "type": "user", "delivery": "steer", "payload": { "text": text, "metadata": { "displayText": wire.display } } });
+                let item = serde_json::json!({ "type": "user", "delivery": "steer", "payload": { "text": text, "metadata": { "displayText": wire.display, "catalogMentions": prompt.catalog_mentions } } });
                 self.schedule(at + 0.05, "session.inbox.enqueued", serde_json::json!({ "sessionID": id, "inboxID": sent, "item": item }));
                 self.schedule(at + 0.7, "session.inbox.delivered", serde_json::json!({ "sessionID": id, "inboxID": sent }));
                 self.wake_at_playback();
@@ -586,23 +599,9 @@ impl App {
             }
         };
         crate::plugin_host::composer_submitted(self, sub_sid.or_else(|| Some(id.clone())), sub_dir, sub_mode);
-        // A prompt sent while a stop settles runs next, so its Working shows; keep a held stop
-        // intact so cancelling an earlier in-flight prompt is not discarded before it lands.
-        let holding = rune::Tracked::untracked(&self.stops).is_holding(&id);
-        if matches!(*self.source, Source::Live { .. })
-            && self.fixture_run.stage.is_none()
-            && !starting
-            && !local.is_empty()
-            && !holding
-            && !rune::Tracked::untracked(&self.queue.starts).has(&id)
-            && !rune::Tracked::untracked(&self.running).contains(&id)
-            && !self.inbox_busy(&id)
-        {
-            self.stops.record_idle_send(&id, &local);
-        }
-        if !holding {
-            self.stops.forget(&id);
-        }
+        // A prompt sent while a stop settles runs next, so its Working shows; keep a stop held for
+        // an earlier prompt the server hasn't accepted yet, so it isn't discarded before it lands.
+        self.note_idle_send(&id, &local, starting);
         opencode_kit::model::set_user_files(&local, std::mem::take(&mut self.composer_ext.attach.files));
         opencode_kit::mention::set_user_path_attachments(&local, refs);
         self.echo_wire_mentions(&local, wire.marks);
@@ -703,10 +702,40 @@ impl App {
         }
     }
 
+    /// Tracks a live prompt submitted while idle (until promoted) and clears any stop, except one
+    /// held for a prompt the server hasn't accepted yet. The server delivers an accepted one
+    /// together with this prompt, so its held interrupt would stop this prompt too.
+    fn note_idle_send(&mut self, id: &str, local: &str, starting: bool) {
+        let (holding, resumes) = {
+            let stops = rune::Tracked::untracked(&self.stops);
+            let accepted = stops.held_prompt(id).is_some_and(|held| {
+                rune::Tracked::untracked(&self.unsent).state(held) == Some(crate::send_failed::State::Accepted)
+            });
+            (stops.is_holding(id) && !accepted, accepted && stops.held_server_running(id))
+        };
+        if matches!(*self.source, Source::Live { .. })
+            && self.fixture_run.stage.is_none()
+            && !starting
+            && !local.is_empty()
+            && !holding
+            && !rune::Tracked::untracked(&self.queue.starts).has(id)
+            && !rune::Tracked::untracked(&self.running).contains(id)
+        {
+            let min_epoch = rune::Tracked::untracked(&self.stops).active_sync.current_epoch().wrapping_add(1);
+            self.stops.record_idle_send(id, local, min_epoch);
+        }
+        if !holding && rune::Tracked::untracked(&self.stops).has(id) {
+            self.stops.forget(id);
+        }
+        if resumes {
+            self.running.insert(id.to_owned());
+        }
+    }
+
     /// Steers still wait after their run stopped: the server delivers them before any later
     /// prompt, so one sent now waits behind them rather than landing above them. A staged
     /// revert drops them, so a send from it goes straight in.
-    fn steers_waiting(&self, id: &str) -> bool {
+    pub(crate) fn steers_waiting(&self, id: &str) -> bool {
         !self.session(id).is_some_and(opencode_kit::model::SessionInfo::has_revert) && self.inbox_for(id).is_some_and(|i| i.steering().next().is_some())
     }
 
