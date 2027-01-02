@@ -8,6 +8,7 @@ import { randomBytes } from "crypto"
 import path from "path"
 import { selfCommand } from "../util/process"
 import { RemoteTunnel } from "./remote-tunnel"
+import { ServiceConfigDirectory } from "./service-config-directory"
 
 // The CLI's service configuration file, plus the Service.EnsureOptions binding that
 // points the client package's service operations at this CLI: which
@@ -131,18 +132,19 @@ function configKey(key: string): Key {
 const paths = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const global = yield* Global.Service
+  const config = (yield* ServiceConfigDirectory) ?? global.config
   const name = filename()
   const legacy = legacyFilename()
   const file = path.join(global.state, name)
   return {
     fs,
     file,
-    legacyConfigFile: legacy ? path.join(global.config, legacy) : undefined,
+    legacyConfigFile: legacy ? path.join(config, legacy) : undefined,
     legacyRegistrationFiles: [
       ...(legacy ? [path.join(global.state, legacy)] : []),
       ...(name !== "service.json" && OPENCODE_CHANNEL !== "local" ? [path.join(global.state, "service.json")] : []),
     ],
-    configFile: path.join(global.config, name),
+    configFile: path.join(config, name),
   }
 })
 
@@ -186,7 +188,8 @@ export const assertRemoteAllowed = Effect.fn("cli.service-config.assert-remote-a
     ))
   if (target === undefined) return
   const global = yield* Global.Service
-  const entries = yield* Effect.tryPromise(() => target.config.get({ location: { directory: global.config } }))
+  const directory = (yield* ServiceConfigDirectory) ?? global.config
+  const entries = yield* Effect.tryPromise(() => target.config.get({ location: { directory } }))
   const policy = entries
     .filter((entry) => entry.type === "document")
     .toReversed()

@@ -98,12 +98,14 @@ it.live("corrupt or unreadable service.json fails cleanly and is never overwritt
 
 test("CLI refuses to overwrite an invalid service.json on serve --service while status and stop still work", async () => {
   await using root = await tmpdir()
-  const file = path.join(root.path, "config", ServiceConfig.filename())
+  const file = path.join(root.path, "xdg-config", "opencode", ServiceConfig.filename())
   const registration = path.join(root.path, "state", "opencode", ServiceConfig.filename())
   const raw = '{"hostname":"127.0.0.1","port":"4096","password":"keep-me","env":{"KEEP":"1"}}\n'
   await fs.mkdir(path.dirname(file), { recursive: true })
   await fs.mkdir(path.dirname(registration), { recursive: true })
   await fs.writeFile(file, raw)
+  await fs.mkdir(path.join(root.path, "config"), { recursive: true })
+  await fs.writeFile(path.join(root.path, "config", ServiceConfig.filename()), "{}")
 
   const cli = async (...args: string[]) => {
     const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), ...args], {
@@ -125,6 +127,7 @@ test("CLI refuses to overwrite an invalid service.json on serve --service while 
   expect(serve.stderr).toContain('["port"]')
   expect(await Bun.file(file).text()).toBe(raw)
   expect(await Bun.file(registration).exists()).toBe(false)
+  expect((await cli("service", "get")).stderr).toContain(`Invalid service config at ${file}`)
 
   using server = Bun.serve({
     hostname: "127.0.0.1",

@@ -482,6 +482,21 @@ Pass an environment variable to the server process.
 $ opencode service set env OPENCODE_LOG_LEVEL DEBUG
 ```
 
+The background server uses the service settings in your user configuration directory
+(`~/.config/opencode` by default, or `$XDG_CONFIG_HOME/opencode`). A caller's
+`OPENCODE_CONFIG_DIR` does not select the service settings. If you previously kept a
+`service.json` in a custom directory, reapply the settings you want to keep with
+`opencode service set`. OpenCode leaves the custom file in place.
+
+To use a custom OpenCode configuration directory for the whole background service,
+save it as a service environment setting and restart. Saved service environment
+settings take precedence over inherited values.
+
+```bash
+$ opencode service set env OPENCODE_CONFIG_DIR "$HOME/opencode-service-config"
+$ opencode service restart
+```
+
 Reset a setting to its default.
 
 ```bash
