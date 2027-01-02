@@ -103,14 +103,26 @@ pub fn put_primary(app: &App, text: &str) -> bool {
 }
 
 fn handle_key(tui: &Tui, cx: &mut Cx<'_>, key: &KeyEvent) {
-    let Some(text) = tui.app.selected_text() else { return };
-    // A keyboard selection in the prompt takes precedence over the mouse selection.
-    let editing = tui.textarea.borrow().as_ref().is_some_and(|textarea| {
-        tui.app.focused().is_some_and(|widget| widget.id() == textarea.id()) && !textarea.selected_text().is_empty()
-    });
+    let mouse = tui.app.selected_text();
+    let ctrl_c = key.matches("ctrl+c");
+    if !ctrl_c && mouse.is_none() {
+        return;
+    }
+    // `App::selected_text` holds only the mouse selection; the focused prompt editor keeps its own keyboard
+    // selection. A mouse selection takes precedence because a drag is newer than a keyboard selection.
+    let editing = tui
+        .textarea
+        .borrow()
+        .as_ref()
+        .and_then(|textarea| {
+            tui.app.focused().is_some_and(|widget| widget.id() == textarea.id()).then(|| textarea.selected_text())
+        })
+        .filter(|text| !text.is_empty());
     // Shortcuts match Kitty's base-layout key, so a non-Latin layout's C counts too.
-    if key.matches("ctrl+c") {
-        if copy_on_select(tui) && !editing {
+    if ctrl_c {
+        let has_editing = editing.is_some();
+        let Some(text) = mouse.or(editing) else { return };
+        if copy_on_select(tui) && !has_editing {
             tui.app.clear_selection();
             return;
         }
@@ -119,13 +131,15 @@ fn handle_key(tui: &Tui, cx: &mut Cx<'_>, key: &KeyEvent) {
         cx.stop_propagation();
         return;
     }
+    // The other keys clear only a mouse selection; the prompt's keyboard selection is left to the editor (opentui
+    // 0.9.18 does not clear it on Escape).
     if key.matches("escape") {
         tui.app.clear_selection();
         cx.prevent_default();
         cx.stop_propagation();
         return;
     }
-    if !editing {
+    if editing.is_none() {
         tui.app.clear_selection();
     }
 }
