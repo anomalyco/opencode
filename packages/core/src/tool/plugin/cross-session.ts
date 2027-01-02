@@ -163,7 +163,7 @@ export const Plugin = {
             "Send a user-requested instruction to another independent session, immediately or queued. Use only when the user asks for cross-session communication or it is necessary within an explicitly requested cross-session workflow.",
           input: PromptInput,
           output: Schema.Struct({ delivered: Schema.Boolean }),
-          options: { namespace: "opencode.session", codemode: true },
+          options: { namespace: "opencode.session", codemode: { pinned: true } },
           execute: (input, context) =>
             Effect.gen(function* () {
               const from = yield* caller(context.sessionID)
