@@ -5,18 +5,17 @@ import { Socket } from "effect/socket"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { ClientTls } from "#client-tls"
+import { FetchTimeout } from "#fetch-timeout"
 import { App } from "../app.js"
 import { WebSocketConstructor } from "./websocket-constructor.js"
 
-// Bun's fetch ends a request after five quiet minutes, before provider routes' own header and chunk timeouts.
-const withoutBunTimeout = Layer.effect(
+// Bun's and Node's fetch end a quiet request after five minutes, before provider routes' own header and chunk
+// timeouts.
+const withoutFetchTimeout = Layer.effect(
   HttpClient.HttpClient,
   Effect.gen(function* () {
     const client = yield* HttpClient.HttpClient
-    return HttpClient.transformResponse(
-      client,
-      Effect.provideService(FetchHttpClient.RequestInit, { timeout: false } as BunFetchRequestInit),
-    )
+    return HttpClient.transformResponse(client, Effect.provideService(FetchHttpClient.RequestInit, FetchTimeout.init))
   }),
 )
 
@@ -69,7 +68,7 @@ export const aiHttpClient = makeGlobalNode({
         request.headers["user-agent"] ? request : HttpClientRequest.setHeader(request, "User-Agent", userAgent),
       )
     }),
-  ).pipe(Layer.provide(withoutBunTimeout), Layer.provide(withClientCertificate)),
+  ).pipe(Layer.provide(withoutFetchTimeout), Layer.provide(withClientCertificate)),
   deps: [App.node, httpClient],
 })
 

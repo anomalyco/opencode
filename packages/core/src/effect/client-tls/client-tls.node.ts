@@ -8,7 +8,14 @@ const agents = new Map<string, Agent>()
 
 export function sender(tls: Tls): Sender | undefined {
   const id = JSON.stringify([tls.cert, tls.key, tls.passphrase])
-  const agent = agents.get(id) ?? new Agent({ connect: { cert: tls.cert, key: tls.key, passphrase: tls.passphrase } })
+  const agent =
+    agents.get(id) ??
+    new Agent({
+      connect: { cert: tls.cert, key: tls.key, passphrase: tls.passphrase },
+      // Provider routes' own header and chunk timeouts decide, as on Node's fetch (see #fetch-timeout).
+      headersTimeout: 0,
+      bodyTimeout: 0,
+    })
   agents.set(id, agent)
   // SAFETY: undici's fetch implements the WHATWG fetch contract that FetchHttpClient and the AI SDK call.
   return { fetch: fetch as unknown as typeof globalThis.fetch, init: { dispatcher: agent } }
