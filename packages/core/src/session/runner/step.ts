@@ -99,6 +99,7 @@ export const make = Effect.gen(function* () {
     yield* Effect.annotateCurrentSpan({
       ...modelAttributes,
       "gen_ai.agent.name": input.agent,
+      "opencode.message.id": input.assistantMessageID,
       ...(input.retryAttempt === undefined ? {} : { "opencode.retry.attempt": input.retryAttempt }),
     })
     const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
