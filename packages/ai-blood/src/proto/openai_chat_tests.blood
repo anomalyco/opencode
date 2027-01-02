@@ -874,11 +874,24 @@ test "oac encodes send_developer_role, store, and reasoning wire variants with d
     }
     assert openai_chat_encode_request(or_on, cfg) == "{\"model\":\"openrouter/auto\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning\":{\"effort\":\"low\"}}"
     let or_off = Request {
-        model: "gpt-5",
+        model: "openrouter/auto",
         messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
         reasoning: .Some(RequestReasoning { enabled: false, effort: "low", wire: .OpenRouter }),
     }
-    assert openai_chat_encode_request(or_off, cfg) == base_body
+    assert openai_chat_encode_request(or_off, cfg) == "{\"model\":\"openrouter/auto\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning\":{\"enabled\":false}}"
+    let or_toggle = Request {
+        model: "openrouter/auto",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { enabled: true, wire: .OpenRouter }),
+    }
+    assert openai_chat_encode_request(or_toggle, cfg) == "{\"model\":\"openrouter/auto\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning\":{\"enabled\":true}}"
+    let or_budget = Request {
+        model: "openrouter/auto",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        max_tokens: .Some(4096u64),
+        reasoning: .Some(RequestReasoning { enabled: true, budget_tokens: .Some(8192u64), wire: .OpenRouter }),
+    }
+    assert openai_chat_encode_request(or_budget, cfg) == "{\"model\":\"openrouter/auto\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_completion_tokens\":4096,\"reasoning\":{\"max_tokens\":2048}}"
 }
 
 // --- Extracted from src/proto_openai_chat.blood ---
