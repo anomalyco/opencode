@@ -53,6 +53,7 @@ import { SessionModelTransport } from "./model-transport.js"
 import { SessionProjectFallback } from "./project-fallback.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
+import { SessionStore } from "./store.js"
 import { SessionSystemPrompt } from "./system-prompt.js"
 import { ToolState } from "./tool-state.js"
 import { type AttachmentPaths, toLLMMessages } from "./runner/to-llm-message.js"
@@ -510,6 +511,7 @@ export const layer = Layer.effect(
     const transport = yield* SessionModelTransport.Service
     const app = yield* App.Service
     const database = Option.getOrUndefined(yield* Effect.serviceOption(Database.Service))
+    const sessions = Option.getOrUndefined(yield* Effect.serviceOption(SessionStore.Service))
     const flags = Option.getOrUndefined(yield* Effect.serviceOption(Flag.Service))
     const mediaLimits = Option.getOrUndefined(yield* Effect.serviceOption(MediaLimit.Service))
     const projectFallback = yield* SessionProjectFallback.make
@@ -611,21 +613,23 @@ export const layer = Layer.effect(
       ) as GenerationOptionsFields
       const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
+      const cacheKey = yield* SessionAffinity.cacheKey(session, (id) =>
+        sessions ? sessions.get(id) : Effect.succeed(undefined),
+      )
       const base = ai.request({
         model: model.model,
         http: {
           headers: {
             "x-opencode-session-id": session.id,
             ...(session.parentID ? { "x-opencode-parent-session-id": session.parentID } : {}),
-            "x-session-affinity": affinity,
-            "X-Session-Id": affinity,
+            "x-session-affinity": cacheKey,
+            "X-Session-Id": cacheKey,
             ...(session.parentID ? { "x-parent-session-id": session.parentID } : {}),
             "x-opencode-session": affinity,
           },
           fetch: model.fetch,
         },
-        // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
-        affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
+        affinity: /^ses_[0-9a-f]{64}$/.test(cacheKey) ? cacheKey.slice(4) : cacheKey,
         // Title prompts are one-shot, so skip explicit cache-write markers (and their surcharge)
         // without passing "none", which also disables free implicit caching and prompt_cache_key.
         cache:
@@ -784,6 +788,7 @@ export const node = makeLocationNode({
     SessionModelTransport.node,
     App.node,
     Database.node,
+    SessionStore.node,
     Flag.node,
     MediaLimit.node,
     Location.node,
