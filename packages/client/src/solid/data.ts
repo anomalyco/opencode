@@ -1122,7 +1122,8 @@ export function createData(config: CreateDataInput) {
           const family = sync.pending(`session.family:${event.data.sessionID}`)
             ? result.session.sync(event.data.sessionID, { children: true })
             : Promise.resolve()
-          return Promise.all([result.session.sync(event.data.sessionID), family]).then(() => {
+          // Wait for a possible stale write, but a failed child page must not discard the rename.
+          return Promise.all([result.session.sync(event.data.sessionID), family.catch(() => undefined)]).then(() => {
             if (store.session.info[event.data.sessionID])
               setStore("session", "info", event.data.sessionID, "title", event.data.title)
           })
@@ -2286,12 +2287,8 @@ export function createData(config: CreateDataInput) {
           const started = deletionEpoch
           const moves = new Map<string, Move>()
           sessionReads.add(moves)
-          try {
-            const [info, children] = await Promise.all([
-              api().session.get({ sessionID }).catch(evictMissing),
-              options?.children ? listChildren({ parentID: sessionID, order: "desc", limit: CHILD_PAGE }) : [],
-            ])
-            const sessions = [info, ...children].filter((session) => (deletedAt.get(session.id) ?? 0) <= started)
+          const publish = (items: SessionInfo[]) => {
+            const sessions = items.filter((session) => (deletedAt.get(session.id) ?? 0) <= started)
             batch(() => {
               setStore(
                 "session",
@@ -2309,6 +2306,19 @@ export function createData(config: CreateDataInput) {
                 registerSession(session.id)
               }
             })
+          }
+          try {
+            const [, children] = await Promise.all([
+              api()
+                .session.get({ sessionID })
+                .catch(evictMissing)
+                .then((info) => {
+                  // A failed child read may have already ended this sync.
+                  if (sessionReads.has(moves)) publish([info])
+                }),
+              options?.children ? listChildren({ parentID: sessionID, order: "desc", limit: CHILD_PAGE }) : [],
+            ])
+            if (children.length) publish(children)
           } finally {
             sessionReads.delete(moves)
           }
