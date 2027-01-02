@@ -53,13 +53,27 @@ describe("acp config options", () => {
     expect(effortOption("openai", "gpt-5")?.currentValue).toBe("minimal")
   })
 
-  test("labels models with their provider's display name, or its ID when the provider is not listed (#64785)", () => {
+  test("groups models by provider with model-only labels", () => {
     expect(configOptions(catalog, {}).find((option) => option.id === "model")).toMatchObject({
       options: [
-        { value: "anthropic/claude-haiku", name: "Anthropic / Claude Haiku" },
-        { value: "anthropic/claude/sonnet-4", name: "Anthropic / Claude Sonnet 4" },
-        { value: "openai/gpt-5", name: "openai / GPT-5" },
-        { value: "test/effort", name: "test / Effort" },
+        {
+          group: "anthropic",
+          name: "Anthropic",
+          options: [
+            { value: "anthropic/claude-haiku", name: "Claude Haiku" },
+            { value: "anthropic/claude/sonnet-4", name: "Claude Sonnet 4" },
+          ],
+        },
+        {
+          group: "openai",
+          name: "openai",
+          options: [{ value: "openai/gpt-5", name: "GPT-5" }],
+        },
+        {
+          group: "test",
+          name: "test",
+          options: [{ value: "test/effort", name: "Effort" }],
+        },
       ],
     })
   })

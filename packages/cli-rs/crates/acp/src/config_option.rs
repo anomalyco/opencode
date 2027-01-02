@@ -47,15 +47,24 @@ pub fn config_options(catalog: &Catalog, selection: &Selection) -> Vec<Value> {
         "type": "select",
         "currentValue": advertised(&model.provider_id.0, &model.id),
         "options": models
-            .iter()
-            .map(|item| json!({
-                "value": advertised(&item.provider_id.0, &item.id),
-                "name": format!(
-                    "{} / {}",
-                    catalog.provider_names.get(&item.provider_id).map_or(item.provider_id.0.as_str(), String::as_str),
-                    item.name,
-                ),
-            }))
+            .chunk_by(|a, b| a.provider_id == b.provider_id)
+            .map(|group| {
+                let provider_id = &group[0].provider_id;
+                json!({
+                    "group": provider_id.0.as_str(),
+                    "name": catalog
+                        .provider_names
+                        .get(provider_id)
+                        .map_or(provider_id.0.as_str(), String::as_str),
+                    "options": group
+                        .iter()
+                        .map(|item| json!({
+                            "value": advertised(&item.provider_id.0, &item.id),
+                            "name": item.name.as_str(),
+                        }))
+                        .collect::<Vec<_>>(),
+                })
+            })
             .collect::<Vec<_>>(),
     })];
     if !variants.is_empty() {

@@ -150,8 +150,14 @@ describe("acp catalog and config options over the wire", () => {
       expect.objectContaining({
         id: "model",
         options: [
-          { value: "test/second-model", name: "Test Provider / Second Model" },
-          { value: "test/test-model", name: "Test Provider / Test Model" },
+          {
+            group: "test",
+            name: "Test Provider",
+            options: [
+              { value: "test/second-model", name: "Second Model" },
+              { value: "test/test-model", name: "Test Model" },
+            ],
+          },
         ],
       }),
     )
