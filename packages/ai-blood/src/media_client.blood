@@ -16,8 +16,7 @@ pub struct MediaJobOptions {
     pub polling_url: str = "",
     pub headers: Vec<Header> = [],
     pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
-    /// Defaults to 64 MiB (above `http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES`).
-    pub max_response_bytes: u64 = 67_108_864u64,
+    pub max_response_bytes: u64 = std.sys.MAX_FILE_LEN,
     pub retry: RetryOptions = RetryOptions {},
     pub poll: PollPolicy = PollPolicy {},
 }
@@ -36,8 +35,7 @@ pub struct ImageOptions {
     pub openai_image_input: Option<OpenAiImageInput> = .None,
     pub headers: Vec<Header> = [],
     pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
-    /// Defaults to 64 MiB (above `http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES`).
-    pub max_response_bytes: u64 = 67_108_864u64,
+    pub max_response_bytes: u64 = std.sys.MAX_FILE_LEN,
     pub retry: RetryOptions = RetryOptions {},
     pub poll: PollPolicy = PollPolicy {},
 }
@@ -55,8 +53,7 @@ pub struct VideoOptions {
     pub extra_json: str = "",
     pub headers: Vec<Header> = [],
     pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
-    /// Defaults to 64 MiB (above `http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES`).
-    pub max_response_bytes: u64 = 67_108_864u64,
+    pub max_response_bytes: u64 = std.sys.MAX_FILE_LEN,
     pub retry: RetryOptions = RetryOptions {},
     pub poll: PollPolicy = PollPolicy {},
 }
@@ -69,8 +66,7 @@ pub struct SpeechOptions {
     pub language: Option<str> = .None,
     pub headers: Vec<Header> = [],
     pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
-    /// Defaults to 64 MiB (above `http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES`).
-    pub max_response_bytes: u64 = 67_108_864u64,
+    pub max_response_bytes: u64 = std.sys.MAX_FILE_LEN,
     pub retry: RetryOptions = RetryOptions {},
 }
 
@@ -95,8 +91,7 @@ pub struct TranscriptionOptions {
     pub timestamps: Option<TranscriptionTimestamps> = .None,
     pub headers: Vec<Header> = [],
     pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
-    /// Defaults to 64 MiB (above `http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES`).
-    pub max_response_bytes: u64 = 67_108_864u64,
+    pub max_response_bytes: u64 = std.sys.MAX_FILE_LEN,
     pub retry: RetryOptions = RetryOptions {},
     pub poll: PollPolicy = PollPolicy {},
 }
@@ -111,7 +106,7 @@ pub struct EmbedOptions {
     pub batch: bool = false,
     pub headers: Vec<Header> = [],
     pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
-    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
+    pub max_response_bytes: u64 = std.sys.MAX_FILE_LEN,
     pub retry: RetryOptions = RetryOptions {},
 }
 
@@ -125,7 +120,7 @@ pub struct DecisionOptions {
     pub safety_identifier: Option<str> = .None,
     pub headers: Vec<Header> = [],
     pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
-    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
+    pub max_response_bytes: u64 = std.sys.MAX_FILE_LEN,
     pub retry: RetryOptions = RetryOptions {},
 }
 
@@ -134,7 +129,7 @@ pub struct ExtractOptions {
     pub raw_fields_json: str = "",
     pub headers: Vec<Header> = [],
     pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
-    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
+    pub max_response_bytes: u64 = std.sys.MAX_FILE_LEN,
     pub retry: RetryOptions = RetryOptions {},
 }
 

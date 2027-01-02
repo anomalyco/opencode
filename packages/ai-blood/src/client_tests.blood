@@ -551,6 +551,62 @@ test "default timeouts match 300s headers and 900s idle" {
     assert io.timeout.headers_ms == 300_000u64 && io.timeout.idle_ms == 900_000u64 && io.timeout.total_ms == 0u64
 }
 
+test "default response body limits are uncapped, explicit caps hold, and >1 MiB errors classify" {
+    let to = TextOptions {}
+    let co = CompactOptions {}
+    let mjo = MediaJobOptions {}
+    let io = ImageOptions {}
+    let vo = VideoOptions {}
+    let so = SpeechOptions {}
+    let tro = TranscriptionOptions {}
+    let eo = EmbedOptions {}
+    let deco = DecisionOptions {}
+    let exo = ExtractOptions {}
+    assert to.max_response_bytes == std.sys.MAX_FILE_LEN
+    assert co.max_response_bytes == std.sys.MAX_FILE_LEN
+    assert mjo.max_response_bytes == std.sys.MAX_FILE_LEN
+    assert io.max_response_bytes == std.sys.MAX_FILE_LEN
+    assert vo.max_response_bytes == std.sys.MAX_FILE_LEN
+    assert so.max_response_bytes == std.sys.MAX_FILE_LEN
+    assert tro.max_response_bytes == std.sys.MAX_FILE_LEN
+    assert eo.max_response_bytes == std.sys.MAX_FILE_LEN
+    assert deco.max_response_bytes == std.sys.MAX_FILE_LEN
+    assert exo.max_response_bytes == std.sys.MAX_FILE_LEN
+
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        let oai = openai(auth: .ApiKey(std.Redacted.new("sk-test"))).model("test-model")
+        let def_req = ai.codec.encode_request(oai, [Message.user("hi")])?
+        let cap_req = ai.codec.encode_request(oai, [Message.user("hi")], TextOptions { max_response_bytes: 4_096u64 })?
+        assert def_req.max_response_bytes == std.sys.MAX_FILE_LEN
+        assert cap_req.max_response_bytes == 4_096u64
+
+        let cmp_body = "{\"id\":\"cmp_1\",\"object\":\"response.compaction\",\"output\":[]}"
+        http.ClientStubCtrl.on_post("/v1/responses/compact", 200u16, cmp_body)
+        let capped: Result<CompactResponse, Error> =
+            try compact(oai, "[]", CompactOptions { max_response_bytes: 8u64 })
+        assert capped is .Err(Error { kind: .PayloadTooLarge, .. })
+
+        let pad = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let err_buf = std.bytes.Bytes.with_capacity(1_048_768u64)
+        err_buf.push_str("{\"pad\":\"")
+        for _ in 0u64..16_385u64 { err_buf.push_str(pad) }
+        err_buf.push_str("\",\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"too many input tokens\"}}")
+        let err_body = err_buf.to_str() ?? ""
+        assert err_body.len() > 1_048_576u64
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 400u16, err_body)
+        let oac = openai(auth: .ApiKey(std.Redacted.new("sk-test")), protocol: .Some(.OpenAiChat)).model("test-model")
+        let err_res: Result<TextResponse, Error> = try generate(oac, [Message.user("hi")])
+        assert err_res is .Err(Error { kind: .ContextOverflow, status: 400u16, .. })
+
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 2u64
+        assert reqs[0u64].max_response_bytes == 8u64
+        assert reqs[1u64].max_response_bytes == std.sys.MAX_FILE_LEN
+        assert http.ClientStubCtrl.open_body_count() == 0u64
+    }
+}
+
 test "stream finishes at protocol terminal event without reading to EOF" {
     let stub = http.ClientStubConfig.empty()
     provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {

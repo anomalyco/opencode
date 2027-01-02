@@ -10,7 +10,6 @@ priv const AIC_NS_PER_MS: i64 = 1_000_000i64
 priv const AIC_NS_PER_S: i64 = 1_000_000_000i64
 priv const AIC_CANCEL_SLICE_MS: u64 = 100u64
 priv const AIC_READ_CHUNK_BYTES: u64 = 16_384u64
-priv const AIC_MAX_ERROR_BODY_BYTES: u64 = 1_048_576u64
 priv const AIC_RAW_COMPACT_BYTES: u64 = 65_536u64
 
 /// AI-aware retry policy matching `@opencode/ai` and `opencode-ai`.
@@ -58,7 +57,7 @@ pub struct TextOptions {
     pub cached_content: str = "",
     pub headers: Vec<Header> = [],
     pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
-    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
+    pub max_response_bytes: u64 = std.sys.MAX_FILE_LEN,
     pub retry: RetryOptions = RetryOptions {},
     pub anthropic: AnthropicRequestOptions = AnthropicRequestOptions {},
 }
@@ -85,7 +84,7 @@ pub struct CompactOptions {
     pub previous_response_id: str = "",
     pub headers: Vec<Header> = [],
     pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
-    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
+    pub max_response_bytes: u64 = std.sys.MAX_FILE_LEN,
     pub retry: RetryOptions = RetryOptions {},
 }
 
@@ -454,9 +453,8 @@ priv fn aic_read_error_body(mut body: http.BodyHandle) -> str needs { http.Clien
     let buf = std.bytes.Bytes.new()
     loop {
         if std.tasks.scope_cancelled() { break }
-        if buf.len() >= AIC_MAX_ERROR_BODY_BYTES { break }
-        let want = std.num.min<u64>(AIC_READ_CHUNK_BYTES, AIC_MAX_ERROR_BODY_BYTES - buf.len())
-        let res: Result<http.ClientBodyChunk, http.ClientError> = try http.Client.read_body(mut body, want)
+        let res: Result<http.ClientBodyChunk, http.ClientError> =
+            try http.Client.read_body(mut body, AIC_READ_CHUNK_BYTES)
         match move res {
             .Ok(chunk) => {
                 if chunk.data.len() > 0u64 {
