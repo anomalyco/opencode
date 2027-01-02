@@ -260,6 +260,10 @@ function sanitize(data: Data): Data {
         ...data.info.location,
         directory: AbsolutePath.make(`/${redact("session-directory", data.info.id, data.info.location.directory)}`),
       },
+      subpath:
+        data.info.subpath === undefined
+          ? undefined
+          : RelativePath.make(redact("session-subpath", data.info.id, data.info.subpath)),
       revert: data.info.revert
         ? {
             ...data.info.revert,
