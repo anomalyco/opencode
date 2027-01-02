@@ -1,4 +1,5 @@
 /** @jsxImportSource @opentui/solid */
+import { Flock } from "@opencode/util/flock"
 import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import FastCheck from "fast-check"
@@ -95,6 +96,43 @@ test("a full history keeps prompts another terminal saved after this one loaded"
   } finally {
     a.app.renderer.destroy()
     b.app.renderer.destroy()
+  }
+})
+
+test("startup keeps a prompt another terminal saves while this one loads", async () => {
+  await using tmp = await tmpdir()
+  const state = path.join(tmp.path, "state")
+  const file = path.join(state, "prompt-history.jsonl")
+  await mkdir(state, { recursive: true })
+  await Bun.write(file, JSON.stringify({ ...entry(), text: "old" }) + "\n")
+  const saving = Promise.withResolvers<void>()
+  const locked = Promise.withResolvers<void>()
+  // Another terminal holds the history lock while it saves a prompt.
+  const other = Flock.withLock(
+    file,
+    async () => {
+      locked.resolve()
+      await saving.promise
+      await Bun.write(file, (await Bun.file(file).text()) + JSON.stringify({ ...entry(), text: "other" }) + "\n")
+    },
+    { dir: path.join(state, "locks") },
+  )
+  await locked.promise
+  const setup = await renderHistory(tmp.path)
+  try {
+    await Bun.sleep(50)
+    saving.resolve()
+    await other
+    await setup.history.loaded
+
+    const saved = (await Bun.file(file).text())
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line).text)
+    expect(saved).toEqual(["old", "other"])
+    expect(setup.history.move(-1, "")?.text).toBe("other")
+  } finally {
+    setup.app.renderer.destroy()
   }
 })
 
