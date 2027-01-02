@@ -30,3 +30,12 @@ test("truncates text in the middle without overflowing small widths", () => {
   expect(Locale.truncateMiddle("abcd", 10)).toBe("abcd")
   expect(Locale.truncateMiddle("a", 1)).toBe("a")
 })
+
+test("truncates text from the left without overflowing small widths", () => {
+  expect(Locale.truncateLeft("abcdef", 0)).toBe("")
+  expect(Locale.truncateLeft("abcdef", 1)).toBe("…")
+  expect(Locale.truncateLeft("abcdef", 2)).toBe("…f")
+  expect(Locale.truncateLeft("abcdef", 3)).toBe("…ef")
+  expect(Locale.truncateLeft("abcdef", 6)).toBe("abcdef")
+  expect(Locale.truncateLeft("a", 1)).toBe("a")
+})
