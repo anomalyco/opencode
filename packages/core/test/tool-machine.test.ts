@@ -3,14 +3,14 @@ import { randomBytes } from "node:crypto"
 import fs from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { Deferred, Effect, Fiber, Layer, Option, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
 import { FileWrite } from "@opencode/core/file-write"
 import { Flag } from "@opencode/core/flag"
 import { Machine } from "@opencode/core/machine/index"
-import { Join } from "@opencode/core/machine/join"
+import { Devices } from "@opencode/core/device"
 import { Location } from "@opencode/core/location"
 import { Machines } from "@opencode/core/machine/machines"
 import { Permission } from "@opencode/core/permission"
@@ -57,6 +57,7 @@ const makeGraph = (options?: { readonly environment?: Environment.Interface; rea
       Environment.node,
       Environments.node,
       Tool.node,
+      Devices.node,
       Machines.node,
       FileAccess.node,
       FileWrite.node,
@@ -130,9 +131,9 @@ const paired = (
   },
 ) =>
   Effect.gen(function* () {
+    const devices = yield* Devices.Service
     const id = yield* machines.add(name)
-    const invite = yield* machines.invite(id, { reach: [{ type: "url", url: "https://home.example" }] })
-    yield* machines.join({ secret: Option.getOrThrow(Join.decode(invite)).secret, key: randomBytes(32) })
+    yield* devices.enrollP2pDevice({ role: "worker", key: randomBytes(32), fixedWorkerName: id })
     let held = false
     const worker = yield* makeWorker(
       {
@@ -209,8 +210,8 @@ describe("MachineTools", () => {
       const machines = yield* Machines.Service
       const gpu = yield* machines.add("gpu")
       yield* machines.add("pro")
-      const invite = yield* machines.invite(gpu, { reach: [{ type: "url", url: "https://home.example" }] })
-      yield* machines.join({ secret: Option.getOrThrow(Join.decode(invite)).secret, key: randomBytes(32) })
+      const devices = yield* Devices.Service
+      yield* devices.enrollP2pDevice({ role: "worker", key: randomBytes(32), fixedWorkerName: gpu })
       const worker = yield* makeWorker({ connect: (connection) => machines.connect(gpu, connection) })
       yield* worker.restore
 

@@ -1,28 +1,33 @@
 export * as Devices from "./devices.js"
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
+import { Machine } from "@opencode/schema/machine"
+import { Workspace } from "@opencode/schema/workspace"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { eq } from "drizzle-orm"
+import { and, eq, isNotNull } from "drizzle-orm"
 import { Clock, Context, Effect, Layer, Schema, Semaphore } from "effect"
 import { Database } from "../database/database.js"
 import { isUniqueViolation } from "../database/errors.js"
-import { MachineTable } from "../machine/sql.js"
-import { DeviceClientTable, DeviceLegacyTokenTable } from "./sql.js"
+import { Environment } from "../environment/index.js"
+import { DeviceTable } from "./sql.js"
 
 const KEY_BYTES = 32
 const TOKEN_RANDOM_BYTES = 32
 const ID_RANDOM_BYTES = 12
 const TOKEN_PREFIX = "ocdev_"
-const CLIENT_ID_PREFIX = "dev_"
+const DEVICE_ID_PREFIX = "dev_"
 const LEGACY_ID_PREFIX = "old_"
 export const LAST_SEEN_THROTTLE_MS = 60_000
+
+const isMachineName = Schema.is(Machine.Name)
+const isWorkspaceID = Schema.is(Workspace.ID)
 
 export type DeviceCapability = "client" | "worker"
 
 export interface ClientDevice {
   readonly id: string
   readonly name: string | null
-  readonly role: string
+  readonly role: "client"
   readonly platform: string | null
   readonly key: string | null
   readonly tokenHash: string | null
@@ -41,20 +46,14 @@ export interface LegacyTokenDevice {
   readonly revokedAt: number | null
 }
 
-export interface WorkerSummary {
-  readonly id: string
-  readonly name?: string | null
-  readonly platform?: string | null
-  readonly pairedAt?: number | null
-  readonly lastSeen?: number | null
-}
-
 export interface DeviceListItem {
   readonly id: string
   readonly name: string | null
   readonly capabilities: ReadonlyArray<DeviceCapability>
   readonly legacy?: true
   readonly workerId?: string | null
+  readonly hasClientKey?: true
+  readonly tokenHash?: string
   readonly platform: string | null
   readonly pairedAt: number
   readonly lastSeen: number
@@ -68,6 +67,8 @@ export interface RevocationEvent {
   readonly tokenHash?: string | null
   readonly workerId?: string | null
   readonly workerKey?: string | null
+  /** True when a worker's key was rotated in place rather than removed. */
+  readonly replaced?: boolean
 }
 
 export type RevocationHook = (event: RevocationEvent) => Effect.Effect<void> | Promise<void> | void
@@ -78,28 +79,12 @@ export interface CreateTokenClientInput {
   readonly userAgent?: string | null
 }
 
-export interface WorkerEnrollInput {
-  readonly key: Uint8Array
-  readonly keyBase64Url: string
-  readonly proposedName: string | null
-  readonly fixedWorkerName?: string
-  readonly platform: string | null
-}
-
 export interface EnrollP2pDeviceInput {
   readonly key: Uint8Array
   readonly role: string
   readonly name?: string | null
   readonly platform?: string | null
   readonly fixedWorkerName?: string
-  /** Callback to persist a newly enrolled worker (e.g. into `Machines`). Required when `role === "worker"`. */
-  readonly enrollWorker?: (
-    input: WorkerEnrollInput,
-  ) => Effect.Effect<{ readonly id: string; readonly assignedName: string }>
-  /** Optional lookup for an already-enrolled worker by base64url Ed25519 key (falls back to `MachineTable`). */
-  readonly lookupWorkerByKey?: (
-    keyBase64Url: string,
-  ) => Effect.Effect<{ readonly id: string; readonly name: string } | undefined>
 }
 
 export interface EnrollP2pDeviceResult {
@@ -135,15 +120,6 @@ export class KeyAlreadyPaired extends Schema.TaggedError<KeyAlreadyPaired>()("De
   }
 }
 
-export class WorkerEnrollNotConfigured extends Schema.TaggedError<WorkerEnrollNotConfigured>()(
-  "Devices.WorkerEnrollNotConfigured",
-  {},
-) {
-  override get message() {
-    return "Worker enrollment callback is not configured."
-  }
-}
-
 export class ClientNotFound extends Schema.TaggedError<ClientNotFound>()("Devices.ClientNotFound", {
   id: Schema.String,
 }) {
@@ -152,29 +128,13 @@ export class ClientNotFound extends Schema.TaggedError<ClientNotFound>()("Device
   }
 }
 
-export type EnrollError = InvalidKey | InvalidRole | KeyAlreadyPaired | WorkerEnrollNotConfigured
-
-export interface LinkWorkerEnrollInput {
-  readonly key: Uint8Array
-  readonly keyBase64Url: string
-  readonly existingWorkerId: string | null
-  readonly proposedName: string | null
-  readonly platform: string | null
-}
+export type EnrollError = InvalidKey | InvalidRole | KeyAlreadyPaired
 
 export interface LinkWorkerInput {
   readonly deviceId: string
   readonly key: Uint8Array
   readonly name?: string | null
   readonly platform?: string | null
-  /** Persists or replaces the backing `Machines` worker entry for this device. */
-  readonly enrollWorker: (
-    input: LinkWorkerEnrollInput,
-  ) => Effect.Effect<{ readonly id: string; readonly assignedName: string }>
-  /** Optional lookup for an already-enrolled worker by base64url Ed25519 key (falls back to `MachineTable`). */
-  readonly lookupWorkerByKey?: (
-    keyBase64Url: string,
-  ) => Effect.Effect<{ readonly id: string; readonly name: string } | undefined>
 }
 
 export interface LinkWorkerResult {
@@ -197,7 +157,7 @@ export interface UnlinkWorkerResult {
 export type LinkWorkerError = InvalidKey | ClientNotFound | KeyAlreadyPaired
 
 export interface Interface {
-  /** Whether the in-memory caches finished loading at boot (callers return 503 while false). */
+  /** Whether the device registry is ready to serve queries (always true once constructed). */
   readonly ready: () => boolean
   /** Creates a new token-authenticated client device (`dev_*`) and returns its one-time `ocdev_*` token. */
   readonly createTokenClient: (
@@ -209,19 +169,16 @@ export interface Interface {
    */
   readonly enrollP2pDevice: (input: EnrollP2pDeviceInput) => Effect.Effect<EnrollP2pDeviceResult, EnrollError>
   /**
-   * Links or replaces a 32-byte Ed25519 worker key on an existing paired client device (`dev_*`).
+   * Links or replaces a 32-byte Ed25519 worker key on an existing paired client device (`dev_*`) in a single row update.
    * Idempotent when called with the same key for the same device; rejects keys already claimed by another device.
    */
   readonly linkWorker: (input: LinkWorkerInput) => Effect.Effect<LinkWorkerResult, LinkWorkerError>
   /**
    * Unlinks and removes the worker key from an existing paired client device (`dev_*`) without removing the client.
-   * Fires revocation hooks for the worker ID so active `opencode-link/1` connections close immediately.
+   * Fires revocation hooks for the worker name so active `opencode-link/1` connections close immediately.
    */
-  readonly unlinkWorker: (
-    deviceId: string,
-    options?: { readonly removeWorker?: (workerId: string) => Effect.Effect<boolean> },
-  ) => Effect.Effect<UnlinkWorkerResult, ClientNotFound>
-  /** Verifies an `ocdev_*` bearer token against the in-memory cache and throttles `time_last_seen` DB writes to 60s. */
+  readonly unlinkWorker: (deviceId: string) => Effect.Effect<UnlinkWorkerResult, ClientNotFound>
+  /** Verifies an `ocdev_*` bearer token against SQLite and throttles `time_last_seen` DB writes to 60s. */
   readonly verifyClientToken: (token: string) => Effect.Effect<ClientDevice | undefined>
   /** Looks up a P2P client device by raw 32-byte Ed25519 public key (or base64url string). */
   readonly lookupByKey: (pubKey: Uint8Array | string) => Effect.Effect<ClientDevice | undefined>
@@ -229,28 +186,23 @@ export interface Interface {
   readonly recordLegacyToken: (tokenHash: string, userAgent?: string | null) => Effect.Effect<LegacyTokenDevice>
   /** Checks whether a legacy password-derived token hash has been revoked. */
   readonly isLegacyTokenRevoked: (tokenHash: string) => boolean
-  /** Marks a legacy token (`old_*`) revoked in SQLite + cache and fires revocation hooks. */
+  /** Marks a legacy token (`old_*`) revoked in SQLite and fires revocation hooks. */
   readonly revokeLegacyToken: (id: string) => Effect.Effect<boolean>
-  /** Returns the unified device list across workers, clients, and active legacy tokens. */
-  readonly list: (
-    workers?: ReadonlyArray<WorkerSummary>,
-    options?: { readonly currentDeviceId?: string },
-  ) => Effect.Effect<ReadonlyArray<DeviceListItem>>
+  /** Returns the unified device list across standalone workers, clients (including linked workers), and active legacy tokens. */
+  readonly list: (options?: { readonly currentDeviceId?: string }) => Effect.Effect<ReadonlyArray<DeviceListItem>>
   /**
-   * Removes a client (`dev_*`), revokes a legacy token (`old_*`), or removes a worker,
-   * updating SQLite + caches and invoking all registered revocation hooks.
+   * Removes a device by `dev_*` ID or `worker_name`, or revokes a legacy token (`old_*`),
+   * and invokes all registered revocation hooks. Removing a linked client's `worker_name` unlinks only the worker;
+   * removing its `dev_*` ID atomically deletes both client and worker.
    */
-  readonly remove: (
-    id: string,
-    options?: { readonly removeWorker?: (id: string) => Effect.Effect<boolean> },
-  ) => Effect.Effect<boolean>
-  /** Registers a hook invoked whenever any device or legacy token is removed/revoked. Returns an unsubscribe fn. */
+  readonly remove: (id: string) => Effect.Effect<boolean>
+  /** Registers a hook invoked whenever any device or legacy token is removed/revoked (or a worker key is rotated). */
   readonly onRevoke: (hook: RevocationHook) => () => void
-  /** Looks up a client device by its `dev_*` ID from cache. */
+  /** Looks up a client device by its `dev_*` ID. */
   readonly getClient: (id: string) => ClientDevice | undefined
-  /** Looks up a client device by its linked `workerId` from cache. */
+  /** Looks up a client device by its linked `worker_name`. */
   readonly getClientByWorkerId: (workerId: string) => ClientDevice | undefined
-  /** Looks up a legacy token record by its `old_*` ID from cache. */
+  /** Looks up a legacy token record by its `old_*` ID. */
   readonly getLegacyToken: (id: string) => LegacyTokenDevice | undefined
 }
 
@@ -263,7 +215,6 @@ export function hashToken(token: string): string {
 export function encodePublicKey(key: Uint8Array): string {
   return Buffer.from(key).toString("base64url")
 }
-
 
 /**
  * Decodes a 32-byte Ed25519 public key from either 64-char hex or canonical base64url (43 chars, optional single `=`).
@@ -285,8 +236,8 @@ export function decodePublicKey(input: string): Uint8Array | undefined {
   return undefined
 }
 
-function generateClientId(): string {
-  return `${CLIENT_ID_PREFIX}${randomBytes(ID_RANDOM_BYTES).toString("base64url")}`
+export function generateDeviceId(): string {
+  return `${DEVICE_ID_PREFIX}${randomBytes(ID_RANDOM_BYTES).toString("base64url")}`
 }
 
 function generateLegacyId(): string {
@@ -303,6 +254,32 @@ function normalizeOptionalString(value: string | null | undefined): string | nul
   return trimmed.length > 0 ? trimmed : null
 }
 
+function isValidWorkerName(name: string): boolean {
+  return name !== "local" && !isWorkspaceID(name) && isMachineName(name)
+}
+
+function slugifyWorkerName(proposed: string | null): string {
+  const raw = (proposed ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .replace(/-{2,}/g, "-")
+  const prefixed =
+    raw.length >= 2 && /^[a-z]/.test(raw) ? raw.slice(0, 63) : raw.length > 0 ? `w-${raw}`.slice(0, 63) : "worker"
+  const base = prefixed.replace(/-+$/, "")
+  return base.length >= 2 && isValidWorkerName(base) ? base : "worker"
+}
+
+function deduplicateWorkerName(base: string, existing: ReadonlySet<string>): string {
+  if (!existing.has(base) && isValidWorkerName(base)) return base
+  for (let i = 2; i < 10_000; i++) {
+    const suffix = `-${i}`
+    const candidate = `${base.slice(0, 63 - suffix.length).replace(/-+$/, "")}${suffix}`
+    if (!existing.has(candidate) && isValidWorkerName(candidate)) return candidate
+  }
+  return `${base.slice(0, 50)}-${crypto.randomUUID().slice(0, 8)}`
+}
+
 function safeHexEqual(a: string, b: string): boolean {
   if (a.length !== b.length || (a.length & 1) !== 0) return false
   const bufA = Buffer.from(a, "hex")
@@ -311,172 +288,116 @@ function safeHexEqual(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB)
 }
 
-function rowToClient(row: typeof DeviceClientTable.$inferSelect): ClientDevice {
+type DeviceRow = typeof DeviceTable.$inferSelect
+
+function isClientRow(row: DeviceRow): boolean {
+  return !row.legacy && (row.client_key !== null || row.token_hash !== null)
+}
+
+function rowToClient(row: DeviceRow): ClientDevice {
   return {
     id: row.id,
     name: row.name,
-    role: row.role === "desktop" ? "client" : row.role,
+    role: "client",
     platform: row.platform,
-    key: row.key,
+    key: row.client_key,
     tokenHash: row.token_hash,
-    workerId: row.worker_id ?? null,
+    workerId: row.worker_name ?? null,
     workerKey: row.worker_key ?? null,
     timeCreated: row.time_created,
-    timeLastSeen: row.time_last_seen,
+    timeLastSeen: row.time_last_seen ?? row.time_created,
   }
 }
 
-function rowToLegacy(row: typeof DeviceLegacyTokenTable.$inferSelect): LegacyTokenDevice {
+function rowToLegacy(row: DeviceRow): LegacyTokenDevice {
   return {
     id: row.id,
-    tokenHash: row.token_hash,
-    userAgent: row.user_agent,
-    firstSeen: row.first_seen,
-    lastSeen: row.last_seen,
-    revokedAt: row.revoked_at,
+    tokenHash: row.token_hash ?? "",
+    userAgent: row.platform,
+    firstSeen: row.time_created,
+    lastSeen: row.time_last_seen ?? row.time_created,
+    revokedAt: row.time_revoked,
   }
 }
 
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const db = (yield* Database.Service).db
+    const database = yield* Database.Service
+    const db = database.db
     const lock = Semaphore.makeUnsafe(1)
-    let isReady = false
-
-    const clientRows = yield* db.select().from(DeviceClientTable).all().pipe(Effect.orDie)
-    const legacyRows = yield* db.select().from(DeviceLegacyTokenTable).all().pipe(Effect.orDie)
-
-    const byId = new Map<string, ClientDevice>()
-    const byTokenHash = new Map<string, ClientDevice>()
-    const byKey = new Map<string, ClientDevice>()
-    const byWorkerId = new Map<string, ClientDevice>()
-    const byWorkerKey = new Map<string, ClientDevice>()
-    const legacySeen = new Map<string, LegacyTokenDevice>()
-    const legacyById = new Map<string, LegacyTokenDevice>()
-    const legacyRevoked = new Set<string>()
     const lastSeenPersisted = new Map<string, number>()
     const revocationHooks = new Set<RevocationHook>()
 
-    const storeClient = (device: ClientDevice) => {
-      const previous = byId.get(device.id)
-      if (previous) {
-        if (previous.tokenHash !== null && previous.tokenHash !== device.tokenHash) {
-          byTokenHash.delete(previous.tokenHash)
-        }
-        if (previous.key !== null && previous.key !== device.key) {
-          byKey.delete(previous.key)
-        }
-        if (previous.workerId !== null && previous.workerId !== device.workerId) {
-          byWorkerId.delete(previous.workerId)
-        }
-        if (previous.workerKey !== null && previous.workerKey !== device.workerKey) {
-          byWorkerKey.delete(previous.workerKey)
-        }
-      }
-      byId.set(device.id, device)
-      if (device.tokenHash !== null) byTokenHash.set(device.tokenHash, device)
-      if (device.key !== null) byKey.set(device.key, device)
-      if (device.workerId !== null) byWorkerId.set(device.workerId, device)
-      if (device.workerKey !== null) byWorkerKey.set(device.workerKey, device)
-    }
-
-    for (const row of clientRows) {
-      const device = rowToClient(row)
-      storeClient(device)
-      lastSeenPersisted.set(device.id, device.timeLastSeen)
-    }
-
-    for (const row of legacyRows) {
-      const legacy = rowToLegacy(row)
-      legacySeen.set(legacy.tokenHash, legacy)
-      legacyById.set(legacy.id, legacy)
-      if (legacy.revokedAt !== null) legacyRevoked.add(legacy.tokenHash)
-      lastSeenPersisted.set(legacy.id, legacy.lastSeen)
-    }
-
-    isReady = true
+    const existingWorkerNames = () =>
+      db
+        .select({ worker_name: DeviceTable.worker_name })
+        .from(DeviceTable)
+        .where(isNotNull(DeviceTable.worker_name))
+        .all()
+        .pipe(
+          Effect.orDie,
+          Effect.map((rows) => new Set(rows.flatMap((row) => (row.worker_name === null ? [] : [row.worker_name])))),
+        )
 
     const touchClientLastSeen = (device: ClientDevice) =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis
-        const updated: ClientDevice = { ...device, timeLastSeen: now }
-        storeClient(updated)
-        const lastWritten = lastSeenPersisted.get(device.id) ?? 0
+        const lastWritten = lastSeenPersisted.get(device.id) ?? device.timeLastSeen
         if (now - lastWritten >= LAST_SEEN_THROTTLE_MS) {
           lastSeenPersisted.set(device.id, now)
           yield* db
-            .update(DeviceClientTable)
+            .update(DeviceTable)
             .set({ time_last_seen: now })
-            .where(eq(DeviceClientTable.id, device.id))
+            .where(eq(DeviceTable.id, device.id))
             .run()
             .pipe(Effect.orDie)
         }
-        return updated
+        return { ...device, timeLastSeen: now }
       })
 
     const fireRevocationHooks = (event: RevocationEvent) =>
       Effect.forEach(
         [...revocationHooks],
         (hook) =>
-          Effect.tryPromise(async () => {
+          Effect.suspend(() => {
             const out = hook(event)
-            if (Effect.isEffect(out)) {
-              await Effect.runPromise(out)
-              return
-            }
-            await out
+            if (Effect.isEffect(out)) return out
+            if (out instanceof Promise) return Effect.promise(() => out)
+            return Effect.void
           }).pipe(
             Effect.catchCause((cause) => Effect.logWarning("Devices revocation hook failed", { id: event.id, cause })),
           ),
         { concurrency: "unbounded", discard: true },
       )
 
-    const findWorkerByKey = (
-      keyBase64Url: string,
-      override?: EnrollP2pDeviceInput["lookupWorkerByKey"],
-    ): Effect.Effect<{ readonly id: string; readonly name: string } | undefined> =>
-      Effect.gen(function* () {
-        if (override) {
-          const hit = yield* override(keyBase64Url)
-          if (hit) return hit
-        }
-        const row = yield* db
-          .select({ id: MachineTable.id })
-          .from(MachineTable)
-          .where(eq(MachineTable.key, keyBase64Url))
-          .get()
-          .pipe(Effect.orDie)
-        if (!row) return undefined
-        return { id: row.id, name: row.id }
-      })
-
     const revokeLegacyInternal = (id: string) =>
       lock.withPermits(1)(
         Effect.gen(function* () {
-          const existing = legacyById.get(id)
-          if (!existing || existing.revokedAt !== null) return undefined
+          const row = yield* db
+            .select()
+            .from(DeviceTable)
+            .where(and(eq(DeviceTable.id, id), eq(DeviceTable.legacy, true)))
+            .get()
+            .pipe(Effect.orDie)
+          if (!row || row.time_revoked !== null) return undefined
           const now = yield* Clock.currentTimeMillis
           yield* db
-            .update(DeviceLegacyTokenTable)
-            .set({ revoked_at: now })
-            .where(eq(DeviceLegacyTokenTable.id, id))
+            .update(DeviceTable)
+            .set({ time_revoked: now })
+            .where(eq(DeviceTable.id, id))
             .run()
             .pipe(Effect.orDie)
-          const revoked: LegacyTokenDevice = { ...existing, revokedAt: now }
-          legacyById.set(id, revoked)
-          legacySeen.set(existing.tokenHash, revoked)
-          legacyRevoked.add(existing.tokenHash)
-          return revoked
+          return rowToLegacy({ ...row, time_revoked: now })
         }).pipe(Effect.uninterruptible),
       )
 
     return Service.of({
-      ready: () => isReady,
+      ready: () => true,
 
       createTokenClient: Effect.fn("Devices.createTokenClient")(function* (input) {
         const now = yield* Clock.currentTimeMillis
-        const id = generateClientId()
+        const id = generateDeviceId()
         const token = generateClientToken()
         const tokenHash = hashToken(token)
         const name = normalizeOptionalString(input?.name)
@@ -498,23 +419,18 @@ const layer = Layer.effect(
         yield* lock.withPermits(1)(
           Effect.gen(function* () {
             yield* db
-              .insert(DeviceClientTable)
+              .insert(DeviceTable)
               .values({
-                id: device.id,
-                name: device.name,
-                role: device.role,
-                platform: device.platform,
-                key: device.key,
-                token_hash: device.tokenHash,
-                worker_id: device.workerId,
-                worker_key: device.workerKey,
-                time_created: device.timeCreated,
-                time_last_seen: device.timeLastSeen,
+                id,
+                name,
+                platform,
+                token_hash: tokenHash,
+                time_created: now,
+                time_last_seen: now,
               })
               .run()
               .pipe(Effect.orDie)
-            storeClient(device)
-            lastSeenPersisted.set(device.id, now)
+            lastSeenPersisted.set(id, now)
           }).pipe(Effect.uninterruptible),
         )
 
@@ -532,106 +448,159 @@ const layer = Layer.effect(
 
         return yield* lock.withPermits(1)(
           Effect.gen(function* () {
-            // Check existing P2P clients first.
-            const existingClient = byKey.get(keyBase64Url)
+            const existingClient = yield* db
+              .select()
+              .from(DeviceTable)
+              .where(eq(DeviceTable.client_key, keyBase64Url))
+              .get()
+              .pipe(Effect.orDie)
             if (existingClient) {
-              if (existingClient.role === input.role) {
+              if (input.role === "client") {
+                const device = rowToClient(existingClient)
                 return {
-                  id: existingClient.id,
-                  assignedName: existingClient.name ?? "Client",
-                  role: existingClient.role,
+                  id: device.id,
+                  assignedName: device.name ?? "Client",
+                  role: "client",
                   alreadyEnrolled: true,
-                  device: existingClient,
+                  device,
                 } satisfies EnrollP2pDeviceResult
               }
-              return yield* new KeyAlreadyPaired({
-                existingId: existingClient.id,
-                existingRole: existingClient.role,
-              })
+              return yield* new KeyAlreadyPaired({ existingId: existingClient.id, existingRole: "client" })
             }
 
-            // Check existing linked worker keys on paired clients.
-            const existingLinkedWorker = byWorkerKey.get(keyBase64Url)
-            if (existingLinkedWorker && input.role !== "worker") {
-              return yield* new KeyAlreadyPaired({
-                existingId: existingLinkedWorker.workerId ?? existingLinkedWorker.id,
-                existingRole: "worker",
-              })
-            }
-
-            // Check existing workers across MachineTable (and optional callback).
-            const existingWorker = yield* findWorkerByKey(keyBase64Url, input.lookupWorkerByKey)
+            const existingWorker = yield* db
+              .select()
+              .from(DeviceTable)
+              .where(eq(DeviceTable.worker_key, keyBase64Url))
+              .get()
+              .pipe(Effect.orDie)
             if (existingWorker) {
+              const existingWorkerId = existingWorker.worker_name ?? existingWorker.id
               if (input.role === "worker") {
-                if (input.fixedWorkerName !== undefined && input.fixedWorkerName !== existingWorker.id) {
-                  return yield* new KeyAlreadyPaired({
-                    existingId: existingWorker.id,
-                    existingRole: "worker",
-                  })
+                if (input.fixedWorkerName !== undefined && input.fixedWorkerName !== existingWorkerId) {
+                  return yield* new KeyAlreadyPaired({ existingId: existingWorkerId, existingRole: "worker" })
                 }
                 return {
-                  id: existingWorker.id,
-                  assignedName: existingWorker.name,
+                  id: existingWorkerId,
+                  assignedName: existingWorkerId,
                   role: "worker",
                   alreadyEnrolled: true,
                 } satisfies EnrollP2pDeviceResult
               }
-              return yield* new KeyAlreadyPaired({
-                existingId: existingWorker.id,
-                existingRole: "worker",
-              })
+              return yield* new KeyAlreadyPaired({ existingId: existingWorkerId, existingRole: "worker" })
             }
 
+            const now = yield* Clock.currentTimeMillis
+            const name = normalizeOptionalString(input.name)
+            const platform = normalizeOptionalString(input.platform)
+
             if (input.role === "worker") {
-              if (!input.enrollWorker) return yield* new WorkerEnrollNotConfigured()
-              const enrolled = yield* input.enrollWorker({
-                key: new Uint8Array(input.key),
-                keyBase64Url,
-                proposedName: normalizeOptionalString(input.name),
-                ...(input.fixedWorkerName !== undefined ? { fixedWorkerName: input.fixedWorkerName } : {}),
-                platform: normalizeOptionalString(input.platform),
-              })
+              if (input.fixedWorkerName !== undefined) {
+                const workerName = Environment.ID.make(input.fixedWorkerName)
+                const byName = yield* db
+                  .select()
+                  .from(DeviceTable)
+                  .where(eq(DeviceTable.worker_name, workerName))
+                  .get()
+                  .pipe(Effect.orDie)
+                if (byName) {
+                  if (byName.worker_key !== null) {
+                    return yield* new KeyAlreadyPaired({ existingId: workerName, existingRole: "worker" })
+                  }
+                  const updated = yield* db
+                    .update(DeviceTable)
+                    .set({
+                      worker_key: keyBase64Url,
+                      platform: platform ?? byName.platform,
+                      time_last_seen: now,
+                    })
+                    .where(eq(DeviceTable.id, byName.id))
+                    .returning({ id: DeviceTable.id })
+                    .get()
+                    .pipe(
+                      Effect.catchIf(isUniqueViolation, () => Effect.succeed(undefined)),
+                      Effect.orDie,
+                    )
+                  if (!updated) {
+                    return yield* new KeyAlreadyPaired({ existingId: workerName, existingRole: "worker" })
+                  }
+                  return {
+                    id: workerName,
+                    assignedName: workerName,
+                    role: "worker",
+                    alreadyEnrolled: false,
+                  } satisfies EnrollP2pDeviceResult
+                }
+                const inserted = yield* db
+                  .insert(DeviceTable)
+                  .values({
+                    id: generateDeviceId(),
+                    name,
+                    worker_name: workerName,
+                    platform,
+                    worker_key: keyBase64Url,
+                    time_created: now,
+                    time_last_seen: now,
+                  })
+                  .returning({ id: DeviceTable.id })
+                  .get()
+                  .pipe(
+                    Effect.catchIf(isUniqueViolation, () => Effect.succeed(undefined)),
+                    Effect.orDie,
+                  )
+                if (!inserted) {
+                  return yield* new KeyAlreadyPaired({ existingId: workerName, existingRole: "worker" })
+                }
+                return {
+                  id: workerName,
+                  assignedName: workerName,
+                  role: "worker",
+                  alreadyEnrolled: false,
+                } satisfies EnrollP2pDeviceResult
+              }
+
+              const names = yield* existingWorkerNames()
+              const workerName = Environment.ID.make(deduplicateWorkerName(slugifyWorkerName(name), names))
+              const inserted = yield* db
+                .insert(DeviceTable)
+                .values({
+                  id: generateDeviceId(),
+                  name,
+                  worker_name: workerName,
+                  platform,
+                  worker_key: keyBase64Url,
+                  time_created: now,
+                  time_last_seen: now,
+                })
+                .returning({ id: DeviceTable.id })
+                .get()
+                .pipe(
+                  Effect.catchIf(isUniqueViolation, () => Effect.succeed(undefined)),
+                  Effect.orDie,
+                )
+              if (!inserted) {
+                return yield* new KeyAlreadyPaired({ existingId: workerName, existingRole: "worker" })
+              }
               return {
-                id: enrolled.id,
-                assignedName: enrolled.assignedName,
+                id: workerName,
+                assignedName: workerName,
                 role: "worker",
                 alreadyEnrolled: false,
               } satisfies EnrollP2pDeviceResult
             }
 
-            // New P2P client device.
-            const now = yield* Clock.currentTimeMillis
-            const id = generateClientId()
-            const name = normalizeOptionalString(input.name)
-            const platform = normalizeOptionalString(input.platform)
-            const device: ClientDevice = {
-              id,
-              name,
-              role: "client",
-              platform,
-              key: keyBase64Url,
-              tokenHash: null,
-              workerId: null,
-              workerKey: null,
-              timeCreated: now,
-              timeLastSeen: now,
-            }
-
+            const id = generateDeviceId()
             const inserted = yield* db
-              .insert(DeviceClientTable)
+              .insert(DeviceTable)
               .values({
-                id: device.id,
-                name: device.name,
-                role: device.role,
-                platform: device.platform,
-                key: device.key,
-                token_hash: device.tokenHash,
-                worker_id: device.workerId,
-                worker_key: device.workerKey,
-                time_created: device.timeCreated,
-                time_last_seen: device.timeLastSeen,
+                id,
+                name,
+                platform,
+                client_key: keyBase64Url,
+                time_created: now,
+                time_last_seen: now,
               })
-              .returning({ id: DeviceClientTable.id })
+              .returning()
               .get()
               .pipe(
                 Effect.catchIf(isUniqueViolation, () => Effect.succeed(undefined)),
@@ -641,33 +610,29 @@ const layer = Layer.effect(
             if (!inserted) {
               const raced = yield* db
                 .select()
-                .from(DeviceClientTable)
-                .where(eq(DeviceClientTable.key, keyBase64Url))
+                .from(DeviceTable)
+                .where(eq(DeviceTable.client_key, keyBase64Url))
                 .get()
                 .pipe(Effect.orDie)
               if (raced) {
-                const cached = rowToClient(raced)
-                storeClient(cached)
-                if (cached.role === input.role) {
-                  return {
-                    id: cached.id,
-                    assignedName: cached.name ?? "Client",
-                    role: cached.role,
-                    alreadyEnrolled: true,
-                    device: cached,
-                  } satisfies EnrollP2pDeviceResult
-                }
-                return yield* new KeyAlreadyPaired({ existingId: cached.id, existingRole: cached.role })
+                const device = rowToClient(raced)
+                return {
+                  id: device.id,
+                  assignedName: device.name ?? "Client",
+                  role: "client",
+                  alreadyEnrolled: true,
+                  device,
+                } satisfies EnrollP2pDeviceResult
               }
-              return yield* new KeyAlreadyPaired({ existingId: id, existingRole: input.role })
+              return yield* new KeyAlreadyPaired({ existingId: id, existingRole: "client" })
             }
 
-            storeClient(device)
-            lastSeenPersisted.set(device.id, now)
+            lastSeenPersisted.set(id, now)
+            const device = rowToClient(inserted)
             return {
               id: device.id,
               assignedName: device.name ?? "Client",
-              role: device.role,
+              role: "client",
               alreadyEnrolled: false,
               device,
             } satisfies EnrollP2pDeviceResult
@@ -681,171 +646,158 @@ const layer = Layer.effect(
         }
         const keyBase64Url = encodePublicKey(input.key)
 
-        return yield* lock.withPermits(1)(
+        const result = yield* lock.withPermits(1)(
           Effect.gen(function* () {
-            const client = byId.get(input.deviceId)
-            if (!client) return yield* new ClientNotFound({ id: input.deviceId })
+            const row = yield* db
+              .select()
+              .from(DeviceTable)
+              .where(eq(DeviceTable.id, input.deviceId))
+              .get()
+              .pipe(Effect.orDie)
+            if (!row || !isClientRow(row)) return yield* new ClientNotFound({ id: input.deviceId })
 
             // Reject if key is already claimed by any paired client (including this device's own client_key).
-            const existingClient = byKey.get(keyBase64Url)
+            const existingClient = yield* db
+              .select({ id: DeviceTable.id })
+              .from(DeviceTable)
+              .where(eq(DeviceTable.client_key, keyBase64Url))
+              .get()
+              .pipe(Effect.orDie)
             if (existingClient) {
-              return yield* new KeyAlreadyPaired({
-                existingId: existingClient.id,
-                existingRole: existingClient.role,
-              })
+              return yield* new KeyAlreadyPaired({ existingId: existingClient.id, existingRole: "client" })
             }
 
-            // Reject if key is already linked as another client device's worker key.
-            const existingLinked = byWorkerKey.get(keyBase64Url)
-            if (existingLinked && existingLinked.id !== client.id) {
+            // Reject if key is already claimed by any other device's worker key.
+            const existingWorker = yield* db
+              .select({ id: DeviceTable.id, worker_name: DeviceTable.worker_name })
+              .from(DeviceTable)
+              .where(eq(DeviceTable.worker_key, keyBase64Url))
+              .get()
+              .pipe(Effect.orDie)
+            if (existingWorker && existingWorker.id !== row.id) {
               return yield* new KeyAlreadyPaired({
-                existingId: existingLinked.workerId ?? existingLinked.id,
+                existingId: existingWorker.worker_name ?? existingWorker.id,
                 existingRole: "worker",
               })
             }
 
-            // Reject if key is already claimed by another worker in MachineTable / Machines.
-            const existingWorker = yield* findWorkerByKey(keyBase64Url, input.lookupWorkerByKey)
-            if (existingWorker && existingWorker.id !== client.workerId) {
-              return yield* new KeyAlreadyPaired({
-                existingId: existingWorker.id,
-                existingRole: "worker",
-              })
-            }
-
-            const proposedName = normalizeOptionalString(input.name) ?? client.name
-            const nextPlatform = normalizeOptionalString(input.platform) ?? client.platform
+            const proposedName = normalizeOptionalString(input.name) ?? row.name
+            const nextPlatform = normalizeOptionalString(input.platform) ?? row.platform
 
             // Idempotent retry: same worker key already linked to this client device.
-            if (client.workerKey === keyBase64Url && client.workerId !== null) {
-              const workerId = existingWorker
-                ? existingWorker.id
-                : (
-                    yield* input.enrollWorker({
-                      key: new Uint8Array(input.key),
-                      keyBase64Url,
-                      existingWorkerId: client.workerId,
-                      proposedName,
-                      platform: nextPlatform,
-                    })
-                  ).id
-              let updated = client
-              if (workerId !== client.workerId || nextPlatform !== client.platform) {
+            if (row.worker_key === keyBase64Url && row.worker_name !== null) {
+              const nextRow = nextPlatform !== row.platform ? { ...row, platform: nextPlatform } : row
+              if (nextPlatform !== row.platform) {
                 yield* db
-                  .update(DeviceClientTable)
-                  .set({ worker_id: workerId, platform: nextPlatform })
-                  .where(eq(DeviceClientTable.id, client.id))
+                  .update(DeviceTable)
+                  .set({ platform: nextPlatform })
+                  .where(eq(DeviceTable.id, row.id))
                   .run()
                   .pipe(Effect.orDie)
-                updated = { ...client, workerId, platform: nextPlatform }
-                storeClient(updated)
               }
               return {
-                id: updated.id,
-                workerId: updated.workerId!,
-                assignedName: updated.workerId!,
-                device: updated,
+                id: row.id,
+                workerId: row.worker_name,
+                assignedName: row.worker_name,
+                device: rowToClient(nextRow),
                 alreadyLinked: true,
                 replacedWorkerId: null,
                 replacedWorkerKey: null,
               } satisfies LinkWorkerResult
             }
 
-            const previousWorkerId = client.workerId
-            const previousWorkerKey = client.workerKey
+            const previousWorkerId = row.worker_name
+            const previousWorkerKey = row.worker_key
+            const workerName =
+              previousWorkerId ??
+              Environment.ID.make(deduplicateWorkerName(slugifyWorkerName(proposedName), yield* existingWorkerNames()))
 
-            const enrolled = yield* input.enrollWorker({
-              key: new Uint8Array(input.key),
-              keyBase64Url,
-              existingWorkerId: previousWorkerId,
-              proposedName,
-              platform: nextPlatform,
-            })
-
-            const updated: ClientDevice = {
-              ...client,
-              workerId: enrolled.id,
-              workerKey: keyBase64Url,
-              platform: nextPlatform,
-            }
-
-            yield* db
-              .update(DeviceClientTable)
+            const updated = yield* db
+              .update(DeviceTable)
               .set({
-                worker_id: updated.workerId,
-                worker_key: updated.workerKey,
-                platform: updated.platform,
+                worker_name: workerName,
+                worker_key: keyBase64Url,
+                platform: nextPlatform,
               })
-              .where(eq(DeviceClientTable.id, client.id))
-              .run()
-              .pipe(Effect.orDie)
-
-            storeClient(updated)
+              .where(eq(DeviceTable.id, row.id))
+              .returning()
+              .get()
+              .pipe(
+                Effect.catchIf(isUniqueViolation, () => Effect.succeed(undefined)),
+                Effect.orDie,
+              )
+            if (!updated) {
+              return yield* new KeyAlreadyPaired({ existingId: workerName, existingRole: "worker" })
+            }
 
             return {
               id: updated.id,
-              workerId: enrolled.id,
-              assignedName: enrolled.assignedName,
-              device: updated,
+              workerId: workerName,
+              assignedName: workerName,
+              device: rowToClient(updated),
               alreadyLinked: false,
               replacedWorkerId: previousWorkerId,
               replacedWorkerKey: previousWorkerKey,
             } satisfies LinkWorkerResult
           }).pipe(Effect.uninterruptible),
         )
+
+        if (
+          result.replacedWorkerId !== null &&
+          result.replacedWorkerKey !== null &&
+          result.replacedWorkerKey !== keyBase64Url
+        ) {
+          yield* fireRevocationHooks({
+            id: result.replacedWorkerId,
+            kind: "worker",
+            key: result.replacedWorkerKey,
+            replaced: true,
+          })
+        }
+
+        return result
       }),
 
-      unlinkWorker: Effect.fn("Devices.unlinkWorker")(function* (deviceId, options) {
+      unlinkWorker: Effect.fn("Devices.unlinkWorker")(function* (deviceId) {
         const result = yield* lock.withPermits(1)(
           Effect.gen(function* () {
-            const client = byId.get(deviceId)
-            if (!client) return yield* new ClientNotFound({ id: deviceId })
-            if (client.workerId === null && client.workerKey === null) {
+            const row = yield* db
+              .select()
+              .from(DeviceTable)
+              .where(eq(DeviceTable.id, deviceId))
+              .get()
+              .pipe(Effect.orDie)
+            if (!row || !isClientRow(row)) return yield* new ClientNotFound({ id: deviceId })
+            if (row.worker_name === null && row.worker_key === null) {
               return {
                 unlinked: false,
                 workerId: null,
                 workerKey: null,
-                device: client,
+                device: rowToClient(row),
               } satisfies UnlinkWorkerResult
             }
-            const workerId = client.workerId
-            const workerKey = client.workerKey
             yield* db
-              .update(DeviceClientTable)
-              .set({ worker_id: null, worker_key: null })
-              .where(eq(DeviceClientTable.id, client.id))
+              .update(DeviceTable)
+              .set({ worker_name: null, worker_key: null })
+              .where(eq(DeviceTable.id, row.id))
               .run()
               .pipe(Effect.orDie)
-            const updated: ClientDevice = { ...client, workerId: null, workerKey: null }
-            storeClient(updated)
             return {
               unlinked: true,
-              workerId,
-              workerKey,
-              device: updated,
+              workerId: row.worker_name,
+              workerKey: row.worker_key,
+              device: rowToClient({ ...row, worker_name: null, worker_key: null }),
             } satisfies UnlinkWorkerResult
           }).pipe(Effect.uninterruptible),
         )
 
-        if (!result.unlinked || result.workerId === null) {
-          return result
+        if (result.unlinked && result.workerId !== null) {
+          yield* fireRevocationHooks({
+            id: result.workerId,
+            kind: "worker",
+            key: result.workerKey,
+          })
         }
-
-        if (options?.removeWorker) {
-          yield* options.removeWorker(result.workerId)
-        } else {
-          yield* db
-            .delete(MachineTable)
-            .where(eq(MachineTable.id, result.workerId as typeof MachineTable.$inferSelect.id))
-            .run()
-            .pipe(Effect.orDie)
-        }
-
-        yield* fireRevocationHooks({
-          id: result.workerId,
-          kind: "worker",
-          key: result.workerKey,
-        })
 
         return result
       }),
@@ -853,24 +805,35 @@ const layer = Layer.effect(
       verifyClientToken: Effect.fn("Devices.verifyClientToken")(function* (token) {
         if (!token.startsWith(TOKEN_PREFIX) || token.length <= TOKEN_PREFIX.length) return undefined
         const hash = hashToken(token)
-        const device = byTokenHash.get(hash)
-        if (!device || device.tokenHash === null) return undefined
-        if (!safeHexEqual(hash, device.tokenHash)) return undefined
-        return yield* touchClientLastSeen(device)
+        const row = yield* db
+          .select()
+          .from(DeviceTable)
+          .where(and(eq(DeviceTable.token_hash, hash), eq(DeviceTable.legacy, false)))
+          .get()
+          .pipe(Effect.orDie)
+        if (!row || row.token_hash === null) return undefined
+        if (!safeHexEqual(hash, row.token_hash)) return undefined
+        return yield* touchClientLastSeen(rowToClient(row))
       }),
 
       lookupByKey: Effect.fn("Devices.lookupByKey")(function* (pubKey) {
-        let encoded: string
-        if (typeof pubKey === "string") {
-          if (pubKey.length === 0) return undefined
-          encoded = pubKey
-        } else {
-          if (pubKey.byteLength !== KEY_BYTES) return undefined
-          encoded = encodePublicKey(pubKey)
-        }
-        const device = byKey.get(encoded)
-        if (!device) return undefined
-        return yield* touchClientLastSeen(device)
+        const encoded =
+          typeof pubKey === "string"
+            ? pubKey.length > 0
+              ? pubKey
+              : undefined
+            : pubKey.byteLength === KEY_BYTES
+              ? encodePublicKey(pubKey)
+              : undefined
+        if (encoded === undefined) return undefined
+        const row = yield* db
+          .select()
+          .from(DeviceTable)
+          .where(and(eq(DeviceTable.client_key, encoded), eq(DeviceTable.legacy, false)))
+          .get()
+          .pipe(Effect.orDie)
+        if (!row) return undefined
+        return yield* touchClientLastSeen(rowToClient(row))
       }),
 
       recordLegacyToken: Effect.fn("Devices.recordLegacyToken")(function* (tokenHash, userAgent) {
@@ -879,43 +842,37 @@ const layer = Layer.effect(
 
         return yield* lock.withPermits(1)(
           Effect.gen(function* () {
-            const existing = legacySeen.get(tokenHash)
+            const existing = yield* db
+              .select()
+              .from(DeviceTable)
+              .where(and(eq(DeviceTable.token_hash, tokenHash), eq(DeviceTable.legacy, true)))
+              .get()
+              .pipe(Effect.orDie)
             if (existing) {
-              const nextUa = existing.userAgent ?? normalizedUa
-              const updated: LegacyTokenDevice = { ...existing, userAgent: nextUa, lastSeen: now }
-              legacySeen.set(tokenHash, updated)
-              legacyById.set(existing.id, updated)
-              const lastWritten = lastSeenPersisted.get(existing.id) ?? 0
-              if (now - lastWritten >= LAST_SEEN_THROTTLE_MS || nextUa !== existing.userAgent) {
+              const nextUa = existing.platform ?? normalizedUa
+              const lastWritten = lastSeenPersisted.get(existing.id) ?? existing.time_last_seen ?? existing.time_created
+              if (now - lastWritten >= LAST_SEEN_THROTTLE_MS || nextUa !== existing.platform) {
                 lastSeenPersisted.set(existing.id, now)
                 yield* db
-                  .update(DeviceLegacyTokenTable)
-                  .set({ last_seen: now, user_agent: nextUa })
-                  .where(eq(DeviceLegacyTokenTable.id, existing.id))
+                  .update(DeviceTable)
+                  .set({ time_last_seen: now, platform: nextUa })
+                  .where(eq(DeviceTable.id, existing.id))
                   .run()
                   .pipe(Effect.orDie)
               }
-              return updated
+              return rowToLegacy({ ...existing, platform: nextUa, time_last_seen: now })
             }
 
-            const record: LegacyTokenDevice = {
-              id: generateLegacyId(),
-              tokenHash,
-              userAgent: normalizedUa,
-              firstSeen: now,
-              lastSeen: now,
-              revokedAt: null,
-            }
-
+            const id = generateLegacyId()
             yield* db
-              .insert(DeviceLegacyTokenTable)
+              .insert(DeviceTable)
               .values({
-                id: record.id,
-                token_hash: record.tokenHash,
-                user_agent: record.userAgent,
-                first_seen: record.firstSeen,
-                last_seen: record.lastSeen,
-                revoked_at: record.revokedAt,
+                id,
+                token_hash: tokenHash,
+                platform: normalizedUa,
+                legacy: true,
+                time_created: now,
+                time_last_seen: now,
               })
               .onConflictDoNothing()
               .run()
@@ -923,22 +880,31 @@ const layer = Layer.effect(
 
             const persisted = yield* db
               .select()
-              .from(DeviceLegacyTokenTable)
-              .where(eq(DeviceLegacyTokenTable.token_hash, tokenHash))
+              .from(DeviceTable)
+              .where(and(eq(DeviceTable.token_hash, tokenHash), eq(DeviceTable.legacy, true)))
               .get()
               .pipe(Effect.orDie)
 
-            const stored = persisted ? rowToLegacy(persisted) : record
-            legacySeen.set(stored.tokenHash, stored)
-            legacyById.set(stored.id, stored)
-            if (stored.revokedAt !== null) legacyRevoked.add(stored.tokenHash)
+            const stored: LegacyTokenDevice = persisted
+              ? rowToLegacy(persisted)
+              : { id, tokenHash, userAgent: normalizedUa, firstSeen: now, lastSeen: now, revokedAt: null }
             lastSeenPersisted.set(stored.id, stored.lastSeen)
             return stored
           }).pipe(Effect.uninterruptible),
         )
       }),
 
-      isLegacyTokenRevoked: (tokenHash: string) => legacyRevoked.has(tokenHash),
+      isLegacyTokenRevoked: (tokenHash: string) => {
+        const row = Effect.runSync(
+          db
+            .select({ time_revoked: DeviceTable.time_revoked })
+            .from(DeviceTable)
+            .where(and(eq(DeviceTable.token_hash, tokenHash), eq(DeviceTable.legacy, true)))
+            .get()
+            .pipe(Effect.orDie),
+        )
+        return row !== undefined && row.time_revoked !== null
+      },
 
       revokeLegacyToken: Effect.fn("Devices.revokeLegacyToken")(function* (id) {
         const revoked = yield* revokeLegacyInternal(id)
@@ -947,160 +913,127 @@ const layer = Layer.effect(
         return true
       }),
 
-      list: Effect.fn("Devices.list")(function* (workers = [], options) {
+      list: Effect.fn("Devices.list")(function* (options) {
         const currentId = options?.currentDeviceId
-        const items: DeviceListItem[] = []
+        const rows = yield* db.select().from(DeviceTable).all().pipe(Effect.orDie)
 
-        const workerById = new Map<string, WorkerSummary>()
-        for (const w of workers) workerById.set(w.id, w)
+        const workers = rows
+          .filter((row): row is DeviceRow & { worker_name: Environment.ID } =>
+            !row.legacy && !isClientRow(row) && row.worker_name !== null,
+          )
+          .sort((a, b) => a.worker_name.localeCompare(b.worker_name))
+          .map(
+            (row): DeviceListItem => ({
+              id: row.worker_name,
+              name: row.name ?? row.worker_name,
+              capabilities: ["worker"],
+              workerId: row.worker_name,
+              platform: row.platform,
+              pairedAt: row.time_created,
+              lastSeen: row.time_last_seen ?? row.time_created,
+              ...(currentId !== undefined ? { current: row.worker_name === currentId || row.id === currentId } : {}),
+            }),
+          )
 
-        const linkedWorkerIds = new Set<string>()
-        for (const c of byId.values()) {
-          if (c.workerId !== null) linkedWorkerIds.add(c.workerId)
-        }
-
-        const sortedWorkers = [...workers]
-          .filter((w) => !linkedWorkerIds.has(w.id))
-          .sort((a, b) => a.id.localeCompare(b.id))
-        for (const w of sortedWorkers) {
-          const pairedAt = w.pairedAt ?? 0
-          const lastSeen = w.lastSeen ?? pairedAt
-          items.push({
-            id: w.id,
-            name: w.name ?? w.id,
-            capabilities: ["worker"],
-            platform: w.platform ?? null,
-            pairedAt,
-            lastSeen,
-            ...(currentId !== undefined ? { current: w.id === currentId } : {}),
+        const clients = rows
+          .filter(isClientRow)
+          .sort((a, b) => b.time_created - a.time_created || a.id.localeCompare(b.id))
+          .map((row): DeviceListItem => {
+            const hasWorker = row.worker_name !== null && row.worker_key !== null
+            return {
+              id: row.id,
+              name: row.name,
+              capabilities: hasWorker ? ["client", "worker"] : ["client"],
+              ...(hasWorker ? { workerId: row.worker_name } : {}),
+              ...(row.client_key !== null ? { hasClientKey: true } : {}),
+              platform: row.platform,
+              pairedAt: row.time_created,
+              lastSeen: row.time_last_seen ?? row.time_created,
+              ...(currentId !== undefined ? { current: row.id === currentId } : {}),
+            }
           })
-        }
 
-        const sortedClients = [...byId.values()].sort(
-          (a, b) => b.timeCreated - a.timeCreated || a.id.localeCompare(b.id),
-        )
-        for (const c of sortedClients) {
-          const linkedWorker = c.workerId !== null ? workerById.get(c.workerId) : undefined
-          const hasWorker = c.workerId !== null && c.workerKey !== null
-          const capabilities: ReadonlyArray<DeviceCapability> = hasWorker ? ["client", "worker"] : ["client"]
-          items.push({
-            id: c.id,
-            name: c.name,
-            capabilities,
-            ...(hasWorker ? { workerId: c.workerId } : {}),
-            platform: c.platform ?? linkedWorker?.platform ?? null,
-            pairedAt: c.timeCreated,
-            lastSeen: Math.max(c.timeLastSeen, linkedWorker?.lastSeen ?? 0),
-            ...(currentId !== undefined ? { current: c.id === currentId } : {}),
-          })
-        }
+        const legacy = rows
+          .filter((row) => row.legacy && row.time_revoked === null)
+          .sort((a, b) => b.time_created - a.time_created || a.id.localeCompare(b.id))
+          .map(
+            (row): DeviceListItem => ({
+              id: row.id,
+              name: null,
+              capabilities: ["client"],
+              legacy: true,
+              ...(row.token_hash !== null ? { tokenHash: row.token_hash } : {}),
+              platform: row.platform,
+              pairedAt: row.time_created,
+              lastSeen: row.time_last_seen ?? row.time_created,
+              ...(currentId !== undefined ? { current: row.id === currentId } : {}),
+            }),
+          )
 
-        const sortedLegacy = [...legacyById.values()]
-          .filter((l) => l.revokedAt === null)
-          .sort((a, b) => b.firstSeen - a.firstSeen || a.id.localeCompare(b.id))
-        for (const l of sortedLegacy) {
-          items.push({
-            id: l.id,
-            name: null,
-            capabilities: ["client"],
-            legacy: true,
-            platform: l.userAgent,
-            pairedAt: l.firstSeen,
-            lastSeen: l.lastSeen,
-            ...(currentId !== undefined ? { current: l.id === currentId } : {}),
-          })
-        }
-
-        return items
+        return [...workers, ...clients, ...legacy]
       }),
 
-      remove: Effect.fn("Devices.remove")(function* (id, options) {
-        // 1. Client device (`dev_*`) — atomically revokes both the client and any linked worker.
-        const removedClient = yield* lock.withPermits(1)(
-          Effect.gen(function* () {
-            const client = byId.get(id)
-            if (!client) return undefined
-            yield* db.delete(DeviceClientTable).where(eq(DeviceClientTable.id, id)).run().pipe(Effect.orDie)
-            byId.delete(id)
-            if (client.tokenHash !== null) byTokenHash.delete(client.tokenHash)
-            if (client.key !== null) byKey.delete(client.key)
-            if (client.workerId !== null) byWorkerId.delete(client.workerId)
-            if (client.workerKey !== null) byWorkerKey.delete(client.workerKey)
-            lastSeenPersisted.delete(id)
-            return client
-          }).pipe(Effect.uninterruptible),
-        )
-        if (removedClient) {
-          if (removedClient.workerId !== null) {
-            if (options?.removeWorker) {
-              yield* options.removeWorker(removedClient.workerId)
-            } else {
+      remove: Effect.fn("Devices.remove")(function* (id) {
+        const event = yield* lock.withPermits(1)(
+          Effect.gen(function* (): Effect.fn.Return<RevocationEvent | undefined> {
+            const byId = yield* db
+              .select()
+              .from(DeviceTable)
+              .where(eq(DeviceTable.id, id))
+              .get()
+              .pipe(Effect.orDie)
+            if (byId) {
+              if (byId.legacy) {
+                if (byId.time_revoked !== null) return undefined
+                const now = yield* Clock.currentTimeMillis
+                yield* db
+                  .update(DeviceTable)
+                  .set({ time_revoked: now })
+                  .where(eq(DeviceTable.id, byId.id))
+                  .run()
+                  .pipe(Effect.orDie)
+                return { id: byId.id, kind: "legacy", tokenHash: byId.token_hash }
+              }
+              yield* db.delete(DeviceTable).where(eq(DeviceTable.id, byId.id)).run().pipe(Effect.orDie)
+              lastSeenPersisted.delete(byId.id)
+              if (isClientRow(byId)) {
+                return {
+                  id: byId.id,
+                  kind: "client",
+                  key: byId.client_key,
+                  tokenHash: byId.token_hash,
+                  ...(byId.worker_name !== null ? { workerId: byId.worker_name, workerKey: byId.worker_key } : {}),
+                }
+              }
+              return { id: byId.worker_name ?? byId.id, kind: "worker", key: byId.worker_key }
+            }
+
+            const byWorker = yield* db
+              .select()
+              .from(DeviceTable)
+              .where(eq(DeviceTable.worker_name, Environment.ID.make(id)))
+              .get()
+              .pipe(Effect.orDie)
+            if (!byWorker) return undefined
+
+            if (isClientRow(byWorker)) {
               yield* db
-                .delete(MachineTable)
-                .where(eq(MachineTable.id, removedClient.workerId as typeof MachineTable.$inferSelect.id))
+                .update(DeviceTable)
+                .set({ worker_name: null, worker_key: null })
+                .where(eq(DeviceTable.id, byWorker.id))
                 .run()
                 .pipe(Effect.orDie)
+              return { id, kind: "worker", key: byWorker.worker_key }
             }
-          }
-          yield* fireRevocationHooks({
-            id: removedClient.id,
-            kind: "client",
-            key: removedClient.key,
-            tokenHash: removedClient.tokenHash,
-            ...(removedClient.workerId !== null
-              ? { workerId: removedClient.workerId, workerKey: removedClient.workerKey }
-              : {}),
-          })
-          return true
-        }
 
-        // 2. Legacy token (`old_*`).
-        if (legacyById.has(id)) {
-          const revoked = yield* revokeLegacyInternal(id)
-          if (!revoked) return false
-          yield* fireRevocationHooks({ id: revoked.id, kind: "legacy", tokenHash: revoked.tokenHash })
-          return true
-        }
-
-        // 3. Worker device (standalone, or linked to a client device — clear the parent link so nothing dangles).
-        const linkedParent = yield* lock.withPermits(1)(
-          Effect.gen(function* () {
-            const parent = byWorkerId.get(id)
-            if (!parent) return undefined
-            yield* db
-              .update(DeviceClientTable)
-              .set({ worker_id: null, worker_key: null })
-              .where(eq(DeviceClientTable.id, parent.id))
-              .run()
-              .pipe(Effect.orDie)
-            const updated: ClientDevice = { ...parent, workerId: null, workerKey: null }
-            storeClient(updated)
-            return parent
+            yield* db.delete(DeviceTable).where(eq(DeviceTable.id, byWorker.id)).run().pipe(Effect.orDie)
+            lastSeenPersisted.delete(byWorker.id)
+            return { id, kind: "worker", key: byWorker.worker_key }
           }).pipe(Effect.uninterruptible),
         )
 
-        const workerRow = yield* db
-          .select({ id: MachineTable.id, key: MachineTable.key })
-          .from(MachineTable)
-          .where(eq(MachineTable.id, id as typeof MachineTable.$inferSelect.id))
-          .get()
-          .pipe(Effect.orDie)
-
-        let removedWorker = false
-        if (options?.removeWorker) {
-          removedWorker = yield* options.removeWorker(id)
-        } else if (workerRow) {
-          const deleted = yield* db
-            .delete(MachineTable)
-            .where(eq(MachineTable.id, workerRow.id))
-            .returning({ id: MachineTable.id })
-            .get()
-            .pipe(Effect.orDie)
-          removedWorker = deleted !== undefined
-        }
-
-        if (!removedWorker && !linkedParent) return false
-        yield* fireRevocationHooks({ id, kind: "worker", key: workerRow?.key ?? linkedParent?.workerKey ?? null })
+        if (!event) return false
+        yield* fireRevocationHooks(event)
         return true
       }),
 
@@ -1111,11 +1044,36 @@ const layer = Layer.effect(
         }
       },
 
-      getClient: (id) => byId.get(id),
+      getClient: (id) => {
+        const row = Effect.runSync(
+          db.select().from(DeviceTable).where(eq(DeviceTable.id, id)).get().pipe(Effect.orDie),
+        )
+        return row && isClientRow(row) ? rowToClient(row) : undefined
+      },
 
-      getClientByWorkerId: (workerId) => byWorkerId.get(workerId),
+      getClientByWorkerId: (workerId) => {
+        const row = Effect.runSync(
+          db
+            .select()
+            .from(DeviceTable)
+            .where(eq(DeviceTable.worker_name, Environment.ID.make(workerId)))
+            .get()
+            .pipe(Effect.orDie),
+        )
+        return row && isClientRow(row) ? rowToClient(row) : undefined
+      },
 
-      getLegacyToken: (id) => legacyById.get(id),
+      getLegacyToken: (id) => {
+        const row = Effect.runSync(
+          db
+            .select()
+            .from(DeviceTable)
+            .where(and(eq(DeviceTable.id, id), eq(DeviceTable.legacy, true)))
+            .get()
+            .pipe(Effect.orDie),
+        )
+        return row ? rowToLegacy(row) : undefined
+      },
     })
   }),
 )

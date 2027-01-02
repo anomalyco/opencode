@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { Clock, Context, Deferred, Effect, Layer, Option, Result, Schema, Sink, Stream } from "effect"
+import { Clock, Context, Deferred, Effect, Layer, Result, Schema, Sink, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -11,7 +11,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Image } from "@opencode/core/image"
 import { Identity } from "@opencode/core/machine/identity"
 import { Machine } from "@opencode/core/machine/index"
-import { Join } from "@opencode/core/machine/join"
+import { Devices } from "@opencode/core/device"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
 import { Noise } from "@opencode/core/machine/noise"
@@ -451,18 +451,16 @@ it.effect(
     Effect.gen(function* () {
       const storage = makeDurableObjectStorage()
       const seedLayer = AppNodeBuilder.build(
-        LayerNode.group([Database.node, Machines.node, Identity.node]),
+        LayerNode.group([Database.node, Devices.node, Machines.node, Identity.node]),
         ServerWorkerd.replacements({ storage }),
       )
-      const id = yield* Machines.Service.use((machines) =>
-        Effect.gen(function* () {
-          const id = yield* machines.add("gpu")
-          const invite = yield* machines.invite(id, { reach: [] })
-          const decoded = Option.getOrThrow(Join.decode(invite))
-          yield* machines.join({ secret: decoded.secret, key: new Uint8Array(32).fill(7) })
-          return id
-        }),
-      ).pipe(Effect.provide(seedLayer))
+      const id = yield* Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const devices = yield* Devices.Service
+        const id = yield* machines.add("gpu")
+        yield* devices.enrollP2pDevice({ role: "worker", key: new Uint8Array(32).fill(7), fixedWorkerName: id })
+        return id
+      }).pipe(Effect.provide(seedLayer))
 
       const transport = Result.getOrThrow(
         Result.flatMap(

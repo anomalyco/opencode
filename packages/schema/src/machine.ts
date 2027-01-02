@@ -6,7 +6,6 @@ export * as Machine from "./machine.js"
  */
 
 import { Schema } from "effect"
-import { optional } from "./schema.js"
 
 /**
  * A machine's name, as a path will use it: `gpu:/work`. Two characters or more, so a Windows drive such as `C:` is
@@ -87,13 +86,6 @@ export const Info = Schema.Struct({
 }).annotate({ identifier: "Machine.Info" })
 export type Info = typeof Info.Type
 
-/** A URL the machine's worker can dial this server at. */
-export const Reach = Schema.Struct({
-  type: Schema.Literal("url"),
-  url: Schema.String,
-}).annotate({ identifier: "Machine.Reach" })
-export type Reach = typeof Reach.Type
-
 const RELAY_IPV4 = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
 const RELAY_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
 const RELAY_NUMERIC_TLD = /^(?:\d+|0[xX][0-9A-Fa-f]*)$/
@@ -149,47 +141,3 @@ export const RelayUrl = Schema.String.check(
   }),
 )
 export type RelayUrl = typeof RelayUrl.Type
-
-/** A way a join string tells the worker to reach this server. `blood-p2p` dials the join string's `home` key. */
-export const InviteReach = Schema.Union([
-  Reach,
-  Schema.Struct({
-    type: Schema.Literal("blood-p2p"),
-    /** Custom blood-p2p relay URLs to use instead of the default relay. Omitted when using defaults. */
-    relays: Schema.optionalKey(Schema.Array(RelayUrl)),
-  }),
-])
-export type InviteReach = typeof InviteReach.Type
-
-export const AddPayload = Schema.Struct({
-  name: Schema.String,
-  reach: Schema.Array(Reach),
-  replace: Schema.optional(Schema.Boolean),
-}).annotate({ identifier: "Machine.AddPayload" })
-export type AddPayload = typeof AddPayload.Type
-
-export const UpdatePayload = Schema.Struct({
-  /** The worker version to run, `major.minor.patch`. The version this server recommends when absent. */
-  version: optional(Schema.String),
-  /** `drain` when absent. */
-  mode: optional(UpdateMode),
-}).annotate({ identifier: "Machine.UpdatePayload" })
-export type UpdatePayload = typeof UpdatePayload.Type
-
-/** The worker's first answer to an update, and the work in progress a draining update waits for. */
-export const UpdateResult = Schema.Struct({
-  machine: Schema.String,
-  version: Version,
-  state: UpdateState,
-  runningProcesses: Schema.optionalKey(Schema.Int),
-  activeForwards: Schema.optionalKey(Schema.Int),
-}).annotate({ identifier: "Machine.UpdateResult" })
-export type UpdateResult = typeof UpdateResult.Type
-
-export const Invite = Schema.Struct({
-  name: Schema.String,
-  join: Schema.String,
-  expires: Schema.Int,
-  reach: Schema.Array(InviteReach),
-}).annotate({ identifier: "Machine.Invite" })
-export type Invite = typeof Invite.Type

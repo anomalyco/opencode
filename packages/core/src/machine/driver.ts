@@ -1,7 +1,7 @@
-import { Machine, Refusal, type Transport } from "@opencode/schema/machine"
+import { Refusal, type Transport, UpdateState } from "@opencode/schema/machine"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { posix, win32 } from "node:path"
-import { Cause, Deferred, Duration, Effect, PlatformError, Queue, Redacted, Schema, Sink, Stream, Struct } from "effect"
+import { Cause, Deferred, Duration, Effect, PlatformError, Queue, Redacted, Schema, Sink, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Environment } from "../environment/index.js"
 import { Failed, isValidReadRange, NotFound, WrongKind, type DirEntry, type FileInfo, type StreamOptions } from "../environment/files.js"
@@ -145,7 +145,12 @@ export class UpdateTimeout extends Schema.TaggedError<UpdateTimeout>()("Machine.
 }
 
 /** What a worker answered an update with: where the update is, and the work in progress it waits for. */
-export const UpdateResult = Schema.Struct(Struct.omit(Machine.UpdateResult.fields, ["machine"]))
+export const UpdateResult = Schema.Struct({
+  version: Version,
+  state: UpdateState,
+  runningProcesses: Schema.optionalKey(Schema.Int),
+  activeForwards: Schema.optionalKey(Schema.Int),
+})
 export type UpdateResult = typeof UpdateResult.Type
 
 export interface UpdateOptions {

@@ -9,17 +9,11 @@ export type {
   EnrollP2pDeviceResult,
   Interface,
   LegacyTokenDevice,
-  LinkWorkerEnrollInput,
   LinkWorkerError,
   LinkWorkerInput,
   LinkWorkerResult,
   RevocationEvent,
   RevocationHook,
   UnlinkWorkerResult,
-  WorkerEnrollInput,
-  WorkerSummary,
 } from "./devices.js"
-export {
-  DeviceClientTable,
-  DeviceLegacyTokenTable,
-} from "./sql.js"
+export { DeviceTable } from "./sql.js"

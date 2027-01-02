@@ -10,7 +10,7 @@ import {
 } from "@opencode/client"
 import { Identity } from "@opencode/core/machine/identity"
 import { Machine } from "@opencode/core/machine/index"
-import { Join } from "@opencode/core/machine/join"
+import { Devices } from "@opencode/core/device"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
 import { DEVICE_LINK_PATH } from "@opencode/protocol/groups/device"
@@ -63,6 +63,8 @@ const start = Effect.fnUntraced(function* (devicesFlag: boolean) {
   const link = new URL(DEVICE_LINK_PATH, base)
   link.protocol = "ws:"
   const machines = Context.get(context, Machines.Service)
+  const devices = Context.get(context, Devices.Service)
+  const identity = Context.get(context, Identity.Service)
   return {
     base,
     link,
@@ -70,7 +72,9 @@ const start = Effect.fnUntraced(function* (devicesFlag: boolean) {
     invite: (name: string) =>
       Effect.gen(function* () {
         const id = yield* machines.add(name)
-        return Option.getOrThrow(Join.decode(yield* machines.invite(id, { reach: [] })))
+        const worker = Identity.fromSeed(randomBytes(32))
+        yield* devices.enrollP2pDevice({ role: "worker", key: worker.publicKey, fixedWorkerName: id })
+        return { home: yield* identity.publicKey(), identity: worker }
       }),
     api: OpenCode.make({ baseUrl: base, headers: { authorization } }),
   }
@@ -149,8 +153,7 @@ it.live("updates a connected worker device and maps each failure to a declared e
     const gpuSocket = yield* dialSocket(server.link)
     const gpuLink = yield* Link.connect(gpuSocket, {
       home: invite.home,
-      identity: Identity.fromSeed(randomBytes(32)),
-      secret: invite.secret,
+      identity: invite.identity,
     })
     gpuLink.send({
       type: "hello",
@@ -166,8 +169,7 @@ it.live("updates a connected worker device and maps each failure to a declared e
     const legacySocket = yield* dialSocket(server.link)
     const legacyLink = yield* Link.connect(legacySocket, {
       home: legacyInvite.home,
-      identity: Identity.fromSeed(randomBytes(32)),
-      secret: legacyInvite.secret,
+      identity: legacyInvite.identity,
     })
     legacyLink.send({
       type: "hello",
@@ -252,8 +254,7 @@ it.live("refuses Windows network shares and device paths with 400 before asking 
     const socket = yield* dialSocket(server.link)
     const linked = yield* Link.connect(socket, {
       home: invite.home,
-      identity: Identity.fromSeed(randomBytes(32)),
-      secret: invite.secret,
+      identity: invite.identity,
     })
     linked.send({
       type: "hello",
@@ -303,8 +304,7 @@ it.live("a file ticket reads its one path without credentials and authenticates 
     const socket = yield* dialSocket(server.link)
     const linked = yield* Link.connect(socket, {
       home: invite.home,
-      identity: Identity.fromSeed(randomBytes(32)),
-      secret: invite.secret,
+      identity: invite.identity,
     })
     linked.send({
       type: "hello",

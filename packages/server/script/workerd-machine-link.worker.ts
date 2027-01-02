@@ -4,7 +4,9 @@
 import { Context, Effect, Scope } from "effect"
 import { ChildProcess } from "effect/process"
 import type { DurableObjectStorage } from "@opencode/core/database/sqlite.workerd"
+import { Devices } from "@opencode/core/device"
 import { Environment } from "@opencode/core/environment/index"
+import { Identity } from "@opencode/core/machine/identity"
 import { Machines } from "@opencode/core/machine/machines"
 import { ServerFetch } from "../src/fetch"
 import { ServerWorkerd } from "../src/workerd"
@@ -20,7 +22,13 @@ interface Namespace {
 }
 
 export class Home {
-  private booted: Promise<{ readonly handler: ServerWorkerd.Handler; readonly machines: Machines.Interface }> | undefined
+  private booted:
+    | Promise<{
+        readonly handler: ServerWorkerd.Handler
+        readonly devices: Devices.Interface
+        readonly identity: Identity.Interface
+      }>
+    | undefined
   constructor(private readonly state: State) {}
 
   async fetch(request: Request) {
@@ -35,16 +43,29 @@ export class Home {
         }
         const context = yield* ServerFetch.build(ServerWorkerd.routes(options))
         const handler = yield* ServerWorkerd.serve(context, {})
-        return { handler, machines: Context.get(context, Machines.Service) }
+        return {
+          handler,
+          devices: Context.get(context, Devices.Service),
+          identity: Context.get(context, Identity.Service),
+        }
       }.bind(this)).pipe(Scope.provide(Scope.makeUnsafe())),
     )
-    const { handler, machines } = await this.booted
-    if (new URL(request.url).pathname === "/__probe/invite") {
-      const join = await Effect.runPromise(
-        Effect.flatMap(machines.add("gpu"), (id) => machines.invite(id, { reach: [] })),
+    const booted = await this.booted
+    if (new URL(request.url).pathname === "/__probe/enroll") {
+      const body = (await request.json()) as { key: string }
+      const home = await Effect.runPromise(
+        Effect.gen(function* () {
+          yield* booted.devices.enrollP2pDevice({
+            role: "worker",
+            key: Buffer.from(body.key, "base64url"),
+            fixedWorkerName: "gpu",
+          })
+          return Buffer.from(yield* booted.identity.publicKey()).toString("base64url")
+        }),
       )
-      return Response.json({ data: { join } })
+      return Response.json({ data: { home } })
     }
+    const handler = booted.handler
     return handler(request)
   }
 }
@@ -85,7 +106,12 @@ export class HibernatingHome {
       Effect.gen(function* () {
         const context = yield* ServerFetch.build(ServerWorkerd.routes(options))
         const handler = yield* ServerWorkerd.serve(context, options)
-        return { handler, machines: Context.get(context, Machines.Service) }
+        return {
+          handler,
+          machines: Context.get(context, Machines.Service),
+          devices: Context.get(context, Devices.Service),
+          identity: Context.get(context, Identity.Service),
+        }
       }).pipe(Scope.provide(Scope.makeUnsafe())),
     )
   }
@@ -99,11 +125,19 @@ export class HibernatingHome {
     }
     if (path === "/__probe/abort") this.ctx.abort("probe")
     const wake = await this.wake
-    if (path === "/__probe/invite") {
-      const join = await Effect.runPromise(
-        Effect.flatMap(wake.machines.add("gpu"), (id) => wake.machines.invite(id, { reach: [] })),
+    if (path === "/__probe/enroll") {
+      const body = (await request.json()) as { key: string }
+      const home = await Effect.runPromise(
+        Effect.gen(function* () {
+          yield* wake.devices.enrollP2pDevice({
+            role: "worker",
+            key: Buffer.from(body.key, "base64url"),
+            fixedWorkerName: "gpu",
+          })
+          return Buffer.from(yield* wake.identity.publicKey()).toString("base64url")
+        }),
       )
-      return Response.json({ data: { join } })
+      return Response.json({ data: { home } })
     }
     const gpu = Environment.ID.make("gpu")
     if (path === "/__probe/spawn") {

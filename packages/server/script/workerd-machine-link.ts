@@ -16,11 +16,10 @@ import os from "node:os"
 import { $ } from "bun"
 import { Identity } from "@opencode/core/machine/identity"
 import { Machine } from "@opencode/core/machine/index"
-import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
 import { WorkerClient } from "@opencode/core/machine/worker-client"
 import { Info } from "@opencode/schema/device"
-import { Effect, Option, Schema, Stream } from "effect"
+import { Effect, Schema, Stream } from "effect"
 import { Environment } from "@opencode/core/environment/index"
 import { makeWorker } from "../../core/test/fixture/machine-worker"
 
@@ -31,7 +30,7 @@ const upgrade = { headers: { upgrade: "websocket" } }
 const authorization = `Basic ${btoa("opencode:secret")}`
 /** Noise XX's second message as link.ts lays it out: e, s and its tag, the home's key and signature and their tag. */
 const SECOND = 32 + (32 + 16) + (32 + 64 + 16)
-const decodeInvite = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Struct({ join: Schema.String }) }))
+const decodeEnroll = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Struct({ home: Schema.String }) }))
 const decodeList = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Array(Info) }))
 
 async function run(directory: string) {
@@ -180,18 +179,19 @@ async function checks(fetch: Fetch) {
  * WebSocket is the worker's hello reaching the home. Closing the socket takes it offline.
  */
 async function joins(fetch: Fetch, link: URL) {
-  const invited = await fetch("on", "/__probe/invite", { method: "POST" })
-  expect("the machine routes invite a machine", invited.status, 200)
-  const join = Option.getOrThrow(Join.decode(decodeInvite(await invited.json()).data.join))
+  const identity = Identity.fromSeed(randomBytes(32))
+  const enrolled = await fetch("on", "/__probe/enroll", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key: Buffer.from(identity.publicKey).toString("base64url") }),
+  })
+  expect("the probe enrolls a machine", enrolled.status, 200)
+  const home = new Uint8Array(Buffer.from(decodeEnroll(await enrolled.json()).data.home, "base64url"))
   const orphan = Machine.ProcessID.make("orphan")
   await Effect.runPromise(
     Effect.gen(function* () {
       const carrier = yield* WorkerClient.fromWebSocket(new WebSocket(link))
-      const linked = yield* Link.connect(carrier, {
-        home: join.home,
-        identity: Identity.fromSeed(randomBytes(32)),
-        secret: join.secret,
-      })
+      const linked = yield* Link.connect(carrier, { home, identity })
       expect("the worker is welcomed as the machine it was invited as", linked.machine, "gpu")
       linked.send({
         type: "hello",
@@ -231,10 +231,14 @@ async function joins(fetch: Fetch, link: URL) {
  * Closing the socket reaches `webSocketClose`, and the endpoint's limits hold for messages through `webSocketMessage`.
  */
 async function hibernates(fetch: Fetch, link: URL) {
-  const invited = await fetch("hibernating", "/__probe/invite", { method: "POST" })
-  expect("hibernating: the machine routes invite a machine", invited.status, 200)
-  const join = Option.getOrThrow(Join.decode(decodeInvite(await invited.json()).data.join))
   const identity = Identity.fromSeed(randomBytes(32))
+  const enrolled = await fetch("hibernating", "/__probe/enroll", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key: Buffer.from(identity.publicKey).toString("base64url") }),
+  })
+  expect("hibernating: the probe enrolls a machine", enrolled.status, 200)
+  const home = new Uint8Array(Buffer.from(decodeEnroll(await enrolled.json()).data.home, "base64url"))
   const roundtrip = async () => {
     const response = await fetch("hibernating", "/__probe/roundtrip")
     if (response.status !== 200) throw new Error(`the roundtrip returned ${response.status}`)
@@ -249,7 +253,7 @@ async function hibernates(fetch: Fetch, link: URL) {
           Effect.gen(function* () {
             dials.count++
             const carrier = yield* WorkerClient.fromWebSocket(new WebSocket(link))
-            const linked = yield* Link.connect(carrier, { home: join.home, identity, secret: join.secret })
+            const linked = yield* Link.connect(carrier, { home, identity })
             linked.send(connection.hello)
             yield* Effect.raceFirst(
               Stream.runForEach(linked.messages, (message) => Effect.sync(() => connection.send(message))),

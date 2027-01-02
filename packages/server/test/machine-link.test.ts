@@ -4,7 +4,7 @@ import { NodeWS } from "@effect/platform-node-shared"
 import { Environment } from "@opencode/core/environment/index"
 import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
-import { Join } from "@opencode/core/machine/join"
+import { Devices } from "@opencode/core/device"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
 import { DEVICE_LINK_PATH } from "@opencode/protocol/groups/device"
@@ -143,6 +143,8 @@ const home = Effect.fnUntraced(function* (
     base,
     url: link(base),
     machines: Context.get(context, Machines.Service),
+    devices: Context.get(context, Devices.Service),
+    identity: Context.get(context, Identity.Service),
     /** How many `ws` servers the endpoint has made: none until its first link, and one from then on. */
     made: () => watched.length,
     get sockets() {
@@ -211,8 +213,15 @@ const online = (machines: Machines.Interface) =>
     list.filter((machine) => machine.status.type === "online").map((machine) => machine.id),
   )
 
-const invite = (machines: Machines.Interface, id: Environment.ID) =>
-  machines.invite(id, { reach: [] }).pipe(Effect.map((printed) => Option.getOrThrow(Join.decode(printed))))
+const pairWorker = (
+  server: { readonly devices: Devices.Interface; readonly identity: Identity.Interface },
+  id: Environment.ID,
+  identity = Identity.fromSeed(randomBytes(32)),
+) =>
+  Effect.gen(function* () {
+    yield* server.devices.enrollP2pDevice({ role: "worker", key: identity.publicKey, fixedWorkerName: id })
+    return { home: yield* server.identity.publicKey(), identity }
+  })
 
 /**
  * The fake worker from core's tests (test/fixture/machine-worker.ts), each of its connections a WebSocket to the
@@ -378,11 +387,10 @@ it.live("runs a command and reads a file on a machine that joined over a WebSock
   Effect.gen(function* () {
     const server = yield* home()
     const id = yield* server.machines.add("gpu")
-    const printed = yield* invite(server.machines, id)
+    const printed = yield* pairWorker(server, id)
     const gpu = yield* worker(server.url, server.machines, {
       home: printed.home,
-      identity: Identity.fromSeed(randomBytes(32)),
-      secret: printed.secret,
+      identity: printed.identity,
     })
     const environment = yield* server.machines.get(id)
     const handle = yield* environment.spawner.spawn(ChildProcess.make("/bin/echo", ["over the link"], { cwd: "/work" }))
@@ -408,9 +416,9 @@ it.live("serves a key that reconnects as the same machine, with no secret", () =
   Effect.gen(function* () {
     const server = yield* home()
     const id = yield* server.machines.add("gpu")
-    const printed = yield* invite(server.machines, id)
-    const identity = Identity.fromSeed(randomBytes(32))
-    const first = yield* worker(server.url, server.machines, { home: printed.home, identity, secret: printed.secret })
+    const printed = yield* pairWorker(server, id)
+    const identity = printed.identity
+    const first = yield* worker(server.url, server.machines, { home: printed.home, identity })
     yield* first.fake.cut
     yield* until(Effect.map(online(server.machines), (ids) => ids.length === 0))
 
@@ -420,12 +428,12 @@ it.live("serves a key that reconnects as the same machine, with no secret", () =
     yield* files.write("/note", new TextEncoder().encode("after the reconnect"))
     expect(new TextDecoder().decode((yield* second.files.read("/note")).bytes)).toBe("after the reconnect")
 
-    // The spent secret pairs no second key.
+    // An unknown key carrying a secret is still refused.
     const other = yield* dial(server.url)
     const refused = yield* Link.connect(other, {
       home: printed.home,
       identity: Identity.fromSeed(randomBytes(32)),
-      secret: printed.secret,
+      secret: randomBytes(32),
     }).pipe(Effect.flip)
     expect(refused).toEqual(new Link.Refused())
     expect(yield* other.closed).toEqual(CLOSED)
@@ -435,11 +443,11 @@ it.live("serves a key that reconnects as the same machine, with no secret", () =
 it.live("closes a stranger's handshake the same way whatever it lacks, and connects no machine", () =>
   Effect.gen(function* () {
     const server = yield* home()
-    const id = yield* server.machines.add("gpu")
-    const printed = yield* invite(server.machines, id)
+    yield* server.machines.add("gpu")
+    const homeKey = yield* server.identity.publicKey()
     const strangers: ReadonlyArray<Link.DialOptions> = [
-      { home: printed.home, identity: Identity.fromSeed(randomBytes(32)) },
-      { home: printed.home, identity: Identity.fromSeed(randomBytes(32)), secret: randomBytes(32) },
+      { home: homeKey, identity: Identity.fromSeed(randomBytes(32)) },
+      { home: homeKey, identity: Identity.fromSeed(randomBytes(32)), secret: randomBytes(32) },
     ]
     for (const stranger of strangers) {
       const peer = yield* dial(server.url)
@@ -644,11 +652,10 @@ it.live("closes a peer that sends what no link sends, leaving no handshake behin
 
     // The same after the handshake: a paired worker whose link carries garbage is cut off and its machine goes offline.
     const id = yield* server.machines.add("gpu")
-    const printed = yield* invite(server.machines, id)
+    const printed = yield* pairWorker(server, id)
     const gpu = yield* worker(server.url, server.machines, {
       home: printed.home,
-      identity: Identity.fromSeed(randomBytes(32)),
-      secret: printed.secret,
+      identity: printed.identity,
     })
     const garbage = [
       { message: "a text message, not a binary one", closed: CLOSED },
@@ -740,9 +747,9 @@ it.live("closes the socket of a machine removed while it is connected", () =>
   Effect.gen(function* () {
     const server = yield* home()
     const id = yield* server.machines.add("gpu")
-    const printed = yield* invite(server.machines, id)
-    const identity = Identity.fromSeed(randomBytes(32))
-    const gpu = yield* worker(server.url, server.machines, { home: printed.home, identity, secret: printed.secret })
+    const printed = yield* pairWorker(server, id)
+    const identity = printed.identity
+    const gpu = yield* worker(server.url, server.machines, { home: printed.home, identity })
     yield* server.machines.remove(id)
     expect(yield* gpu.sockets[0].closed).toEqual(CLOSED)
     expect(yield* server.machines.list()).toEqual([])
@@ -759,9 +766,9 @@ it.live("serves a machine's second connection in place of its first", () =>
   Effect.gen(function* () {
     const server = yield* home()
     const id = yield* server.machines.add("gpu")
-    const printed = yield* invite(server.machines, id)
-    const identity = Identity.fromSeed(randomBytes(32))
-    const first = yield* worker(server.url, server.machines, { home: printed.home, identity, secret: printed.secret })
+    const printed = yield* pairWorker(server, id)
+    const identity = printed.identity
+    const first = yield* worker(server.url, server.machines, { home: printed.home, identity })
     const offline = { seen: false }
     const watching = yield* Effect.forkChild(
       Effect.forever(
@@ -808,10 +815,10 @@ it.live("leaves no socket and no handshake behind, whichever side ends a connect
 
     // After it: a machine that closes, and one that vanishes.
     const id = yield* server.machines.add("gpu")
-    const printed = yield* invite(server.machines, id)
-    const identity = Identity.fromSeed(randomBytes(32))
+    const printed = yield* pairWorker(server, id)
+    const identity = printed.identity
     const offline = until(Effect.map(online(server.machines), (ids) => ids.length === 0))
-    const closing = yield* worker(server.url, server.machines, { home: printed.home, identity, secret: printed.secret })
+    const closing = yield* worker(server.url, server.machines, { home: printed.home, identity })
     yield* closing.fake.cut
     yield* offline
     yield* gone
@@ -841,12 +848,12 @@ it.effect("gives a machine five seconds to answer the close, and a stranger none
 
     // A machine that stops reading, so the close the home sends it when it is removed goes unanswered.
     const id = yield* server.machines.add("gpu")
-    const printed = yield* invite(server.machines, id)
+    const printed = yield* pairWorker(server, id)
     const client = new NodeWS.WebSocket(server.url)
     const gpu = yield* worker(
       server.url,
       server.machines,
-      { home: printed.home, identity: Identity.fromSeed(randomBytes(32)), secret: printed.secret },
+      { home: printed.home, identity: printed.identity },
       () => client,
     )
     const [linked] = [...server.sockets.clients]
@@ -870,13 +877,13 @@ it.effect(
     Effect.gen(function* () {
       const server = yield* home()
       const id = yield* server.machines.add("gpu")
-      const printed = yield* invite(server.machines, id)
-      const identity = Identity.fromSeed(randomBytes(32))
+      const printed = yield* pairWorker(server, id)
+      const identity = printed.identity
 
       // Pause the client before sending its incompatible hello so the home finishes Link.serve before the client reads.
       const client = new NodeWS.WebSocket(server.url)
       const socket = yield* dial(server.url, () => client)
-      const dialed = yield* Link.dial(socket, { home: printed.home, identity, secret: printed.secret })
+      const dialed = yield* Link.dial(socket, { home: printed.home, identity })
       client.pause()
       yield* Frames.write(socket, dialed.send, new TextEncoder().encode(JSON.stringify({ type: "hello", protocol: 2 })))
 
@@ -947,11 +954,10 @@ it.effect("closes every link as the server begins to stop, without waiting out w
     const routes = yield* Scope.fork(yield* Effect.scope)
     const server = yield* home().pipe(Scope.provide(routes))
     const id = yield* server.machines.add("gpu")
-    const printed = yield* invite(server.machines, id)
+    const printed = yield* pairWorker(server, id)
     const gpu = yield* worker(server.url, server.machines, {
       home: printed.home,
-      identity: Identity.fromSeed(randomBytes(32)),
-      secret: printed.secret,
+      identity: printed.identity,
     })
     yield* Scope.close(routes, Exit.void)
     expect(yield* gpu.sockets[0].closed).toEqual(CLOSED)
@@ -965,12 +971,12 @@ it.effect("stops a second after it begins to, however many peers leave the close
     const server = yield* home().pipe(Scope.provide(routes))
     // A machine that has stopped reading, and strangers that never read: none of them answers a close.
     const id = yield* server.machines.add("gpu")
-    const printed = yield* invite(server.machines, id)
+    const printed = yield* pairWorker(server, id)
     const client = new NodeWS.WebSocket(server.url)
     yield* worker(
       server.url,
       server.machines,
-      { home: printed.home, identity: Identity.fromSeed(randomBytes(32)), secret: printed.secret },
+      { home: printed.home, identity: printed.identity },
       () => client,
     )
     client.pause()
@@ -997,14 +1003,14 @@ it.effect("keeps a quiet link while its pings are answered, and drops it when th
   Effect.gen(function* () {
     const server = yield* home()
     const id = yield* server.machines.add("gpu")
-    const printed = yield* invite(server.machines, id)
+    const printed = yield* pairWorker(server, id)
     // This peer answers a ping when the test says so, and the test waits for the home to have the answer.
     const client = new NodeWS.WebSocket(server.url, { autoPong: false })
     const first = pinged(client, 1)
     const gpu = yield* worker(
       server.url,
       server.machines,
-      { home: printed.home, identity: Identity.fromSeed(randomBytes(32)), secret: printed.secret },
+      { home: printed.home, identity: printed.identity },
       () => client,
     )
     yield* Effect.promise(() => first)
@@ -1033,13 +1039,13 @@ it.effect("keeps a link whose peer keeps sending though it answers no ping, and 
   Effect.gen(function* () {
     const server = yield* home()
     const id = yield* server.machines.add("gpu")
-    const printed = yield* invite(server.machines, id)
+    const printed = yield* pairWorker(server, id)
     const unanswering = new NodeWS.WebSocket(server.url, { autoPong: false })
     const first = pinged(unanswering, 1)
     const gpu = yield* worker(
       server.url,
       server.machines,
-      { home: printed.home, identity: Identity.fromSeed(randomBytes(32)), secret: printed.secret },
+      { home: printed.home, identity: printed.identity },
       () => unanswering,
     )
     yield* Effect.promise(() => first)
