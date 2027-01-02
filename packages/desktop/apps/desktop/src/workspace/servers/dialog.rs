@@ -648,7 +648,7 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         let link_label = if state.method == Method::Direct { t!("rune.dialog.server.optionalCode") } else { t!("rune.dialog.server.linkLabel") };
         let link_placeholder = t!("rune.dialog.server.linkPlaceholder");
         let hint_text = t!("rune.dialog.server.codeHint").to_owned();
-        let spans = ["Settings › Link → Link device", "opencode link"].into_iter().filter_map(|m| hint_text.find(m).map(|at| rune::Span::new(at, at + m.len()).color(p.text).weight(530.0))).collect();
+        let spans = ["Settings › Link → Link device", "opencode link", "/link"].into_iter().filter_map(|m| hint_text.find(m).map(|at| rune::Span::new(at, at + m.len()).color(p.text).weight(530.0))).collect();
         let code_hint = rune::rich(hint_text, spans).font(rune::TextStyle::new(12.0, 440.0).lh(18.0)).color(p.muted).wrap();
         let mut g = vec![label(link_label), field("dialog-server-link", &d.link, link_label, link_placeholder, invalid && !url_error, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
         g.extend(error);
@@ -681,7 +681,7 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
         const KEY: &str = "dialog-server-advanced";
         let advanced = t!("rune.dialog.server.advanced");
-        crate::widgets::button(advanced, ButtonVariant::GhostMuted)
+        crate::widgets::button(advanced, ButtonVariant::Neutral)
             .label_with(move |font, ink| row().gap(6.0).center_y()
                 .child(text(advanced).font(font).color(ink))
                 .child(icon(&rune_theme_opencode::icons::CHEVRON_DOWN, 14.0).color(ink)))
@@ -706,7 +706,7 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
             Method::Link | Method::Direct => (t!("server.connect.password.use"), Method::Password),
             Method::Password => (t!("rune.dialog.server.useCode"), if adding { Method::Direct } else { Method::Link }),
         };
-        crate::widgets::button(other, ButtonVariant::GhostMuted).disabled(v.disabled)
+        crate::widgets::button(other, ButtonVariant::Neutral).disabled(v.disabled)
             .on_press(move |s: &mut App, tx: &mut Tx| dispatch(s, Event::MethodChanged(next), tx))
             .build(k).key("dialog-server-method")
     };
