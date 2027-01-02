@@ -957,14 +957,20 @@ export function Prompt(props: PromptProps) {
   }
 
   // Undo restores a deleted chip's mark, with its data, after its part left the prompt.
-  function rebindChip(prompt: PromptInfo, data: ChipData | undefined): PromptPartRef | undefined {
+  function rebindChip(
+    prompt: PromptInfo,
+    data: ChipData | undefined,
+    liveFileUris: Set<string>,
+  ): PromptPartRef | undefined {
     const copy = <T extends { mention?: object }>(part: T) => ({
       ...part,
       mention: part.mention && { ...part.mention },
     })
     // A second chip for an attached file moves the first part's mention instead of adding one.
-    if (data?.file && !prompt.files?.some((file) => file.uri === data.file?.uri))
+    if (data?.file && !liveFileUris.has(data.file.uri)) {
+      liveFileUris.add(data.file.uri)
       return { type: "file", index: (prompt.files ??= []).push(copy(data.file)) - 1 }
+    }
     if (data?.agent) return { type: "agent", index: (prompt.agents ??= []).push(copy(data.agent)) - 1 }
     if (data?.skill) return { type: "skill", index: (prompt.skills ??= []).push(copy(data.skill)) - 1 }
   }
@@ -975,6 +981,13 @@ export function Prompt(props: PromptProps) {
       produce((draft) => {
         const newMap = new Map<number, PromptPartRef>()
         const fileExtmarks = new Map<number, NonNullable<PromptInfo["files"]>[number]>()
+        const liveFileUris = new Set(
+          allExtmarks.flatMap((extmark) => {
+            const ref = draft.extmarkToPart.get(extmark.id)
+            const file = ref?.type === "file" ? draft.prompt.files?.[ref.index] : undefined
+            return file?.uri ? [file.uri] : []
+          }),
+        )
         const files: NonNullable<PromptInfo["files"]> = []
         const agents: NonNullable<PromptInfo["agents"]> = []
         const skills: NonNullable<PromptInfo["skills"]> = []
@@ -994,7 +1007,7 @@ export function Prompt(props: PromptProps) {
             })
             continue
           }
-          const ref = draft.extmarkToPart.get(extmark.id) ?? rebindChip(draft.prompt, extmark.data)
+          const ref = draft.extmarkToPart.get(extmark.id) ?? rebindChip(draft.prompt, extmark.data, liveFileUris)
           if (!ref) continue
           if (ref.type === "file") {
             const part = draft.prompt.files?.[ref.index]
