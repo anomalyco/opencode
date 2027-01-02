@@ -26,7 +26,7 @@ test "machine-v3 golden fixture (to_worker + from_worker)" {
             }
         })
         let h_str = std.text.from_utf8(h_bytes)?
-        assert h_str == "{\"type\":\"hello\",\"protocol\":4,\"os\":\"linux\",\"arch\":\"x64\",\"home\":\"/home/worker\",\"instance\":\"i1\",\"processes\":[],\"links\":[\"l1\"]}"
+        assert h_str == "{\"type\":\"hello\",\"protocol\":5,\"os\":\"linux\",\"arch\":\"x64\",\"home\":\"/home/worker\",\"instance\":\"i1\",\"processes\":[],\"links\":[\"l1\"]}"
 
         let u_bytes = encode_from_worker(FromWorker.UpdateFailed {
             req: 7u64,

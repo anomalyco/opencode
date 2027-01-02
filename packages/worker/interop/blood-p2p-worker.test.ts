@@ -65,7 +65,7 @@ const hostEp = await bind({
       if (!first || first.length < 5) throw new Error("missing hello frame")
       const len = new DataView(first.buffer, first.byteOffset, 4).getUint32(0, false)
       const hello = JSON.parse(new TextDecoder().decode(first.subarray(4, 4 + len)))
-      if (hello.type !== "hello" || hello.protocol !== 4) throw new Error(`bad hello: ${JSON.stringify(hello)}`)
+      if (hello.type !== "hello" || hello.protocol !== 5) throw new Error(`bad hello: ${JSON.stringify(hello)}`)
       linkConnected = true
       conn.abort(CloseReason.Revoked, { lingerMs: 200 })
     }

@@ -1114,10 +1114,20 @@ export const make = (id: Environment.ID): Interface => {
           return Effect.void
         }).pipe(
           Effect.mapError((error) => (error instanceof Failed ? error : mapBulkError(path, error, true))),
-          Effect.map(() => ({
-            info,
-            bytes: offset === out.byteLength ? out : out.subarray(0, offset),
-          })),
+          Effect.flatMap(() => {
+            if (info.type === "file" && offset < expectedSize)
+              return Effect.fail(
+                new Failed({
+                  path,
+                  cause: new Error(`Truncated bulk read: expected ${expectedSize} bytes, received ${offset}`),
+                  transient: true,
+                }),
+              )
+            return Effect.succeed({
+              info,
+              bytes: offset === out.byteLength ? out : out.subarray(0, offset),
+            })
+          }),
         )
       },
       ({ channel }) =>
@@ -1176,9 +1186,32 @@ export const make = (id: Environment.ID): Interface => {
         return Effect.acquireRelease(openBulkRead(current.bulk, path, range), ({ channel }) =>
           Effect.sync(() => channel.reset(ResetCode.Cancel)),
         ).pipe(
-          Effect.map(({ channel }) =>
-            channel.chunks.pipe(Stream.mapError((error) => mapBulkError(path, error, true))),
-          ),
+          Effect.map(({ info, channel }) => {
+            const expectedSize =
+              range === undefined ? info.size : Math.min(Math.max(0, info.size - range.offset), range.length)
+            let received = 0
+            return channel.chunks.pipe(
+              Stream.mapError((error) => mapBulkError(path, error, true)),
+              Stream.tap((chunk) =>
+                Effect.sync(() => {
+                  received += chunk.byteLength
+                }),
+              ),
+              Stream.concat(
+                Stream.suspend(() =>
+                  info.type === "file" && received < expectedSize
+                    ? Stream.fail(
+                        new Failed({
+                          path,
+                          cause: new Error(`Truncated bulk read: expected ${expectedSize} bytes, received ${received}`),
+                          transient: true,
+                        }),
+                      )
+                    : Stream.empty,
+                ),
+              ),
+            )
+          }),
         )
       }),
     )

@@ -285,7 +285,7 @@ fi
 
 if [ "$#" -eq 1 ]; then
     case "$1" in
-        join|pubkey|add-server|remove-server|run|serve|start|stop|status|install|uninstall|stdio|version|help|-h|--help|-V|--version)
+        join|pubkey|add-server|remove-server|run|serve|start|stop|status|install|uninstall|version|help|-h|--help|-V|--version)
             ;;
         *)
             exec "$BIN_PATH" join --install -- "$1"
@@ -332,6 +332,30 @@ if [ "$#" -gt 0 ]; then
 fi
 
 info "Installed opencode-link ${specific_version} to ${BIN_PATH}"
+
+service_installed=false
+service_bin=""
+case "$os" in
+    linux)
+        if [ -f "${HOME}/.config/systemd/user/opencode-link.service" ]; then
+            service_installed=true
+            service_bin="${XDG_STATE_HOME:-$HOME/.local/state}/opencode-link/bin/opencode-link"
+        fi
+        ;;
+    darwin)
+        if [ -f "${HOME}/Library/LaunchAgents/ai.opencode.link.plist" ]; then
+            service_installed=true
+            service_bin="${XDG_STATE_HOME:-$HOME/Library/Application Support}/opencode-link/bin/opencode-link"
+        fi
+        ;;
+esac
+if [ "$service_installed" = "true" ]; then
+    if [ "$need_download" = "true" ] || [ ! -f "$service_bin" ] || ! cmp -s "$BIN_PATH" "$service_bin"; then
+        info "Updating installed opencode-link service..."
+        "$BIN_PATH" install
+    fi
+fi
+
 case ":${PATH:-}:" in
     *":${INSTALL_DIR}:"*)
         ;;

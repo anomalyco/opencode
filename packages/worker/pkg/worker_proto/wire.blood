@@ -1,7 +1,7 @@
-/// Wire v4 JSON message types (`packages/core/src/machine/wire.ts`).
+/// Wire v5 JSON message types (`packages/core/src/machine/wire.ts`).
 namespace worker_proto
 
-pub const WIRE_PROTOCOL: u32 = 4u32
+pub const WIRE_PROTOCOL: u32 = 5u32
 
 @derive(std.Eq, std.Show, Copy)
 pub enum WireError {

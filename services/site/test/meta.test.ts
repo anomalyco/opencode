@@ -15,7 +15,7 @@ describe("machine-readable documents", () => {
     }
   })
 
-  test("the Apple app association opens only /pair", async () => {
+  test("the Apple app association opens only /pair and /link", async () => {
     const response = metaResponse(new Request("https://opencode.ai/.well-known/apple-app-site-association"))
     expect(response?.headers.get("Content-Type")).toBe("application/json")
     expect(response?.headers.get("Cache-Control")).toBe("public, max-age=3600")
@@ -23,6 +23,8 @@ describe("machine-readable documents", () => {
     expect(document.applinks.details[0].components.map((component: { "/": string }) => component["/"])).toEqual([
       "/pair",
       "/pair/*",
+      "/link",
+      "/link/*",
     ])
   })
 

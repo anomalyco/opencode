@@ -50,7 +50,7 @@ pub fn main() fails { std.sys.IoError } {
                 }
                 .Version { json } => {
                     let s = if json {
-                        "{\"version\":\"${worker_proto.WORKER_VERSION}\",\"transport\":\"blood-p2p\",\"protocol\":4}\n"
+                        "{\"version\":\"${worker_proto.WORKER_VERSION}\",\"transport\":\"blood-p2p\",\"protocol\":${worker_proto.WIRE_PROTOCOL}}\n"
                     } else {
                         "opencode-link ${worker_proto.WORKER_VERSION}\n"
                     }
@@ -205,6 +205,9 @@ pub fn main() fails { std.sys.IoError } {
                             }
                             let seed = try { worker_engine.load_or_create_identity(dir)? } catch {
                                 _ => { std.sys.Stdio.eprintln("error: failed to load identity.key"); std.sys.Process.exit(1u8); return () }
+                            }
+                            if is_worker_locked(dir) {
+                                std.sys.Stdio.eprintln("Note: opencode-link daemon is running; pairing briefly borrows the relay session and the daemon will reconnect afterward.")
                             }
                             let prop = proposed_device_name(name)
                             let paired_res: Option<worker_engine.SavedHome> = try {

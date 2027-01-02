@@ -309,6 +309,18 @@ it.live("runs bulk-write, append, bulk-read, ranged stream, not-found error, and
             stream.reset?.(Link.ResetCode.IoError)
             return
           }
+          if (header.path === "/truncated") {
+            const ack = Result.getOrThrow(
+              Link.encodeFrame(
+                text(encodeBulkOpenAck({ ok: true, info: { type: "file", size: 10_000, mtimeMs: 1 } })),
+                Link.MAX_BULK_HEADER,
+              ),
+            )
+            await stream.write(ack)
+            await stream.write(new Uint8Array(1024).fill(2))
+            stream.close()
+            return
+          }
           const data = files.get(header.path)
           if (!data) {
             const ack = Result.getOrThrow(
@@ -418,7 +430,72 @@ it.live("runs bulk-write, append, bulk-read, ranged stream, not-found error, and
       expect(boom).toBeInstanceOf(Environment.Failed)
       expect(served.connection.bulk?.openCount()).toBe(0)
 
+      // Premature clean EOF (fewer bytes than info.size / range.length) fails on both read and stream
+      const shortRead = yield* env.files.read("/truncated").pipe(Effect.flip)
+      expect(shortRead).toBeInstanceOf(Environment.Failed)
+      const shortStream = yield* Stream.runCollect(env.files.stream!("/truncated")).pipe(Effect.flip)
+      expect(shortStream).toBeInstanceOf(Environment.Failed)
+      const shortRange = yield* Stream.runCollect(
+        env.files.stream!("/truncated", { offset: 0, bytesToRead: 5000 }),
+      ).pipe(Effect.flip)
+      expect(shortRange).toBeInstanceOf(Environment.Failed)
+      expect(served.connection.bulk?.openCount()).toBe(0)
+
       pair.close()
     }),
   ),
+)
+
+it.effect("bulk.open times out even inside acquireUseRelease and safeReset never falls back to close()", () =>
+  Effect.gen(function* () {
+    let closedCount = 0
+    const noResetBulk = Link.makeBulk(() => ({
+      write: async () => {},
+      read: () => new Promise<Uint8Array | null>(() => {}),
+      close: () => {
+        closedCount += 1
+      },
+    }))
+    const fiber = yield* Effect.forkChild(
+      Effect.acquireUseRelease(
+        noResetBulk.open({ kind: "bulk-write", path: "/x", mode: "write" }),
+        () => Effect.void,
+        (ch) => Effect.sync(() => ch.reset(Link.ResetCode.Cancel)),
+      ).pipe(Effect.flip),
+      { startImmediately: true },
+    )
+    yield* TestClock.adjust(Link.BULK_OPEN_TIMEOUT)
+    const err = yield* Fiber.join(fiber)
+    expect(err).toBeInstanceOf(Link.BulkError)
+    expect(err.code).toBe(Link.ResetCode.Cancel)
+    // Must NEVER send a clean FIN when stream.reset is unavailable.
+    expect(closedCount).toBe(0)
+    expect(noResetBulk.openCount()).toBe(0)
+
+    const resets: number[] = []
+    const resetBulk = Link.makeBulk(() => ({
+      write: async () => {},
+      read: () => new Promise<Uint8Array | null>(() => {}),
+      close: () => {
+        closedCount += 1
+      },
+      reset: (code = 0) => {
+        resets.push(code)
+      },
+    }))
+    const fiber2 = yield* Effect.forkChild(
+      Effect.acquireUseRelease(
+        resetBulk.open({ kind: "bulk-write", path: "/y", mode: "write" }),
+        () => Effect.void,
+        (ch) => Effect.sync(() => ch.reset(Link.ResetCode.Cancel)),
+      ).pipe(Effect.flip),
+      { startImmediately: true },
+    )
+    yield* TestClock.adjust(Link.BULK_OPEN_TIMEOUT)
+    const err2 = yield* Fiber.join(fiber2)
+    expect(err2).toBeInstanceOf(Link.BulkError)
+    expect(resets).toEqual([Link.ResetCode.Cancel])
+    expect(closedCount).toBe(0)
+    expect(resetBulk.openCount()).toBe(0)
+  }),
 )

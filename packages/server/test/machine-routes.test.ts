@@ -124,7 +124,7 @@ it.live("refuses Windows network shares and device paths with 400 before asking 
     const { linked } = yield* connectWorker(server.machines, invite.identity)
     linked.send({
       type: "hello",
-      protocol: 4,
+      protocol: 5,
       os: "win32",
       arch: "x64",
       home: "C:\\Users\\worker",
@@ -170,7 +170,7 @@ it.live("a file ticket reads its one path without credentials and authenticates 
     const { linked } = yield* connectWorker(server.machines, invite.identity)
     linked.send({
       type: "hello",
-      protocol: 4,
+      protocol: 5,
       os: "linux",
       arch: "x64",
       home: "/home/worker",

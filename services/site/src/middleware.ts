@@ -167,6 +167,9 @@ async function installScript() {
 }
 
 function linkInstallScript(method: string) {
+  if (method !== "GET" && method !== "HEAD") {
+    return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } })
+  }
   return new Response(method === "HEAD" ? null : linkScript, {
     status: 200,
     headers: {
