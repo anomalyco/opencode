@@ -212,7 +212,9 @@ priv struct OacThinkingJson {
 
 @derive(std.Json)
 priv struct OacReasoningJson {
-    effort: str,
+    @std.Json(omit_empty: true) enabled: Option<bool> = .None,
+    @std.Json(omit_empty: true) effort: str = "",
+    @std.Json(omit_empty: true) max_tokens: Option<u64> = .None,
 }
 
 @derive(std.Json)
@@ -1046,8 +1048,14 @@ priv fn openai_chat_encode_request(req: Request, config: ProviderConfig) -> str 
                 }
             }
             .OpenRouter => {
-                if r.enabled && r.effort.len() > 0u64 {
-                    reasoning = .Some(OacReasoningJson { effort: r.effort.clone() })
+                reasoning = if !r.enabled {
+                    .Some(OacReasoningJson { enabled: .Some(false) })
+                } else if r.effort.len() > 0u64 {
+                    .Some(OacReasoningJson { effort: r.effort.clone() })
+                } else if r.budget_tokens is .Some(tokens) {
+                    .Some(OacReasoningJson { max_tokens: .Some(fit_thinking_budget(tokens, req.max_tokens, ANTHROPIC_MIN_THINKING_BUDGET)) })
+                } else {
+                    .Some(OacReasoningJson { enabled: .Some(true) })
                 }
             }
         }
