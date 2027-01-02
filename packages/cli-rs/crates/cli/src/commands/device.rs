@@ -493,10 +493,8 @@ fn api_message(api: &ApiError, id: Option<&str>) -> String {
     if let Ok(conflict) = declared.decode::<ConflictError>() {
         let target = id.or(conflict.resource.as_deref());
         let label = target.map_or_else(|| "This device".to_string(), |target| format!("Device {}", quote(target)));
-        let remove_cmd = target.map_or_else(
-            || "opencode link remove <id>".to_string(),
-            |target| format!("opencode link remove {target}"),
-        );
+        let remove_cmd = target
+            .map_or_else(|| "opencode link remove <id>".to_string(), |target| format!("opencode link remove {target}"));
         return format!("{label} is already paired. Run `{remove_cmd}` first, then add it again.");
     }
     api.error_message()
