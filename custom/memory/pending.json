@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "candidates": [
+    {
+      "id": "cap_my6jq3gc_32cc8e",
+      "scope": "project",
+      "type": "lesson",
+      "content": "Task: این به یاد داشته باش\nOutcome: ظاهر PDF خوب است، اما در پیش‌نمایش یک سرریز افقی جزئی در جدول‌ها دیده می‌شود. بگذارید استایل جدول‌ها را برای چاپ A4 بهینه کنم و PDF را دوباره بسازم:",
+      "summary": "این به یاد داشته باش",
+      "tags": [
+        "auto-capture",
+        "browser_tabs_open",
+        "execute",
+        "shell"
+      ],
+      "reason": "Auto-captured from a completed task (fallback)",
+      "createdAt": "2026-12-28T00:35:36.828Z",
+      "projectKey": "d4b640798c334c01",
+      "sessionId": "ses_d462ec2bfffdquhDuvMfVpCaU2",
+      "source": "fallback",
+      "askedAt": "2026-12-28T00:35:36.840Z",
+      "formId": "frm_2ba12ff03001yic727K1I6GAOf"
+    },
+    {
+      "id": "cap_my6wpdji_978784",
+      "scope": "project",
+      "type": "resolved",
+      "content": "Rakhsh Speed 2.8.1 fix: object-cache.php no longer creates a persistent Memcached connection. Old binary-protocol PHP-FPM sockets are not reused, while OPT_BINARY_PROTOCOL stays explicitly false. Drop-in updates also invalidate OPcache, and checkout/cart/account/WooCommerce AJAX requests are excluded from HTML optimization and order-save purge/warm work.",
+      "summary": "Rakhsh Speed 2.8.1 avoids stale persistent binary Memcached sockets and checkout slowdowns.",
+      "tags": [
+        "rakhsh-speed",
+        "object-cache",
+        "memcached",
+        "woocommerce",
+        "performance"
+      ],
+      "reason": "This captures the confirmed root-cause hypothesis and the durable fix for future Rakhsh Speed maintenance.",
+      "createdAt": "2026-12-28T06:38:58.254Z",
+      "projectKey": "d4b640798c334c01",
+      "sessionId": "ses_d44c26ed0ffddM5bWZZ9f5OXwk",
+      "source": "model",
+      "askedAt": "2026-12-28T06:40:35.114Z",
+      "formId": "frm_2bb612324001LOgJPtYKyopAcC"
+    }
+  ]
+}

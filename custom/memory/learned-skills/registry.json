@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "skills": [],
+  "procedures": {
+    "p_893005a095": {
+      "signature": "p_893005a095",
+      "count": 1,
+      "tools": [
+        "websearch",
+        "browser_tabs_list",
+        "execute",
+        "shell",
+        "browser_tabs_open",
+        "browser_wait"
+      ],
+      "sample": "# پرامپت جامع تحقیق بازار و تحلیل رقبا در حوزه فروش اینترنتی پوشاک کودک و نوجوان ایران ## نقش و تخصص شما در نقش یک مشاور",
+      "firstAt": "2026-12-28T00:15:35.111Z",
+      "lastAt": "2026-12-28T00:15:35.111Z"
+    },
+    "p_3a4549335f": {
+      "signature": "p_3a4549335f",
+      "count": 1,
+      "tools": [
+        "browser_tabs_open",
+        "execute",
+        "shell",
+        "read"
+      ],
+      "sample": "این به یاد داشته باش",
+      "firstAt": "2026-12-28T00:35:36.827Z",
+      "lastAt": "2026-12-28T00:35:36.827Z"
+    },
+    "p_cc4eee0b15": {
+      "signature": "p_cc4eee0b15",
+      "count": 1,
+      "tools": [
+        "shell",
+        "read",
+        "grep"
+      ],
+      "sample": "این افزونه بخون. کامل بعد بخش لایسنس بردار که بتونم تستش کنم بعد میخوایم با هم گسترشش بدیم Attached file: `K:\\Desktop\\Co",
+      "firstAt": "2026-12-28T00:45:45.518Z",
+      "lastAt": "2026-12-28T00:45:45.518Z"
+    },
+    "p_e4ae0b0f13": {
+      "signature": "p_e4ae0b0f13",
+      "count": 1,
+      "tools": [
+        "shell",
+        "read"
+      ],
+      "sample": "مشکل رخش اسپید برای دادن به هوش مصنوعی دیگر: پرداخت مهمان در صفحه پرداخت، با همه درگاه‌ها، خیلی طول می‌کشید تا به درگاه ",
+      "firstAt": "2026-12-28T06:40:35.097Z",
+      "lastAt": "2026-12-28T06:40:35.097Z"
+    },
+    "p_579b977340": {
+      "signature": "p_579b977340",
+      "count": 1,
+      "tools": [
+        "shell",
+        "webfetch",
+        "browser_navigate",
+        "browser_snapshot",
+        "execute",
+        "browser_evaluate"
+      ],
+      "sample": "چرا کار که میگم انجام نمیدی چرا یه چنگال نمیزنی به سورس کد اوپن کد از گیت هابی که بهت دادم",
+      "firstAt": "2026-12-28T11:58:36.454Z",
+      "lastAt": "2026-12-28T11:58:36.454Z"
+    }
+  }
+}
