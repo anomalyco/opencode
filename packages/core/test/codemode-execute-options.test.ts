@@ -142,18 +142,17 @@ describe("execute timeout and background", () => {
     }),
   )
 
-  it.effect("caps foreground timeout at 10 minutes while preserving smaller values and the default", () =>
+  it.effect("caps foreground timeout at the 2 minute default while preserving smaller values", () =>
     Effect.gen(function* () {
       expect(CodeModeTool.DEFAULT_TIMEOUT_MS).toBe(120_000)
-      expect(CodeModeTool.MAX_TIMEOUT_MS).toBe(600_000)
       expect(Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 1_800_000 })).toEqual({
         code: "1",
         timeout: 1_800_000,
       })
       for (const item of [
         { id: "ses_fg_default", options: undefined, expected: 120_000, label: "2 minutes" },
-        { id: "ses_fg_under", options: { timeout: 300_000 }, expected: 300_000, label: "5 minutes" },
-        { id: "ses_fg_cap", options: { timeout: 1_800_000 }, expected: 600_000, label: "10 minutes" },
+        { id: "ses_fg_under", options: { timeout: 60_000 }, expected: 60_000, label: "1 minute" },
+        { id: "ses_fg_cap", options: { timeout: 600_000 }, expected: 120_000, label: "2 minutes" },
       ]) {
         const h = yield* harness
         const fiber = yield* h

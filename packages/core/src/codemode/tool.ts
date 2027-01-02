@@ -275,8 +275,8 @@ const executionServices = (
     ),
   )
 
+// Also the longest foreground wait: a script's `timeout` can only shorten it.
 export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
-export const MAX_TIMEOUT_MS = 10 * 60 * 1_000
 
 /** Formats an `execute` foreground wait in milliseconds for tool copy and background receipts. */
 export const formatTimeout = (ms: number) =>
@@ -321,11 +321,11 @@ const description = (full: boolean, repl: boolean, fetch: boolean) =>
       : []),
   ].join("\n")
 
-// Mirrors the shell tool's `timeout` and `background`; every script in a session drain runs as a job.
+// Like the shell tool's `timeout` and `background`; every script in a session drain runs as a job.
 export const FullInput = Schema.Struct({
   ...CodeMode.Input.fields,
   timeout: Schema.optionalKey(PositiveInt).annotate({
-    description: `Optional time in milliseconds to wait for the script before moving it to the background. Defaults to ${DEFAULT_TIMEOUT_MS} and is capped at ${MAX_TIMEOUT_MS} (10 minutes). The script keeps running in the background after that; it is never stopped. With \`background: true\` the call returns immediately instead.`,
+    description: `Optional time in milliseconds to wait for the script before moving it to the background. Defaults to ${DEFAULT_TIMEOUT_MS} (2 minutes), which is also the maximum; pass a smaller value to wait less. The script keeps running in the background after that; it is never stopped. With \`background: true\` the call returns immediately instead.`,
   }),
   background: Schema.optionalKey(Schema.Boolean).annotate({
     description:
