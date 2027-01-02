@@ -98,6 +98,11 @@ describe("CodeModeInputBlocks.parse", () => {
       "const half = (a + b) / 2, s = `x` // `",
       "const s = `${`src/*`}`",
       'const s = `${ok ? "`" : { a: 1 }.a}`',
+      "if (ok) /`/.test(s)",
+      "while (ok) /`/.test(s)",
+      "for (; ok;) /`/.test(s)",
+      "if (s === ')') /`/.test(s)",
+      "const half = (a + b) / 2, r = /`/",
       "function f() {",
     ]) {
       expect(CodeModeInputBlocks.parse([line, "// @input: note <<'EOF'", "hello", "EOF"].join("\n"))).toMatchObject({

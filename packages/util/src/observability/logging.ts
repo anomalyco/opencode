@@ -65,8 +65,15 @@ export function fileLogger(target = file(), id: string = runID()) {
   // Do not set batchWindow to 0; it causes high idle CPU usage.
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    yield* fs.makeDirectory(path.dirname(target), { recursive: true })
-    const logger = yield* Logger.toFile(formatter(id), target, { flag: "a" })
+    const dir = path.dirname(target)
+    yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 })
+    const logger = yield* Logger.toFile(formatter(id), target, { flag: "a", mode: 0o600 } as Parameters<
+      typeof Logger.toFile
+    >[2])
+    if (process.platform !== "win32") {
+      yield* fs.chmod(dir, 0o700).pipe(Effect.ignore)
+      yield* fs.chmod(target, 0o600).pipe(Effect.ignore)
+    }
     yield* trim(target).pipe(
       Effect.ignore,
       Effect.repeat(Schedule.spaced(LOG_TRIM_INTERVAL)),

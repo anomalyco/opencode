@@ -20,6 +20,7 @@ export type Parsed =
 // A slash after one of these starts a regex literal rather than a division.
 const REGEX_PREFIX =
   /(?:^|[([{},;=:!&|?+\-*%^~<>]|\b(?:return|typeof|case|in|of|do|else|void|delete|throw|new|await|yield|instanceof))$/
+const CONDITION_KEYWORD = /(?:^|[^.$\w])(?:if|while|for|with)$/
 const REGEX_LITERAL = /\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\//y
 
 // What the scanner is inside of, innermost last. A "brace" is a block, an object, or a template's `${`.
@@ -107,6 +108,8 @@ function inCode(scopes: ReadonlyArray<Scope>) {
 // Updates `scopes` past one line, so an opener inside a multi-line template literal or block comment stays plain text.
 function scanLine(line: string, scopes: Array<Scope>) {
   let quote: "'" | '"' | undefined
+  const parens: Array<boolean> = []
+  let closedCondition = false
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]
     if (scopes.at(-1) === "block-comment") {
@@ -138,15 +141,20 @@ function scanLine(line: string, scopes: Array<Scope>) {
       i++
       continue
     }
-    if (ch === "/" && REGEX_PREFIX.test(line.slice(0, i).trimEnd().slice(-11))) {
-      REGEX_LITERAL.lastIndex = i
-      if (REGEX_LITERAL.test(line)) i = REGEX_LITERAL.lastIndex - 1
+    if (ch === "/") {
+      const before = line.slice(0, i).trimEnd()
+      if (REGEX_PREFIX.test(before.slice(-11)) || (before.endsWith(")") && closedCondition)) {
+        REGEX_LITERAL.lastIndex = i
+        if (REGEX_LITERAL.test(line)) i = REGEX_LITERAL.lastIndex - 1
+      }
       continue
     }
     if (ch === "'" || ch === '"') {
       quote = ch
       continue
     }
+    if (ch === "(") parens.push(CONDITION_KEYWORD.test(line.slice(0, i).trimEnd()))
+    if (ch === ")") closedCondition = parens.pop() ?? false
     if (ch === "`") scopes.push("template")
     if (ch === "{") scopes.push("brace")
     if (ch === "}" && scopes.at(-1) === "brace") scopes.pop()
