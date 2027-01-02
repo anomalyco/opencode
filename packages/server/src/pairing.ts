@@ -210,10 +210,17 @@ export interface Interface {
    */
   readonly consumeHttp: (rawCode: string, device?: DeviceSummary) => Effect.Effect<ConsumeHttpResult>
   /**
+   * Atomically reserves an active invitation for an in-flight P2P enrollment, blocking concurrent
+   * HTTP redemption and duplicate P2P claims while still allowing cancellation, expiry, and eviction.
+   * Returns a claim token to pass to `consumeP2p`, or `undefined` if unavailable.
+   */
+  readonly reserveP2p: (id: string) => Effect.Effect<string | undefined>
+  /**
    * Marks an active invitation redeemed by P2P (`opencode-pair-token/1`) so HTTP `/auth/connect`
    * cannot redeem it afterwards and racing HTTP requests hit `just-redeemed`.
+   * When `claimId` is given, succeeds only if the invitation is still held by that reservation.
    */
-  readonly consumeP2p: (id: string, device: DeviceSummary) => Effect.Effect<boolean>
+  readonly consumeP2p: (id: string, device: DeviceSummary, claimId?: string) => Effect.Effect<boolean>
   /** Attaches or updates the paired device summary on an already-paired terminal status. */
   readonly setPairedDevice: (id: string, device: DeviceSummary) => Effect.Effect<void>
   /** Cancels a single active invitation, records terminal status, and invokes its `onClose` hook. */
@@ -240,6 +247,7 @@ interface ActiveInvitation {
   readonly expiresAt: number
   readonly onUsed?: PublishHook["onUsed"]
   readonly onClose?: PublishHook["onClose"]
+  claimId?: string
 }
 
 interface TerminalEntry {
@@ -389,6 +397,9 @@ export const layer = Layer.effect(
             if (inv.workerOnly) {
               return { ok: false, reason: "worker_only" } as const
             }
+            if (inv.claimId !== undefined) {
+              return { ok: false, reason: "just_redeemed" } as const
+            }
             active.delete(inv.id)
             byCodeHash.delete(codeHash)
             justRedeemed.set(codeHash, now + JUST_REDEEMED_TTL_MS)
@@ -409,12 +420,22 @@ export const layer = Layer.effect(
 
         return { ok: false, reason: "invalid_code" } as const
       }),
-      consumeP2p: Effect.fn("ServerPairing.consumeP2p")(function* (id, device) {
+      reserveP2p: Effect.fn("ServerPairing.reserveP2p")(function* (id) {
         const now = yield* Clock.currentTimeMillis
         yield* prune(now)
 
         const inv = active.get(id)
-        if (inv === undefined) return false
+        if (inv === undefined || inv.claimId !== undefined) return undefined
+        const claimId = `claim_${randomBytes(8).toString("base64url")}`
+        inv.claimId = claimId
+        return claimId
+      }),
+      consumeP2p: Effect.fn("ServerPairing.consumeP2p")(function* (id, device, claimId) {
+        const now = yield* Clock.currentTimeMillis
+        yield* prune(now)
+
+        const inv = active.get(id)
+        if (inv === undefined || inv.claimId !== claimId) return false
 
         active.delete(id)
         if (byCodeHash.get(inv.codeHash)?.id === id) {
