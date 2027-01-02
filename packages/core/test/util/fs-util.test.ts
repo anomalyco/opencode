@@ -40,6 +40,23 @@ describe("FSUtil", () => {
     )
   }
 
+  // https://github.com/anomalyco/opencode/issues/62551
+  it.effect("falls back to the resolved path when realPath returns EINVAL on a filesystem root", () =>
+    Effect.gen(function* () {
+      const fs = yield* FSUtil.Service
+      const root = path.parse(process.cwd()).root
+      expect(yield* fs.resolve(root)).toBe(root)
+    }).pipe(Effect.provide(denied("Unknown", "EINVAL"))),
+  )
+
+  it.effect("keeps EINVAL on non-root paths fatal", () =>
+    Effect.gen(function* () {
+      const fs = yield* FSUtil.Service
+      const exit = yield* fs.resolve("/broken").pipe(Effect.exit)
+      expect(exit._tag).toBe("Failure")
+    }).pipe(Effect.provide(denied("Unknown", "EINVAL"))),
+  )
+
   it.effect("keeps other realPath failures fatal", () =>
     Effect.gen(function* () {
       const fs = yield* FSUtil.Service
