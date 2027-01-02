@@ -42,6 +42,33 @@ fn date_title(date: DateSection) -> &'static str {
     }
 }
 
+fn toggle_section(s: &mut App, tx: &mut Tx, id: &str, collapsed: bool, tray: bool) {
+    let c = &mut state_mut(s).collapsed;
+    if !c.remove(id) {
+        c.insert(id.to_owned());
+    }
+    // Hidden starts folded, so membership alone doesn't tell us whether we're expanding.
+    if !collapsed {
+        return;
+    }
+    let (input, view) = super::super::cached_view(s);
+    let Some(sec) = view.sections.iter().find(|sec| sec.id == id) else {
+        return;
+    };
+    // A folded section can already show the selected row. Reveal the first new one.
+    if let Some(row) = sec
+        .rows
+        .iter()
+        .find(|row| tray || Some(row.selection_key()) != input.selected.as_deref())
+    {
+        if tray {
+            tx.scroll_into_view_in(super::SHELF_SCROLL_KEY, row.element_key());
+        } else {
+            tx.scroll_into_view_in(super::SCROLL_KEY, row.vkey(id));
+        }
+    }
+}
+
 /// `options` puts the List options button at the header's right end (the first heading shown).
 pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bool) -> El {
     let Some(heading) = &sec.heading else {
@@ -133,6 +160,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             _ => None,
         };
         let sec_id = sec.id.clone();
+        let folded = sec.collapsed;
         // Match `packages/app/src/shell/navigation/list.tsx` (`SectionView` `leading`): project
         // avatar or server icon, followed by title.
         let tray = matches!(heading, SectionHeading::Running);
@@ -211,14 +239,11 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             if sec.collapsible {
                 // Folding rides the list's growth springs: the rows close or open as the
                 // sections below slide.
-                hdr = hdr.expanded(!sec.collapsed).on_press(move |s: &mut App, _: &mut Tx| {
+                hdr = hdr.expanded(!sec.collapsed).on_press(move |s: &mut App, tx: &mut Tx| {
                     if super::group_drag::take_press(s, &sec_id) {
                         return;
                     }
-                    let c = &mut state_mut(s).collapsed;
-                    if !c.remove(&sec_id) {
-                        c.insert(sec_id.clone());
-                    }
+                    toggle_section(s, tx, &sec_id, folded, tray);
                 });
             }
             hdr = if tray {
@@ -238,14 +263,11 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             let server = server.clone();
             let unread = Rc::clone(&sec.unread);
             let read = Rc::clone(&sec.read);
-            let (fold_id, folded, name) = (sec.id.clone(), sec.collapsed, label.clone());
+            let (fold_id, name) = (sec.id.clone(), label.clone());
             hdr = hdr.on_secondary_press(move |s: &mut App, press, tx| {
                 let fold_id = fold_id.clone();
-                let fold: Rc<dyn Fn(&mut App, &mut Tx)> = Rc::new(move |s: &mut App, _: &mut Tx| {
-                    let c = &mut state_mut(s).collapsed;
-                    if !c.remove(&fold_id) {
-                        c.insert(fold_id.clone());
-                    }
+                let fold: Rc<dyn Fn(&mut App, &mut Tx)> = Rc::new(move |s: &mut App, tx: &mut Tx| {
+                    toggle_section(s, tx, &fold_id, folded, tray);
                 });
                 if project {
                     let group = project_head::Group {
