@@ -376,8 +376,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
 
     // ── Servers ───────────────────────────────────────────────────────────────────────────────
 
-    fn servers_inventory_stamp(&self) -> [u64; 5] {
-        [0; 5]
+    fn servers_inventory_stamp(&self) -> [u64; 6] {
+        [0; 6]
     }
     fn servers_inventory(&self) -> Vec<ServerEntry> {
         vec![pages::servers::inventory::fallback_own()]
@@ -390,6 +390,10 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     fn active_server_key(&self) -> ServerKey {
         ServerKey::sidecar()
+    }
+    /// Whether this window can dispatch a ForServer job. Changes must invalidate servers_inventory_stamp.
+    fn is_server_attached(&self, key: &ServerKey) -> bool {
+        self.is_server_listed(key)
     }
     fn is_server_listed(&self, key: &ServerKey) -> bool {
         key.is_sidecar()

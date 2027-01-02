@@ -33,7 +33,8 @@ fn sync(host: &mut dyn SettingsHost, refresh: bool) -> bool {
     }
     let reachable = super::servers::inventory::list(host)
         .into_iter()
-        .filter(|server| super::servers::link_ready(host, server))
+        // A listed server can precede its window checkout. Leave it absent so attachment starts the load.
+        .filter(|server| super::servers::link_ready(host, server) && host.is_server_attached(&server.key))
         .map(|server| server.key)
         .collect();
     let state = &mut host.settings_pages_mut().devices;
@@ -65,6 +66,7 @@ pub fn on_event(host: &mut dyn SettingsHost) {
 
 pub fn on_reconnected(host: &mut dyn SettingsHost, server: &ServerKey) {
     if host.settings_open() && host.settings_pages().page == super::Page::Link
+        && host.is_server_attached(server)
         && super::servers::inventory::list(host).iter().any(|s| &s.key == server && super::servers::link_ready(host, s))
     {
         let effects = machine::step(&mut host.settings_pages_mut().devices, Event::LoadRequested { server: server.clone() });

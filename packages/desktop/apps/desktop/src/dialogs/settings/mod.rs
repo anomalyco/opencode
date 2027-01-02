@@ -460,13 +460,14 @@ impl SettingsHost for App {
         self.active_session_id().and_then(|id| self.session(id).map(|i| i.directory.clone()))
     }
 
-    fn servers_inventory_stamp(&self) -> [u64; 5] {
+    fn servers_inventory_stamp(&self) -> [u64; 6] {
         [
             crate::servers::version(),
             crate::servers::health::version(),
             crate::servers::runtime::version(),
             crate::servers::local_server_version(),
             crate::plugin_host::server_sources::version(),
+            self.checkout.version(),
         ]
     }
 
@@ -547,6 +548,12 @@ impl SettingsHost for App {
 
     fn active_server_key(&self) -> ServerKey {
         crate::servers::runtime::active(self).clone()
+    }
+
+    fn is_server_attached(&self, key: &ServerKey) -> bool {
+        // Match with_server's exact lookup. Refit touches the checkout when it adds a server.
+        // Fixture windows seed device lists without live connections.
+        !self.live() || self.checkout.keys_untracked_ref().any(|attached| attached == key)
     }
 
     fn is_server_listed(&self, key: &ServerKey) -> bool {

@@ -85,7 +85,7 @@ impl RemovePhase {
 pub struct State {
     pub loads: HashMap<ServerKey, LoadPhase>,
     pub pair_server: Option<ServerKey>,
-    pub(super) inventory_stamp: Option<[u64; 5]>,
+    pub(super) inventory_stamp: Option<[u64; 6]>,
     pub pair: PairPhase,
     pub remove: RemovePhase,
     latest_load_seq: HashMap<ServerKey, u64>,
