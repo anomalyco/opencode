@@ -271,11 +271,15 @@ fn extract_latest_cue(s: &App, sid: &str, from_msg: usize, busy: bool) -> Option
     let transcripts = Tracked::untracked(&s.transcripts);
     let t = transcripts.get(sid)?;
     let slice = t.messages.get(from_msg..)?;
-    let last_assistant = slice.iter().rev().find_map(|m| match m {
-        Message::Assistant(a) => Some(a),
+    let (last_msg, last_assistant) = slice.iter().rev().find_map(|m| match m {
+        Message::Assistant(a) => Some((m, a)),
         _ => None,
     })?;
-    if let Some(err) = last_assistant.error() {
+    let aborted = session_view::run_state::aborted(last_msg);
+    if aborted && last_assistant.parts.is_empty() {
+        return None;
+    }
+    if !aborted && let Some(err) = last_assistant.error() {
         return Some(ReelCue {
             tone: ReelTone::Error,
             verb: "Error".to_owned(),

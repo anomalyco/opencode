@@ -371,11 +371,9 @@ impl ComposerHost for App {
     }
     fn composer_send(&mut self, tx: &mut Tx) {
         self.send(tx);
-        crate::shell::focus_mode::on_prompt_sent(self, tx);
     }
     fn composer_send_in_place(&mut self, tx: &mut Tx) {
         self.submit_mode(crate::send::SubmitMode::InPlace, tx);
-        crate::shell::focus_mode::on_prompt_sent(self, tx);
     }
     fn composer_shift_held(&self) -> bool {
         *self.kernel.slots.get(&crate::attachments::SHIFT_HELD)
