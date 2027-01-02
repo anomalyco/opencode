@@ -178,6 +178,8 @@ const cfg = [
   "core.longpaths=true",
   "-c",
   "core.quotepath=false",
+  "-c",
+  "diff.relative=false",
 ] as const
 
 const kind = (code: string): Kind => {
