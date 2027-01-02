@@ -82,7 +82,7 @@ export function make(spec: Spec, state: State, changed: () => void) {
         {
           name: "echo",
           title: "Echo",
-          inputSchema: { ...object, properties: { text: { type: "string" } } },
+          inputSchema: { ...object, properties: { text: { type: "string" } }, additionalProperties: false },
           annotations: { readOnlyHint: true },
         },
         { name: "confirm", inputSchema: object },
