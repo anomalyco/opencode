@@ -104,7 +104,8 @@ Configura cattura del mouse, scorrimento, contesto dell'editor, incolla e antepr
   "prompt": {
     "editor": true,
     "paste": "compact",
-    "image_preview": false
+    "image_preview": false,
+    "hints": true
   }
 }
 ```
@@ -119,6 +120,7 @@ Configura cattura del mouse, scorrimento, contesto dell'editor, incolla e antepr
 | `prompt.editor`            | booleano                        | Include il file o la selezione dell'editor attivo come contesto del prompt. |
 | `prompt.paste`             | `compact` o `full`              | Mostra il testo incollato di grandi dimensioni per intero o come segnaposto compatto. |
 | `prompt.image_preview`     | booleano                        | Mostra le anteprime degli allegati immagine sopra l'input del prompt.       |
+| `prompt.hints`             | booleano                        | Mostra sotto il prompt le scorciatoie per gli agenti e i comandi. |
 
 </div>
 
@@ -191,6 +193,15 @@ La vecchia impostazione booleana `tabs.enabled` resta supportata: `true` è `on`
 Gli indicatori numerici conservano i colori di stato e le animazioni di sfondo. Le scorciatoie Ctrl+numero cambiano scheda in entrambe le modalità
 di indicatore.
 
+### Indicatori di risultato nel terminale
+
+Per visualizzare i risultati non letti in un terminale che supporta OSC 7501, attiva **Terminal result badges**
+in **Experiments** oppure imposta `"experimental": { "terminal-results": true }` in `cli.json`.
+
+La TUI a schermo intero segnala `done` se la sessione si conclude con successo ed `error` in caso di errore.
+L’indicatore scompare quando visualizzi la sessione nel terminale attivo. Le richieste di input e le attività
+in corso hanno la precedenza. Le sessioni interrotte restano inattive.
+
 ## Diff
 
 Configura l'ambito e la presentazione iniziali del diff:
@@ -256,8 +267,9 @@ Abilita indipendentemente le notifiche di sistema e i suoni di attenzione:
 
 Una sostituzione non valida o illeggibile ricade sul suono integrato per quell'evento.
 
-Dopo un aggiornamento, la TUI mostra una volta nella schermata iniziale le novità della nuova release. Esegui `/highlights` per rivederle,
-oppure disattiva il dialogo:
+Alcune versioni stabili includono un riepilogo delle novità che la TUI mostra una sola volta nella schermata iniziale dopo
+l’aggiornamento. Il comando `/highlights` manca nelle versioni senza riepilogo, nelle versioni di anteprima e nelle build
+locali predefinite. Imposta `"highlights": false` per disattivare l’apertura automatica. Se disponibile, il comando resta utilizzabile manualmente.
 
 ```json title="cli.json"
 {
@@ -273,7 +285,7 @@ Configura l'integrazione con il terminale:
 {
   "terminal": {
     "title": true,
-    "copy": "select"
+    "copy": "both"
   }
 }
 ```
@@ -283,9 +295,28 @@ Configura l'integrazione con il terminale:
 | Impostazione     | Valori               | Descrizione                                                                                              |
 | ---------------- | -------------------- | -------------------------------------------------------------------------------------------------------- |
 | `terminal.title` | booleano             | Aggiorna il titolo della finestra del terminale.                                                         |
-| `terminal.copy`  | `manual` o `select`  | Copia manualmente o subito dopo la selezione. Il valore predefinito della piattaforma è `manual` su Windows e `select` altrove. |
+| `terminal.copy`  | `manual`, `select`, `primary`, `both` | Sceglie dove copiare il testo selezionato con il mouse. Il valore predefinito è `manual` su Windows, `both` su Linux e `select` sugli altri sistemi. |
 
 </div>
+
+`terminal.copy` determina dove viene copiato il testo quando rilasci il pulsante del mouse:
+
+<div class="docs-table-scroll" role="region" aria-label="Modalità di copia" tabIndex={0}>
+
+| `copy`    | Destinazione del testo selezionato |
+| --------- | ---------------------------------- |
+| `manual`  | Nessuna finché non premi `Ctrl+C` o fai clic con il pulsante destro |
+| `select`  | Appunti |
+| `primary` | Selezione primaria, da cui puoi incollare con il pulsante centrale |
+| `both`    | Appunti e selezione primaria |
+
+</div>
+
+Nelle modalità `manual` e `primary`, premi `Ctrl+C` o fai clic con il pulsante destro per copiare la selezione negli appunti.
+I comandi di copia come **Copy session ID** usano sempre gli appunti, così come il comando Incolla.
+
+Con SSH o WSL, OpenCode imposta la selezione primaria tramite il terminale. I terminali che ignorano il tipo di selezione,
+come Windows Terminal, copiano il testo negli appunti anche in modalità `primary`.
 
 ## Mini
 
