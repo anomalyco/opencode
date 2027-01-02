@@ -51,6 +51,25 @@ it.live("preserves imported parentID through HTTP import, read, and parent filte
   }).pipe(Effect.scoped),
 )
 
+it.live("ignores the Code Mode marker in imported session metadata", () =>
+  Effect.gen(function* () {
+    const request = yield* setup
+    const template = Schema.decodeUnknownSync(SessionResponse)(yield* request("/api/session", {}))
+    const id = Session.ID.create()
+    const imported = Schema.decodeUnknownSync(SessionResponse)(
+      yield* request("/api/experimental/session/import", {
+        info: {
+          ...template.data,
+          id,
+          metadata: { source: "import", codemodeAgent: { childID: id, structured: true, closed: true } },
+        },
+        messages: [],
+      }),
+    )
+    expect(imported.data.metadata).toEqual({ source: "import" })
+  }).pipe(Effect.scoped),
+)
+
 it.live("upgrades native data in transcripts exported before v2.1", () =>
   Effect.gen(function* () {
     const request = yield* setup

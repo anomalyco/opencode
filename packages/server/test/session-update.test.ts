@@ -41,6 +41,40 @@ it.live("updates session metadata through PATCH", () =>
   }).pipe(Effect.scoped),
 )
 
+it.live("ignores the Code Mode marker in PATCH metadata", () =>
+  Effect.gen(function* () {
+    const request = yield* makeRequest()
+    const created = Schema.decodeUnknownSync(SessionResponse)(yield* request("/api/session", "POST", {}))
+    const marker = { childID: created.data.id, structured: true, closed: true }
+    yield* request(`/api/session/${created.data.id}`, "PATCH", {
+      metadata: { source: "patch", codemodeAgent: marker },
+    })
+    const updated = Schema.decodeUnknownSync(SessionResponse)(yield* request(`/api/session/${created.data.id}`, "GET"))
+
+    expect(updated.data.metadata).toEqual({ source: "patch" })
+  }).pipe(Effect.scoped),
+)
+
+it.live("ignores the Code Mode marker in created session metadata and keeps parent inheritance", () =>
+  Effect.gen(function* () {
+    const request = yield* makeRequest()
+    const id = Session.ID.create()
+    const created = Schema.decodeUnknownSync(SessionResponse)(
+      yield* request("/api/session", "POST", {
+        id,
+        metadata: { source: "create", codemodeAgent: { childID: id, structured: true, closed: true } },
+      }),
+    )
+    yield* request(`/api/session/${id}/prompt`, "POST", { text: "hello", resume: false })
+    const child = Schema.decodeUnknownSync(SessionResponse)(
+      yield* request("/api/session", "POST", { parentID: created.data.id }),
+    )
+
+    expect(created.data.metadata).toEqual({ source: "create" })
+    expect(child.data.metadata).toEqual({ source: "create" })
+  }).pipe(Effect.scoped),
+)
+
 it.live("archives and unarchives a session through PATCH", () =>
   Effect.gen(function* () {
     const request = yield* makeRequest()
