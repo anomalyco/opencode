@@ -3,7 +3,7 @@ import { Global } from "@opencode/util/global"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { Config } from "../../config"
-import { Context, Effect, FileSystem, Option, Queue, Schedule, Semaphore } from "effect"
+import { Cause, Context, Effect, FileSystem, Option, Queue, Schedule, Semaphore } from "effect"
 import { CliError } from "effect/cli"
 import { ServerConnection } from "../../services/server-connection"
 import { ServiceConfig } from "../../services/service-config"
@@ -13,7 +13,7 @@ import { Npm } from "@opencode/util/npm"
 import { OPENCODE_ARTIFACT, OPENCODE_CHANNEL, OPENCODE_HIGHLIGHTS, OPENCODE_VERSION } from "../../version"
 import { Env } from "../../env"
 import { Service } from "@opencode/client/effect/service"
-import { OpenCode } from "@opencode/client/promise"
+import { ClientError, OpenCode } from "@opencode/client/promise"
 import { findSession } from "../../session-target"
 import { errorMessage } from "../../util/error"
 
@@ -173,6 +173,19 @@ export default Runtime.handler(Commands, (input) =>
                 : Effect.logInfo(message, tags)
         runFork(effect)
       },
-    }).pipe(Effect.provide(LayerNode.compile(Global.node)))
+    }).pipe(
+      Effect.provide(LayerNode.compile(Global.node)),
+      Effect.catchIf(
+        (error) =>
+          Cause.isUnknownError(error) && error.cause instanceof ClientError && error.cause.reason === "Transport",
+        () =>
+          Effect.promise(async () => {
+            const message = "Could not reach the OpenCode server. Check that it is running and try again."
+            await preflight.fail(message)
+            process.stderr.write(message + "\n")
+            process.exitCode = 1
+          }),
+      ),
+    )
   }),
 )
