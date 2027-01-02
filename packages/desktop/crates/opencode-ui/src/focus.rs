@@ -1,5 +1,5 @@
 //! The one keyboard focus ring (anomalyco/opencode#64909, `packages/ui/src/styles/base.css`
-//! `:focus-visible`): 2 points of `border-focus` (`blue-500` light, `blue-400` dark, the theme's
+//! `:focus-visible`): 2 points of `border-focus` (`blue-600` light, `blue-400` dark, the theme's
 //! own colour elsewhere), keyboard focus only, following the control's corners.
 //!
 //! - **Outside (`focus_default`):** 2 points out, for a control with room around it. It is the
