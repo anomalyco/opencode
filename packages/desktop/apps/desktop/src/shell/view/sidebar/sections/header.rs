@@ -307,7 +307,7 @@ pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapse
             .children(section_head::folded_count(s, p, collapsed, count))
             .child(el().grow(1.0))
             .child(section_head::tail(slot))
-            .on_press(move |s: &mut App, _: &mut Tx| sec::sessions::fold(s, &toggle_id))
+            .on_press(move |s: &mut App, tx: &mut Tx| sec::sessions::fold(s, &toggle_id, tx))
             .on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
             .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::recent_header(s, &menu_id, collapsed, press.into(), tx))
     })

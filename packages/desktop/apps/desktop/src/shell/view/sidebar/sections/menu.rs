@@ -200,7 +200,7 @@ pub(super) fn recent_header(s: &mut App, id: &str, collapsed: bool, at: PopupAnc
         tx.instant();
         match picked {
             Some("rename") => sec::start_rename(s, &id, tx),
-            Some("toggle") => sec::sessions::fold(s, &id),
+            Some("toggle") => sec::sessions::fold(s, &id, tx),
             Some("remove") => sec::remove_section(s, &id, tx),
             _ => {}
         }
