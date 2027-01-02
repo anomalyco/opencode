@@ -36,6 +36,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Retry-After parsing:** ignore negative `retry-after-ms` and negative numeric `Retry-After` values instead of clamping them to `0`, so a negative `retry-after-ms` falls through to `Retry-After` (explicit `0` and past HTTP-dates still resolve to `0`).
 - **Meta Responses URL audio:** encoded URL audio inputs as `input_audio` with `audio_url` instead of falling through to `input_file`.
 - **Open Responses WebSocket:** preserve a caller-supplied non-empty `previous_response_id` (such as via `http.body`) on outgoing `response.create` frames instead of stripping or overwriting it with a socket checkpoint, skip saving a full-history checkpoint for that response, and keep `previous_response_not_found` as a provider failure.
+- **Trace propagation:** a request that already carries a `traceparent` header, from `http.headers` or middleware, now keeps it instead of having it replaced (and a `b3` header added) with the client span's trace context.
 
 ## [2.7.0] - 2026-12-29
 

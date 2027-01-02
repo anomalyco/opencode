@@ -383,6 +383,60 @@ describe("RequestExecutor", () => {
     }).pipe(Effect.provide(AI.layerMiddleware(record("shared"), base)))
   })
 
+  it.effect("keeps a traceparent the request already carries and propagates the span otherwise", () => {
+    const traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    const seen: Array<{ traceparent: string | undefined; b3: string | undefined }> = []
+    const http = handlerLayer((input) =>
+      Effect.sync(() => {
+        seen.push({ traceparent: input.request.headers.traceparent, b3: input.request.headers.b3 })
+        return input.respond("ok")
+      }),
+    )
+    return Effect.gen(function* () {
+      const executor = yield* RequestExecutor.current
+      yield* executor.execute(HttpClientRequest.setHeader(request, "traceparent", traceparent))
+      yield* executor.execute(request, (input, next) =>
+        next(HttpClientRequest.setHeader(input, "traceparent", traceparent)),
+      )
+      yield* executor.execute(request)
+      expect(seen.slice(0, 2)).toEqual([
+        { traceparent, b3: undefined },
+        { traceparent, b3: undefined },
+      ])
+      expect(seen[2]?.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$/)
+      expect(seen[2]?.traceparent).not.toBe(traceparent)
+    }).pipe(Effect.withSpan("caller"), Effect.provide(AI.layerWith(http)))
+  })
+
+  it.effect("keeps a traceparent the request already carries when it is sent through a per-request fetch", () => {
+    const traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    const seen: Array<{ traceparent: string | null; b3: string | null }> = []
+    const fetch: typeof globalThis.fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const headers = new globalThis.Headers(input instanceof globalThis.Request ? input.headers : init?.headers)
+        seen.push({ traceparent: headers.get("traceparent"), b3: headers.get("b3") })
+        return new Response("from fetch")
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    )
+    return Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      yield* executor.execute(
+        HttpClientRequest.setHeader(request, "traceparent", traceparent),
+        RequestExecutor.withFetch(fetch),
+      )
+      yield* executor.execute(request, RequestExecutor.withFetch(fetch))
+      expect(seen[0]).toEqual({ traceparent, b3: null })
+      expect(seen[1]?.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$/)
+      expect(seen[1]?.traceparent).not.toBe(traceparent)
+    }).pipe(
+      Effect.withSpan("caller"),
+      Effect.provide(
+        RequestExecutor.layer.pipe(Layer.provide(handlerLayer((input) => Effect.succeed(input.respond("ok"))))),
+      ),
+    )
+  })
+
   it.effect("shows the HttpClient a request's client certificate through AI.CurrentTls", () => {
     const tls = { cert: "cert", key: "key" }
     const seen: Array<unknown> = []
