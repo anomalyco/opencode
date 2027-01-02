@@ -40,7 +40,7 @@ declare module "@opentui/keymap" {
   }
 }
 
-const MODE = { key: "opencode.mode", base: "base" } as const
+const MODE = { key: "opencode.mode", palette: "opencode.mode.palette", base: "base", modal: "modal" } as const
 
 type OpenTuiKeymap = Parameters<typeof KeymapProvider>[0]["keymap"]
 type Mode = ReturnType<typeof createMode>
@@ -227,6 +227,26 @@ function createLayer(input: () => KeymapLayer) {
   // The keymap rebuilds a re-registered layer when a command's `opencode` object is new,
   // so each command keeps one object while its data is unchanged.
   const stable = new Map<string, KeymapCommand & { readonly id: string }>()
+  const compile = (command: KeymapCommand & { readonly id: string }) => {
+    const previous = stable.get(command.id)
+    if (previous && sameData(previous, command))
+      Object.assign(
+        previous,
+        Object.fromEntries(Object.entries(command).filter(([, value]) => typeof value === "function")),
+      )
+    else stable.set(command.id, command)
+    const kept = stable.get(command.id)!
+    const { id, description, group, palette, bind, run, ...definition } = kept
+    return {
+      ...definition,
+      name: id,
+      opencode: kept,
+      run: (context: CommandContext<Renderable, KeyEvent>) => run(value.input(id), context.event),
+      ...(description === undefined ? {} : { desc: description }),
+      ...(group === undefined ? {} : { category: group }),
+      ...(palette === undefined ? {} : { namespace: "palette" }),
+    }
+  }
   useBindings(() => {
     const layer = input()
     const { commands, bindings, mode, ...options } = layer
@@ -235,26 +255,7 @@ function createLayer(input: () => KeymapLayer) {
       ...options,
       enabled: enabled() ? options.enabled : false,
       ...(mode === "global" ? {} : { mode: mode ?? MODE.base }),
-      commands: grouped.named.map((command) => {
-        const previous = stable.get(command.id)
-        if (previous && sameData(previous, command))
-          Object.assign(
-            previous,
-            Object.fromEntries(Object.entries(command).filter(([, value]) => typeof value === "function")),
-          )
-        else stable.set(command.id, command)
-        const kept = stable.get(command.id)!
-        const { id, description, group, palette, bind, run, ...definition } = kept
-        return {
-          ...definition,
-          name: id,
-          opencode: kept,
-          run: (context: CommandContext<Renderable, KeyEvent>) => run(value.input(id), context.event),
-          ...(description === undefined ? {} : { desc: description }),
-          ...(group === undefined ? {} : { category: group }),
-          ...(palette === undefined ? {} : { namespace: "palette" }),
-        }
-      }),
+      commands: grouped.named.filter((command) => !staysInPalette(command, mode)).map(compile),
       bindings: [
         ...grouped.inline.map((command) => ({
           key: command.bind,
@@ -279,6 +280,23 @@ function createLayer(input: () => KeymapLayer) {
       ],
     }
   })
+  // The palette is a modal dialog itself, so its commands follow the mode below the dialogs.
+  // Their bindings stay in the layer above and keep to the current mode.
+  useBindings(() => {
+    const { commands, bindings: _, mode, ...options } = input()
+    return {
+      ...options,
+      enabled: enabled() ? options.enabled : false,
+      paletteMode: mode ?? MODE.base,
+      commands: groupCommands(commands)
+        .named.filter((command) => staysInPalette(command, mode))
+        .map(compile),
+    }
+  })
+}
+
+function staysInPalette(command: KeymapCommand, mode: string | undefined) {
+  return command.palette === true && mode !== "global" && mode !== MODE.modal
 }
 
 // Compares data fields only; functions are new closures on every run and take the latest by assignment.
@@ -480,11 +498,18 @@ function createMode(keymap: OpenTuiKeymap) {
     { readonly id: symbol; readonly mode: string; readonly enabled: Accessor<boolean> }[]
   >([])
   const current = createMemo(() => stack().findLast((item) => item.enabled())?.mode ?? MODE.base)
+  const palette = createMemo(
+    () => stack().findLast((item) => item.enabled() && item.mode !== MODE.modal)?.mode ?? MODE.base,
+  )
   // Publish mode changes before another command can be dispatched in the same callback.
   createComputed(() => keymap.setData(MODE.key, current()))
+  createComputed(() => keymap.setData(MODE.palette, palette()))
   const unregister = keymap.registerLayerFields({
     mode(value, context) {
       context.require(MODE.key, value)
+    },
+    paletteMode(value, context) {
+      context.require(MODE.palette, value)
     },
   })
   let disposed = false
@@ -506,6 +531,7 @@ function createMode(keymap: OpenTuiKeymap) {
       setStack([])
       unregister()
       keymap.setData(MODE.key, undefined)
+      keymap.setData(MODE.palette, undefined)
     },
   }
 }
