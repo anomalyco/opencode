@@ -499,8 +499,6 @@ export type DeviceTransport =
 
 export type MachineRefusal = { type: "protocol-mismatch"; worker: number; server: number } | { type: "protocol-error" }
 
-export type DeviceAddResult = { id: string; code: string; expires_in: number }
-
 export type DeviceSelfWorkerResult = {
   id: string
   assignedName: string
@@ -512,6 +510,8 @@ export type DeviceSelfWorkerResult = {
 export type MachineVersion = string
 
 export type MachineUpdateState = "downloading" | "draining" | "restarting" | "up-to-date"
+
+export type DevicePairResult = { id: string; code: string; expires: number }
 
 export type DevicePairState = "pending" | "paired" | "cancelled" | "expired" | "policy"
 
@@ -5703,10 +5703,6 @@ export type ExperimentalDeviceRemoveInput = { readonly id: string }
 
 export type ExperimentalDeviceRemoveOutput = void
 
-export type ExperimentalDeviceAddInput = { readonly name: string }
-
-export type ExperimentalDeviceAddOutput = { data: DeviceAddResult }["data"]
-
 export type ExperimentalDeviceSelfWorkerRegisterInput = {
   readonly key: string
   readonly name?: string | undefined
@@ -5724,6 +5720,13 @@ export type ExperimentalDeviceUpdateInput = {
 }
 
 export type ExperimentalDeviceUpdateOutput = { data: DeviceUpdateResult }["data"]
+
+export type ExperimentalPairCreateInput = {
+  readonly name?: string | undefined
+  readonly workerOnly?: boolean | undefined
+}
+
+export type ExperimentalPairCreateOutput = { data: DevicePairResult }["data"]
 
 export type ExperimentalPairCancelInput = { readonly id: string }
 

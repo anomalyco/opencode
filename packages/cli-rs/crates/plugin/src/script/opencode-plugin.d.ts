@@ -1744,12 +1744,6 @@ declare module "opencode:plugin" {
 
   export type CredentialValue = CredentialOAuth | CredentialKey | CredentialExternal
 
-  export type DeviceAddResult = {
-    id: string
-    code: string
-    expires_in: number
-  }
-
   export type DeviceCapability = "client" | "worker"
 
   export type DeviceFileEntry = {
@@ -1778,6 +1772,12 @@ declare module "opencode:plugin" {
   }
 
   export type DeviceKind = "worker" | "client" | "legacy"
+
+  export type DevicePairResult = {
+    id: string
+    code: string
+    expires: number
+  }
 
   export type DevicePairState = "pending" | "paired" | "cancelled" | "expired" | "policy"
 
@@ -5179,9 +5179,6 @@ declare module "opencode:plugin" {
         }) => Promise<void>
       }
       device: {
-        add: (input: {
-          name: string
-        }) => Promise<DeviceAddResult>
         file: {
           list: (input: {
             path: string
@@ -5390,6 +5387,10 @@ declare module "opencode:plugin" {
         cancel: (input: {
           id: string
         }) => Promise<void>
+        create: (input?: {
+          name?: string
+          workerOnly?: boolean
+        }) => Promise<DevicePairResult>
         status: (input: {
           id: string
         }) => Promise<DevicePairStatus>

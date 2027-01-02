@@ -26,41 +26,18 @@ describe("128-bit pairing token helpers", () => {
     expect(() => ServerPairing.encodePairToken(new Uint8Array(17))).toThrow(RangeError)
   })
 
-  test("parsePairToken matches blood-p2p valid and invalid vectors and stays case-sensitive", () => {
-    const valid: ReadonlyArray<readonly [string, string]> = [
-      ["ABEiM0RVZneImaq7zN3u_w", "00112233445566778899aabbccddeeff"],
-      ["  \tABEiM0RVZneImaq7zN3u_w\r\n ", "00112233445566778899aabbccddeeff"],
-      ["https://opencode.ai/pair#ABEiM0RVZneImaq7zN3u_w", "00112233445566778899aabbccddeeff"],
-      ["https://opencode.ai#ABEiM0RVZneImaq7zN3u_w", "00112233445566778899aabbccddeeff"],
-      ["https://opencode.ai/pair/ignored?x=1#ABEiM0RVZneImaq7zN3u_w", "00112233445566778899aabbccddeeff"],
-      ["https://host.example/auth/connect/ABEiM0RVZneImaq7zN3u_w?x=1", "00112233445566778899aabbccddeeff"],
-      ["https://host.example/auth/connect/ABEiM0RVZneImaq7zN3u_w/", "00112233445566778899aabbccddeeff"],
-      ["https://host.example/auth/connect/ABEiM0RVZneImaq7zN3u_w#", "00112233445566778899aabbccddeeff"],
-      ["/auth/connect/-_79_Pv6-fj39vX08_Lx8g?a=b", "fbfefdfcfbfaf9f8f7f6f5f4f3f2f1f2"],
-    ]
-    for (const [input, expectedHex] of valid) {
-      const parsed = ServerPairing.parsePairToken(input)
-      expect(parsed.ok).toBe(true)
-      if (parsed.ok) {
-        expect(Buffer.from(parsed.bytes).toString("hex")).toBe(expectedHex)
-      }
+  test("PAIR_TOKEN_REGEX accepts only canonical 22-char base64url tokens", () => {
+    for (const token of [
+      "ABEiM0RVZneImaq7zN3u_w",
+      "-_79_Pv6-fj39vX08_Lx8g",
+      "AAAAAAAAAAAAAAAAAAAAAA",
+      "_____________________w",
+      "abeim0rvzneimaq7zn3u_w",
+    ]) {
+      expect(ServerPairing.PAIR_TOKEN_REGEX.test(token)).toBe(true)
     }
 
-    // allowUrl: false rejects URLs and paths.
-    expect(
-      ServerPairing.parsePairToken("https://opencode.ai/pair#ABEiM0RVZneImaq7zN3u_w", { allowUrl: false }),
-    ).toEqual({ ok: false, reason: "invalid_token" })
-    expect(ServerPairing.parsePairToken("/auth/connect/ABEiM0RVZneImaq7zN3u_w", { allowUrl: false })).toEqual({
-      ok: false,
-      reason: "invalid_token",
-    })
-
-    // Case is preserved (never lowercased).
-    const lower = ServerPairing.parsePairToken("abeim0rvzneimaq7zn3u_w")
-    expect(lower.ok).toBe(true)
-    if (lower.ok) expect(lower.code).toBe("abeim0rvzneimaq7zn3u_w")
-
-    const invalid = [
+    for (const input of [
       "",
       "   ",
       "ABEiM0RVZneImaq7zN3u_",
@@ -72,18 +49,13 @@ describe("128-bit pairing token helpers", () => {
       "AAAAAAAAAAAAAAAAAAAAAR",
       "AAAAAAAAAAAAAAAAAAAAA+",
       "AAAAAAAAAAAAAAAAAAAAA/",
-      "https://ABEiM0RVZneImaq7zN3u_w",
-      "https://opencode.ai/pair#short",
+      "AAAAAAAAAAAAAAAAAAAAAé",
+      "https://opencode.ai/pair#ABEiM0RVZneImaq7zN3u_w",
+      "/auth/connect/ABEiM0RVZneImaq7zN3u_w",
       "#ABEiM0RVZneImaq7zN3u_w",
-    ]
-    for (const input of invalid) {
-      expect(ServerPairing.parsePairToken(input)).toEqual({ ok: false, reason: "invalid_token" })
+    ]) {
+      expect(ServerPairing.PAIR_TOKEN_REGEX.test(input)).toBe(false)
     }
-
-    expect(ServerPairing.parsePairToken("AAAAAAAAAAAAAAAAAAAAAé")).toEqual({
-      ok: false,
-      reason: "non_ascii",
-    })
   })
 
   test("hashPairToken uses opencode-pair-token.v1.code-hash domain separation", () => {
@@ -106,13 +78,13 @@ describe("128-bit pairing token helpers", () => {
 })
 
 describe("ServerPairing legacy compatibility and Devices token lifecycle", () => {
-  test("legacy issue/issueLegacy/consume preserves 16-byte base64url codes without an id", () =>
+  test("flag-off issue/consume preserves 16-byte base64url codes without an id in the unified map", () =>
     runWithPairing(
       Effect.gen(function* () {
         const pairing = yield* ServerPairing.Service
-        const legacy = yield* pairing.issueLegacy()
+        const legacy = yield* pairing.issue()
         expect(legacy.expires_in).toBe(300)
-        expect(legacy.code).toMatch(/^[A-Za-z0-9_-]{22}$/)
+        expect(legacy.code).toMatch(ServerPairing.PAIR_TOKEN_REGEX)
         expect("id" in legacy).toBe(false)
 
         for (let i = 0; i < 15; i++) {
@@ -120,11 +92,6 @@ describe("ServerPairing legacy compatibility and Devices token lifecycle", () =>
         }
         expect(yield* pairing.consume(legacy.code)).toBe(true)
         expect(yield* pairing.consume(legacy.code)).toBe(false)
-
-        // Existing issue() alias works identically.
-        const legacy2 = yield* pairing.issue()
-        expect(legacy2.code).toMatch(/^[A-Za-z0-9_-]{22}$/)
-        expect(yield* pairing.consume(legacy2.code)).toBe(true)
       }),
     ))
 
@@ -137,16 +104,15 @@ describe("ServerPairing legacy compatibility and Devices token lifecycle", () =>
 
         for (let i = 0; i < 8; i++) {
           const inv = yield* pairing.issueToken({
-            publishHook: {
-              onClose: (reason, ctx) => {
-                closed.push({ id: ctx.id, reason })
-              },
+            onClose: (reason, ctx) => {
+              closed.push({ id: ctx.id, reason })
             },
           })
           expect(inv.id.startsWith("pair_")).toBe(true)
+          expect(inv.expires).toBe(300_000)
           expect(inv.expires_in).toBe(300)
           expect(inv.workerOnly).toBe(false)
-          expect(ServerPairing.parsePairToken(inv.code, { allowUrl: false }).ok).toBe(true)
+          expect(ServerPairing.PAIR_TOKEN_REGEX.test(inv.code)).toBe(true)
           issued.push(inv)
         }
         expect(yield* pairing.activeCount()).toBe(8)
@@ -160,8 +126,7 @@ describe("ServerPairing legacy compatibility and Devices token lifecycle", () =>
         expect(yield* pairing.status(ninth.id)).toEqual({ state: "pending" })
 
         // Evicted 1st code cannot be redeemed; 2nd code works with surrounding ASCII whitespace.
-        const evictedRes = yield* pairing.consumeHttp(issued[0].code)
-        expect(evictedRes).toEqual({ ok: false, reason: "invalid_code" })
+        expect(yield* pairing.consumeHttp(issued[0].code)).toEqual({ ok: false })
 
         const secondRes = yield* pairing.consumeHttp(`  ${issued[1].code}\n`)
         expect(secondRes.ok).toBe(true)
@@ -174,12 +139,8 @@ describe("ServerPairing legacy compatibility and Devices token lifecycle", () =>
       Effect.gen(function* () {
         const pairing = yield* ServerPairing.Service
 
-        // With 0 active codes, misses fail with no_active_codes.
         for (let i = 0; i < 15; i++) {
-          expect(yield* pairing.consumeHttp("AAAAAAAAAAAAAAAAAAAAAA")).toEqual({
-            ok: false,
-            reason: "no_active_codes",
-          })
+          expect(yield* pairing.consumeHttp("AAAAAAAAAAAAAAAAAAAAAA")).toEqual({ ok: false })
         }
 
         const closed: Array<{ id: string; reason: ServerPairing.CloseReason }> = []
@@ -196,14 +157,11 @@ describe("ServerPairing legacy compatibility and Devices token lifecycle", () =>
 
         // More than 10 wrong guesses must not burn active invitations.
         for (let i = 0; i < 25; i++) {
-          expect(yield* pairing.consumeHttp(`not-a-valid-code-${i}`)).toEqual({
-            ok: false,
-            reason: "invalid_code",
-          })
+          expect(yield* pairing.consumeHttp(`not-a-valid-code-${i}`)).toEqual({ ok: false })
         }
         // Flipping case must fail (tokens are case-sensitive).
         const flipped = a.code === a.code.toLowerCase() ? a.code.toUpperCase() : a.code.toLowerCase()
-        expect(yield* pairing.consumeHttp(flipped)).toEqual({ ok: false, reason: "invalid_code" })
+        expect(yield* pairing.consumeHttp(flipped)).toEqual({ ok: false })
         expect(yield* pairing.activeCount()).toBe(2)
         expect(closed).toEqual([])
 
@@ -218,7 +176,7 @@ describe("ServerPairing legacy compatibility and Devices token lifecycle", () =>
       }),
     ))
 
-  test("60-second just-redeemed set distinguishes racing mobile QR requests (HTTP and P2P)", () =>
+  test("redeemed invitations are single-use across racing HTTP and P2P requests", () =>
     runWithPairing(
       Effect.gen(function* () {
         const pairing = yield* ServerPairing.Service
@@ -236,18 +194,15 @@ describe("ServerPairing legacy compatibility and Devices token lifecycle", () =>
         })
         const inv3 = yield* pairing.issueToken()
 
-        // HTTP redemption: racing URLs hit just-redeemed.
         const win = yield* pairing.consumeHttp(inv1.code, { id: "dev_ios", name: "iPhone", role: "client" })
         expect(win.ok).toBe(true)
         expect(used).toEqual([{ id: inv1.id, device: { id: "dev_ios", name: "iPhone", role: "client" } }])
 
         for (let i = 0; i < 12; i++) {
-          const race = yield* pairing.consumeHttp(` ${inv1.code} `)
-          expect(race).toEqual({ ok: false, reason: "just_redeemed" })
+          expect(yield* pairing.consumeHttp(` ${inv1.code} `)).toEqual({ ok: false })
         }
         expect(yield* pairing.activeCount()).toBe(2)
 
-        // P2P redemption also marks the code used and inserts into just-redeemed.
         const p2pOk = yield* pairing.consumeP2p(inv2.id, { id: "gpu-1", name: "gpu-1", role: "worker" })
         expect(p2pOk).toBe(true)
         expect(yield* pairing.consumeP2p(inv2.id, { id: "gpu-1", name: "gpu-1", role: "worker" })).toBe(false)
@@ -257,16 +212,7 @@ describe("ServerPairing legacy compatibility and Devices token lifecycle", () =>
         })
         expect(used[1]).toEqual({ id: inv2.id, device: { id: "gpu-1", name: "gpu-1", role: "worker" } })
 
-        // Racing HTTP request for inv2 hits just-redeemed.
-        expect(yield* pairing.consumeHttp(inv2.code)).toEqual({ ok: false, reason: "just_redeemed" })
-
-        // At 59s, still in just-redeemed.
-        yield* TestClock.adjust("59 seconds")
-        expect(yield* pairing.consumeHttp(inv1.code)).toEqual({ ok: false, reason: "just_redeemed" })
-
-        // At 60s, just-redeemed expires; retrying inv1 while inv3 is active returns invalid_code.
-        yield* TestClock.adjust("1 seconds")
-        expect(yield* pairing.consumeHttp(inv1.code)).toEqual({ ok: false, reason: "invalid_code" })
+        expect(yield* pairing.consumeHttp(inv2.code)).toEqual({ ok: false })
         expect(yield* pairing.status(inv3.id)).toEqual({ state: "pending" })
       }),
     ))
@@ -279,14 +225,19 @@ describe("ServerPairing legacy compatibility and Devices token lifecycle", () =>
         expect(worker.workerOnly).toBe(true)
         expect(worker.workerName).toBe("gpu-1")
 
+        const unnamed = yield* pairing.issueToken({ workerOnly: true })
+        expect(unnamed.workerOnly).toBe(true)
+        expect(unnamed.workerName).toBeUndefined()
+        expect(yield* pairing.consumeHttp(unnamed.code)).toEqual({ ok: false })
+
         const meta = yield* pairing.get(worker.id)
         expect(meta?.workerOnly).toBe(true)
         expect(meta?.workerName).toBe("gpu-1")
 
         for (let i = 0; i < 12; i++) {
-          expect(yield* pairing.consumeHttp(worker.code)).toEqual({ ok: false, reason: "worker_only" })
+          expect(yield* pairing.consumeHttp(worker.code)).toEqual({ ok: false })
         }
-        expect(yield* pairing.activeCount()).toBe(1)
+        expect(yield* pairing.activeCount()).toBe(2)
         expect(yield* pairing.status(worker.id)).toEqual({ state: "pending" })
 
         // P2P enrollment still redeems the workerOnly invitation cleanly.
@@ -308,7 +259,7 @@ describe("ServerPairing legacy compatibility and Devices token lifecycle", () =>
         const claim1 = yield* pairing.reserveP2p(inv1.id)
         expect(claim1).toBeDefined()
         expect(yield* pairing.reserveP2p(inv1.id)).toBeUndefined()
-        expect(yield* pairing.consumeHttp(inv1.code)).toEqual({ ok: false, reason: "just_redeemed" })
+        expect(yield* pairing.consumeHttp(inv1.code)).toEqual({ ok: false })
         expect(yield* pairing.status(inv1.id)).toEqual({ state: "pending" })
         expect(yield* pairing.consumeP2p(inv1.id, { id: "dev_1", role: "client" })).toBe(false)
         expect(yield* pairing.consumeP2p(inv1.id, { id: "dev_1", role: "client" }, "claim_wrong")).toBe(false)
@@ -410,6 +361,76 @@ describe("ServerPairing legacy compatibility and Devices token lifecycle", () =>
         // After another 5 minutes, inv4's terminal status is evicted too.
         yield* TestClock.adjust("5 minutes")
         expect(yield* pairing.status(inv4.id)).toBeUndefined()
+      }),
+    ))
+
+  test("attachP2p, findByPairId, and clearP2p track P2P state on the invitation and settle once", () =>
+    runWithPairing(
+      Effect.gen(function* () {
+        const pairing = yield* ServerPairing.Service
+        const settled: Array<string> = []
+        const makeKey = () => ({
+          lookupSeed: new Uint8Array(32),
+          lookupIdentity: { publicKey: new Uint8Array(32), id: "00", sign: async () => new Uint8Array(64) },
+          lookupPub: new Uint8Array(32),
+          lookupPubHex: "00",
+          lookupHash: new Uint8Array(32),
+          psk: new Uint8Array(32),
+          wipe: () => {},
+        })
+
+        const inv1 = yield* pairing.issueToken()
+        const inv2 = yield* pairing.issueToken()
+        const inv3 = yield* pairing.issueToken()
+
+        expect(
+          yield* pairing.attachP2p(inv1.id, {
+            pairId: { slot: 0, gen: 1 },
+            lookupKey: makeKey(),
+            seq: 1,
+            onSettle: (status) => {
+              settled.push(`inv1:${status}`)
+            },
+          }),
+        ).toBe(true)
+        expect(
+          yield* pairing.attachP2p(inv2.id, {
+            pairId: { slot: 1, gen: 1 },
+            lookupKey: makeKey(),
+            seq: 1,
+            onSettle: (status) => {
+              settled.push(`inv2:${status}`)
+            },
+          }),
+        ).toBe(true)
+        expect(
+          yield* pairing.attachP2p(inv3.id, {
+            pairId: { slot: 2, gen: 1 },
+            lookupKey: makeKey(),
+            seq: 1,
+            onSettle: (status) => {
+              settled.push(`inv3:${status}`)
+            },
+          }),
+        ).toBe(true)
+
+        expect((yield* pairing.findByPairId({ slot: 0, gen: 1 }))?.id).toBe(inv1.id)
+        expect(yield* pairing.findByPairId({ slot: 0, gen: 2 })).toBeUndefined()
+
+        expect((yield* pairing.consumeHttp(inv1.code)).ok).toBe(true)
+        expect(yield* pairing.findByPairId({ slot: 0, gen: 1 })).toBeUndefined()
+        expect(
+          yield* pairing.attachP2p(inv1.id, { pairId: { slot: 0, gen: 3 }, lookupKey: makeKey(), seq: 1 }),
+        ).toBe(false)
+
+        expect(yield* pairing.cancel(inv2.id, "cancelled")).toBe(true)
+        expect(settled).toEqual(["inv1:used", "inv2:closed"])
+
+        const detached = pairing.clearP2p()
+        expect(detached.map((p) => p.pairId)).toEqual([{ slot: 2, gen: 1 }])
+        expect(yield* pairing.findByPairId({ slot: 2, gen: 1 })).toBeUndefined()
+        expect(yield* pairing.cancel(inv3.id, "cancelled")).toBe(true)
+        expect(settled).toEqual(["inv1:used", "inv2:closed"])
       }),
     ))
 })

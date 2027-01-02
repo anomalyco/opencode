@@ -21,7 +21,7 @@ export default defineCli({
       },
       {
         method: "POST",
-        path: "/api/experimental/device/add",
+        path: "/api/experimental/pair",
         status: 409,
         json: { _tag: "ConflictError", resource: "gpu", message: 'Device "gpu" already exists.' },
       },

@@ -25,8 +25,8 @@ export default defineCli({
       info(["http://127.0.0.1:4096", "http://192.168.1.20:4096", "https://example.com"]),
       {
         method: "POST",
-        path: "/api/experimental/device/add",
-        json: { data: { id: "pair_1", code: "ABEiM0RVZneImaq7zN3u_w", expires_in: 300 } },
+        path: "/api/experimental/pair",
+        json: { data: { id: "pair_1", code: "ABEiM0RVZneImaq7zN3u_w", expires: 1_700_000_300_000 } },
       },
       {
         path: "/api/experimental/device",

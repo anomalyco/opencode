@@ -320,13 +320,13 @@ import type {
   ExperimentalDeviceListOutput,
   ExperimentalDeviceRemoveInput,
   ExperimentalDeviceRemoveOutput,
-  ExperimentalDeviceAddInput,
-  ExperimentalDeviceAddOutput,
   ExperimentalDeviceSelfWorkerRegisterInput,
   ExperimentalDeviceSelfWorkerRegisterOutput,
   ExperimentalDeviceSelfWorkerRemoveOutput,
   ExperimentalDeviceUpdateInput,
   ExperimentalDeviceUpdateOutput,
+  ExperimentalPairCreateInput,
+  ExperimentalPairCreateOutput,
   ExperimentalPairCancelInput,
   ExperimentalPairCancelOutput,
   ExperimentalPairStatusInput,
@@ -1708,18 +1708,6 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
-        add: (input: ExperimentalDeviceAddInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalDeviceAddOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/device/add`,
-              body: { name: input["name"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 409, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
         self: {
           worker: {
             register: (input: ExperimentalDeviceSelfWorkerRegisterInput, requestOptions?: RequestOptions) =>
@@ -1800,6 +1788,18 @@ export function make(options: ClientOptions) {
         },
       },
       pair: {
+        create: (input?: ExperimentalPairCreateInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalPairCreateOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/pair`,
+              body: { name: input?.["name"], workerOnly: input?.["workerOnly"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 409, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
         cancel: (input: ExperimentalPairCancelInput, requestOptions?: RequestOptions) =>
           request<ExperimentalPairCancelOutput>(
             {

@@ -109,7 +109,7 @@ it.live("rejects every device management route with 403 ForbiddenError while dev
       Promise.all(
         [
           server.api.experimental.device.list(),
-          server.api.experimental.device.add({ name: "gpu" }),
+          server.api.experimental.pair.create({ name: "gpu", workerOnly: true }),
           server.api.experimental.device.remove({ id: "gpu" }),
           server.api.experimental.device.update({ id: "gpu" }),
         ].map((call) =>
