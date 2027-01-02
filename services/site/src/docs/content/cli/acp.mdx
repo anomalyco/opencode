@@ -316,7 +316,9 @@ RFD, which is a draft. `usage` sums the prompt's model calls in this session. It
 
 Before the response, OpenCode sends `usage_update` from the
 [session usage](https://agentclientprotocol.com/rfds/session-usage) RFD. It sends it only if the prompt used tokens and
-OpenCode knows the model's context size. `cost` is the total cost in USD of the session and its child sessions.
+OpenCode knows the model's context size. If the prompt compacted the session and no model call followed, as with
+`/compact`, `used` is an estimate of the compacted context. `cost` is the total cost in USD of the session and its child
+sessions.
 
 ```json
 { "sessionUpdate": "usage_update", "used": 1540, "size": 200000, "cost": { "amount": 0.012, "currency": "USD" } }

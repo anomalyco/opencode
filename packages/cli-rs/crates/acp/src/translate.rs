@@ -121,6 +121,8 @@ pub struct TurnState {
     pub streamed: IndexMap<(PartKind, String, i64), String>,
     pub finish: Option<SessionMessageAssistantFinish>,
     pub usage: Option<Usage>,
+    /// A compaction replaced the context that `usage.last` measured, and no step has measured the new one yet.
+    pub compacted: bool,
     pub step_error: Option<SessionStructuredError>,
     pub execution_error: Option<SessionStructuredError>,
 }
@@ -409,6 +411,10 @@ fn root_event<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnConte
             }
             state.step_error = Some(failed.data.error.clone());
             Folded::default()
+        }
+        V2Event::SessionCompactionEnded(_) => {
+            state.compacted = true;
+            session_event(state, incoming, ctx, None)
         }
         // Following children, the next delivery starts the next parent turn.
         V2Event::SessionExecutionSucceeded(_) => terminal(state, ctx, Terminal::Succeeded),
@@ -721,6 +727,7 @@ fn child_ended<'a>(
 fn record_step(state: &mut TurnState, tokens: &TokenUsageInfo) {
     let tokens = Tokens::of(tokens);
     state.usage = Some(Usage { turn: state.usage.map_or(tokens, |usage| usage.turn.add(&tokens)), last: tokens });
+    state.compacted = false;
 }
 
 fn stop_reason(terminal: Terminal, finish: Option<&str>, error: Option<&str>) -> &'static str {

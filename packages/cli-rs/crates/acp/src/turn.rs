@@ -12,9 +12,9 @@ use indexmap::IndexSet;
 use opencode_api::client::Client;
 use opencode_api::events::CONNECTED;
 use opencode_api::generated::{
-    PromptInputFileAttachment, SessionCommandInput, SessionCompactInput, SessionGetInput, SessionID,
-    SessionInboxDelivery, SessionInterruptInput, SessionListInput, SessionMessageID, SessionPromptInput,
-    SessionSyntheticInput, SessionsCursor, V2Event,
+    ExperimentalSessionContextUsageInput, PromptInputFileAttachment, SessionCommandInput, SessionCompactInput,
+    SessionGetInput, SessionID, SessionInboxDelivery, SessionInterruptInput, SessionListInput, SessionMessageID,
+    SessionPromptInput, SessionSyntheticInput, SessionsCursor, V2Event,
 };
 use opencode_util::lock;
 use serde_json::{Value, json};
@@ -703,16 +703,30 @@ impl Turns {
     }
 
     async fn send_usage_update(&self, attached: &Attached, state: &TurnState) -> Result<(), Failure> {
-        let used = state.usage.map_or(0.0, |usage| usage.last.total());
-        if used == 0.0 {
+        let measured = state.usage.map_or(0.0, |usage| usage.last.total());
+        if measured == 0.0 && !state.compacted {
             return Ok(());
         }
         let catalog = self.catalogs.get(&attached.cwd).await?;
         let model = find_model(&catalog.models, &current_model(&catalog, &attached.selection()));
         let Some(size) = model.map(|model| model.limit.context).filter(|size| *size != 0) else { return Ok(()) };
         let session_input = SessionGetInput { session_id: SessionID(attached.id.clone()) };
-        let (info, subagents) =
-            tokio::join!(self.client.session_get(&session_input), subagent_cost(&self.client, &attached.id),);
+        let used = async {
+            if !state.compacted {
+                return Ok(measured);
+            }
+            // No model call has measured the compacted context, so use the server's estimate.
+            let input = ExperimentalSessionContextUsageInput {
+                session_id: SessionID(attached.id.clone()),
+                top_items: Some(1),
+                include_text: None,
+            };
+            check(self.client.experimental_session_context_usage(&input).await)
+                .map(|usage| usage.estimated_total as f64)
+        };
+        let (used, info, subagents) =
+            tokio::join!(used, self.client.session_get(&session_input), subagent_cost(&self.client, &attached.id));
+        let used = used?;
         let info = check(info)?;
         let subagents = subagents?;
         self.connection.session_update(

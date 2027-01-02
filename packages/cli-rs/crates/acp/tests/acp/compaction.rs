@@ -1,11 +1,32 @@
 use std::sync::Arc;
 
+use opencode_api::transport::Response;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use crate::wire::{Wire, WireOptions, durable_event, enqueued, ephemeral_event, start_session, turn};
+use crate::wire::{Wire, WireOptions, durable_event, enqueued, ephemeral_event, json_response, start_session, turn};
 
 const SUMMARY: &str = "Summary of the earlier conversation";
+
+fn context_usage(estimated_total: u64) -> Response {
+    let cache = json!({ "input": 0, "cacheRead": 0, "cacheWrite": 0 });
+    json_response(
+        200,
+        json!({ "data": {
+            "sessionID": "ses_1",
+            "throughSeq": 1,
+            "compacted": true,
+            "compactionCount": 1,
+            "estimatedTotal": estimated_total,
+            "window": { "measured": 0, "limit": 100_000, "lastOutput": 0, "lastReasoning": 0 },
+            "cache": { "last": cache, "session": cache, "misses": 0 },
+            "media": { "count": 0, "bytes": 0 },
+            "prompt": { "source": "live", "system": [], "tools": [] },
+            "buckets": [],
+            "steps": [],
+        } }),
+    )
+}
 
 /// Holds the compact response so the test can publish the turn's events while the request is in
 /// flight. Returns the wire, the compaction ID, and the prompt response.
@@ -16,6 +37,9 @@ async fn compact_turn(capabilities: Value) -> (Wire, String, Value) {
         WireOptions {
             fetch: Some(Arc::new(move |_, request| {
                 let path = request["path"].as_str()?;
+                if path.ends_with("/context/usage") {
+                    return Some(Box::pin(async { context_usage(5_061) }));
+                }
                 if !path.ends_with("/compact") {
                     return None;
                 }
@@ -100,4 +124,18 @@ async fn treats_a_null_compaction_capability_as_unsupported() {
         } })
     };
     assert_eq!(acp.turn_updates(), vec![marker("started"), marker("completed")]);
+}
+
+#[tokio::test]
+async fn reports_the_servers_context_estimate_after_compact() {
+    let (acp, _, _) = compact_turn(json!({})).await;
+
+    let usage: Vec<Value> =
+        acp.updates().into_iter().filter(|item| item["update"]["sessionUpdate"] == "usage_update").collect();
+    assert_eq!(
+        usage,
+        vec![json!({ "sessionId": acp.session_id, "update": {
+            "sessionUpdate": "usage_update", "used": 5_061, "size": 100_000, "cost": { "amount": 0, "currency": "USD" },
+        } })]
+    );
 }
