@@ -15,50 +15,62 @@
     // instead of replaying their cached result. Local `typecheck` runs `bun check`, which reads dependency sources
     // directly and needs no build order.
     "typecheck": {
-      "dependsOn": ["transit"]
+      "dependsOn": ["transit"],
+      "inputs": ["$TURBO_DEFAULT$", "!CHANGELOG.md"]
     },
     // CI checks types with the official TypeScript compiler. tsc -b writes core's declarations for the packages that
     // reference it, so those packages also wait for core. Package entries replace the generic one, so they repeat
-    // `transit`.
+    // `transit` and `inputs`.
     "typecheck:tsc": {
-      "dependsOn": ["transit"]
+      "dependsOn": ["transit"],
+      "inputs": ["$TURBO_DEFAULT$", "!CHANGELOG.md"]
     },
     "@opencode/cli#typecheck:tsc": {
-      "dependsOn": ["transit", "@opencode/core#typecheck:tsc"]
+      "dependsOn": ["transit", "@opencode/core#typecheck:tsc"],
+      "inputs": ["$TURBO_DEFAULT$", "!CHANGELOG.md"]
     },
     "@opencode/sdk#typecheck:tsc": {
-      "dependsOn": ["transit", "@opencode/core#typecheck:tsc"]
+      "dependsOn": ["transit", "@opencode/core#typecheck:tsc"],
+      "inputs": ["$TURBO_DEFAULT$", "!CHANGELOG.md"]
     },
     "@opencode/server#typecheck:tsc": {
-      "dependsOn": ["transit", "@opencode/core#typecheck:tsc"]
+      "dependsOn": ["transit", "@opencode/core#typecheck:tsc"],
+      "inputs": ["$TURBO_DEFAULT$", "!CHANGELOG.md"]
     },
     "@opencode/simulation#typecheck:tsc": {
-      "dependsOn": ["transit", "@opencode/core#typecheck:tsc"]
+      "dependsOn": ["transit", "@opencode/core#typecheck:tsc"],
+      "inputs": ["$TURBO_DEFAULT$", "!CHANGELOG.md"]
     },
     "@opencode/tui#typecheck:tsc": {
-      "dependsOn": ["transit", "@opencode/core#typecheck:tsc"]
+      "dependsOn": ["transit", "@opencode/core#typecheck:tsc"],
+      "inputs": ["$TURBO_DEFAULT$", "!CHANGELOG.md"]
     },
     "build": {
       "dependsOn": ["transit"],
+      "inputs": ["$TURBO_DEFAULT$", "!CHANGELOG.md"],
       "outputs": ["dist/**"]
     },
     // Workspace packages export their sources, so tests never wait for a dependency's build; the build job in
     // check-test.yml checks the library builds. No package has a transit script: it runs nothing and only folds every
     // workspace dependency into the test hash.
     "transit": {
-      "dependsOn": ["^transit"]
+      "dependsOn": ["^transit"],
+      "inputs": ["$TURBO_DEFAULT$", "!CHANGELOG.md"]
     },
     // Every package with a test script runs here, so a new suite cannot be left out of CI.
     "test": {
       "dependsOn": ["transit"],
+      "inputs": ["$TURBO_DEFAULT$", "!CHANGELOG.md"],
       "outputs": []
     },
     // Model-based tests (tear), on a fixed seed budget. See packages/core/test/instructions/cache/README.md.
     "test:tear": {
       "dependsOn": ["transit"],
+      "inputs": ["$TURBO_DEFAULT$", "!CHANGELOG.md"],
       "outputs": []
     },
     "@opencode/sdk#verify:package": {
+      "inputs": ["$TURBO_DEFAULT$", "!CHANGELOG.md"],
       "outputs": []
     }
   }
