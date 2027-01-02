@@ -19,6 +19,13 @@ test("rolls the compact form over at the rounding boundary", () => {
   expect(Locale.number(1000000)).toBe("1.0M")
 })
 
+test("formats timestamps as ISO 8601 local date-times", () => {
+  const input = Date.UTC(2026, 10, 13, 7, 41, 7, 123)
+  const value = Locale.iso(input)
+  expect(value).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(Z|[+-]\d{2}:\d{2})$/)
+  expect(Date.parse(value)).toBe(input)
+})
+
 test("truncates text in the middle without overflowing small widths", () => {
   expect(Locale.truncateMiddle("abcdefghij", 0)).toBe("")
   expect(Locale.truncateMiddle("abcdefghij", 1)).toBe("…")

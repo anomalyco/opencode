@@ -16,6 +16,25 @@ export function datetime(input: number): string {
   return `${localTime} · ${localDate}`
 }
 
+export function iso(input: number): string {
+  const date = new Date(input)
+  const year = date.getFullYear().toString().padStart(4, "0")
+  const month = (date.getMonth() + 1).toString().padStart(2, "0")
+  const day = date.getDate().toString().padStart(2, "0")
+  const hours = date.getHours().toString().padStart(2, "0")
+  const minutes = date.getMinutes().toString().padStart(2, "0")
+  const seconds = date.getSeconds().toString().padStart(2, "0")
+  const milliseconds = date.getMilliseconds().toString().padStart(3, "0")
+  const offset = -date.getTimezoneOffset()
+  if (offset === 0) return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}.${milliseconds}Z`
+
+  const sign = offset < 0 ? "-" : "+"
+  const absolute = Math.abs(offset)
+  const offsetHours = Math.floor(absolute / 60).toString().padStart(2, "0")
+  const offsetMinutes = (absolute % 60).toString().padStart(2, "0")
+  return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}.${milliseconds}${sign}${offsetHours}:${offsetMinutes}`
+}
+
 export function number(num: number): string {
   // 999950+ would round to "1000.0K"
   if (num >= 999950) {
