@@ -27600,6 +27600,9 @@
           "requireAssistantAfterTool": {
             "type": "boolean"
           },
+          "requireAssistantContent": {
+            "type": "boolean"
+          },
           "supportsPromptCacheKey": {
             "type": "boolean"
           },
@@ -29059,6 +29062,9 @@
             "type": "boolean"
           },
           "requireAssistantAfterTool": {
+            "type": "boolean"
+          },
+          "requireAssistantContent": {
             "type": "boolean"
           },
           "supportsPromptCacheKey": {

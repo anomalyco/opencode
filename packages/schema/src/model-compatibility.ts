@@ -37,6 +37,8 @@ export const Compatibility = Schema.Struct({
   requireFinishReason: Schema.Boolean.pipe(optional),
   /** OpenAI Chat: insert an assistant message between a tool result and the next user message. */
   requireAssistantAfterTool: Schema.Boolean.pipe(optional),
+  /** OpenAI Chat: send an empty string as the content of an assistant message that only carries tool calls. */
+  requireAssistantContent: Schema.Boolean.pipe(optional),
   /** OpenAI Chat, OpenAI Responses and Mistral: whether the endpoint accepts `prompt_cache_key`. */
   supportsPromptCacheKey: Schema.Boolean.pipe(optional),
   /** OpenAI Chat: request usage in the stream with `stream_options.include_usage`. Defaults to true. */

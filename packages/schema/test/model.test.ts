@@ -44,6 +44,7 @@ describe("Model.Compatibility", () => {
         maxTokensField: "max_completion_tokens",
         requireFinishReason: false,
         requireAssistantAfterTool: true,
+        requireAssistantContent: true,
         requireSignature: false,
       }),
     ).toEqual({
@@ -52,6 +53,7 @@ describe("Model.Compatibility", () => {
       maxTokensField: "max_completion_tokens",
       requireFinishReason: false,
       requireAssistantAfterTool: true,
+      requireAssistantContent: true,
       requireSignature: false,
     })
   })

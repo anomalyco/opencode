@@ -2719,6 +2719,7 @@ declare module "opencode:plugin" {
     maxTokensField?: ModelMaxTokensField
     requireFinishReason?: boolean
     requireAssistantAfterTool?: boolean
+    requireAssistantContent?: boolean
     supportsPromptCacheKey?: boolean
     streamUsage?: boolean
     cacheFormat?: ModelCacheFormat
@@ -3122,6 +3123,7 @@ declare module "opencode:plugin" {
     maxTokensField?: ModelMaxTokensField
     requireFinishReason?: boolean
     requireAssistantAfterTool?: boolean
+    requireAssistantContent?: boolean
     supportsPromptCacheKey?: boolean
     streamUsage?: boolean
     cacheFormat?: ModelCacheFormat
