@@ -209,7 +209,7 @@ pub enum NoticeState {
 pub enum NoticeEvent {
     /// Admitted, or admitted again with a newer payload.
     Admitted(Notice),
-    Delivered,
+    Delivered(Option<i64>),
     Cancelled,
 }
 
@@ -223,7 +223,8 @@ pub enum NoticeEffect {
 pub fn step_notice(state: NoticeState, event: NoticeEvent) -> (NoticeState, Option<NoticeEffect>) {
     match (state, event) {
         (NoticeState::Waiting(_), NoticeEvent::Admitted(n)) => (NoticeState::Waiting(n), None),
-        (NoticeState::Waiting(n), NoticeEvent::Delivered) => (NoticeState::Delivered, Some(NoticeEffect::ToTranscript(n))),
+        (NoticeState::Waiting(n), NoticeEvent::Delivered(created)) =>
+            (NoticeState::Delivered, Some(NoticeEffect::ToTranscript(n.delivered(created)))),
         (NoticeState::Waiting(_), NoticeEvent::Cancelled) => (NoticeState::Cancelled, None),
         (done, _) => (done, None),
     }
@@ -413,7 +414,7 @@ impl Inbox {
         let rev = self.bump_revision();
         for id in ids {
             self.notice_revs.insert(id.clone(), rev);
-            self.step_notice(&id, NoticeEvent::Delivered);
+            self.step_notice(&id, NoticeEvent::Delivered(None));
         }
         self.trim_notice_revs();
     }
@@ -621,7 +622,7 @@ impl Inbox {
             .collect();
         for id in gone_notices {
             self.notice_revs.insert(id.clone(), since);
-            self.step_notice(&id, NoticeEvent::Delivered);
+            self.step_notice(&id, NoticeEvent::Delivered(None));
         }
         for notice in listed_notices {
             if self.notice_revs.get(&notice.id).copied().unwrap_or(0) <= since {
@@ -759,7 +760,7 @@ impl Inbox {
                 if self.notices.iter().any(|n| matches!(n, NoticeState::Waiting(w) if w.id == id)) {
                     let rev = self.bump_revision();
                     self.notice_revs.insert(id.to_owned(), rev);
-                    self.step_notice(id, NoticeEvent::Delivered);
+                    self.step_notice(id, NoticeEvent::Delivered(d["eventCreated"].as_i64()));
                     true
                 } else {
                     false

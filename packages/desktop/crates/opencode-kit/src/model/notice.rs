@@ -82,6 +82,7 @@ pub enum NoticeKind {
     /// `MAX_JOB_BODY_BYTES`; stays smaller than `Finished` so `size_of::<NoticeKind>()` is unchanged).
     Job { id: String, description: String, script: Option<Outcome>, required: bool, body: Option<Box<str>> },
     Text(String),
+    External(Arc<super::ExternalInput>),
     /// The run ended (an `idle` message): never shown as a notice, it closes the turn whose changed
     /// files Changed files lists, and carries the structured error on `outcome: "failed"` when the
     /// turn failed (boxed so `size_of::<NoticeKind>()` and non-failed idles stay unchanged).
@@ -112,6 +113,13 @@ impl NoticeKind {
 }
 
 impl Notice {
+    pub(super) fn delivered(mut self, created: Option<i64>) -> Self {
+        if let Some(created) = created && let NoticeKind::External(input) = &mut self.kind {
+            Arc::make_mut(input).created = Some(created);
+        }
+        self
+    }
+
     #[inline]
     pub fn is_idle(&self) -> bool {
         self.kind.is_idle()
@@ -343,8 +351,8 @@ pub fn parse_inbox_notice(v: &Value) -> Option<Notice> {
     if item["type"] != "synthetic" {
         return None;
     }
-    let kind = kind("synthetic", &item["payload"])?;
-    Some(Notice { id: s(id), kind })
+    let id = id.as_str()?.to_owned();
+    Some(Notice { id, kind: kind("synthetic", &item["payload"])? })
 }
 
 fn model_ref(v: &Value) -> Option<Arc<ModelRef>> {
@@ -421,6 +429,17 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
                     body,
                 });
             }
+            // A plugin's own jobID isn't a desktop background job. Keep the
+            // legacy path for unsourced jobs and explicit background results.
+            let external = source.map(str::trim).filter(|src| {
+                super::ExternalInput::ENABLED && m["metadata"]["notice"].is_null() && m["text"].is_string() && match *src {
+                    "" | "goal" | "btw" | "generate_image" | "generate_video" => false,
+                    "automation" => m["metadata"]["automation"]["trigger"] == "event",
+                    // Console also posts silent sign-in refusals without event IDs.
+                    "console.watch" => description.is_some() || m["metadata"]["events"].is_array(),
+                    _ => true,
+                }
+            });
             // Image, video, or unknown future `<background-result kind="...">` notices: tolerated
             // without crashing or dropping messages even when metadata/description are sparse.
             // Only legacy notices without a source infer a job from the body of the message.
@@ -430,14 +449,14 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
                 .or_else(|| bg.as_ref().filter(|_| source.is_none()).and_then(super::BackgroundResult::target_id));
             let state = m["metadata"]["state"].as_str().or_else(|| bg.as_ref().and_then(|b| b.state.as_deref()));
             let required = state == Some("error");
-            if let Some(id) = job_id {
+            if let Some(id) = job_id && (external.is_none() || bg.is_some()) {
                 let label = description
                     .map(str::to_owned)
                     .or_else(|| bg.as_ref().and_then(super::BackgroundResult::fallback_description))
                     .unwrap_or_else(|| id.to_owned());
                 return Some(NoticeKind::Job { id: id.to_owned(), description: label, script: None, required, body: None });
             }
-            let text = description
+            let text = description.or(external)
                 .map(|d| {
                     if source == Some("automation")
                         && let Some(name) = m["metadata"]["automation"]["name"].as_str()
@@ -448,7 +467,11 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
                     d.to_owned()
                 })
                 .or_else(|| bg.as_ref().and_then(super::BackgroundResult::fallback_description))?;
-            NoticeKind::Text(text)
+            if external.is_some() {
+                NoticeKind::External(Arc::new(super::ExternalInput::new(text, m)))
+            } else {
+                NoticeKind::Text(text)
+            }
         }
         _ => return None,
     })
@@ -561,7 +584,7 @@ fn from_event(ty: &str, d: &Value) -> Option<Notice> {
         "session.synthetic" => kind("synthetic", d)?,
         _ => return None,
     };
-    Some(Notice { id, kind })
+    Some(Notice { id, kind }.delivered(d["eventCreated"].as_i64()))
 }
 
 /// Whether `ty` is an event that appends a notice.

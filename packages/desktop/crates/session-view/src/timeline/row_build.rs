@@ -21,7 +21,7 @@ use rune::{El, col, text};
 use super::group_hash::RowMemoContext;
 use super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
 use super::{
-    EAGER_ROWS, Projection, ROW_BUILDS, RowContent, RowSpec, attachments, parts, tail::sealed_row,
+    EAGER_ROWS, PendingKind, Projection, ROW_BUILDS, RowContent, RowSpec, attachments, parts, tail::sealed_row,
     turn_tail,
 };
 use crate::TimelineHost;
@@ -109,6 +109,9 @@ impl RowSpec {
 
     fn notice_el<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, n: &model::Notice, meta: (Option<u32>, Option<u32>, crate::compaction::Run, f32)) -> El {
         let (alongside, from, run, pt) = meta;
+        if matches!(n.kind, model::NoticeKind::External(_)) {
+            return crate::tools::wake(s, p, t, &self.key, n).pt(pt);
+        }
         let top = if crate::turn_errors::is_divider(n) { 0.0 } else { pt };
         col().w_full().pt(top).child(crate::turn_errors::notice_in_row(s, p, &self.key, n, alongside.and_then(|j| notice_at(t, j)), from.and_then(|j| notice_at(t, j)), run))
     }
@@ -375,7 +378,7 @@ impl RowSpec {
                 Message::Notice(n) => s.notice_el(self, p, t, n, (*alongside, *from, *run, *pt)),
                 _ => unreachable!(),
             },
-            RowContent::PendingNotice(id, subagent, pt) => s.pending_notice_el(p, &t.session, &self.key, id, (*subagent, *pt)),
+            RowContent::PendingNotice(id, kind, pt) => s.pending_notice_el(p, &t.session, &self.key, id, (*kind == PendingKind::Subagent, *pt)),
             RowContent::Error { message, pt, .. } => match &t.messages[*message] {
                 Message::Assistant(a) => s.turn_error(p, a).pt(*pt),
                 Message::Notice(n) => s.step_error(p, n.idle_error(), "", n.idle_created_ms()).pt(*pt),

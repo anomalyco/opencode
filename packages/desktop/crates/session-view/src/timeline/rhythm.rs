@@ -25,7 +25,7 @@ use std::cell::RefCell;
 use opencode_kit::model::{Message, Part, ProseText, Transcript};
 
 use super::lru::{SessionLru, ensure_rest_hook};
-use super::{RowContent, RowSpec};
+use super::{PendingKind, RowContent, RowSpec};
 use crate::turns::{self, Block};
 
 /// The small gap: between rows of activity in a reply, or a run of session events
@@ -436,6 +436,7 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
     Some(match row {
         RowContent::User { .. } | RowContent::Pending { .. } | RowContent::UserImages { .. } => edges(Who::User, Item::Line, 0.0),
         RowContent::Notice { message, .. } => match &t.messages[*message as usize] {
+            Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::External(_)) => edges(Who::Event, Item::Line, 0.0),
             Message::Notice(n) if tiles && !crate::turn_errors::is_divider(n) => TILE_EDGES,
             Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(ref f) if f.subagent) => part,
             Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(_)) => part.with_flag(FLAG_REPORTS),
@@ -449,15 +450,12 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
             }
         }
         RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) | RowContent::ForkOrigin(_) => edges(Who::Event, Item::Line, 0.0),
-        RowContent::PendingNotice(_, subagent, _) => {
-            if tiles {
-                TILE_EDGES
-            } else if *subagent {
-                part
-            } else {
-                part.with_flag(FLAG_REPORTS)
-            }
-        }
+        RowContent::PendingNotice(_, kind, _) => match kind {
+            PendingKind::External => edges(Who::Event, Item::Line, 0.0),
+            _ if tiles => TILE_EDGES,
+            PendingKind::Subagent => part,
+            PendingKind::Report => part.with_flag(FLAG_REPORTS),
+        },
         // Changed files owns its top padding, but the next turn still needs its full gap.
         RowContent::Error { .. } | RowContent::TurnDiff { .. } => edges(Who::Agent, Item::Line, 0.0),
         RowContent::TurnText { message, part, .. } => match &t.messages[*message] {
