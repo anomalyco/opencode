@@ -12,7 +12,7 @@ use opencode_ui::terminal_font::{
 };
 use rune::{ColorSpan, El, Family, Link, LinkPaint, TextEdit, TextStyle, Tx, col, el, text};
 
-use super::{BODY, header, page_with, select, select_some, text_field, text_field_with_commit};
+use super::{BODY, font_suggest, header, page_with, select, select_some};
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
 use crate::types::{
@@ -93,6 +93,8 @@ pub struct Fields {
     pub ui: TextEdit,
     pub code: TextEdit,
     pub terminal: TextEdit,
+    /// The installed-font suggestion list (`font_suggest`), open under whichever field is typing.
+    pub suggest: font_suggest::State,
     terminal_edit: TerminalFontEdit,
 }
 
@@ -104,6 +106,7 @@ impl Fields {
             ui: named(&s.ui_font_name, UI_FONTS[s.ui_font.min(UI_FONTS.len() - 1)].name, s.ui_font == 0),
             code: named(&s.code_font_name, CODE_FONTS[s.code_font.min(CODE_FONTS.len() - 1)].name, s.code_font == 0),
             terminal: named(&s.terminal_font_name, TERMINAL_FONTS[s.terminal_font.min(TERMINAL_FONTS.len() - 1)], s.terminal_font == 3),
+            suggest: font_suggest::State::Closed,
             terminal_edit: TerminalFontEdit::Synced,
         }
     }
@@ -127,11 +130,13 @@ fn resolve_bundled_font(fonts: &[Font], typed: &str) -> (usize, String) {
 fn ui_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let (index, custom) = resolve_bundled_font(&UI_FONTS, s.settings_pages().fonts.ui.text.trim());
     s.set_ui_font(index, &custom, tx);
+    font_suggest::typed(s, font_suggest::Field::Ui, tx);
 }
 
 fn code_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let (index, custom) = resolve_bundled_font(&CODE_FONTS, s.settings_pages().fonts.code.text.trim());
     s.set_code_font(index, &custom, tx);
+    font_suggest::typed(s, font_suggest::Field::Code, tx);
 }
 
 fn terminal_target(typed: &str) -> (usize, &str) {
@@ -162,6 +167,7 @@ fn terminal_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
     if effect == TerminalFontEffect::Apply && !terminal_matches_saved(s.settings(), index, custom) {
         s.set_terminal_font(index, custom, tx);
     }
+    font_suggest::typed(s, font_suggest::Field::Terminal, tx);
 }
 
 fn take_pending_terminal_font(s: &mut dyn SettingsHost) -> Option<(usize, String)> {
@@ -275,7 +281,8 @@ pub(crate) fn terminal_font_row<H: SettingsHost + 'static>(s: &H, p: &Pal) -> (&
     let mut style = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
     style.family = terminal_preview_family(s.settings());
     let edit = &s.settings_pages().fonts.terminal;
-    let field = text_field_with_commit::<H>(
+    let field = font_suggest::field::<H>(
+        s,
         p,
         "settings-terminal-font-input",
         t!("settings.general.row.terminalFont.title"),
@@ -284,7 +291,8 @@ pub(crate) fn terminal_font_row<H: SettingsHost + 'static>(s: &H, p: &Pal) -> (&
         style,
         |st| &mut st.fonts.terminal,
         terminal_changed,
-        terminal_commit,
+        Some(terminal_commit),
+        font_suggest::Field::Terminal,
     );
     (
         "settings-terminal-font",
@@ -306,14 +314,16 @@ fn restart_to_apply(s: &mut dyn SettingsHost, tx: &mut Tx) {
 }
 
 struct FontFieldSpec<'a> {
-    key: &'a str,
-    label: &'a str,
-    placeholder: &'a str,
+    key: &'static str,
+    label: &'static str,
+    placeholder: &'static str,
     edit: &'a TextEdit,
     style: TextStyle,
     field: fn(&mut super::State) -> &mut TextEdit,
     change: fn(&mut dyn SettingsHost, &mut Tx),
     commit: Option<fn(&mut dyn SettingsHost, &mut Tx)>,
+    /// Which field this is, for the installed-font suggestion list.
+    suggest: font_suggest::Field,
 }
 
 struct SelectArgs<'a, O> {
@@ -349,10 +359,19 @@ impl<H: SettingsHost + PopupHost + 'static> AppearanceOps for H {
     }
 
     fn font_field(&self, p: &Pal, spec: FontFieldSpec<'_>) -> El {
-        match spec.commit {
-            Some(commit) => text_field_with_commit::<H>(p, spec.key, spec.label, spec.placeholder, spec.edit, spec.style, spec.field, spec.change, commit),
-            None => text_field::<H>(p, spec.key, spec.label, spec.placeholder, spec.edit, spec.style, spec.field, spec.change),
-        }
+        font_suggest::field::<H>(
+            self,
+            p,
+            spec.key,
+            spec.label,
+            spec.placeholder,
+            spec.edit,
+            spec.style,
+            spec.field,
+            spec.change,
+            spec.commit,
+            spec.suggest,
+        )
     }
 
     fn select_row(&self, p: &Pal, args: SelectArgs<'_, (String, String)>) -> El {
@@ -445,6 +464,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
                     field: |st| &mut st.fonts.ui,
                     change: ui_changed,
                     commit: None,
+                    suggest: font_suggest::Field::Ui,
                 }),
             ),
         ),
@@ -464,6 +484,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
                     field: |st| &mut st.fonts.code,
                     change: code_changed,
                     commit: None,
+                    suggest: font_suggest::Field::Code,
                 }),
             ),
         ),

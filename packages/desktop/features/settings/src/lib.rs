@@ -673,6 +673,7 @@ pub fn close_settings(host: &mut dyn SettingsHost) {
         pages::appearance::commit_terminal_font_on_leave(host);
     }
     pages::theme_picker::dispose(host);
+    pages::font_suggest::dispose(host);
     host.settings_pages_mut().blur_fields();
     if was_open { host.on_overlay_closed(OVERLAY_ID); }
 }
