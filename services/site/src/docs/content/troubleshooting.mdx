@@ -112,6 +112,16 @@ grep 'role=server' ~/.local/share/opencode/log/opencode.log
 grep 'run=8fc3b1d5' ~/.local/share/opencode/log/opencode.log
 ```
 
+If a plugin fails to load after you upgrade to V2, look for this message in the server log.
+
+```text
+Plugin must export a default definition with an id and an effect or setup function.
+```
+
+Check the plugin's default export. If it still exports a V1 function, install a V2-compatible release. For a local plugin,
+[replace the entrypoint](/build/plugins/migrate-v1#replace-the-entrypoint) with `Plugin.define({ id, setup })` and
+register tools and hooks inside `setup`.
+
 ## Export logs
 
 In the desktop app, you can bundle recent diagnostics and redacted logs into one ZIP archive for a bug report.
