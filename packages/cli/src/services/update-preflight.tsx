@@ -6,6 +6,7 @@ import { render, useTerminalDimensions } from "@opentui/solid"
 import { OPENCODE_VERSION } from "../version"
 import "@opencode/tui/component/spinner-renderable"
 import { SPINNER_FRAMES } from "@opencode/tui/component/spinner"
+import { installGlyphFallback } from "@opencode/tui/ui/glyphs"
 import { go } from "@opencode/tui/logo"
 import { setTimeout } from "node:timers/promises"
 import {
@@ -93,6 +94,7 @@ async function open(from?: string): Promise<Session> {
     externalOutputMode: "capture-stdout",
     consoleMode: "disabled",
   })
+  installGlyphFallback(renderer)
   await render(
     () => (
       <UpdateFooter

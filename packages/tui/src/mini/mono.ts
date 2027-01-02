@@ -23,6 +23,8 @@ const prefixes: Record<number, string> = {
   0x2717: "!",
   0x25c8: "*",
   0x25c9: "*",
+  0x2666: "*",
+  0x00d7: "!",
   0x27f3: "*",
 }
 

@@ -2,6 +2,7 @@
 import { createCliRenderer, RGBA, type CliRenderer, type ColorInput, type ScrollbackWriter } from "@opentui/core"
 import { createScrollbackWriter, render, useKeyboard } from "@opentui/solid"
 import "@opencode/tui/component/spinner-renderable"
+import { installGlyphFallback } from "@opencode/tui/ui/glyphs"
 import { Show, createSignal } from "solid-js"
 
 export type TimelineHost = {
@@ -179,6 +180,7 @@ export async function createTimelineHost(): Promise<TimelineHost> {
       clearOnShutdown: false,
     })
     const activeRenderer = renderer
+    installGlyphFallback(activeRenderer)
     const [pending, setPending] = createSignal<string>()
     const renderTask = render(() => <TimelineFooter pending={pending} cancel={cancel} />, activeRenderer)
     void renderTask.catch(cancel)
