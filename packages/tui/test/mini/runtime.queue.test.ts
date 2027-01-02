@@ -160,6 +160,65 @@ describe("run runtime queue", () => {
     expect(order).toEqual(["run:first", "compact", "run:later"])
   })
 
+  test.each([
+    ["default", undefined],
+    ["explicit queue", "queue"],
+  ] as const)("keeps %s prompts behind an earlier queued shell command", async (_name, delivery) => {
+    const ui = createFooterApiFixture()
+    const active = Promise.withResolvers<void>()
+    const order: string[] = []
+
+    const task = runPromptQueue({
+      footer: ui.api,
+      admit: async (prompt) => {
+        order.push(`admit:${prompt.text}`)
+      },
+      run: async (prompt, _signal, admitted) => {
+        order.push(`run:${prompt.text}`)
+        admitted()
+        if (prompt.text === "first") await active.promise
+        if (prompt.text === "later" || (prompt.mode === "shell" && order.includes("admit:later"))) ui.api.close()
+      },
+    })
+
+    ui.submit("first")
+    await Promise.resolve()
+    ui.submit("npm test", "shell")
+    ui.submit("later", undefined, delivery)
+    active.resolve()
+    await task
+
+    expect(order).toEqual(["run:first", "run:npm test", "run:later"])
+  })
+
+  test("steering can still interrupt the active turn with a shell command waiting", async () => {
+    const ui = createFooterApiFixture()
+    const active = Promise.withResolvers<void>()
+    const order: string[] = []
+
+    const task = runPromptQueue({
+      footer: ui.api,
+      admit: async (prompt, delivery) => {
+        order.push(`admit:${prompt.text}:${delivery}`)
+      },
+      run: async (prompt, _signal, admitted) => {
+        order.push(`run:${prompt.text}`)
+        admitted()
+        if (prompt.text === "first") await active.promise
+        if (prompt.mode === "shell") ui.api.close()
+      },
+    })
+
+    ui.submit("first")
+    await Promise.resolve()
+    ui.submit("npm test", "shell")
+    ui.submit("steer", undefined, "steer")
+    active.resolve()
+    await task
+
+    expect(order).toEqual(["run:first", "admit:steer:steer", "run:npm test"])
+  })
+
   test("shell mode submits /exit as a shell command", async () => {
     const ui = createFooterApiFixture()
     const seen: RunPrompt[] = []
