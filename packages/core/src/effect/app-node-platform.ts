@@ -3,8 +3,9 @@ import { Context, Effect, Layer, Option } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest } from "effect/http"
 import { Socket } from "effect/socket"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { httpClient } from "@opencode/util/effect/app-node-platform"
+import { httpClient, httpFetch } from "@opencode/util/effect/app-node-platform"
 import { ClientTls } from "#client-tls"
+import { HttpProxy } from "#http-proxy"
 import { App } from "../app.js"
 import { WebSocketConstructor } from "./websocket-constructor.js"
 
@@ -55,6 +56,37 @@ const withClientCertificate = Layer.effect(
   }),
 )
 
+// Routes Node.js requests through undici's EnvHttpProxyAgent when proxy env vars are set, while leaving custom
+// fetch functions and explicit caller dispatchers untouched.
+const withEnvProxy = Layer.effect(
+  HttpClient.HttpClient,
+  Effect.gen(function* () {
+    const client = yield* HttpClient.HttpClient
+    const layerFetch = Option.getOrElse(yield* Effect.serviceOption(FetchHttpClient.Fetch), () => globalThis.fetch)
+    return HttpClient.transform(client, (effect, request) =>
+      Effect.gen(function* () {
+        const requestFetch = Option.getOrElse(yield* Effect.serviceOption(FetchHttpClient.Fetch), () => layerFetch)
+        if (requestFetch !== globalThis.fetch) return yield* effect
+        const init: RequestInit & { readonly dispatcher?: unknown } = Option.getOrElse(
+          yield* Effect.serviceOption(FetchHttpClient.RequestInit),
+          () => ({}),
+        )
+        if (init.dispatcher !== undefined) return yield* effect
+        const sender = HttpProxy.sender()
+        if (!sender) return yield* effect
+        return yield* HttpClient.execute(request).pipe(
+          Effect.provide(FetchHttpClient.layer),
+          Effect.provideService(FetchHttpClient.Fetch, sender.fetch),
+          Effect.provideService(FetchHttpClient.RequestInit, {
+            ...init,
+            ...sender.init,
+          }),
+        )
+      }),
+    )
+  }),
+)
+
 /** The HTTP client behind `AI`: model requests, media downloads and Realtime. */
 export class AIHttpClient extends Context.Service<AIHttpClient, HttpClient.HttpClient>()("@opencode/AIHttpClient") {}
 
@@ -69,8 +101,8 @@ export const aiHttpClient = makeGlobalNode({
         request.headers["user-agent"] ? request : HttpClientRequest.setHeader(request, "User-Agent", userAgent),
       )
     }),
-  ).pipe(Layer.provide(withoutBunTimeout), Layer.provide(withClientCertificate)),
-  deps: [App.node, httpClient],
+  ).pipe(Layer.provide(withoutBunTimeout), Layer.provide(withClientCertificate), Layer.provide(withEnvProxy)),
+  deps: [App.node, httpClient, httpFetch],
 })
 
 export const aiClient = makeGlobalNode({
