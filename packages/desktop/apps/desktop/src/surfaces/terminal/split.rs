@@ -657,6 +657,12 @@ pub(crate) fn sync_or_ready(s: &mut App) -> Option<TerminalSurfaceModule> {
 pub(crate) fn key_terminal(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool { ready_module(s).is_some_and(|m| (m.key_terminal)(s, ev, tx)) }
 #[inline]
 pub(crate) fn ime_terminal(s: &mut App, ime: &Ime) -> bool { ready_module(s).is_some_and(|m| (m.ime_terminal)(s, ime)) }
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn paste_terminal(s: &mut App, text: &str, tx: &mut Tx) {
+    if tx.focused() == Some(feat::grid::SCREEN_KEY) && let Some(m) = ready_module(s) {
+        (m.paste_terminal)(s, text, tx);
+    }
+}
 #[inline]
 pub(crate) fn workspace_key_for_session(s: &App, sid: &str) -> String {
     let base = match &*s.source { crate::Source::Live { server, .. } => server.base.as_str(), crate::Source::Fixture => "fixture" };
