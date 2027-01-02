@@ -75,6 +75,40 @@ const call = (name: "glob" | "grep", input: unknown) => ({
 
 describe("search tools", () => {
   for (const name of ["glob", "grep"] as const) {
+    it.live(`${name} anchors absolute globs and keeps relative globs recursive`, () =>
+      withTempDir((tmp) =>
+        withTools(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const direct = path.join("src", "a.ts")
+            const nested = path.join("src", "sub", "a.ts")
+            yield* Effect.promise(() =>
+              Promise.all([direct, nested].map((file) => Bun.write(path.join(tmp.path, file), "needle\n"))),
+            )
+            const check = Effect.fn(function* (glob: string, files: string[]) {
+              const result = yield* executeTool(
+                registry,
+                call(name, name === "glob" ? { pattern: glob } : { pattern: "needle", include: glob }),
+              )
+              expect(result.status).toBe("completed")
+              expect(result.output).toHaveLength(files.length)
+              expect(result.output).toEqual(
+                expect.arrayContaining(
+                  files.map((file) => {
+                    const entry = expect.objectContaining({ path: file })
+                    return name === "glob" ? entry : expect.objectContaining({ entry })
+                  }),
+                ),
+              )
+            })
+            yield* check(path.join(tmp.path, "src", "*.ts"), [direct])
+            yield* check(path.join(tmp.path, "src", "**", "*.ts"), [direct, nested])
+            yield* check(path.join(tmp.path, direct), [direct])
+            yield* check("*.ts", [direct, nested])
+          }),
+        ),
+      ),
+    )
+
     it.live(`${name} distinguishes a malformed filename glob from an empty search`, () =>
       withTempDir((tmp) =>
         withTools(tmp.path, (registry) =>
