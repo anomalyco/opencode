@@ -63,8 +63,8 @@ pub fn groups(s: &dyn SettingsHost) -> Vec<Vec<Page>> {
 
 /// Like [`groups`], reusing a pre-fetched `plugin_pages` slice.
 pub(crate) fn groups_with(_s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta]) -> Vec<Vec<Page>> {
-    let app = vec![Page::General, Page::Appearance, Page::Chat, Page::Notifications, Page::Shortcuts];
-    let mut workspace = vec![Page::Providers, Page::Models, Page::Extensions, Page::Projects, Page::Link];
+    let app = vec![Page::General, Page::Appearance, Page::Chat, Page::Notifications, Page::Shortcuts, Page::Link];
+    let mut workspace = vec![Page::Providers, Page::Models, Page::Extensions, Page::Projects];
     let mut tools = vec![Page::Terminal];
     let mut last = Vec::new();
     for p in plugin_pages {
