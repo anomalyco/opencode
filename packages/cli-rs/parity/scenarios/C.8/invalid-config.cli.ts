@@ -33,7 +33,7 @@ export default defineCli({
       info(["http://127.0.0.1:4096"]),
       {
         path: "/api/experimental/device",
-        json: { data: [{ id: "gpu", role: "worker", kind: "worker", current: false, status: { type: "offline" } }] },
+        json: { data: [{ id: "gpu", capability: "worker", current: false, status: { type: "offline" } }] },
       },
     ],
   },
