@@ -419,6 +419,19 @@ describe("FlowchartDiagram", () => {
     expect(output).toContain("界")
   })
 
+  test("renders emphasis tags and escaped newlines in node labels", () => {
+    const output = renderFlowchartDiagram(`flowchart TD
+  A["<b>Service A</b>\\nLine 2"] --> B["<strong>Service B</strong><br/>Line 2"]`)
+    const lines = output.split("\n")
+
+    expect(output).not.toContain("<b>")
+    expect(output).not.toContain("<strong>")
+    expect(output).not.toContain("\\n")
+    expect(lines.findIndex((line) => line.includes("Line 2"))).toBe(
+      lines.findIndex((line) => line.includes("Service A")) + 1,
+    )
+  })
+
   test("does not mutate a parsed diagram when laying out with a direction override", () => {
     const diagram = parseMermaidFlowchartDiagram(`flowchart LR
   A --> B`)
