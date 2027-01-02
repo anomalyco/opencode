@@ -12718,11 +12718,6 @@ pub struct DeviceTransportP2p {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct DeviceTransportWebsocket {
-    pub r#type: tag::Websocket,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct DeviceTransportHttp {
     pub r#type: tag::Http,
 }
@@ -12732,7 +12727,6 @@ pub struct DeviceTransportHttp {
 #[serde(untagged)]
 pub enum DeviceTransport {
     P2p(DeviceTransportP2p),
-    Websocket(DeviceTransportWebsocket),
     Http(DeviceTransportHttp),
     /// A member this client does not know, kept as it arrived.
     Unknown(serde_json::Value),
@@ -12748,7 +12742,6 @@ impl DeviceTransport {
     pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
         match raw.field("type").as_str() {
             Some("p2p") => raw.variant().map(Self::P2p),
-            Some("websocket") => raw.variant().map(Self::Websocket),
             Some("http") => raw.variant().map(Self::Http),
             _ => raw.unknown().map(Self::Unknown),
         }
@@ -12760,7 +12753,6 @@ impl DeviceTransport {
     pub fn tag(&self) -> &str {
         match self {
             Self::P2p(value) => value.r#type.as_str(),
-            Self::Websocket(value) => value.r#type.as_str(),
             Self::Http(value) => value.r#type.as_str(),
             Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
         }

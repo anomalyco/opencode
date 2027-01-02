@@ -45,7 +45,6 @@ opencode-link stop
 opencode-link status
 opencode-link install
 opencode-link uninstall
-opencode-link stdio
 opencode-link version [--json]
 ```
 

@@ -18,7 +18,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { Environment } from "../src/environment/index"
-import { Frames } from "../src/machine/frames"
+import { Link } from "../src/machine/link"
 import { Machine } from "../src/machine/index"
 import messages from "./fixture/machine-v3.json"
 import { makeWorker } from "./fixture/machine-worker"
@@ -39,7 +39,7 @@ const text = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
 const cause = (error: PlatformError.PlatformError) => error.reason.cause
 const hello = (processes: Machine.Hello["processes"] = []): Machine.Hello => ({
   type: "hello",
-  protocol: 3,
+  protocol: 4,
   os: "linux",
   arch: "x64",
   home: "/home/worker",
@@ -1369,7 +1369,7 @@ describe("machine wire", () => {
       yield* worker.restore
       const files = machine.environment.files
 
-      const oversized = new Uint8Array(Math.floor((Frames.MAX_MESSAGE * 3) / 4) + 1)
+      const oversized = new Uint8Array(Math.floor((Link.MAX_MESSAGE * 3) / 4) + 1)
       const writeErr = yield* files.write("/huge.bin", oversized).pipe(Effect.flip)
       expect(writeErr).toBeInstanceOf(Environment.Failed)
       expect(String(writeErr.cause)).toContain("exceeds maximum message size")
@@ -1460,7 +1460,7 @@ describe("machine wire", () => {
         '{"type":"start","id":"p1","argv":["/bin/sh","-c","make"],"cwd":"/work","env":{"CI":"1"},"stdin":false,"outputFile":"/tmp/sh_1.out"}',
       )
       for (const json of [
-        '{"type":"hello","protocol":3,"os":"linux","arch":"x64","home":"/home/worker","instance":"i1","processes":[],"version":"0.2.0","capabilities":["output-file","future-cap"]}',
+        '{"type":"hello","protocol":4,"os":"linux","arch":"x64","home":"/home/worker","instance":"i1","processes":[],"version":"0.2.0","capabilities":["output-file","future-cap"]}',
         '{"type":"exit","id":"p1","bytes":128,"code":0,"lines":4}',
         '{"type":"exit","id":"p1","bytes":64,"code":1,"lines":2,"outputError":"No space left on device"}',
         '{"type":"exit","id":"p1","bytes":10,"code":null,"signal":"SIGTERM","lines":1,"outputError":"disk full"}',

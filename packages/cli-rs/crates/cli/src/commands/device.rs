@@ -229,7 +229,7 @@ fn details(status: &DeviceStatus, platform: Option<&str>) -> Option<String> {
                         p2p.route.as_ref().map(|r| r.path.as_str().to_string()),
                         p2p.route.as_ref().and_then(|r| r.rtt.map(|ms| format!("{}ms", js_round(ms) as i64))),
                     ),
-                    DeviceTransport::Websocket(_) | DeviceTransport::Http(_) => (None, None),
+                    DeviceTransport::Http(_) => (None, None),
                     DeviceTransport::Unknown(_) => return None,
                 };
                 Some(

@@ -58,10 +58,9 @@ const RESUME = Schedule.max([Schedule.spaced("500 millis"), Schedule.during("15 
 
 function toDeviceStatus(status: Machine.Status): Device.Status {
   if (status.type !== "online") return status
-  const connection: Device.Transport | undefined =
-    status.connection?.type === "blood-p2p"
-      ? { type: "p2p", ...(status.connection.route !== undefined ? { route: status.connection.route } : {}) }
-      : status.connection
+  const connection: Device.Transport | undefined = status.connection
+    ? { type: "p2p", ...(status.connection.route !== undefined ? { route: status.connection.route } : {}) }
+    : undefined
   return {
     type: "online",
     ...(status.version !== undefined ? { version: status.version } : {}),

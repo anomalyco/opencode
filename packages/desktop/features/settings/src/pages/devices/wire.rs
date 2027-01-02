@@ -12,7 +12,6 @@ pub enum CapabilityBadge {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DeviceConnection {
     P2p { path: Option<String>, rtt: Option<u32> },
-    WebSocket,
     Http,
 }
 
@@ -146,7 +145,6 @@ fn parse_connection(v: Option<&Value>) -> Option<DeviceConnection> {
                 .map(|n| n.round() as u32);
             Some(DeviceConnection::P2p { path, rtt })
         }
-        "websocket" => Some(DeviceConnection::WebSocket),
         "http" => Some(DeviceConnection::Http),
         _ => None,
     }

@@ -1,8 +1,7 @@
-/// Wire v3 / v4 JSON message types (`packages/core/src/machine/wire.ts`).
+/// Wire v4 JSON message types (`packages/core/src/machine/wire.ts`).
 namespace worker_proto
 
-pub const WIRE_PROTOCOL_V3: u32 = 3u32
-pub const WIRE_PROTOCOL_V4: u32 = 4u32
+pub const WIRE_PROTOCOL: u32 = 4u32
 
 @derive(std.Eq, std.Show, Copy)
 pub enum WireError {
@@ -253,6 +252,7 @@ pub enum FromWorker {
     FsErr { req: u64, error: FsError },
     Peer { req: u64, ok: bool, message: Option<str> },
     PeerClosed { link: str },
+    UpdateFailed { req: u64, reason: str, message: str },
 }
 
 priv fn w_str(v: std.json.Value, key: str) -> str fails { WireError } {
@@ -560,6 +560,15 @@ pub fn encode_from_worker(msg: FromWorker) -> Vec<u8> {
         .PeerClosed { link } => {
             out.push_str("{\"type\":\"peer-closed\",\"link\":")
             json_push_escaped(mut out, link)
+            out.push_byte(125u8)
+        }
+        .UpdateFailed { req, reason, message } => {
+            out.push_str("{\"type\":\"update\",\"req\":")
+            out.push_u64(req)
+            out.push_str(",\"ok\":false,\"reason\":")
+            json_push_escaped(mut out, reason)
+            out.push_str(",\"message\":")
+            json_push_escaped(mut out, message)
             out.push_byte(125u8)
         }
     }

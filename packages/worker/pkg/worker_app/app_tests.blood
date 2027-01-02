@@ -27,8 +27,8 @@ test "cli parsing: join token, link, --no-install, start, stop, --no-udp, --stun
     let c = parse_cli(["version", "--json"])?
     assert c.cmd == CliCmd.Version { json: true }
 
-    let d = parse_cli(["stdio"])?
-    assert d.cmd == CliCmd.Stdio
+    let bad_stdio: Result<ParsedCli, CliError> = try { .Ok(parse_cli(["stdio"])?) } catch { err => .Err(err) }
+    assert bad_stdio is .Err(_)
 
     let e = parse_cli(["run"])?
     assert e.cmd == CliCmd.Run { no_udp: false, stun: DEFAULT_STUN_ADDR }
@@ -261,7 +261,7 @@ test "in-process end-to-end: p2p_pair opencode-pair-token/1 + opencode-link-v1 +
             stdin: false,
             output_file: .None,
         }
-        let replies = dispatch_to_worker(mut pm, cmd, worker_proto.FRAME_MAX_MESSAGE)
+        let replies = dispatch_to_worker(mut pm, cmd, worker_proto.LINK_MAX_MESSAGE)
         assert replies.len() == 1u64
         assert replies[0] is .Started { .. }
         let saw_ok = false
@@ -303,28 +303,6 @@ test "address parsing, PID file round-trip, and stdio incremental frame pop" {
         assert format_sockaddr(a6) == "[2001:db8::2]:3478"
     }
 
-    // Incremental stdio framing: partial header -> partial body -> complete frame -> second frame
-    let buf = std.bytes.Bytes.with_capacity(64u64)
-    buf.push_byte(0u8)
-    buf.push_byte(0u8)
-    assert try_pop_stdio_frame(mut buf) is .NeedMore
-    buf.push_byte(0u8)
-    buf.push_byte(2u8)
-    buf.push_str("{")
-    assert try_pop_stdio_frame(mut buf) is .NeedMore
-    buf.push_str("}")
-    buf.push_u32_be(4u32)
-    buf.push_str("test")
-    match try_pop_stdio_frame(mut buf) {
-        .Frame { body } => assert std.text.from_utf8(body)? == "{}",
-        _ => assert false,
-    }
-    match try_pop_stdio_frame(mut buf) {
-        .Frame { body } => assert std.text.from_utf8(body)? == "test",
-        _ => assert false,
-    }
-    assert try_pop_stdio_frame(mut buf) is .NeedMore
-
     provide { std.sys.Host } {
         let exe = resolve_current_exe()
         assert !exe.is_empty()
@@ -348,160 +326,115 @@ test "address parsing, PID file round-trip, and stdio incremental frame pop" {
         assert read_pid_file(dir) == .None
     }
 }
-test "end-to-end v4 mux-v1: Noise XX link + 200 KiB bulk-write + ranged bulk-read + DiskOutput" {
-    provide { std.sys.Host, crypto.Unaudited } {
-        let td = std.r#test.TempDir.with_prefix("ocw-mux-e2e-")?
+test "StreamDriver: control framing, update unsupported, 200 KiB bulk-write, ranged bulk-read, and backpressure" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-stream-e2e-")?
         let base = td.path().clone()
-        let out_dir_res: Result<str, std.sys.IoError> = try {
-            Result.Ok(worker_engine.DiskOutput.prepare_output_dir(base)?)
-        } catch { e => Result.Err(e) }
-        let e2e_ok = match out_dir_res {
-            .Err(_) => false,
-            .Ok(out_dir) => {
-                let target_file = std.path.join(base, "payload.bin")
-                let drv = MuxDriver.new(true)
-                let pm = worker_engine.ProcessManager.with_output_dir(out_dir)
-                let ok: bool = try {
-                    let home_seed: [u8; 32] = [11u8; 32]
-                    let worker_seed: [u8; 32] = [22u8; 32]
-                    let home_pub = std.crypto.ed25519_public(home_seed)
-                    let worker_pub = std.crypto.ed25519_public(worker_seed)
-
-                    let (dial, msg1) = worker_proto.link_dial_start(
-                        home_pub, worker_seed, .None, [33u8; 32], [44u8; 32],
-                        worker_proto.FRAME_REKEY_INTERVAL, worker_proto.FRAME_MAX_PIECE_P2P,
-                    )?
-                    let (srv, msg2) = worker_proto.link_serve_accept_msg1(
-                        home_seed, msg1.view_of(), [55u8; 32], [66u8; 32],
-                        worker_proto.FRAME_REKEY_INTERVAL, worker_proto.FRAME_MAX_PIECE_P2P,
-                    )?
-                    let (aw, msg3) = worker_proto.link_dial_read_msg2(move dial, msg2.view_of())?
-                    let verified = worker_proto.link_serve_read_msg3(move srv, msg3.view_of(), .Some(worker_pub))?
-                    let (home_sess, welcome) = worker_proto.link_serve_send_welcome(move verified, "gpu")?
-                    let worker_sess = worker_proto.link_read_welcome(move aw, welcome.view_of())?
-                    assert worker_sess.machine == "gpu"
-
-                    let home_mux = worker_proto.MuxSession.new(worker_proto.MuxConfig.default_home(worker_proto.MuxLinkKind.DirectP2p))
-
-                    let w_out = Vec.new<Vec<u8>>()
-                    drv.queue_from_worker(mut worker_sess, build_hello(pm, "inst-e2e", worker_proto.WIRE_PROTOCOL_V4), mut w_out)?
-                    assert w_out.len() >= 2u64
-                    let saw_hello = false
-                    for i: u64 in 0u64..w_out.len() {
-                        let pt = home_sess.decrypt_raw(w_out[i].view_of())?
-                        let evs = home_mux.on_plaintext(pt.view_of())?
-                        for j: u64 in 0u64..evs.len() {
-                            if evs[j] is .ControlMessage { data } {
-                                let s = std.text.from_utf8(data)?
-                                if s.contains("\"protocol\":4") { saw_hello = true }
-                            }
-                        }
-                    }
-                    assert saw_hello
-
-                    let big = Vec.with_capacity<u8>(200000u64)
-                    for i: u64 in 0u64..200000u64 { big.push(((i * 31u64 + 7u64) & 255u64).to_u8()) }
-                    let w_ch = home_mux.open_bulk_write(target_file, worker_proto.BulkWriteMode.Write, 65536u32)?
-                    let h_to_w = Vec.new<Vec<u8>>()
-                    while home_mux.poll_out_plaintext()? is .Some(p) { h_to_w.push(home_sess.encrypt_raw(p.view_of())?) }
-                    w_out.clear()
-                    for i: u64 in 0u64..h_to_w.len() {
-                        drv.on_encrypted_frame(mut worker_sess, mut pm, h_to_w[i].view_of(), mut w_out)?
-                    }
-                    let write_acked = false
-                    for i: u64 in 0u64..w_out.len() {
-                        let pt = home_sess.decrypt_raw(w_out[i].view_of())?
-                        let evs = home_mux.on_plaintext(pt.view_of())?
-                        for j: u64 in 0u64..evs.len() {
-                            if evs[j] is .OpenAck { channel_id, ack } {
-                                if channel_id == w_ch && ack is .Ok { .. } { write_acked = true }
-                            }
-                        }
-                    }
-                    assert write_acked
-
-                    let off: u64 = 0u64
-                    let write_committed = false
-                    while off < big.len() {
-                        let end = if off + 50000u64 < big.len() { off + 50000u64 } else { big.len() }
-                        let chunk = Vec.with_capacity<u8>(end - off)
-                        for k: u64 in off..end { chunk.push(big[k]) }
-                        let flags = if end == big.len() { worker_proto.BULK_FLAGS_FIN } else { worker_proto.BULK_FLAGS_DATA }
-                        home_mux.send_bulk_data(w_ch, chunk, flags)?
-                        off = end
-                        h_to_w.clear()
-                        while home_mux.poll_out_plaintext()? is .Some(p) { h_to_w.push(home_sess.encrypt_raw(p.view_of())?) }
-                        w_out.clear()
-                        for i: u64 in 0u64..h_to_w.len() {
-                            drv.on_encrypted_frame(mut worker_sess, mut pm, h_to_w[i].view_of(), mut w_out)?
-                        }
-                        for i: u64 in 0u64..w_out.len() {
-                            let pt = home_sess.decrypt_raw(w_out[i].view_of())?
-                            let evs = home_mux.on_plaintext(pt.view_of())?
-                            for j: u64 in 0u64..evs.len() {
-                                if evs[j] is .BulkData { channel_id, data, msg_end, .. } {
-                                    if channel_id == w_ch && msg_end {
-                                        let (ok_b, _err_b) = worker_proto.decode_bulk_write_outcome(data.view_of())?
-                                        assert ok_b
-                                        write_committed = true
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    assert write_committed
-
-                    let r_ch = home_mux.open_bulk_read(target_file, .Some(worker_proto.BulkRange { offset: 50000u64, length: 100000u64 }), 262144u32)?
-                    h_to_w.clear()
-                    while home_mux.poll_out_plaintext()? is .Some(p) { h_to_w.push(home_sess.encrypt_raw(p.view_of())?) }
-                    w_out.clear()
-                    for i: u64 in 0u64..h_to_w.len() {
-                        drv.on_encrypted_frame(mut worker_sess, mut pm, h_to_w[i].view_of(), mut w_out)?
-                    }
-                    let got_bytes = std.bytes.Bytes.with_capacity(100000u64)
-                    let read_done = false
-                    for _round: u64 in 0u64..8u64 {
-                        for i: u64 in 0u64..w_out.len() {
-                            let pt = home_sess.decrypt_raw(w_out[i].view_of())?
-                            let evs = home_mux.on_plaintext(pt.view_of())?
-                            for j: u64 in 0u64..evs.len() {
-                                if evs[j] is .BulkData { channel_id, data, fin, .. } {
-                                    if channel_id == r_ch {
-                                        if !data.is_empty() {
-                                            got_bytes.push_bytes(data.view_of())
-                                            home_mux.consume_bulk(r_ch, data.len().to_u32())?
-                                        }
-                                        if fin { read_done = true }
-                                    }
-                                }
-                            }
-                        }
-                        if read_done { break }
-                        w_out.clear()
-                        drv.pump_bulk_reads(mut worker_sess, mut w_out)?
-                    }
-                    assert read_done
-                    assert got_bytes.len() == 100000u64
-                    let gv = got_bytes.view_of()
-                    for i: u64 in 0u64..100000u64 {
-                        assert gv[i] == big[50000u64 + i]
-                    }
-                    true
-                } catch {
-                    _ => {
-                        std.sys.Stdio.eprintln("e2e mux test failed")
-                        false
-                    }
-                }
-                MuxDriver.close(move drv)
-                worker_engine.ProcessManager.shutdown_all(move pm)
-                ok
-            }
+        let target = std.path.join(base, "big.bin")
+        let pm = worker_engine.ProcessManager.new()
+        let drv = StreamDriver.new()
+        defer {
+            let _ = try { td.close()?; true } catch { std.sys.IoError { .. } => false }
         }
-        td.close()?
-        assert e2e_ok
+        defer worker_engine.ProcessManager.shutdown_all(move pm)
+        defer StreamDriver.close(move drv)
+
+        // 1. Control stream: split `update` request returns immediate ok:false unsupported
+        let upd_raw = std.bytes.of_str("{\"type\":\"update\",\"req\":9,\"version\":\"0.3.0\"}")
+        let upd_frame = worker_proto.encode_length_prefixed(upd_raw.view_of(), worker_proto.LINK_MAX_MESSAGE)?
+        assert drv.on_control_bytes(mut pm, upd_frame.view_of()[0..6], 16384u64) == ControlStep.Ok
+        assert drv.ctrl_tx.is_empty()
+        assert drv.on_control_bytes(mut pm, upd_frame.view_of()[6..upd_frame.len()], 16384u64) == ControlStep.Ok
+        assert drv.ctrl_tx.len() == 1u64
+        let cbuf = std.bytes.Bytes.with_capacity(128u64)
+        cbuf.push_bytes(drv.ctrl_tx[0].view_of())
+        match worker_proto.try_pop_frame(mut cbuf, worker_proto.LINK_MAX_MESSAGE) {
+            .Frame { body } => {
+                let s = std.text.from_utf8(body)?
+                assert s.contains("\"type\":\"update\"")
+                assert s.contains("\"ok\":false")
+                assert s.contains("\"reason\":\"unsupported\"")
+            }
+            _ => assert false,
+        }
+        drv.ctrl_tx.clear()
+
+        // 2. Bulk-write 200 KiB on stream 1 (split open header across 2 chunks)
+        let w_open = worker_proto.encode_bulk_open(worker_proto.BulkOpen.BulkWrite {
+            path: target.clone(),
+            mode: worker_proto.BulkWriteMode.Write,
+        })
+        let w_hdr = worker_proto.encode_length_prefixed(w_open.view_of(), worker_proto.LINK_MAX_BULK_HEADER)?
+        drv.on_bulk_bytes(1u16, w_hdr.view_of()[0..5], 16384u64)
+        assert drv.bulk_tx.is_empty()
+        drv.on_bulk_bytes(1u16, w_hdr.view_of()[5..w_hdr.len()], 16384u64)
+        assert drv.bulk_tx.len() == 1u64
+        let wack_buf = std.bytes.Bytes.with_capacity(64u64)
+        wack_buf.push_bytes(drv.bulk_tx[0].frames[0].view_of())
+        match worker_proto.try_pop_frame(mut wack_buf, worker_proto.LINK_MAX_BULK_HEADER) {
+            .Frame { body } => assert std.text.from_utf8(body)? == "{\"ok\":true}",
+            _ => assert false,
+        }
+        drv.bulk_tx.clear()
+
+        let total_len: u64 = 200u64 * 1024u64
+        let payload = Vec.with_capacity<u8>(total_len)
+        for i: u64 in 0u64..total_len { payload.push((i & 255u64).to_u8()) }
+        let off: u64 = 0u64
+        while off < total_len {
+            let take = if total_len - off < 32768u64 { total_len - off } else { 32768u64 }
+            drv.on_bulk_bytes(1u16, payload.view_of()[off..(off + take)], 16384u64)
+            off += take
+        }
+        drv.on_bulk_half_closed(1u16, 16384u64)
+        assert drv.bulk_tx.len() == 1u64
+        assert drv.bulk_tx[0].close_after
+        let wout_buf = std.bytes.Bytes.with_capacity(64u64)
+        wout_buf.push_bytes(drv.bulk_tx[0].frames[0].view_of())
+        match worker_proto.try_pop_frame(mut wout_buf, worker_proto.LINK_MAX_BULK_HEADER) {
+            .Frame { body } => assert std.text.from_utf8(body)? == "{\"ok\":true}",
+            _ => assert false,
+        }
+        drv.bulk_tx.clear()
+
+        // 3. Ranged bulk-read (100 KiB from offset 1000) on stream 3 with half-close + backpressure check
+        let r_open = worker_proto.encode_bulk_open(worker_proto.BulkOpen.BulkRead {
+            path: target.clone(),
+            range: .Some(worker_proto.BulkRange { offset: 1000u64, length: 102400u64 }),
+        })
+        let r_hdr = worker_proto.encode_length_prefixed(r_open.view_of(), worker_proto.LINK_MAX_BULK_HEADER)?
+        drv.on_bulk_bytes(3u16, r_hdr.view_of(), 16384u64)
+        drv.on_bulk_half_closed(3u16, 16384u64) // must NOT cancel bulk-read
+        // Ack is queued; pump_bulk_reads must wait until outbox drains (backpressure).
+        let before_frames = drv.bulk_tx[0].frames.len()
+        drv.pump_bulk_reads(16384u64)
+        assert drv.bulk_tx[0].frames.len() == before_frames
+        drv.bulk_tx.clear()
+
+        let got = std.bytes.Bytes.with_capacity(102400u64)
+        let saw_fin = false
+        for _round: u64 in 0u64..16u64 {
+            drv.pump_bulk_reads(16384u64)
+            if drv.bulk_tx.is_empty() { break }
+            let boxes = std.mem.take(mut drv.bulk_tx)
+            for ob in move boxes {
+                for fi: u64 in 0u64..ob.frames.len() {
+                    got.push_bytes(ob.frames[fi].view_of())
+                }
+                if ob.close_after { saw_fin = true }
+            }
+            if saw_fin { break }
+        }
+        assert saw_fin
+        assert got.len() == 102400u64
+        let gv = got.view_of()
+        for i: u64 in 0u64..102400u64 {
+            assert gv[i] == ((1000u64 + i) & 255u64).to_u8()
+        }
+
     }
 }
+
 test "cli parsing: pubkey, add-server, remove-server, serve, and join --install" {
     let p1 = parse_cli(["pubkey"])?
     assert p1.cmd == CliCmd.Pubkey { json: false }
@@ -562,11 +495,10 @@ test "pubkey json format contains only public key fields and never secret seed" 
     let pub_key = std.crypto.ed25519_public(seed)
     let seed_hex = std.enc.hex_32(seed)
     let pub_hex = std.enc.hex_32(pub_key)
-    let pub_b64 = std.enc.base64_str(pub_key, std.enc.Base64.UrlNoPad)
 
     let out = format_pubkey_json(pub_key, "dev-host", "linux/x64", worker_proto.WORKER_VERSION)
     assert out.contains(pub_hex)
-    assert out.contains(pub_b64)
+    assert !out.contains("pubkey_b64url")
     assert out.contains("\"hostname\":\"dev-host\"")
     assert out.contains("\"platform\":\"linux/x64\"")
     assert out.contains("\"version\":\"${worker_proto.WORKER_VERSION}\"")
@@ -618,34 +550,3 @@ test "pre-handshake signaling reject hardening (PR #77826)" {
     assert parse_unauth_signal_reject(d_rev, .Connecting, true, peer_a, PROTOCOL_LINK, "deadbeef") is .None
 }
 
-test "worker.reload SIGHUP capability marker gates reload signaling by PID" {
-    provide { std.sys.Host } {
-        let td = std.r#test.TempDir.with_prefix("ocw-reload-cap-")?
-        let dir = td.path().clone()
-        let ok = try {
-            // Older daemon: only worker.pid exists -> MUST NOT advertise SIGHUP support.
-            write_pid_file(dir, 55555u32)?
-            assert !daemon_supports_sighup(dir, 55555u32)
-
-            // New daemon writes matching worker.reload marker.
-            write_reload_marker(dir, 55555u32)?
-            assert daemon_supports_sighup(dir, 55555u32)
-            // Stale marker for a different PID MUST NOT match.
-            assert !daemon_supports_sighup(dir, 66666u32)
-
-            // Cleanup removes both worker.pid and worker.reload only for owning PID.
-            remove_pid_file_if_mine(dir, 66666u32)
-            assert read_pid_file(dir) == .Some(55555u32)
-            assert daemon_supports_sighup(dir, 55555u32)
-
-            remove_pid_file_if_mine(dir, 55555u32)
-            assert read_pid_file(dir) is .None
-            assert !daemon_supports_sighup(dir, 55555u32)
-            true
-        } catch {
-            std.sys.IoError { .. } => false,
-        }
-        td.close()?
-        assert ok
-    }
-}

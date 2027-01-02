@@ -9,7 +9,7 @@ import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel
 import { P2p } from "@opencode/core/machine/p2p"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionSearchBuild } from "@opencode/core/session/search-build"
-import { hasDeviceFileTicketURL, isDeviceLinkUpgrade } from "@opencode/protocol/groups/device"
+import { hasDeviceFileTicketURL } from "@opencode/protocol/groups/device"
 import { hasBrowserTunnelUpgrade } from "@opencode/protocol/groups/experimental/browser-tunnel"
 import { hasMcpClientTicketURL } from "@opencode/protocol/groups/mcp"
 import { hasPersistentPtyConnectTicketURL } from "@opencode/protocol/groups/persistent-pty"
@@ -23,7 +23,7 @@ import { NetAddress } from "effect/net"
 import { createServer } from "node:http"
 import { ServerAuth } from "./auth"
 import { isAllowedCorsOrigin } from "./cors"
-import { DeviceP2p, devicesEnabled } from "./handlers/device"
+import { DeviceP2p } from "./handlers/device"
 import {
   authorizedRequest,
   classifyBasicCredential,
@@ -196,13 +196,11 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
   const deviceP2pRef = yield* Ref.make(Option.none<DeviceP2p.Interface>())
   let serverReady = false
   // Off until the routes are up, which is when the flag can be read.
-  const devicesFlag = yield* Ref.make(Effect.succeed(false))
   const app = dispatch(
     password,
     status,
     application,
     devicesRef,
-    devicesFlag,
     options.app?.version ?? "unknown",
     urls,
     Global.Path.tmp,
@@ -298,7 +296,6 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
     yield* Ref.set(devicesRef, Option.some(devices))
     yield* Ref.set(streamTrackerRef, Option.some(streamTracker))
     yield* Ref.set(deviceP2pRef, Option.some(deviceP2p))
-    yield* Ref.set(devicesFlag, yield* devicesEnabled.pipe(Effect.provide(context)))
     yield* Ref.set(application, Option.some(Context.get(context, HttpRouter.HttpRouter).asHttpEffect()))
     serverReady = true
     yield* status.ready
@@ -387,7 +384,6 @@ function dispatch(
   status: Status.Interface,
   application: Ref.Ref<Option.Option<App>>,
   devicesRef: Ref.Ref<Option.Option<Devices.Interface>>,
-  devicesFlag: Ref.Ref<Effect.Effect<boolean>>,
   version: string,
   urls: () => ReadonlyArray<string>,
   tmp: string,
@@ -400,7 +396,6 @@ function dispatch(
     const app = yield* Ref.get(application)
     const devicesOpt = yield* Ref.get(devicesRef)
     const devices = Option.getOrUndefined(devicesOpt)
-    const devicesOn = yield* Ref.get(devicesFlag)
     const ready = state.type === "ready" && Option.isSome(app) && devices !== undefined && devices.ready()
 
     if (!ready) {
@@ -430,8 +425,6 @@ function dispatch(
       !(url !== undefined && isPairingConnectURL(url)) &&
       !ticket &&
       !hasBrowserTunnelUpgrade(request) &&
-      // With devices off the link's path is an unknown route, and gets this 401 like one.
-      !(isDeviceLinkUpgrade(request) && (yield* devicesOn)) &&
       !(yield* authorizedRequest(request, auth, devices))
     )
       return unauthorizedResponse(request)

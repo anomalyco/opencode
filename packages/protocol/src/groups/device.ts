@@ -10,7 +10,6 @@ import {
   UnauthorizedError,
 } from "../errors.js"
 
-export const DEVICE_LINK_PATH = "/api/experimental/device/link"
 export const DEVICE_FILE_READ_PATH = "/api/experimental/device/file/read"
 export const DEVICE_FILE_TICKET_QUERY = "ticket"
 
@@ -33,31 +32,6 @@ export function isWebSocketUpgrade(request: {
     (request.headers.connection ?? "").split(",").some((token) => token.trim().toLowerCase() === "upgrade")
   )
 }
-
-/**
- * The same, for code that runs before the router has matched a route: the path is the request's own, up to its query,
- * compared as it was sent. A URL parser would resolve `..` and a leading `//host` to this path, and the router would not.
- */
-export function isDeviceLinkUpgrade(request: {
-  readonly method: string
-  readonly url: string
-  readonly headers: Readonly<Record<string, string | undefined>>
-}) {
-  return request.url.split("?", 1)[0] === DEVICE_LINK_PATH && isWebSocketUpgrade(request)
-}
-
-/** Lives in the `server.experimental` group (see `groups/experimental.ts`). */
-export const DeviceLinkEndpoint = HttpApiEndpoint.get("device.link", DEVICE_LINK_PATH, {
-  success: Schema.Boolean,
-}).annotateMerge(
-  OpenApi.annotations({
-    identifier: "experimental.device.link",
-    summary: "Connect a worker device over WebSocket",
-    description:
-      "Upgrade to a WebSocket that carries a worker device's link to this server: binary messages only, each at most 65,535 bytes. It takes no server password. The link's own handshake, which starts with the worker's first message, is the only way in: it admits a key this server has paired, and closes the socket on anything else without saying why. Behind the devices flag; without it the route does not exist. Experimental: may change without compatibility guarantees.",
-    transform: (operation) => ({ ...operation, "x-websocket": true, tags: ["experimental"] }),
-  }),
-)
 
 export class DeviceNotFoundError extends Schema.TaggedError<DeviceNotFoundError>()(
   "DeviceNotFoundError",
@@ -122,7 +96,6 @@ const FILE_ERRORS = [
 
 /** Lives in the `server.experimental` group (see `groups/experimental.ts`). */
 export const DeviceEndpoints = [
-  DeviceLinkEndpoint,
   HttpApiEndpoint.get("device.list", "/api/experimental/device", {
     success: Schema.Struct({ data: Schema.Array(Device.Info) }),
     error: [ForbiddenError],

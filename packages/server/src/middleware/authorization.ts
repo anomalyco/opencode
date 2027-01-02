@@ -2,12 +2,7 @@ import { NodeHttpServerRequest } from "@effect/platform-node"
 import { Devices } from "@opencode/core/device"
 import { P2p } from "@opencode/core/machine/p2p"
 import { UnauthorizedError } from "@opencode/protocol/errors"
-import {
-  DEVICE_FILE_READ_PATH,
-  DEVICE_FILE_TICKET_QUERY,
-  DEVICE_LINK_PATH,
-  isWebSocketUpgrade,
-} from "@opencode/protocol/groups/device"
+import { DEVICE_FILE_READ_PATH, DEVICE_FILE_TICKET_QUERY } from "@opencode/protocol/groups/device"
 import { BROWSER_TUNNEL_PATH, hasBrowserTunnelUpgrade } from "@opencode/protocol/groups/experimental/browser-tunnel"
 import { MCP_CLIENT_PATH } from "@opencode/protocol/groups/mcp"
 import { PERSISTENT_PTY_CONNECT_PATH } from "@opencode/protocol/groups/persistent-pty"
@@ -289,12 +284,6 @@ export const authorizationLayer = Layer.effect(
           route.route.path === PAIRING_CONNECT_PATH
         )
           return yield* effect
-        // A machine's link takes no server password: a worker holding it could call the whole API. Only a WebSocket
-        // upgrade to the route Effect selected passes here, and that is safe because the socket carries nothing until
-        // the link's own handshake has proved a paired key or a valid join secret, as an SSH port does. Any other
-        // request to the route is checked like the rest, and with machines off the handler answers the upgrade as an
-        // unknown route.
-        if (route.route.path === DEVICE_LINK_PATH && isWebSocketUpgrade(request)) return yield* effect
         // Media elements cannot send credentials, so a device file read may carry a signed ticket instead.
         // Verify the ticket against the router's parsed path here so authorization and handler see the exact same parameters.
         if (

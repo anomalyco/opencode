@@ -16,8 +16,10 @@ test "state identity and home persistence" {
                 machine: "gpu",
                 device_id: .Some("dev_123"),
             }
-            save_home(dir, saved)?
-            let .Some(loaded) = load_home(dir)? else { assert false; return () }
+            let _ = upsert_server(dir, saved)?
+            let servers = load_servers(dir)?
+            assert servers.len() == 1u64
+            let loaded = servers[0]
             assert loaded.home_pub == home_pub
             assert loaded.machine == "gpu"
             assert loaded.relays.len() == 1u64
@@ -785,7 +787,7 @@ test "process manager outputFile creation, line counting, attach, and disk-backe
         assert ok
     }
 }
-test "servers.json multi-server upsert, dedup, remove, legacy home.json fallback, and stamp" {
+test "servers.json multi-server upsert, dedup, remove, pub-only format, and stamp" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("ocw-servers-")?
         let dir = td.path().clone()
@@ -793,21 +795,26 @@ test "servers.json multi-server upsert, dedup, remove, legacy home.json fallback
             let pub_a: [u8; 32] = [0x11u8; 32]
             let pub_b: [u8; 32] = [0x22u8; 32]
             assert parse_hex_32(std.enc.hex_32(pub_a))? == pub_a
+            assert load_servers(dir)?.is_empty()
+            let (st0, _, _) = servers_file_stamp(dir)
+            assert !st0
 
-            // Legacy home.json fallback when servers.json does not yet exist
-            let legacy = SavedHome {
+            let srv_a = SavedHome {
                 home_pub: pub_a,
                 relays: ["wss://relay-a.example/ws"],
                 machine: "alpha",
                 device_id: .Some("dev_a"),
             }
-            save_home(dir, legacy)?
+            let _ = upsert_server(dir, srv_a)?
             let loaded0 = load_servers(dir)?
             assert loaded0.len() == 1u64
             assert loaded0[0].home_pub == pub_a
             assert loaded0[0].machine == "alpha"
+            let raw_json = std.sys.Fs.read_text(std.path.join(dir, SERVERS_FILE))?
+            assert raw_json.contains("\"pub\":\"${std.enc.hex_32(pub_a)}\"")
+            assert !raw_json.contains("\"home\":")
 
-            // Upserting server B migrates legacy A into servers.json and adds B
+            // Upserting server B appends B
             let srv_b = SavedHome {
                 home_pub: pub_b,
                 relays: ["wss://relay-b.example/ws"],
@@ -836,13 +843,12 @@ test "servers.json multi-server upsert, dedup, remove, legacy home.json fallback
             assert st_exists
             assert st_len > 0u64
 
-            // Remove by pubkey removes only A (and cleans stale home.json)
+            // Remove by pubkey removes only A
             assert remove_server_by_pub(dir, pub_a)?
             assert !remove_server_by_pub(dir, pub_a)?
             let after_rm_a = load_servers(dir)?
             assert after_rm_a.len() == 1u64
             assert after_rm_a[0].home_pub == pub_b
-            assert load_home(dir)? is .None
 
             // Remove by name removes B
             assert remove_server_by_name(dir, "beta")? == 1u64
@@ -855,6 +861,8 @@ test "servers.json multi-server upsert, dedup, remove, legacy home.json fallback
             StateError.InvalidIdentity => false,
             StateError.InvalidHome { .. } => false,
             StateError.Locked => false,
+            std.sys.IoError { .. } => false,
+            std.Malformed { .. } => false,
         }
         td.close()?
         assert ok

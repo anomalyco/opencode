@@ -397,7 +397,7 @@ export const makeWorker = (
       const capabilities = system.capabilities ?? ["output-file"]
       const hello: Machine.Hello = {
         type: "hello",
-        protocol: 3,
+        protocol: 4,
         os: system.os,
         arch: "x64",
         home: system.home,

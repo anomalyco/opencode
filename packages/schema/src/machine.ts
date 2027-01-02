@@ -48,7 +48,6 @@ export type Refusal = typeof Refusal.Type
 
 /** How an online machine's worker is connected to this server. */
 export const Transport = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("websocket") }),
   Schema.Struct({
     type: Schema.Literal("blood-p2p"),
     /** The path blood-p2p selected, once it has one. */

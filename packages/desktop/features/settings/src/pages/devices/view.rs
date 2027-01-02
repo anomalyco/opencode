@@ -111,7 +111,6 @@ fn online_status(conn: Option<&DeviceConnection>) -> String {
                 None => route,
             };
         }
-        Some(DeviceConnection::WebSocket) => "WebSocket",
         Some(DeviceConnection::Http) | None => t!("rune.settings.devices.status.online"),
     };
     route.to_owned()
