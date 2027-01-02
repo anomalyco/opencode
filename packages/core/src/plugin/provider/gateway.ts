@@ -196,7 +196,7 @@ export interface Listed {
   readonly upstream?: string
   /** Other model names the gateway says its target goes by, for finding it on models.dev. */
   readonly targets?: readonly string[]
-  /** From a plain list that reports no capabilities, such as LiteLLM's `/v1/models` fallback. */
+  /** From a plain list that reports no capabilities, such as LiteLLM's `/v1/models` fallback or an unloaded llama.cpp model. */
   readonly plain?: boolean
   readonly chat?: boolean
   readonly context?: number

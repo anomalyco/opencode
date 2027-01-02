@@ -1,8 +1,8 @@
 # Gateway model discovery
 
-Status: **Shipped**, without a flag: `discovery: { format, path? }` with the `openai`, `openrouter` and `litellm`
-formats works in releases. Everything listed under [Open questions](#open-questions) is still undecided. User docs:
-`services/site/src/docs/content/providers.mdx` ("Gateway model discovery").
+Status: **Shipped**, without a flag: `discovery: { format, path? }` with the `openai`, `openrouter`, `litellm`
+and `llamacpp` formats works in releases. Everything listed under [Open questions](#open-questions) is still
+undecided. User docs: `services/site/src/docs/content/providers.mdx` ("Gateway model discovery").
 
 Companion to [Identities](./identities.md). Related: #40524, #55354, #57161, #68132, #48938, #58122.
 
@@ -206,11 +206,14 @@ fixed in Core; see open questions 1 and 4.
 | `openai`     | `{baseURL path}/models`                                                             | `data[].id` only. Everything else comes from models.dev or defaults.                                                                                                                  | `has_more` + `last_id` | In-house proxies, Kong routes, Portkey, vLLM, most others |
 | `openrouter` | `{baseURL path}/models`                                                             | `id`, `context_length`, `max_input_tokens`, `max_output_tokens`, `architecture.input_modalities` / `output_modalities`, `supported_parameters`, `pricing` (USD per token, as strings) | `next_page_token`      | OpenRouter-shaped lists: Bifrost, OpenRouter              |
 | `litellm`    | `{baseURL path without /v1}/v1/model/info`, falling back to `{baseURL path}/models` | `model_name`, `model_info.mode`, limits, `supports_function_calling` / `_vision` / `_pdf_input` / `_reasoning`, per-token prices. Deployments sharing a name are grouped.             | None                   | LiteLLM                                                   |
+| `llamacpp`   | `{baseURL path}/models`, then `{baseURL path without /v1}/props` per loaded model   | `id`, `meta.n_ctx` or `context_length`, `architecture`, `chat_template_caps.supports_tools` / `reasoning_effort_levels`.                                                              | None                   | llama.cpp's `llama-server`                                |
 
 - A response is accepted when `data` is an array. Entries without a non-empty string `id` are skipped, duplicates
   collapsed. A body that isn't a list fails the load (Kong's catch-all routes answer some paths with HTML).
 - Decoders ignore fields they don't know and treat a missing field as unknown, never as `false`.
 - Paging stops after 50 pages or a page that adds nothing.
+- `llamacpp` is read again at each step's first output, since a router settles a model's context, tools and efforts when
+  it loads it. An unloaded model keeps its last known values.
 - `litellm` falls back to the plain list on a non-transient failure, as the LiteLLM plugin does: keys limited to
   inference routes can't read model info.
 - The decoders are the existing ones moved into Core: LiteLLM's `group`, Bifrost's `Listed` and paging, #57161's

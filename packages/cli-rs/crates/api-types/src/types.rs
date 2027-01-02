@@ -14628,6 +14628,7 @@ ConfigProviderDiscoveryFormat {
     Openai => "openai",
     Openrouter => "openrouter",
     Litellm => "litellm",
+    Llamacpp => "llamacpp",
 }
 }
 

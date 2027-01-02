@@ -557,7 +557,7 @@ export type ConfigCompactionPercent = string
 
 export type ConfigWorktree = { directory: string }
 
-export type ConfigProviderDiscoveryFormat = "openai" | "openrouter" | "litellm"
+export type ConfigProviderDiscoveryFormat = "openai" | "openrouter" | "litellm" | "llamacpp"
 
 export type ConfigModelReasoning =
   | { supported: false }
