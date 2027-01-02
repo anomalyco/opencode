@@ -7,11 +7,9 @@ import {
   type TimerHandle,
 } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
-import { createContext, createEffect, createSignal, on, onCleanup, Show, useContext, type JSX } from "solid-js"
+import { createContext, createEffect, createSignal, on, onCleanup, useContext, type JSX } from "solid-js"
 import { createMediaFiles } from "../component/media/file"
 import { mediaFileKey, type MediaItem } from "../component/media/model"
-import { MediaPip } from "../component/media/pip"
-import { MediaViewer } from "../component/media/viewer"
 import { useRichMedia } from "../config/flag"
 
 type MediaSound = Readonly<{ muted?: boolean; volume?: number; loop?: boolean }>
@@ -303,19 +301,4 @@ function durationKey(item: MediaItem) {
 
 function sameKeys(a: ReadonlySet<string>, b: ReadonlySet<string>) {
   return a.size === b.size && [...a].every((key) => b.has(key))
-}
-
-/** Renders the viewer and PiP. Mount it once, inside the dialog provider and above the routes. */
-export function MediaHost() {
-  const media = useMedia()
-  return (
-    <>
-      <Show when={media.pip()} keyed>
-        {(pip) => <MediaPip pip={pip} />}
-      </Show>
-      <Show when={media.viewer()} keyed>
-        {(request) => <MediaViewer request={request} />}
-      </Show>
-    </>
-  )
 }
