@@ -282,6 +282,15 @@ pub(crate) fn model_key_eq(m: &ModelRef, key: &str) -> bool {
         && key.ends_with(m.id.as_str())
 }
 
+/// Compact and accessible labels need the alias marker even without a visual badge.
+fn model_label(model: &Model) -> String {
+    if model.latest() {
+        format!("{} ({})", model.name, opencode_i18n::t!("model.tag.latest"))
+    } else {
+        model.name.to_string()
+    }
+}
+
 fn wall_ms() -> i64 {
     // opencode-pickers does not depend on opencode-platform; rune::time::SystemTime is wasm32-safe for model release age checks.
     #[allow(clippy::disallowed_methods)]
@@ -719,7 +728,7 @@ impl Pickers {
         if connected
             && let Some(x) = with_model_key(&m.provider, &m.id, |k| cat.models.find_key(self.standard_key_ref(k)))
         {
-            return x.name.to_string();
+            return model_label(x);
         }
         if cat.models_loaded {
             return opencode_i18n::t!("dialog.model.unavailable", model = m.id);

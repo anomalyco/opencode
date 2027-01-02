@@ -535,7 +535,7 @@ fn rows<'a, S: ManageHost>(
 }
 
 fn memo_manage_row<S: ManageHost>(p: &Pal, m: &Model, shown: bool) -> El {
-    let hash = ui::row_hash(TypeId::of::<S>(), p, m.key.as_ref(), m.name.as_ref(), shown);
+    let hash = ui::row_hash(TypeId::of::<S>(), p, m, shown);
     // `rune::memo` assigns its ID as the root element's key, preserving `manage-*`.
     with_prefixed_key("manage-", m.key.as_ref(), |key| {
         rune::memo(key, hash, || build_manage_row::<S>(p, m, shown))
@@ -543,10 +543,11 @@ fn memo_manage_row<S: ManageHost>(p: &Pal, m: &Model, shown: bool) -> El {
 }
 
 #[inline(never)]
-fn manage_row_shell(p: &Pal, name: &str) -> El {
+fn manage_row_shell(p: &Pal, model: &Model, label: String) -> El {
+    let name = text(model.name.to_string()).font(UI_MED).color(p.text).shrink().min_w(0.0).truncate();
     row()
         .role("switch")
-        .label(name.to_owned())
+        .label(label)
         .w_full()
         .h(ui::MANAGE_ROW_H)
         .px(8.0)
@@ -556,15 +557,13 @@ fn manage_row_shell(p: &Pal, name: &str) -> El {
         .cursor(Cursor::Pointer)
         .hover(p.hover)
         .press(p.pressed)
-        .child(
-            text(name.to_owned())
-                .font(UI_MED)
-                .color(p.text)
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .truncate(),
-        )
+        .child(if model.latest() {
+            row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y()
+                .child(name)
+                .child(pop::badge(p, opencode_i18n::t!("model.tag.latest")))
+        } else {
+            name.grow(1.0)
+        })
 }
 
 fn build_manage_row<S: ManageHost>(p: &Pal, m: &Model, shown: bool) -> El {
@@ -588,7 +587,8 @@ fn build_manage_row<S: ManageHost>(p: &Pal, m: &Model, shown: bool) -> El {
             pk.set_manage_shown(vec![key.to_string()], !shown);
         });
     };
-    manage_row_shell(p, m.name.as_ref())
+    let label = crate::model_label(m);
+    manage_row_shell(p, m, label.clone())
         .checked(shown)
         .on_layout_tx(move |s: &mut S, rect, tx: &mut Tx| {
             if let Some(m) = <S as ManageHost>::pickers_ref(s).and_then(|pk| pk.manage.as_ref()) {
@@ -602,7 +602,7 @@ fn build_manage_row<S: ManageHost>(p: &Pal, m: &Model, shown: bool) -> El {
         .child(
             rune_kit::Switch::new(shown)
                 .web()
-                .label(m.name.to_string())
+                .label(label)
                 .hide_label()
                 .on_toggle_tx(toggle)
                 .build(&opencode_ui::palette::kit(p))

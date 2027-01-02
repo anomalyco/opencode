@@ -16,7 +16,7 @@ use rune::{
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHasher;
 
-use super::super::Pickers;
+use super::super::{Model, Pickers};
 use super::super::mark;
 use super::{ManageSection, ProviderMenu};
 
@@ -581,7 +581,7 @@ pub(super) fn rows_wrap(p: &Pal, list: El) -> El {
 }
 
 #[inline(never)]
-pub(super) fn row_hash(host_type: TypeId, p: &Pal, key: &str, name: &str, shown: bool) -> u64 {
+pub(super) fn row_hash(host_type: TypeId, p: &Pal, model: &Model, shown: bool) -> u64 {
     let mut h = FxHasher::default();
     (
         host_type,
@@ -595,8 +595,9 @@ pub(super) fn row_hash(host_type: TypeId, p: &Pal, key: &str, name: &str, shown:
     (
         opencode_i18n::locale().id(),
         opencode_i18n::direction() as u8,
-        key,
-        name,
+        &model.key,
+        &model.name,
+        model.latest(),
         shown,
     )
         .hash(&mut h);

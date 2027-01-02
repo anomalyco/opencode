@@ -67,7 +67,7 @@ fn face(p: &Pal, pk: &Pickers, model: &Model) -> El {
     let shell = col()
         .key("model-presets-details")
         .role("tooltip")
-        .label(model.name.to_string())
+        .label(crate::model_label(model))
         .w(W)
         .radius(8.0);
     let shell = if opencode_ui::glass::is_active() {
@@ -82,12 +82,13 @@ fn face(p: &Pal, pk: &Pickers, model: &Model) -> El {
             row()
                 .key("details-name")
                 .w_full()
-                .h(34.0)
+                .py(7.0)
                 .px(PAD)
                 .gap(8.0)
                 .center_y()
                 .child(maker_icon(p, pk, model))
-                .child(text(model.name.to_string()).font(NAME).color(p.text).grow(1.0).min_w(0.0).truncate_fade()),
+                .child(text(model.name.to_string()).font(NAME).color(p.text).grow(1.0).min_w(0.0).max_lines(2))
+                .children(model.latest().then(|| opencode_ui::popover::badge(p, opencode_i18n::t!("model.tag.latest")))),
         )
         .child(rune::hairline(p.border_muted).w_full())
         .child(
