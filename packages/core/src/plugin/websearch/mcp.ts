@@ -14,7 +14,8 @@ export const TextOutput = Schema.Struct({
 
 const decodeMessage = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
-// MCP servers report tool failures, such as an exhausted keyless quota, as a 200 response with `isError`.
+// MCP servers report failures, such as an exhausted keyless quota, in a 200 response: either a result with `isError`
+// or a JSON-RPC `error`.
 export class ToolError extends Schema.TaggedError<ToolError>()("WebSearchMcp.ToolError", {
   message: Schema.String,
 }) {}
@@ -27,7 +28,7 @@ const decodeToolStatus = Schema.decodeUnknownEffect(ToolStatus)
 
 // A server may send notifications and requests ahead of the response on the same stream; only a message with an id
 // and no method answers the call.
-function extractResult(body: string): { readonly result: unknown } | { readonly error: Error } | undefined {
+function extractResult(body: string): { readonly result: unknown } | { readonly error: ToolError } | undefined {
   const parse = (payload: string) => {
     const trimmed = payload.trim()
     if (!trimmed.startsWith("{")) return undefined
@@ -35,7 +36,9 @@ function extractResult(body: string): { readonly result: unknown } | { readonly 
     if (!isRecord(message) || !("id" in message) || "method" in message) return undefined
     if (isRecord(message.error))
       return {
-        error: new Error(typeof message.error.message === "string" ? message.error.message : "MCP request failed"),
+        error: new ToolError({
+          message: typeof message.error.message === "string" ? message.error.message : "MCP request failed",
+        }),
       }
     if (!("result" in message)) return undefined
     return { result: message.result }
