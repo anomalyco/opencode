@@ -59,7 +59,11 @@ const CONTINUE_AFTER_RELOAD =
   "The location reloaded while you were working. The user did not stop the turn or reject the tool use. Continue from where you left off without repeating completed work."
 
 const hasVisibleAssistantOutput = (message: SessionMessage.Assistant) =>
-  message.content.some((part) => part.type === "tool" || (part.type === "text" && part.text.trim() !== ""))
+  message.content.some(
+    (part) =>
+      part.type === "tool" ||
+      ((part.type === "text" || part.type === "reasoning") && part.text.trim() !== ""),
+  )
 
 type DrainInput = Parameters<Interface["drain"]>[0]
 

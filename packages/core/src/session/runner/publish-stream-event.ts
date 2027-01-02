@@ -134,6 +134,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   let providerFailed = false
   let outputStarted = false
   let hasText = false
+  let hasReasoning = false
   let stepFailure: SessionError.Error | undefined
   let stepSettlement: StepRecord["finish"]
 
@@ -496,9 +497,11 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         })
         return
       case "reasoning-delta":
+        if (event.text.trim() !== "") hasReasoning = true
         yield* reasoning.append(event.id, event.text, native(event.native))
         return
       case "reasoning-end":
+        if (event.text !== undefined && event.text.trim() !== "") hasReasoning = true
         yield* reasoning.end(event.id, native(event.native), event.text)
         return
       case "tool-input-start":
@@ -654,7 +657,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     /** Immutable snapshot of everything recorded for this step so far. */
     record: (): StepRecord => ({
       outputStarted,
-      hasVisibleOutput: hasText || tools.size > 0,
+      hasVisibleOutput: hasText || hasReasoning || tools.size > 0,
       providerFailed,
       failure: stepFailure,
       finish: stepSettlement,
