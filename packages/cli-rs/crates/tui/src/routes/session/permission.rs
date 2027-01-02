@@ -33,6 +33,8 @@ struct Inner {
     width: Cell<u32>,
     resize: Cell<Option<HandlerId>>,
     settings: RefCell<Option<Disposer>>,
+    /// Whether an open dialog currently hides the prompt and owns its keys.
+    obscured: Cell<bool>,
 }
 
 /// What the prompt shows. A shown variant owns its request and its keys, so replacing it releases both.
@@ -118,6 +120,7 @@ impl Permission {
             width: Cell::new(0),
             resize: Cell::new(None),
             settings: RefCell::default(),
+            obscured: Cell::new(false),
         });
         let weak = Rc::downgrade(&inner);
         *inner.settings.borrow_mut() = Some(tui.settings.subscribe(move |tui| {
@@ -160,6 +163,15 @@ impl Permission {
 
     pub fn sync(&self, tui: &Tui, changes: &Changes) {
         let inner = &self.0;
+        let obscured = tui.dialogs.is_open();
+        if inner.obscured.replace(obscured) != obscured {
+            if obscured {
+                inner.region.visible(false);
+                inner.overlay.visible(false);
+            } else {
+                inner.render();
+            }
+        }
         // The family's info and requests, the asked request's messages, and a request no prompt shows yet.
         let autoaccept = tui.config().permissions == Permissions::Autoaccept;
         let content = Touched::SHAPE | Touched::CONTENT;
@@ -307,7 +319,11 @@ impl Inner {
         self.show(tui, Prompt::Rejecting { request, view, field, paints, _layer });
     }
 
-    fn layer(&self, tui: &Tui, layer: KeymapLayer<u32>) -> DeferredDisposer {
+    fn layer(&self, tui: &Tui, mut layer: KeymapLayer<u32>) -> DeferredDisposer {
+        let weak = tui.weak();
+        layer = layer.enabled(Condition::when(move || {
+            weak.upgrade().is_some_and(|tui| !tui.dialogs.is_open())
+        }));
         let disposer = tui.keymap.layer(layer).inspect_err(|error| log::error!("permission keymap layer: {error}"));
         DeferredDisposer(tui.app.clone(), disposer.ok())
     }
@@ -476,6 +492,13 @@ impl Inner {
         self.overlay.clear();
         self.overlay.visible(false);
         let Some(tui) = self.tui.upgrade() else { return };
+        if tui.dialogs.is_open() {
+            self.region.visible(false);
+            self.overlay.visible(false);
+            tui.app.request_redraw();
+            return;
+        }
+        self.region.visible(true);
         let (request, selected, expanded) = match &*self.prompt.borrow() {
             Prompt::Hidden => return,
             Prompt::Rejecting { view, .. } => {

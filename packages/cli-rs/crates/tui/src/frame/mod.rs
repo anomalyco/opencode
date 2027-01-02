@@ -237,7 +237,11 @@ fn pane_rules() -> Rules {
 struct LayoutWritten(u64);
 
 pub fn install(tui: &Rc<Tui>, shell: &View) {
-    tui.dialogs.on_backdrop(bind!(tui, |tui| ring::layered(&tui)));
+    tui.dialogs.on_backdrop(bind!(tui, |tui| {
+        ring::layered(&tui);
+        // Dialog visibility changes without a store change; keep request prompts in sync with the modal stack.
+        tui.sync_view();
+    }));
     shell.insert(0, &tui.frame.body);
     if let Some(storage) = tui.storage() {
         reload(tui, &storage);
