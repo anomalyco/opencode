@@ -101,6 +101,35 @@ describe("FileSystemSearch", () => {
     }),
   )
 
+  it.effect("shares one fff picker between layers for the same directory", () =>
+    Effect.gen(function* () {
+      const fff = fakeFff()
+      const first = yield* buildSearch(fff.layer)
+
+      const pending = yield* Effect.forkChild(findFiles(first.search))
+      yield* TestClock.adjust("100 millis")
+      expect(fff.state.created).toBe(1)
+
+      fff.state.files = ["src/a.ts"]
+      fff.state.scanning = false
+      yield* TestClock.adjust("20 millis")
+      expect(yield* Fiber.join(pending)).toEqual([RelativePath.make("src/a.ts")])
+
+      const second = yield* buildSearch(fff.layer)
+      expect(yield* findFiles(second.search)).toEqual([RelativePath.make("src/a.ts")])
+      expect(fff.state.created).toBe(1)
+
+      yield* Scope.close(first.scope, Exit.void)
+      expect(fff.state.destroyed).toBe(0)
+      expect(yield* findFiles(second.search)).toEqual([RelativePath.make("src/a.ts")])
+
+      yield* Scope.close(second.scope, Exit.void)
+      expect(fff.state.destroyed).toBe(1)
+      expect(yield* findFiles(second.search)).toEqual([])
+      expect(fff.state.created).toBe(1)
+    }),
+  )
+
   it.effect("returns partial fff results once the initial scan wait times out", () =>
     Effect.gen(function* () {
       const fff = fakeFff()
