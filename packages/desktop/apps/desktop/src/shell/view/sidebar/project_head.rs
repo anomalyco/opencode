@@ -42,7 +42,7 @@ pub(crate) fn new_session(s: &mut App, server: &ServerKey, project: &Project, tx
     crate::projects::ProjectsHost::open_draft_in(s, server, &project.directory, tx);
 }
 
-/// The header's + button, `size` square: a new session in `project` on `server`.
+/// The header's new session button, `size` square: starts one in `project` on `server`.
 pub(crate) fn new_button(p: &Pal, size: f32, server: ServerKey, project: Project) -> El {
     row()
         .key("new")
@@ -56,7 +56,7 @@ pub(crate) fn new_button(p: &Pal, size: f32, server: ServerKey, project: Project
         .hover(p.hover)
         .press(p.pressed)
         .on_press(move |s: &mut App, tx: &mut Tx| new_session(s, &server, &project, tx))
-        .child(icon(&ic::PLUS, 14.0).color(p.icon_muted))
+        .child(icon(&ic::EDIT, 14.0).color(p.icon_muted))
 }
 
 /// Reveal only reaches this computer's folders: a project on the app's own server.

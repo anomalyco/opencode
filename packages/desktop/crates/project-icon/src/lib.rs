@@ -524,7 +524,17 @@ impl Icons {
         if let Some(num) = held {
             return Some(keycap::shortcut(pal, num, size_pt));
         }
+        let vector = matches!(shown, Shown::Vector(..));
         let (image, mark) = self.source_image(shown, size_pt, pal.dark);
+        if vector {
+            // Vector pictograms already have transparent surroundings. Keep their ink
+            // directly on the surface instead of adding a rounded tile behind it.
+            return Some(
+                el().size(size_pt, size_pt)
+                    .child(el().key("image").pixels_fit(image.pixels(), SurfaceFit::Fit).size(size_pt, size_pt))
+                    .a11y_hidden(),
+            );
+        }
         let el = el().key("image").pixels_fit(image.pixels(), if mark { SurfaceFit::Fit } else { SurfaceFit::Fill });
         Some(keycap::tile(pal, if mark { keycap::Body::Mark(el) } else { keycap::Body::Full(el) }, size_pt))
     }
@@ -661,22 +671,10 @@ impl Icons {
         }
         // Art drawn into the tile itself stays put, so the number brings the avatar colour over it.
         let label_bg = (!look.style.lettered()).then(|| pal.avatars[variant].0);
-        swap(pal, tile, content, held, label_bg, size_pt)
+        keycap::swap(pal, tile, content, held, label_bg, size_pt)
     }
 }
 
-/// `content` centred on `tile`, or `held` (`1..=9`) swapped immediately into its place while Mod is held.
-fn swap(pal: &Palette, tile: El, content: Vec<El>, held: Option<&str>, label_bg: Option<Color>, size_pt: f32) -> El {
-    let Some(num) = held else {
-        return content.into_iter().fold(tile.center(), |t, c| t.child(c)).a11y_hidden();
-    };
-    let font = TextStyle::new(size_pt * 11.0 / 16.0, 600.0).lh(size_pt).features("\"tnum\"");
-    let mut layer = el().key("avatar-label").absolute(0.0, 0.0).size(size_pt, size_pt).center().a11y_hidden();
-    if let Some(bg) = label_bg {
-        layer = layer.fill(bg).radius(size_pt * styles::RADIUS);
-    }
-    tile.child(layer.child(text(num).font(font).color(pal.fg))).a11y_hidden()
-}
 fn initial_letter(first: Option<char>) -> keycap::InitialLetter { keycap::InitialLetter::from_opt(first) }
 
 fn desktop_first_char(project: &Project, seed: &str) -> Option<char> {

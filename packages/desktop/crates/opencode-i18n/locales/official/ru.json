@@ -763,7 +763,7 @@
   "project.settings.extensions.tab.lsps": "ЛСП",
   "project.settings.folderMissing.description": "Восстановите папку или закройте этот проект.",
   "project.settings.folderMissing.title": "Папка проекта не найдена",
-  "project.settings.icon.description": "Рекомендуется: 128×128 пикселей. Нажмите или перетащите для загрузки изображения.",
+  "project.settings.icon.description": "Рекомендуется: 128×128 пикселей. Нажмите или перетащите изображение, либо нажмите правой кнопкой мыши, чтобы выбрать пиктограмму.",
   "project.settings.name.description": "Имя, отображаемое для этого проекта во всей системе OpenCode",
   "project.settings.name.title": "Название проекта",
   "project.settings.title": "Редактировать проект",

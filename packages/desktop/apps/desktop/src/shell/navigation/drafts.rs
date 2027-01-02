@@ -302,6 +302,9 @@ pub(super) fn collect_drafts_with(
         }
         // Single-line draft preview (`packages/app/src/shell/navigation/source.ts:146`).
         let preview = crate::tabs::draft_title(draft_text_untracked(s, &t.id));
+        let project_id = (t.server == *s.checkout.active_untracked())
+            .then(|| s.project_at(&t.directory).map(|project| Box::from(project.id.as_str())))
+            .flatten();
         let mut key = String::with_capacity("draft:".len() + t.id.len());
         key.push_str("draft:");
         key.push_str(&t.id);
@@ -310,7 +313,7 @@ pub(super) fn collect_drafts_with(
             uid: Box::from(t.uid_str()),
             id: id.into_boxed_str(),
             server: t.server.clone(),
-            project_id: None,
+            project_id,
             preview: preview.into_boxed_str(),
             updated: now,
         });
@@ -341,6 +344,9 @@ pub(super) fn patch_cached_drafts(
         collect_drafts(s, prev_input.now)
     };
     if prev_input.drafts[..] == next_drafts[..] {
+        return None;
+    }
+    if prev_input.drafts.iter().chain(&next_drafts).any(|draft| draft.project_id.is_some()) {
         return None;
     }
     let mut next_input = prev_input.clone();
