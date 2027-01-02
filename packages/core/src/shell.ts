@@ -437,7 +437,7 @@ const makeRunPool = <E, Extra = {}>(options: {
     outcome: { status: "exited" | StopReason; exit?: number; signal?: string; completed: number },
   ) {
     const id = run.info.id
-    if (runs.get(id) !== run) return
+    if (runs.get(id) !== run || run.info.status !== "running") return
     run.info = produce(run.info, (draft) => {
       draft.status = outcome.status
       if (outcome.exit !== undefined) draft.exit = outcome.exit
@@ -458,6 +458,18 @@ const makeRunPool = <E, Extra = {}>(options: {
     yield* evict()
   })
 
+  const grace = options.stopGrace ?? STOP_GRACE
+
+  // A child stuck in uninterruptible sleep leaves SIGKILL pending without exiting; settle the run after one more
+  // grace window so callers never wait forever for an unreapable process.
+  const forceKill = (run: Run, reason: StopReason) =>
+    Effect.gen(function* () {
+      yield* run.process.signal("SIGKILL").pipe(Effect.ignore)
+      const reaped = yield* Deferred.await(run.done).pipe(Effect.timeoutOption(grace), Effect.exit)
+      if (Exit.isSuccess(reaped) && Option.isNone(reaped.value))
+        yield* finish(run, { status: reason, completed: Date.now() })
+    })
+
   // Graceful stop: SIGTERM, then SIGKILL after 3 s. Recorded and sent uninterruptibly so interrupting the caller
   // neither cancels it nor waits for the process to die.
   const stop = (run: Run, reason: StopReason) =>
@@ -469,12 +481,8 @@ const makeRunPool = <E, Extra = {}>(options: {
       yield* run.process.signal("SIGTERM").pipe(Effect.ignore)
       run.stopping = yield* options.fork(
         Effect.gen(function* () {
-          const ended = yield* Deferred.await(run.done).pipe(
-            Effect.timeoutOption(options.stopGrace ?? STOP_GRACE),
-            Effect.exit,
-          )
-          if (Exit.isSuccess(ended) && Option.isNone(ended.value))
-            yield* run.process.signal("SIGKILL").pipe(Effect.ignore)
+          const ended = yield* Deferred.await(run.done).pipe(Effect.timeoutOption(grace), Effect.exit)
+          if (Exit.isSuccess(ended) && Option.isNone(ended.value)) yield* forceKill(run, reason)
         }),
       )
     }).pipe(Effect.uninterruptible)
@@ -535,7 +543,8 @@ const makeRunPool = <E, Extra = {}>(options: {
     )
     // A stop interrupted by a restart lost its grace period: kill now.
     if (run.stopReason !== undefined) {
-      run.stopping = yield* options.fork(run.process.signal("SIGKILL").pipe(Effect.ignore))
+      const reason = run.stopReason
+      run.stopping = yield* options.fork(forceKill(run, reason))
       return
     }
     if (duration === undefined) return
@@ -712,12 +721,14 @@ export const daemonNode = makeGlobalNode({
           yield* Deferred.await(existing.recovered)
           return existing.runs
         }
+        const stopGrace = yield* StopGrace
         const placed = makeRunPool({
           location,
           bus,
           fork,
           persistent: true,
           lost: "Command was killed: the process daemon stopped",
+          stopGrace,
           start: (input) =>
             pty
               .createPipe({
