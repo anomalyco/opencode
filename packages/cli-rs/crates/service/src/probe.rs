@@ -1,5 +1,6 @@
 //! Classifies a registered service by its response to `/api/info`.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -101,9 +102,30 @@ pub fn decide(service: &LocalService, required: Requirement<'_>) -> Decision {
     }
 }
 
+/// Rewrites wildcard bind addresses (`0.0.0.0`, `[::]`) to loopback so local clients can dial them
+/// on platforms where wildcard connects fail (Windows `WSAEADDRNOTAVAIL`) and bypass HTTP proxies.
+pub fn local_url(raw: &str) -> String {
+    let Ok(mut url) = opencode_api::js::parse_url(raw) else {
+        return raw.to_owned();
+    };
+    let loopback = match url.host() {
+        Some(url::Host::Ipv4(ip)) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        Some(url::Host::Ipv6(ip)) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        _ => return raw.to_owned(),
+    };
+    if url.set_ip_host(loopback).is_err() {
+        return raw.to_owned();
+    }
+    let formatted = url.as_str();
+    if url.path() == "/" && url.query().is_none() && url.fragment().is_none() && !raw.ends_with('/') {
+        return formatted.strip_suffix('/').unwrap_or(formatted).to_owned();
+    }
+    formatted.to_owned()
+}
+
 /// A missing response or a PID or version inconsistent with the registration counts as no service.
 pub async fn probe(transport: &dyn Transport, registration: &Registration, timeout: Duration) -> Probe {
-    let endpoint = Endpoint::new(&registration.url, registration.password.clone());
+    let endpoint = Endpoint::new(local_url(&registration.url), registration.password.clone());
     match tokio::time::timeout(timeout, answer(transport, &endpoint)).await {
         Err(_) => Probe { service: None, timed_out: true },
         Ok(answer) => {
@@ -264,5 +286,49 @@ mod tests {
         let slow = Server::default().reply("http://127.0.0.1:4096/api/info", Reply::Hang);
         let probe = probe(&slow, &registration(None), Duration::from_millis(10)).await;
         assert_eq!(probe, Probe { service: None, timed_out: true });
+    }
+
+    #[tokio::test]
+    async fn probe_rewrites_wildcard_registrations_to_loopback_while_preserving_registration_url() {
+        let info = r#"{"version":"1.0.0","pid":7}"#;
+        for (registered, expected_endpoint, expected_probe) in [
+            ("http://0.0.0.0:49374", "http://127.0.0.1:49374", "http://127.0.0.1:49374/api/info"),
+            ("http://[::]:49374", "http://[::1]:49374", "http://[::1]:49374/api/info"),
+            ("http://[0:0:0:0:0:0:0:0]:49374", "http://[::1]:49374", "http://[::1]:49374/api/info"),
+        ] {
+            let server = Server::default().reply(expected_probe, Reply::json(200, info));
+            let reg = Registration {
+                id: None,
+                version: Some("1.0.0".to_owned()),
+                url: registered.to_owned(),
+                pid: 7,
+                password: Some("secret".to_owned()),
+            };
+            let result = probe(&server, &reg, REQUEST_TIMEOUT).await;
+            let service = result.service.expect(registered);
+            assert_eq!(service.state, State::Ready);
+            assert_eq!(service.endpoint.url, expected_endpoint);
+            assert_eq!(service.registration.url, registered);
+        }
+    }
+
+    #[test]
+    fn local_url_rewrites_wildcard_hosts_to_loopback() {
+        for (input, expected) in [
+            ("http://0.0.0.0:49374", "http://127.0.0.1:49374"),
+            ("http://0.0.0.0:49374/", "http://127.0.0.1:49374/"),
+            ("http://0.0.0.0:49374/base", "http://127.0.0.1:49374/base"),
+            ("https://0.0.0.0:49374/base?a=1#h", "https://127.0.0.1:49374/base?a=1#h"),
+            ("http://0.0.0.0:80", "http://127.0.0.1"),
+            ("http://[::]:49374", "http://[::1]:49374"),
+            ("http://[::]:49374/", "http://[::1]:49374/"),
+            ("http://[0:0:0:0:0:0:0:0]:49374", "http://[::1]:49374"),
+            ("http://127.0.0.1:49374", "http://127.0.0.1:49374"),
+            ("http://[::1]:49374", "http://[::1]:49374"),
+            ("http://192.168.1.5:49374", "http://192.168.1.5:49374"),
+            ("not-a-url", "not-a-url"),
+        ] {
+            assert_eq!(local_url(input), expected, "{input}");
+        }
     }
 }
