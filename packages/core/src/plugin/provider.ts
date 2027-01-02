@@ -24,6 +24,7 @@ import { LiteLLMPlugin } from "./provider/litellm.js"
 import { LMStudioPlugin } from "./provider/lmstudio.js"
 import { ModalPlugin } from "./provider/modal.js"
 import { NeonPlugin } from "./provider/neon.js"
+import { NexRouterPlugin } from "./provider/nexrouter.js"
 import { OllamaPlugin } from "./provider/ollama.js"
 import { PersistentPlugin } from "./persistent.js"
 import { OpenAIPlugin } from "./provider/openai.js"
@@ -59,6 +60,7 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   LMStudioPlugin,
   ModalPlugin,
   NeonPlugin,
+  NexRouterPlugin,
   NvidiaPlugin,
   OllamaPlugin,
   OpencodePlugin,

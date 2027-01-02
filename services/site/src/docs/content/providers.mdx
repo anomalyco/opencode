@@ -752,6 +752,34 @@ Discovery authenticates like chat requests. For a route behind Kong's OpenID Con
 send its token. A token in `headers` works too, for example `"Authorization": "Bearer {env:KONG_TOKEN}"`. For Kong
 Konnect's AI Gateway with company sign-in, see [AI gateways](/enterprise#kong-ai-gateway).
 
+## NexRouter
+
+[NexRouter](https://nexrouter.ai) routes requests to models from several makers through one OpenAI-compatible API.
+Run `/connect`, select NexRouter, and enter an API key from the
+[NexRouter console](https://nexrouter.ai/dashboard/keys). You can also provide `NEXROUTER_API_KEY` to the OpenCode
+server.
+
+OpenCode lists the models your key can use from `GET /v1/models` and refreshes the list every 10 minutes. Models that
+models.dev knows get its limits, tool and image support and reasoning efforts. Configured values win.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "nexrouter": {
+      "settings": { "baseURL": "https://api.nexrouter.ai/v1" },
+      "models": {
+        "coder": { "modelID": "your-model-id" },
+      },
+    },
+  },
+}
+```
+
+The address defaults to NexRouter's overseas API host and can be set with `NEXROUTER_BASE_URL` or `settings.baseURL`.
+Both spellings work, with or without `/v1`. Discovery authenticates like chat requests, so a key set in `headers`
+works too, and a provider `identity` sends its token instead of a saved key.
+
 ## Ollama
 
 Start Ollama and pull a model. OpenCode probes `http://127.0.0.1:11434`, discovers completion models, and adds them to
