@@ -1917,6 +1917,37 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  for (const { scalars, expected } of [
+    { scalars: ["Think ", "hard."], expected: "Think hard." },
+    { scalars: ["Think ", "hard. Then", " act."], expected: "Think hard. Then act." },
+    { scalars: ["Think ", "hard.", " Then act."], expected: "Think hard. Then act." },
+    { scalars: ["Think ", "twice."], expected: "Think hard.Think twice." },
+  ])
+    it.effect(`does not duplicate detail text that later scalar reasoning repeats: ${scalars.join("|")}`, () =>
+      Effect.gen(function* () {
+        const details = [
+          { type: "reasoning.summary", summary: "Think hard.", format: "openai-responses-v1", index: 0 },
+          { type: "reasoning.encrypted", data: "opaque", format: "openai-responses-v1", index: 0 },
+        ]
+        const response = yield* generateResponse(request).pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { choices: [{ delta: { reasoning_details: details } }] },
+                ...scalars.map((text) => ({ choices: [{ delta: { reasoning_content: text } }] })),
+                { choices: [{ delta: { content: "Done" }, finish_reason: "stop" }] },
+              ),
+            ),
+          ),
+        )
+
+        expect(response.reasoning).toBe(expected)
+        expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
+          openai: { reasoningField: "reasoning_content", reasoningDetails: details },
+        })
+      }),
+    )
+
   it.effect("uses reasoning details as display fallback without inventing a scalar replay field", () =>
     Effect.gen(function* () {
       const details = [

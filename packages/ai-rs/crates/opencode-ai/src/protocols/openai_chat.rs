@@ -2103,6 +2103,10 @@ pub struct ParserState {
     configured_reasoning_field: Option<String>,
     observed_reasoning_field: Option<String>,
     reasoning_text: ReasoningTextState,
+    /// Displayed `reasoning_details` text that scalar reasoning has not repeated yet.
+    unrepeated_detail_text: String,
+    /// Scalar reasoning withheld so far because it repeats displayed detail text.
+    repeated_reasoning: String,
     reasoning_details: Option<Vec<Value>>,
     reasoning_opaque: Option<String>,
     require_finish_reason: bool,
@@ -2129,6 +2133,8 @@ impl ParserState {
             configured_reasoning_field: request.model.compatibility().reasoning_field.clone(),
             observed_reasoning_field: None,
             reasoning_text: ReasoningTextState::Unseen,
+            unrepeated_detail_text: String::new(),
+            repeated_reasoning: String::new(),
             reasoning_details: None,
             reasoning_opaque: None,
             require_finish_reason: request
@@ -2344,12 +2350,29 @@ impl ParserState {
             // Prefer scalar reasoning and only fall back to `reasoning_details` before any
             // scalar reasoning has streamed, so trailing signed `reasoning.text` blocks and
             // Kimi `summary` entries do not duplicate it.
-            let reasoning_text = scalar.map(Cow::into_owned).or_else(|| {
-                (self.reasoning_text == ReasoningTextState::Unseen)
-                    .then_some(detail_delta.as_deref()?)
-                    .filter(|d| !d.is_empty())
-                    .and_then(detail_text)
-            });
+            // The reverse order: withhold scalar reasoning while it repeats detail text already
+            // displayed, and release what was withheld once it differs.
+            let reasoning_text = if let Some(text) = scalar {
+                if self.unrepeated_detail_text.starts_with(text.as_ref()) {
+                    self.unrepeated_detail_text.drain(..text.len());
+                    self.repeated_reasoning.push_str(&text);
+                    None
+                } else {
+                    let shown = std::mem::take(&mut self.unrepeated_detail_text);
+                    let withheld = std::mem::take(&mut self.repeated_reasoning);
+                    Some(match text.strip_prefix(shown.as_str()) {
+                        Some(rest) => rest.to_owned(),
+                        None => withheld + &text,
+                    })
+                }
+            } else if self.reasoning_text == ReasoningTextState::Unseen {
+                let text = detail_delta.as_deref().and_then(detail_text);
+                self.unrepeated_detail_text
+                    .push_str(text.as_deref().unwrap_or_default());
+                text
+            } else {
+                None
+            };
 
             let has_visible_or_tool = delta.content.as_deref().is_some_and(|s| !s.is_empty())
                 || delta.refusal.as_deref().is_some_and(|s| !s.is_empty())
@@ -3428,6 +3451,42 @@ there"));
                     "index": 0,
                 }]))
             );
+        }
+    }
+
+    #[test]
+    fn skips_scalar_reasoning_that_repeats_earlier_detail_text() {
+        // (scalar chunks after the detail "Think hard.", displayed reasoning)
+        let cases: [(&[&str], &str); 4] = [
+            (&["Think ", "hard."], "Think hard."),
+            (&["Think ", "hard. Then", " act."], "Think hard. Then act."),
+            (&["Think ", "hard.", " Then act."], "Think hard. Then act."),
+            (&["Think ", "twice."], "Think hard.Think twice."),
+        ];
+        for (scalars, expected) in cases {
+            let mut state = test_state();
+            let mut out = VecDeque::new();
+            let details = json!({"choices": [{"delta": {"reasoning_details": [
+                {"type": "reasoning.summary", "summary": "Think hard.", "format": "openai-responses-v1", "index": 0},
+            ]}}]});
+            state.step_str_into(&details.to_string(), &mut out).unwrap();
+            for text in scalars {
+                let chunk = json!({"choices": [{"delta": {"reasoning_content": text}}]});
+                state.step_str_into(&chunk.to_string(), &mut out).unwrap();
+            }
+            let done =
+                json!({"choices": [{"delta": {"content": "Done"}, "finish_reason": "stop"}]});
+            state.step_str_into(&done.to_string(), &mut out).unwrap();
+            out.extend(state.finalize().unwrap());
+
+            let reasoning: String = out
+                .iter()
+                .filter_map(|ev| match ev {
+                    StreamEvent::ReasoningDelta(d) => Some(d.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(reasoning, expected);
         }
     }
 
