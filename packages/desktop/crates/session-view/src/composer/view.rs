@@ -24,9 +24,6 @@ fn prompt_enter_key_hint() -> rune::EnterKeyHint {
     if submits { rune::EnterKeyHint::Send } else { rune::EnterKeyHint::Enter }
 }
 
-/// The room a scroll bar takes from layout where a scroll box reserves it (`scrollbar.css`).
-const SCROLLBAR: f32 = 8.0;
-
 /// Single-line prompt editor height (`16 pt` top + `8 pt` bottom padding around one line).
 fn editor_min_h(prompt_font: TextStyle) -> f32 {
     prompt_font.line_px() + 16.0 + 8.0
@@ -211,11 +208,10 @@ fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
         }
     }
     prompt
-        // `ps-4 pt-4 pb-2`, and 12 less the gutter at the end
-        // (`editor.tsx:314`, `editor.css:29-34`), on the editor itself,
-        // so they follow its own direction and cover the full hit box.
-        .pl(16.0)
-        .pr(12.0 - SCROLLBAR)
+        // Symmetric 16 pt horizontal padding on the editor itself so per-paragraph
+        // bidi lines (`dir_by_paragraph`) keep the same inset on both sides while
+        // still leaving the 8 pt scrollbar track clear and covering the full hit box.
+        .px(16.0)
         .pt(16.0)
         .pb(8.0)
         .color(p.text)
@@ -270,7 +266,6 @@ fn prompt_pad_frame(
     col()
         .key("editor-pad")
         .w_full()
-        .pr(SCROLLBAR)
         .child(clip.child(prompt))
         .children(ghost_overlay)
 }
