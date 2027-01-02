@@ -3,6 +3,7 @@ import path from "node:path"
 import { readFile, stat, writeFile } from "node:fs/promises"
 import { Effect, Option } from "effect"
 import { applyEdits, modify } from "jsonc-parser"
+import { Flock } from "@opencode/util/flock"
 import { Global } from "@opencode/util/global"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
@@ -32,7 +33,7 @@ export default Runtime.handler(
 
     const global = yield* Global.Service
     const configPath = yield* Effect.promise(() => resolveConfigPath(input.global ? global.config : process.cwd()))
-    yield* Effect.promise(() => write(configPath, input.name, server))
+    yield* Effect.promise((signal) => write(configPath, input.name, server, signal))
     process.stdout.write(`MCP server "${input.name}" added to ${configPath}` + EOL)
   }),
 )
@@ -56,7 +57,9 @@ export async function resolveConfigPath(directory: string) {
   return candidates[0]
 }
 
-async function write(configPath: string, name: string, server: unknown) {
+async function write(configPath: string, name: string, server: unknown, signal?: AbortSignal) {
+  await using _ = await Flock.acquire(configPath, { signal })
+  signal?.throwIfAborted()
   const text = await readFile(configPath, "utf8").catch((error) => {
     if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return "{}"
     throw error
