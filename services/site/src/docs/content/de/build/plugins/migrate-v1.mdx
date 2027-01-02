@@ -335,7 +335,7 @@ export default Plugin.define({
 
     void (async () => {
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
-        if (event.type === "session.idle") console.log("Session completed")
+        if (event.type === "session.execution.succeeded") console.log("Execution succeeded", event.data.sessionID)
       }
     })()
 
