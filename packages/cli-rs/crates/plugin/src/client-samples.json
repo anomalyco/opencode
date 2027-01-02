@@ -166,6 +166,7 @@
 "experimental.device.remove":{"id":"s0"},
 "experimental.device.self.key":{"key":"s0","name":"s0","platform":"s0"},
 "experimental.pair.create":{"name":"s0","workerOnly":true},
+"experimental.pair.join":{"code":"s0","key":"s0","sig":"s0","name":"s0","platform":"s0"},
 "experimental.pair.cancel":{"id":"s0"},
 "experimental.pair.status":{"id":"s0"},
 "experimental.device.file.ticket":{"path":"s0"},

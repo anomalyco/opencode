@@ -96,6 +96,33 @@ export const PairResult = Schema.Struct({
 export type PairResult = typeof PairResult.Type
 
 const PublicKeyHex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))
+const SignatureHex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{128}$/))
+
+/** Request body for `POST /api/experimental/pair/join`: enroll a worker directly using a pairing code. */
+export const PairJoinPayload = Schema.Struct({
+  /** Single-use 22-character pairing token. */
+  code: Schema.String,
+  /** Worker's 32-byte Ed25519 public key encoded as 64-character lowercase hex. */
+  key: PublicKeyHex,
+  /** Ed25519 signature (128-character lowercase hex) by `key` over `"opencode-link-direct.v1.pair-join\0" || code`. */
+  sig: SignatureHex,
+  /** Optional proposed worker name (ignored when the pairing invitation has a pre-assigned worker name). */
+  name: optional(Schema.String),
+  /** Optional platform string (for example `darwin/arm64` or `linux/x64`). */
+  platform: optional(Schema.String),
+}).annotate({ identifier: "Device.PairJoinPayload" })
+export type PairJoinPayload = typeof PairJoinPayload.Type
+
+/** Response body for `POST /api/experimental/pair/join`. */
+export const PairJoinResult = Schema.Struct({
+  /** Enrolled device ID. */
+  id: Schema.String,
+  /** Assigned worker machine name. */
+  name: Schema.String,
+  /** Server's 32-byte Ed25519 public key encoded as 64-character lowercase hex. */
+  serverPub: PublicKeyHex,
+}).annotate({ identifier: "Device.PairJoinResult" })
+export type PairJoinResult = typeof PairJoinResult.Type
 
 /** Request body for `PUT /api/experimental/device/self/key`. */
 export const RegisterSelfKeyPayload = Schema.Struct({

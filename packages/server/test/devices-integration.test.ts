@@ -436,13 +436,15 @@ describe("Devices Phase 1 real Effect server integration", () => {
         expect(normalRes.status).toBe(200)
         const normal = ((yield* Effect.promise(() => normalRes.json())) as { data: { id: string; code: string; expires: number } }).data
 
-        // Worker-only pairing requires P2P to be available and able to publish to a relay.
-        const unavailRes = yield* srv.req("/api/experimental/pair", {
+        // Without P2P attached, worker-only pairing still succeeds for direct `--server` joins.
+        const directOnlyRes = yield* srv.req("/api/experimental/pair", {
           method: "POST",
           headers: { authorization: PASSWORD_AUTH, "content-type": "application/json" },
           body: JSON.stringify({ name: "gpu-box", workerOnly: true }),
         })
-        expect(unavailRes.status).toBe(503)
+        expect(directOnlyRes.status).toBe(200)
+        const directOnly = (yield* Effect.promise(() => directOnlyRes.json())) as { data: { id: string } }
+        yield* srv.pairing.cancel(directOnly.data.id, "cancelled")
 
         let failPublish = false
         let nextSlot = 1
@@ -1621,7 +1623,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
             body: JSON.stringify({ workerOnly: true }),
           })
         ).status,
-      ).toBe(503)
+      ).toBe(200)
     }),
   )
 

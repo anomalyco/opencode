@@ -2116,6 +2116,23 @@ pub fn experimental_pair_create(input: &ExperimentalPairCreateInput) -> Call<Exp
     call
 }
 
+/// `POST /api/experimental/pair/join` (`pair.join`)
+pub fn experimental_pair_join(input: &ExperimentalPairJoinInput) -> Call<ExperimentalPairJoinOutput> {
+    let mut call =
+        Call::new("POST", "/api/experimental/pair/join".to_owned(), Reply::Data, 200, &[400, 401, 403, 409, 503]);
+    call.object();
+    call.field("code", &input.code);
+    call.field("key", &input.key);
+    call.field("sig", &input.sig);
+    if let Some(value) = &input.name {
+        call.field("name", value);
+    }
+    if let Some(value) = &input.platform {
+        call.field("platform", value);
+    }
+    call
+}
+
 /// `DELETE /api/experimental/pair/:id` (`pair.cancel`)
 pub fn experimental_pair_cancel(input: &ExperimentalPairCancelInput) -> Call<()> {
     let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 403, 404]);
@@ -3727,6 +3744,16 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(experimental_pair_create(&ExperimentalPairCreateInput {
                 name: field(input, "name")?,
                 worker_only: field(input, "workerOnly")?,
+            })
+            .cast())
+        })()),
+        "experimental.pair.join" => Some((|| {
+            Ok(experimental_pair_join(&ExperimentalPairJoinInput {
+                code: field(input, "code")?,
+                key: field(input, "key")?,
+                sig: field(input, "sig")?,
+                name: field(input, "name")?,
+                platform: field(input, "platform")?,
             })
             .cast())
         })()),

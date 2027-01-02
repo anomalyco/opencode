@@ -1069,23 +1069,20 @@ export const makeDevice = Effect.gen(function* () {
 
       const workerOnly = payload.workerOnly ?? payload.name !== undefined
       if (workerOnly) {
-        if (!p2p.isAvailable() || p2p.relays().length === 0) {
-          return yield* new ServiceUnavailableError({
-            message: "P2P pairing is unavailable on this server.",
-            service: "p2p",
-          })
-        }
         const issued = yield* pairing.issueToken({
           ...(payload.name !== undefined ? { workerName: payload.name } : {}),
           workerOnly: true,
         })
-        const published = yield* p2p.registerPairing({ id: issued.id, code: issued.code, workerOnly: true })
-        if (!published) {
-          yield* pairing.cancel(issued.id, "cancelled")
-          return yield* new ServiceUnavailableError({
-            message: "Could not publish pairing invitation to the P2P relay.",
-            service: "p2p",
-          })
+        // Without P2P or relays, keep the invitation for direct `opencode-link join --server <url> <code>`.
+        if (p2p.isAvailable() && p2p.relays().length > 0) {
+          const published = yield* p2p.registerPairing({ id: issued.id, code: issued.code, workerOnly: true })
+          if (!published) {
+            yield* pairing.cancel(issued.id, "cancelled")
+            return yield* new ServiceUnavailableError({
+              message: "Could not publish pairing invitation to the P2P relay.",
+              service: "p2p",
+            })
+          }
         }
         return { data: { id: issued.id, code: issued.code, expires: issued.expires } }
       }

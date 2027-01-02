@@ -8,6 +8,7 @@ pub enum CliCmd {
         install: bool,
         name: Option<str>,
         relay: str,
+        server: Option<str>,
     },
     Pubkey {
         json: bool,
@@ -23,6 +24,7 @@ pub enum CliCmd {
     RemoveServer {
         pub_hex: Option<str>,
         name: Option<str>,
+        server: Option<str>,
         reload: bool,
         json: bool,
     },
@@ -63,6 +65,8 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
     let pub_hex: Option<str> = .None
     let device_id: Option<str> = .None
     let relay = DEFAULT_RELAY_URL
+    let relay_set = false
+    let server: Option<str> = .None
     let stun = DEFAULT_STUN_ADDR
     let pos = Vec.new<str>()
 
@@ -108,6 +112,13 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
         if a == "--relay" {
             if i + 1u64 >= args.len { fail CliError.BadArgs { message: "--relay requires a URL" } }
             relay = args[i + 1u64].clone()
+            relay_set = true
+            i += 2u64
+            continue
+        }
+        if a == "--server" {
+            if i + 1u64 >= args.len { fail CliError.BadArgs { message: "--server requires a URL" } }
+            server = .Some(normalize_server_url(args[i + 1u64])?)
             i += 2u64
             continue
         }
@@ -182,20 +193,24 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
         }
     }
     if sub == "remove-server" {
-        if pub_hex is .None && name is .None {
-            fail CliError.BadArgs { message: "remove-server requires --pub <64-hex> or --name <name>" }
+        if pub_hex is .None && name is .None && server is .None {
+            fail CliError.BadArgs { message: "remove-server requires --pub <64-hex>, --name <name>, or --server <url>" }
         }
         return ParsedCli {
             state,
             cmd: CliCmd.RemoveServer {
                 pub_hex,
                 name,
+                server,
                 reload,
                 json,
             },
         }
     }
     if sub == "join" {
+        if server is .Some(_) && relay_set {
+            fail CliError.BadArgs { message: "--server cannot be combined with --relay" }
+        }
         let input: Option<str> = if pos.len() == 1u64 {
             .None
         } else if pos.len() == 2u64 {
@@ -203,7 +218,7 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
         } else {
             fail CliError.BadArgs { message: "join accepts at most one pairing code" }
         }
-        return ParsedCli { state, cmd: CliCmd.Join { input, install, name, relay } }
+        return ParsedCli { state, cmd: CliCmd.Join { input, install, name, relay, server } }
     }
     if looks_like_token(sub) {
         fail CliError.BadArgs { message: "unknown subcommand (redacted; did you mean `opencode-link join <code>`?)" }
@@ -241,5 +256,5 @@ priv fn looks_like_token(s: str) -> bool {
 }
 
 pub fn help_text() -> str {
-    "opencode-link ${worker_proto.WORKER_VERSION} (pure Blood + blood-p2p)\n\nUsage:\n  opencode-link [--state <dir>] <command>\n\nCommands:\n  join [<code>] [--install|--no-install] [--name <name>] [--relay <url>]\n  pubkey      Print public identity key (--json; never prints secret key)\n  add-server  Add or update a server (--pub <64-hex> --relay <url> --name <name> [--device-id <id>] [--reload|--no-reload])\n  remove-server Remove a server (--pub <64-hex> | --name <name>) [--reload|--no-reload]\n  run|serve   Run daemon in foreground [--no-udp] [--stun <host:port>]\n  start       Start daemon in background [--no-udp] [--stun <host:port>]\n  stop        Stop running background daemon\n  status      Show pairing and service status\n  install     Install login background service\n  uninstall   Remove login background service\n  version     Print version (--json)\n"
+    "opencode-link ${worker_proto.WORKER_VERSION} (pure Blood + blood-p2p)\n\nUsage:\n  opencode-link [--state <dir>] <command>\n\nCommands:\n  join [<code>] [--install|--no-install] [--name <name>] [--relay <url> | --server <url>]\n  pubkey      Print public identity key (--json; never prints secret key)\n  add-server  Add or update a server (--pub <64-hex> --relay <url> --name <name> [--device-id <id>] [--reload|--no-reload])\n  remove-server Remove a server (--pub <64-hex> | --name <name> | --server <url>) [--reload|--no-reload]\n  run|serve   Run daemon in foreground [--no-udp] [--stun <host:port>]\n  start       Start daemon in background [--no-udp] [--stun <host:port>]\n  stop        Stop running background daemon\n  status      Show pairing and service status\n  install     Install login background service\n  uninstall   Remove login background service\n  version     Print version (--json)\n"
 }

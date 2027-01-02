@@ -9,7 +9,7 @@ import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel
 import { P2p } from "@opencode/core/machine/p2p"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionSearchBuild } from "@opencode/core/session/search-build"
-import { hasDeviceFileTicketURL } from "@opencode/protocol/groups/device"
+import { hasDeviceDirectUpgrade, hasDeviceFileTicketURL, isPairJoinURL } from "@opencode/protocol/groups/device"
 import { hasBrowserTunnelUpgrade } from "@opencode/protocol/groups/experimental/browser-tunnel"
 import { hasMcpClientTicketURL } from "@opencode/protocol/groups/mcp"
 import { hasPersistentPtyConnectTicketURL } from "@opencode/protocol/groups/persistent-pty"
@@ -408,8 +408,11 @@ function dispatch(
     const devicesOn = Option.getOrUndefined(yield* Ref.get(devicesEnabledRef))
     const ready = state.type === "ready" && Option.isSome(app) && devices !== undefined
 
+    const directPairJoin = url !== undefined && request.method === "POST" && isPairJoinURL(url)
+    const directWorkerUpgrade = hasDeviceDirectUpgrade(request)
     if (!ready) {
       if (url !== undefined && isPairingConnectURL(url)) return unavailable(state)
+      if (directPairJoin || directWorkerUpgrade) return unavailable(state)
       if (p2pPrincipalFromRequest(request) !== undefined) return unavailable(state)
       const cred = yield* classifyBasicCredential(request, auth)
       if (cred === "password") {
@@ -435,6 +438,8 @@ function dispatch(
       !(url !== undefined && isPairingConnectURL(url)) &&
       !ticket &&
       !hasBrowserTunnelUpgrade(request) &&
+      !directPairJoin &&
+      !directWorkerUpgrade &&
       !(yield* authorizedRequest(request, auth, devices, devicesOn))
     )
       return unauthorizedResponse(request)
