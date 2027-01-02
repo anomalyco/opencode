@@ -60,9 +60,8 @@ const start = Effect.fnUntraced(function* (devicesFlag: boolean) {
     machines,
     invite: (name: string) =>
       Effect.gen(function* () {
-        const id = yield* machines.add(name)
         const worker = Identity.fromSeed(randomBytes(32))
-        yield* devices.enrollP2pDevice({ role: "worker", key: worker.publicKey, fixedWorkerName: id })
+        yield* devices.enrollP2pDevice({ role: "worker", key: worker.publicKey, fixedWorkerName: name })
         return { home: yield* identity.publicKey(), identity: worker }
       }),
     api: OpenCode.make({ baseUrl: base, headers: { authorization } }),
@@ -166,7 +165,7 @@ it.live("a file ticket reads its one path without credentials and authenticates 
   Effect.gen(function* () {
     const server = yield* start(true)
     const invite = yield* server.invite("gpu")
-    yield* server.machines.add("laptop")
+    yield* server.invite("laptop")
     const { linked } = yield* connectWorker(server.machines, invite.identity)
     linked.send({
       type: "hello",

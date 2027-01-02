@@ -1,7 +1,7 @@
 export * as DeviceStreamTracker from "./stream-tracker"
 
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { Context, Effect, Fiber, Layer, Scope } from "effect"
+import { Context, Effect, Layer, Scope } from "effect"
 import { PASSWORD_PRINCIPAL_ID } from "./auth"
 
 export { PASSWORD_PRINCIPAL_ID }
@@ -26,43 +26,6 @@ export interface TrackedHandle {
   readonly close: () => void
 }
 
-/** Wraps a Node Duplex / net.Socket / stream handle for immediate destruction on revocation or shutdown. */
-export function fromStream(stream: { readonly destroy: () => unknown }): TrackedHandle {
-  return {
-    close: () => {
-      stream.destroy()
-    },
-  }
-}
-
-/** Wraps an upgraded WebSocket handle (preferring immediate `terminate()` when available). */
-export function fromWebSocket(
-  socket: {
-    readonly terminate?: () => unknown
-    readonly close?: (code?: number, reason?: string) => unknown
-  },
-  code = 1008,
-  reason = "revoked",
-): TrackedHandle {
-  return {
-    close: () => {
-      if (socket.terminate) {
-        socket.terminate()
-        return
-      }
-      socket.close?.(code, reason)
-    },
-  }
-}
-
-/** Wraps a running Effect Fiber (e.g. SSE stream, MCP/PTY loop) so revocation interrupts it immediately. */
-export function fromFiber(fiber: Fiber.Fiber<unknown, unknown>): TrackedHandle {
-  return {
-    close: () => {
-      Effect.runFork(Fiber.interrupt(fiber))
-    },
-  }
-}
 
 export interface Interface {
   /** Registers a live stream/socket/fiber handle for `principalId` and returns an idempotent unregister callback. */

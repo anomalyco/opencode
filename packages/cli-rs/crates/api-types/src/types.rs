@@ -12687,11 +12687,6 @@ DeviceCapability {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct DeviceStatusUnpaired {
-    pub r#type: tag::Unpaired,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct DeviceStatusOffline {
     pub r#type: tag::Offline,
 }
@@ -12827,7 +12822,6 @@ pub struct DeviceStatusIncompatible {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum DeviceStatus {
-    Unpaired(DeviceStatusUnpaired),
     Offline(DeviceStatusOffline),
     Online(DeviceStatusOnline),
     Incompatible(DeviceStatusIncompatible),
@@ -12844,7 +12838,6 @@ impl<'de> Deserialize<'de> for DeviceStatus {
 impl DeviceStatus {
     pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
         match raw.field("type").as_str() {
-            Some("unpaired") => raw.variant().map(Self::Unpaired),
             Some("offline") => raw.variant().map(Self::Offline),
             Some("online") => raw.variant().map(Self::Online),
             Some("incompatible") => raw.variant().map(Self::Incompatible),
@@ -12857,7 +12850,6 @@ impl DeviceStatus {
     /// The `type` tag, also of an unknown member.
     pub fn tag(&self) -> &str {
         match self {
-            Self::Unpaired(value) => value.r#type.as_str(),
             Self::Offline(value) => value.r#type.as_str(),
             Self::Online(value) => value.r#type.as_str(),
             Self::Incompatible(value) => value.r#type.as_str(),
@@ -16155,8 +16147,8 @@ pub mod tag {
         Snapshot = "snapshot", Streaming = "streaming", String = "string", Subagent = "subagent", Summary = "summary",
         Synthetic = "synthetic", System = "system", Text = "text", Through = "through", Tool = "tool",
         TuiCommandExecute = "tui.command.execute", TuiPromptAppend = "tui.prompt.append",
-        TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show", Unpaired = "unpaired", Uri = "uri",
-        User = "user", VcsBranchUpdated = "vcs.branch.updated", Video = "video", Webrtc = "webrtc",
+        TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show", Uri = "uri", User = "user",
+        VcsBranchUpdated = "vcs.branch.updated", Video = "video", Webrtc = "webrtc",
         WebsearchUpdated = "websearch.updated", Websocket = "websocket", WorktreeResolved = "worktree.resolved",
         WorktreeUpdated = "worktree.updated",
     }

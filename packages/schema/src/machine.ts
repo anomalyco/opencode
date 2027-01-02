@@ -24,19 +24,6 @@ export const Version = Schema.String.check(
 ).annotate({ identifier: "Machine.Version" })
 export type Version = typeof Version.Type
 
-/** How an update waits for work in progress: `drain` lets it finish and refuses new work; `force` stops it. */
-export const UpdateMode = Schema.Literals(["drain", "force"]).annotate({ identifier: "Machine.UpdateMode" })
-export type UpdateMode = typeof UpdateMode.Type
-
-/**
- * Where an update is: fetching and verifying the new version, staged and waiting for work in progress, exiting so the
- * supervisor starts the new version, or already on that version.
- */
-export const UpdateState = Schema.Literals(["downloading", "draining", "restarting", "up-to-date"]).annotate({
-  identifier: "Machine.UpdateState",
-})
-export type UpdateState = typeof UpdateState.Type
-
 /** Why the server refused a worker that proved its key: it cannot serve the worker's first message. */
 export const Refusal = Schema.Union([
   /** The worker speaks a different protocol version than this server. Update whichever is older. */
@@ -47,23 +34,19 @@ export const Refusal = Schema.Union([
 export type Refusal = typeof Refusal.Type
 
 /** How an online machine's worker is connected to this server. */
-export const Transport = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("blood-p2p"),
-    /** The path blood-p2p selected, once it has one. */
-    route: Schema.optionalKey(
-      Schema.Struct({
-        path: Schema.Literals(["direct", "relayed"]),
-        rtt: Schema.Number.annotate({ description: "Round-trip time in milliseconds" }),
-      }),
-    ),
-  }),
-]).annotate({ identifier: "Machine.Transport" })
+export const Transport = Schema.Struct({
+  type: Schema.Literal("p2p"),
+  /** The path selected, once it has one. */
+  route: Schema.optionalKey(
+    Schema.Struct({
+      path: Schema.Literals(["direct", "relayed"]),
+      rtt: Schema.Number.annotate({ description: "Round-trip time in milliseconds" }),
+    }),
+  ),
+}).annotate({ identifier: "Machine.Transport" })
 export type Transport = typeof Transport.Type
 
 export const Status = Schema.Union([
-  /** Added, and no worker has joined it yet. */
-  Schema.Struct({ type: Schema.Literal("unpaired") }),
   /** Joined, and no worker is connected. */
   Schema.Struct({ type: Schema.Literal("offline") }),
   Schema.Struct({

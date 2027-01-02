@@ -5,7 +5,7 @@ test "machine-v3 golden fixture (to_worker + from_worker)" {
         let raw = std.sys.Fs.read_text("../core/test/fixture/machine-v3.json")?
         let doc = std.json.decode<std.json.Value>(raw)?
         let .Some(to_w) = doc.get_view("to_worker") else { assert false; return () }
-        assert to_w.len() == 13u64
+        assert to_w.len() == 5u64
         for i: u64 in 0u64..to_w.len() {
             let .Some(item) = to_w.at_view(i) else { continue }
             let s = std.json.encode(item)
@@ -20,21 +20,12 @@ test "machine-v3 golden fixture (to_worker + from_worker)" {
                 shell: .None,
                 instance: "i1",
                 processes: [],
-                links: ["l1"],
                 version: .None,
                 capabilities: [],
             }
         })
         let h_str = std.text.from_utf8(h_bytes)?
-        assert h_str == "{\"type\":\"hello\",\"protocol\":5,\"os\":\"linux\",\"arch\":\"x64\",\"home\":\"/home/worker\",\"instance\":\"i1\",\"processes\":[],\"links\":[\"l1\"]}"
-
-        let u_bytes = encode_from_worker(FromWorker.UpdateFailed {
-            req: 7u64,
-            reason: "unsupported",
-            message: "remote self-update is not supported",
-        })
-        let u_str = std.text.from_utf8(u_bytes)?
-        assert u_str == "{\"type\":\"update\",\"req\":7,\"ok\":false,\"reason\":\"unsupported\",\"message\":\"remote self-update is not supported\"}"
+        assert h_str == "{\"type\":\"hello\",\"protocol\":5,\"os\":\"linux\",\"arch\":\"x64\",\"home\":\"/home/worker\",\"instance\":\"i1\",\"processes\":[]}"
     }
 }
 

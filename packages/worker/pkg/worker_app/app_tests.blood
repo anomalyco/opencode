@@ -326,7 +326,7 @@ test "address parsing, PID file round-trip, and stdio incremental frame pop" {
         assert read_pid_file(dir) == .None
     }
 }
-test "StreamDriver: control framing, update unsupported, 200 KiB bulk-write, ranged bulk-read, and backpressure" {
+test "StreamDriver: control framing, 200 KiB bulk-write, ranged bulk-read, and backpressure" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("ocw-stream-e2e-")?
         let base = td.path().clone()
@@ -339,21 +339,21 @@ test "StreamDriver: control framing, update unsupported, 200 KiB bulk-write, ran
         defer worker_engine.ProcessManager.shutdown_all(move pm)
         defer StreamDriver.close(move drv)
 
-        // 1. Control stream: split `update` request returns immediate ok:false unsupported
-        let upd_raw = std.bytes.of_str("{\"type\":\"update\",\"req\":9,\"version\":\"0.3.0\"}")
-        let upd_frame = worker_proto.encode_length_prefixed(upd_raw.view_of(), worker_proto.LINK_MAX_MESSAGE)?
-        assert drv.on_control_bytes(mut pm, upd_frame.view_of()[0..6], 16384u64) == ControlStep.Ok
+        // 1. Control stream: split `fs` stat request returns a framed reply once complete
+        let stat_raw = std.bytes.of_str("{\"type\":\"fs\",\"req\":9,\"call\":\"stat\",\"path\":${json_quote(base)}}")
+        let stat_frame = worker_proto.encode_length_prefixed(stat_raw.view_of(), worker_proto.LINK_MAX_MESSAGE)?
+        assert drv.on_control_bytes(mut pm, stat_frame.view_of()[0..6], 16384u64) == ControlStep.Ok
         assert drv.ctrl_tx.is_empty()
-        assert drv.on_control_bytes(mut pm, upd_frame.view_of()[6..upd_frame.len()], 16384u64) == ControlStep.Ok
+        assert drv.on_control_bytes(mut pm, stat_frame.view_of()[6..stat_frame.len()], 16384u64) == ControlStep.Ok
         assert drv.ctrl_tx.len() == 1u64
         let cbuf = std.bytes.Bytes.with_capacity(128u64)
         cbuf.push_bytes(drv.ctrl_tx[0].view_of())
         match worker_proto.try_pop_frame(mut cbuf, worker_proto.LINK_MAX_MESSAGE) {
             .Frame { body } => {
                 let s = std.text.from_utf8(body)?
-                assert s.contains("\"type\":\"update\"")
-                assert s.contains("\"ok\":false")
-                assert s.contains("\"reason\":\"unsupported\"")
+                assert s.contains("\"type\":\"fs\"")
+                assert s.contains("\"req\":9")
+                assert s.contains("\"ok\":true")
             }
             _ => assert false,
         }
@@ -671,7 +671,7 @@ test "StreamDriver: failed bulk-write discards trailing bytes, rejects bad contr
 
         // 3. ctrl_tx compaction and byte cap.
         for _ in 0u64..80u64 {
-            let ok = drv.queue_control(worker_proto.FromWorker.PeerClosed { link: "l1" }, 16384u64)
+            let ok = drv.queue_control(worker_proto.FromWorker.Started { id: "p1", pid: 1u32 }, 16384u64)
             assert ok
         }
         assert drv.ctrl_tx.len() == 80u64
@@ -681,7 +681,7 @@ test "StreamDriver: failed bulk-write discards trailing bytes, rejects bad contr
         assert drv.ctrl_tx.len() == 16u64
 
         drv.ctrl_tx_bytes = MAX_CTRL_TX_BYTES
-        assert !drv.queue_control(worker_proto.FromWorker.PeerClosed { link: "l2" }, 16384u64)
+        assert !drv.queue_control(worker_proto.FromWorker.Started { id: "p2", pid: 2u32 }, 16384u64)
     }
 }
 

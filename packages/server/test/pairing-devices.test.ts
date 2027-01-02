@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { createHash, createHmac } from "node:crypto"
 import { PassThrough } from "node:stream"
-import { Context, Deferred, Effect, Exit, Layer, Option, Redacted, Scope } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { ServerAuth } from "@opencode/server/auth"
 import { ServerPairing } from "@opencode/server/pairing"
@@ -451,21 +451,18 @@ describe("DeviceStreamTracker", () => {
     )
 
     // Register multiple handles for dev_a, including one that throws on close.
-    tracker.register("dev_a", DeviceStreamTracker.fromStream(duplex))
+    tracker.register("dev_a", { close: () => void duplex.destroy() })
     tracker.register("dev_a", {
       close: () => {
         throw new Error("socket already broken")
       },
     })
-    tracker.register(
-      "dev_a",
-      DeviceStreamTracker.fromWebSocket({
-        terminate: () => {
-          wsTerminated += 1
-        },
-      }),
-    )
-    tracker.register("dev_a", DeviceStreamTracker.fromFiber(fiber))
+    tracker.register("dev_a", {
+      close: () => {
+        wsTerminated += 1
+      },
+    })
+    tracker.register("dev_a", { close: () => void Effect.runFork(Fiber.interrupt(fiber)) })
 
     // Unregistered handle must NOT be closed on revoke.
     const unregisterEarly = tracker.register("dev_a", {
@@ -477,17 +474,11 @@ describe("DeviceStreamTracker", () => {
     unregisterEarly() // idempotent
 
     // Register handles for another paired device (old_1), a worker (gpu-1), and password principal.
-    tracker.register(
-      "old_1",
-      DeviceStreamTracker.fromWebSocket(
-        {
-          close: (code) => {
-            wsClosedCode = code
-          },
-        },
-        4001,
-      ),
-    )
+    tracker.register("old_1", {
+      close: () => {
+        wsClosedCode = 4001
+      },
+    })
     let workerClosed = 0
     tracker.register("gpu-1", {
       close: () => {
