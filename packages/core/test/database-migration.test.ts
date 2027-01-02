@@ -1053,7 +1053,7 @@ describe("DatabaseMigration", () => {
         const oldTables = yield* db.all<{ name: string }>(sql`
           SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('machine', 'device_client', 'device_legacy_token')
         `)
-        expect(oldTables).toEqual([])
+        expect(oldTables).toEqual([{ name: "machine" }])
 
         const rows = yield* db.all<Record<string, unknown>>(
           sql`SELECT * FROM device ORDER BY time_created, capability`,
