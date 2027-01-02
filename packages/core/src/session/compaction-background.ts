@@ -31,6 +31,8 @@ export const collect = (jobs: Pick<Job.Interface, "runningBackground">, sessionI
                 command: SubagentCompletion.truncate(SubagentCompletion.clean(recovery.command), MAX_COMMAND_CHARS),
               },
             ]
+          if (recovery.kind === "codemode")
+            return [{ kind: "codemode", sessionID: recovery.sessionID, jobID: recovery.jobID }]
           if (recovery.kind === "video") return [{ kind: "video", sessionID: recovery.sessionID, path: recovery.path }]
           return [recovery]
         })

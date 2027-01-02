@@ -135,6 +135,11 @@ describe("execute timeout and background", () => {
         },
       ])
       expect((yield* h.jobs.get(jobID))?.status).toBe("running")
+      expect((yield* h.jobs.pendingBackground).find((job) => job.id === jobID)?.recovery).toEqual({
+        kind: "codemode",
+        sessionID: Session.ID.make("ses_fg"),
+        jobID,
+      })
       yield* TestClock.adjust("600 millis")
       yield* Deferred.await(h.notified)
       expect(h.notices[0]?.metadata).toMatchObject({ jobID, state: "completed" })
@@ -281,6 +286,9 @@ describe("execute timeout and background", () => {
         },
       ])
       expect((yield* h.jobs.get(jobID))?.status).toBe("running")
+      expect((yield* h.jobs.pendingBackground).find((job) => job.id === jobID)?.recovery).toMatchObject({
+        background: true,
+      })
       // A quietly cancelled script sends no notice and leaves no outbox row.
       const cancelled = yield* h.run(context("ses_bg_timeout"), script(60_000), { background: true })
       yield* h.jobs.cancel(String(cancelled.metadata?.jobID), { quiet: true })

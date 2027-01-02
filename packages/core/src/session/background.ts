@@ -52,7 +52,8 @@ export const outstanding = Effect.fnUntraced(function* (
       descends(store, parents, recovery.kind === "subagent" ? recovery.parentSessionID : recovery.sessionID, sessionID),
   )
   const items: OutstandingItem[] = owned.map((recovery) => {
-    if (recovery.kind === "codemode") return recovery
+    if (recovery.kind === "codemode")
+      return { kind: "codemode" as const, sessionID: recovery.sessionID, jobID: recovery.jobID }
     if (recovery.kind === "shell")
       return {
         kind: "shell" as const,

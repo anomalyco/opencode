@@ -798,7 +798,16 @@ export const layer = (options?: Options) =>
         if (!shell) return
         const running = (yield* shell.list()).flatMap((info) =>
           Schema.is(Schema.String)(info.metadata.callID) && info.metadata.sessionID === input.sessionID
-            ? [{ id: info.id, callID: info.metadata.callID, persistent: ShellPersistent.isMarked(info.metadata) }]
+            ? [
+                {
+                  id: info.id,
+                  callID: info.metadata.callID,
+                  persistent: ShellPersistent.isMarked(info.metadata),
+                  codeModeJobID: Schema.is(Schema.String)(info.metadata.codeModeJobID)
+                    ? info.metadata.codeModeJobID
+                    : undefined,
+                },
+              ]
             : [],
         )
         if (running.length === 0) return
@@ -830,6 +839,18 @@ export const layer = (options?: Options) =>
             const status = calls.get(item.callID)
             // A persistent shell outlives its starting call; only a dead worker's cleanup stops it.
             if (input.dead !== true && item.persistent) return Effect.void
+            // A top-level shell call routed into a Code Mode job has no execute snapshot to resume; stop it once
+            // neither that job nor a reattached shell job is running in this process.
+            if (item.codeModeJobID !== undefined) {
+              if (input.dead) return stopAndReleaseShell(shell, item.id)
+              return Effect.all([jobs.get(item.codeModeJobID), jobs.get(item.id)]).pipe(
+                Effect.flatMap(([owner, own]) =>
+                  owner?.status === "running" || own?.status === "running"
+                    ? Effect.void
+                    : stopAndReleaseShell(shell, item.id),
+                ),
+              )
+            }
             // A script job that may resume still waits on the command, so its call's shells stay retained.
             if (input.dead !== true && input.protected?.has(item.callID) === true) return Effect.void
             // A plain shell call records its own ID here, and no execute part has that ID, so a direct call is

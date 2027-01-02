@@ -9,3 +9,11 @@ import { Context } from "effect"
 export const RunID = Context.Reference<string | undefined>("@opencode/CodeModeJob/RunID", {
   defaultValue: () => undefined,
 })
+
+/**
+ * Whether the enclosing Code Mode job was explicitly started with `background: true` (not moved there later).
+ * Only the job provides it; every new job overwrites it so nested foreground work stays bounded.
+ */
+export const Background = Context.Reference<boolean>("@opencode/CodeModeJob/Background", {
+  defaultValue: () => false,
+})

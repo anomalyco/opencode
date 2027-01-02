@@ -1227,7 +1227,7 @@ describe("ShellTool", () => {
           expect(pinned[0]!.text).toContain("A command still running after its timeout is stopped and the call throws.")
           expect(pinned[0]!.text).toContain("timeout?:")
           expect(pinned[0]!.text).toContain(
-            "Stops the command and throws after this many milliseconds (default 600000, 0 for no timeout).",
+            "Stops the command and throws after this many milliseconds, even if the script later moves to the background (default 600000, or 0 when execute starts with background: true; 0 for no timeout). Pass a larger timeout or 0 for long builds or tests.",
           )
           expect(pinned[0]!.text).not.toContain("background?:")
           expect(pinned[0]!.text).not.toContain("after their timeout move to the background")
@@ -1733,6 +1733,34 @@ describe("ShellTool", () => {
             metadata: { source: "codemode", jobID, state: "completed" },
           })
           expect(timeouts).toEqual([0, 600_000, 9_000_000])
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("defaults shell timeout to 0 when execute starts in the background", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const timeouts: number[] = []
+          const hooks = yield* PluginHooks.Service
+          yield* hooks.register("shell", "create.before", (event) =>
+            Effect.sync(() => void timeouts.push(event.timeout)),
+          )
+          const bus = yield* Bus.Service
+          const notice = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+            Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
+            Stream.runHead,
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          const cmd = JSON.stringify(helloCommand)
+          yield* runScript(registry, "call-bg-shell-timeout", {
+            code: `await tools.shell({ command: ${cmd} }); return await tools.shell({ command: ${cmd}, timeout: 5000 })`,
+            background: true,
+          })
+          yield* Fiber.join(notice)
+          expect(timeouts).toEqual([0, 5_000])
         }),
       )
     }),
