@@ -198,12 +198,12 @@ function register(ctx: Context, id: string, gateway: Gateway) {
       const folded = yield* providerConfig.read(entries)
       // Only the literal built-in provider ignores an explicit discovery source.
       const discovery = id === builtin ? undefined : folded.discovery
-      const tls = discovery && Provider.tls(folded.settings ?? {})
+      const tls = Provider.tls(folded.settings ?? {})
       return {
         ...folded,
         discovery,
         tls,
-        catalogKey: discovery && fingerprint(JSON.stringify([discovery, folded.settings?.baseURL, tls])),
+        catalogKey: discovery && fingerprint(JSON.stringify([discovery, folded.settings?.baseURL])),
         // The models config names, and the ones they point at.
         models: new Set(
           entries.flatMap((entry) =>
@@ -221,6 +221,8 @@ function register(ctx: Context, id: string, gateway: Gateway) {
     // Chat requests send the catalog provider's headers and fall back to its `settings.apiKey` without a connection.
     const requestAuth = () => providerConfig.auth(configured)
 
+    const transport = (tls = configured.tls) =>
+      tls ? HttpClient.transformResponse(ai, Effect.provideService(AI.CurrentTls, tls)) : client
     // Registered before the first discovery, so it already sees a key from LiteLLM's env variables.
     gateway.connect = (editor) => {
       const preset = gatewayURL(configured.settings?.baseURL, versionPath) ?? gatewayURL(fallback(), versionPath)
@@ -237,14 +239,14 @@ function register(ctx: Context, id: string, gateway: Gateway) {
         },
         authorize: (answer) =>
           signIn(
-            client,
+            transport(),
             ctx.app,
             gatewayURL(configured.settings?.baseURL, versionPath) ??
               gatewayURL(answer.baseURL, versionPath) ??
               gatewayURL(fallback(), versionPath),
           ),
-        refresh: (value) => renew(client, ctx.app, value),
-        revoke: (value) => revoke(client, ctx.app, value),
+        refresh: (value) => renew(transport(), ctx.app, value),
+        revoke: (value) => revoke(transport(), ctx.app, value),
         // Reads like `maria@acme.dev · Platform`: who signed in and the team the consent page attributed it to.
         label: (value) => {
           const sign = Option.getOrUndefined(decodeSignIn(value.metadata))
@@ -356,6 +358,7 @@ function register(ctx: Context, id: string, gateway: Gateway) {
           IntegrationConnection.key(connection) ?? "settings",
           secret,
           fingerprint(JSON.stringify(request.headers)),
+          fingerprint(JSON.stringify(tls)),
           root,
           ...(catalogKey ? [catalogKey] : []),
         ].join(":")
@@ -377,11 +380,11 @@ function register(ctx: Context, id: string, gateway: Gateway) {
             key,
             ...options,
             load: fetchModels(
-              tls ? ai : client,
+              transport(tls),
               { source: source ?? { format: "litellm" }, url, baseURL },
               sent ?? {},
               ctx.app,
-            ).pipe(Effect.provideService(AI.CurrentTls, tls)),
+            ),
             keep: (error) => !(error instanceof Rejected),
           })
           .pipe(Effect.result)
@@ -423,6 +426,7 @@ function register(ctx: Context, id: string, gateway: Gateway) {
         IntegrationConnection.key(connection),
         fingerprint(request.apiKey),
         fingerprint(JSON.stringify(request.headers)),
+        fingerprint(JSON.stringify(configured.tls)),
       ].join(":")
     })
     yield* watch(ctx, {
