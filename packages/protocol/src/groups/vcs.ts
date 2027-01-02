@@ -2,10 +2,10 @@ import { FileDiff } from "@opencode/schema/file-diff"
 import { Location } from "@opencode/schema/location"
 import { NonNegativeInt, PositiveInt, optional } from "@opencode/schema/schema"
 import { Vcs } from "@opencode/schema/vcs"
-import { Schema } from "effect"
-import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
+import { Context, Schema } from "effect"
+import { HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/http-api"
 import { LocationQuery, locationQueryOpenApi } from "./location.js"
-import { ConflictError, InvalidRequestError, ServiceUnavailableError } from "../errors.js"
+import { ConflictError, InvalidRequestError, LocationNotFoundError, ServiceUnavailableError } from "../errors.js"
 
 const InitQuery = Schema.Struct({
   ...LocationQuery.fields,
@@ -32,13 +32,18 @@ const DiffQuery = Schema.Struct({
   untracked: optional(Vcs.Untracked),
 })
 
-export const VcsGroup = HttpApiGroup.make("server.vcs")
+// Middleware is applied per endpoint: vcs.get reads cold locations without booting Location services.
+export const makeVcsGroup = <LocationId extends HttpApiMiddleware.AnyId, LocationService>(
+  locationMiddleware: Context.Key<LocationId, LocationService>,
+) =>
+  HttpApiGroup.make("server.vcs")
   .add(
     HttpApiEndpoint.post("vcs.init", "/api/vcs/init", {
       query: InitQuery,
       success: HttpApiSchema.NoContent,
       error: [ConflictError, InvalidRequestError, VcsInitNotSupportedError, ServiceUnavailableError],
     })
+      .middleware(locationMiddleware)
       .annotateMerge(locationQueryOpenApi)
       .annotateMerge(
         OpenApi.annotations({
@@ -53,6 +58,7 @@ export const VcsGroup = HttpApiGroup.make("server.vcs")
     HttpApiEndpoint.get("vcs.get", "/api/vcs", {
       query: LocationQuery,
       success: Location.response(Vcs.Info),
+      error: LocationNotFoundError,
     })
       .annotateMerge(locationQueryOpenApi)
       .annotateMerge(
@@ -69,6 +75,7 @@ export const VcsGroup = HttpApiGroup.make("server.vcs")
       success: Location.response(Schema.NullOr(Vcs.Base)),
       error: ServiceUnavailableError,
     })
+      .middleware(locationMiddleware)
       .annotateMerge(locationQueryOpenApi)
       .annotateMerge(
         OpenApi.annotations({
@@ -84,6 +91,7 @@ export const VcsGroup = HttpApiGroup.make("server.vcs")
       query: LocationQuery,
       success: Location.response(Schema.Array(Vcs.FileStatus)),
     })
+      .middleware(locationMiddleware)
       .annotateMerge(locationQueryOpenApi)
       .annotateMerge(
         OpenApi.annotations({
@@ -98,6 +106,7 @@ export const VcsGroup = HttpApiGroup.make("server.vcs")
       query: BranchesQuery,
       success: Location.response(Vcs.BranchList),
     })
+      .middleware(locationMiddleware)
       .annotateMerge(locationQueryOpenApi)
       .annotateMerge(
         OpenApi.annotations({
@@ -113,6 +122,7 @@ export const VcsGroup = HttpApiGroup.make("server.vcs")
       success: Location.response(Schema.Array(FileDiff.Info)),
       error: ServiceUnavailableError,
     })
+      .middleware(locationMiddleware)
       .annotateMerge(locationQueryOpenApi)
       .annotateMerge(
         OpenApi.annotations({
