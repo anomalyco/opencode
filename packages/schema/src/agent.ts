@@ -19,6 +19,8 @@ export type Name = typeof Name.Type
 export const Color = Schema.String.annotate({ identifier: "Agent.Color" })
 export type Color = typeof Color.Type
 
+const DEFAULT_STEPS = 100
+
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 export const Info = Schema.Struct({
   id: ID,
@@ -52,6 +54,7 @@ export const Info = Schema.Struct({
           request: { settings: {}, headers: {}, body: {} },
           mode: "primary",
           hidden: false,
+          steps: DEFAULT_STEPS,
           permissions: [
             { action: "*", resource: "*", effect: "allow" },
             { action: "read", resource: "*.env", effect: "ask" },

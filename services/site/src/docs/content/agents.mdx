@@ -287,13 +287,14 @@ Shell resources remain raw command text and do not expand those values.
 
 ### Steps
 
-`steps` sets a positive maximum number of model steps:
+`steps` sets a positive maximum number of model steps. Agents default to 100 steps; set a different value to override it:
 
 ```yaml
 steps: 8
 ```
 
-On the final step, OpenCode removes tools and asks the model to summarize in text. New user input resets the allowance.
+On the final step, OpenCode removes tools and asks the model to summarize in text. New user input resets the allowance. This
+is a per-agent limit, not a shared cost or time budget across a session and its subagents.
 
 ### Hidden
 
