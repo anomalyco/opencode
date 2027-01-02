@@ -109,6 +109,34 @@ test("new-session fallback still skips unavailable CLI and recent models", async
   expect(setup.local.model.available()).toBe(true)
 })
 
+test("uses the connected server's default model ahead of the client's recent list", async () => {
+  await using setup = await renderLocal({
+    models: [model("first"), model("second"), model("third")],
+    defaultModel: model("second"),
+    preferences: { recent: [{ providerID: "provider", modelID: "third" }] },
+  })
+  await setup.waitFor(() => setup.local.model.current()?.modelID === "second")
+  expect(setup.local.model.current()?.modelID).toBe("second")
+})
+
+test("the server's default model does not override an explicit CLI model", async () => {
+  await using setup = await renderLocal({
+    models: [model("first"), model("second")],
+    defaultModel: model("second"),
+    args: { model: "provider/first" },
+  })
+  expect(setup.local.model.current()?.modelID).toBe("first")
+})
+
+test("keeps using the client's recent list when the server reports no default model", async () => {
+  await using setup = await renderLocal({
+    models: [model("first"), model("second"), model("third")],
+    defaultModel: null,
+    preferences: { recent: [{ providerID: "provider", modelID: "third" }] },
+  })
+  expect(setup.local.model.current()?.modelID).toBe("third")
+})
+
 test("a manual agent switch supersedes the CLI agent after its commit", async () => {
   await using setup = await renderLocal({
     args: { agent: "build" },
