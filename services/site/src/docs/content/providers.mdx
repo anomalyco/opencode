@@ -999,10 +999,11 @@ models.dev's embedding and other non-chat models are left out, and so are its pr
 differently. A model nobody describes keeps tool calling on and takes text only. Your `models` entries win over
 discovered values.
 
-The list refreshes every 10 minutes and when the config, key or sign-in changes, and stays as it was while the gateway is
-down. A key the gateway refuses shows as needing a new one in `/connect`, and its discovered models are hidden until a
-new key works. While the identity is signed out, the discovered models are hidden and configured ones stay. The
-`litellm`, `kong`, `portkey` and `bifrost` providers discover their models themselves and ignore `discovery`.
+The list refreshes every 10 minutes and when the config, key or sign-in changes, and stays as it was while the gateway
+is down. A gateway that isn't up yet, such as a local server, is tried again every 30 seconds until it lists its models.
+A key the gateway refuses shows as needing a new one in `/connect`, and its discovered models are hidden until a new key
+works. While the identity is signed out, the discovered models are hidden and configured ones stay. The `litellm`,
+`kong`, `portkey` and `bifrost` providers discover their models themselves and ignore `discovery`.
 
 ## LiteLLM
 

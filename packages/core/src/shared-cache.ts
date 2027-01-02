@@ -49,6 +49,9 @@ export const transient = (error: unknown) =>
       (error.reason._tag === "StatusCodeError" &&
         [408, 429, 500, 502, 503, 504].includes(error.reason.response.status))))
 
+const outage = (exit: Exit.Exit<unknown, unknown>) =>
+  Exit.isFailure(exit) && Option.exists(Cause.findErrorOption(exit.cause), transient)
+
 interface Entry {
   last?: { readonly exit: Exit.Exit<unknown, unknown>; readonly time: number }
   loading?: Fiber.Fiber<unknown, unknown>
@@ -76,9 +79,11 @@ const layer = Layer.effect(
       const time = yield* Clock.currentTimeMillis
       entry.read = time
       if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return yield* exit
-      if (Exit.isFailure(exit)) yield* Effect.logWarning("failed to load shared value", { key, cause: exit.cause })
-      if (Exit.isFailure(exit) && Cause.hasDies(exit.cause)) return yield* exit
       const previous = entry.last?.exit
+      // A caller may ask a server that isn't running every 30 seconds, so an outage without a good value is logged once.
+      if (Exit.isFailure(exit) && !(outage(exit) && previous && outage(previous)))
+        yield* Effect.logWarning("failed to load shared value", { key, cause: exit.cause })
+      if (Exit.isFailure(exit) && Cause.hasDies(exit.cause)) return yield* exit
       const kept =
         Exit.isFailure(exit) && previous && Exit.isSuccess(previous) && Option.exists(Cause.findErrorOption(exit.cause), keep)
       entry.last = { exit: kept ? previous : exit, time }

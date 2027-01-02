@@ -245,6 +245,8 @@ sends no token, and a `{identity:acme}` header goes out as the literal text.
   Refreshes every `SharedCache.interval` (10 minutes), on `config.updated` / `provider.updated` /
   `integration.updated` when the auth inputs change, on a credential switch of the provider's integration, and on a
   sign-in or sign-out of its identity. `opencode models --refresh` forces it.
+- A gateway with no list yet that is down (a transient error other than 429), such as a local server still starting, is
+  asked again every 30 seconds until it answers. Gateways with a list keep the 10 minutes.
 - Built on `ProviderRefresh.start`, which already gives: one load at a time, a switch replacing a waiting load, the
   cached list applied at once after a switch while a forced load runs, and results for a no-longer-active connection
   dropped. Providers reload only when the list changed.

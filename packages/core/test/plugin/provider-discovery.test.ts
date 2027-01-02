@@ -519,6 +519,44 @@ describe("GatewayDiscoveryPlugin", () => {
     }),
   )
 
+  it.effect("asks a gateway that is down again every 30 seconds and leaves the others alone", () =>
+    Effect.gen(function* () {
+      const healthy = yield* gateway
+      const starting = yield* gateway
+      const limited = yield* gateway
+      const models = yield* Model.Service
+      const late = models.get(Provider.ID.make("starting"), Model.ID.make("late"))
+      // What a local server answers while it still loads its model.
+      starting.state.replies.set("/v1/models", { status: 503, body: { error: { message: "Loading model" } } })
+      limited.state.replies.set("/v1/models", { status: 429, body: {} })
+      healthy.state.list = [{ id: "ready" }]
+      yield* configure({
+        providers: {
+          "acme-ai": acme(healthy.origin),
+          starting: acme(starting.origin),
+          limited: acme(limited.origin),
+        },
+      })
+      yield* install()
+      yield* advance(() => starting.state.requests.length === 4 && limited.state.requests.length === 4)
+      yield* drain
+      expect(yield* late).toBeUndefined()
+
+      starting.state.replies.set("/v1/models", { status: 200, body: { data: [{ id: "late" }] } })
+      yield* TestClock.adjust("30 seconds")
+      yield* eventually(late, (model) => model !== undefined)
+      expect(starting.state.requests).toHaveLength(5)
+      expect(limited.state.requests).toHaveLength(4)
+
+      // With no gateway down, nothing is asked until the usual refresh.
+      yield* TestClock.adjust("5 minutes")
+      yield* drain
+      expect(starting.state.requests).toHaveLength(5)
+      expect(limited.state.requests).toHaveLength(4)
+      expect(healthy.state.requests).toHaveLength(1)
+    }),
+  )
+
   it.effect("keeps the last list while the gateway is unavailable", () =>
     Effect.gen(function* () {
       const acmeGateway = yield* gateway
