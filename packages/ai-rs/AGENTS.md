@@ -1,10 +1,10 @@
 # AI Rust Package Guide
 
-`@opencode/ai` (`packages/ai`) and `opencode-ai` (`packages/ai-rs`) must stay in sync at all times. See `packages/ai/AGENTS.md` for the TypeScript side and full shared details, and `packages/ai-blood/AGENTS.md` for the pure Sans-I/O Blood port sharing the same catalogs and cassettes.
+`@opencode/ai` (`packages/ai`), `opencode-ai` (`packages/ai-rs`), and `packages/ai-blood` must stay in sync at all times across all three languages. See `packages/ai/AGENTS.md` for the TypeScript side and full shared details, and `packages/ai-blood/AGENTS.md` for the Blood side.
 
-## Sync with `@opencode/ai` (`packages/ai`)
+## Sync with `packages/ai` and `packages/ai-blood`
 
-- **Same capabilities, wire behavior, and cassettes.** `@opencode/ai` (`packages/ai`) and `opencode-ai` (`packages/ai-rs`) stay in sync on capabilities, wire formats, defaults, error classification, providers, models, and cassettes. Any behavioral, wire, or provider change ships in both libraries (in the same PR, or a linked follow-up PR opened at the same time).
+- **Same capabilities, wire behavior, and cassettes.** `@opencode/ai` (`packages/ai`), `opencode-ai` (`packages/ai-rs`), and `packages/ai-blood` stay in sync on capabilities, wire formats, defaults, error classification, options, providers, models, and cassettes. Any shared behavioral, wire, or provider change ships across all three libraries in the same PR — do not split matching changes into follow-up PRs.
 - **Bundled catalogs.** `crates/opencode-ai/catalog/*.json` are generated copies of `packages/ai/src/providers/catalog/*.json`. Never edit or sync them by hand—run `bun run --cwd packages/ai catalog` (or `bun run catalog` in `packages/ai`), which writes both sides together from models.dev.
 - **Keep changelogs in step.** Any user-facing change adds a line under `## [Unreleased]` in `packages/ai-rs/crates/opencode-ai/CHANGELOG.md` in the same PR, and shared changes update `packages/ai/CHANGELOG.md` to match. Append to existing subsections (`Added`, `Changed`, `Fixed`, `Removed`) without duplicating them; released `## [X.Y.Z]` sections are immutable.
 - **Idiomatic per language.** Rust uses Rust-idiomatic public API shapes rather than mirroring TypeScript literally. Every intentional public API divergence is listed under **Divergences from `@opencode/ai`** below — keep that list current.
