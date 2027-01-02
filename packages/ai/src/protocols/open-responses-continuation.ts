@@ -206,18 +206,25 @@ export const driver = (input: DriverInput): WebSocketChannelDriver => {
   let output: OpenResponses.StreamItem[] = []
   return {
     create: (checkpoint) =>
-      Effect.sync(() => {
-        output = []
-        const previous = callerPrevious ? undefined : checkpointValue(checkpoint)
-        // Ask the route first: diffing the whole history is wasted when it declines the continuation.
-        const fields = previous ? shape(request) : undefined
-        const delta = previous && fields ? incremental(request, previous) : undefined
-        if (!previous || !fields || !delta)
-          return { message: ProviderShared.encodeJson(request), mode: "full" as const }
-        return {
-          message: ProviderShared.encodeJson({ ...fields, input: delta, previous_response_id: previous.responseID }),
-          mode: "incremental" as const,
-        }
+      Effect.try({
+        try: () => {
+          output = []
+          const previous = callerPrevious ? undefined : checkpointValue(checkpoint)
+          // Ask the route first: diffing the whole history is wasted when it declines the continuation.
+          const fields = previous ? shape(request) : undefined
+          const delta = previous && fields ? incremental(request, previous) : undefined
+          if (!previous || !fields || !delta)
+            return { message: ProviderShared.encodeJson(request), mode: "full" as const }
+          return {
+            message: ProviderShared.encodeJson({ ...fields, input: delta, previous_response_id: previous.responseID }),
+            mode: "incremental" as const,
+          }
+        },
+        catch: (cause) =>
+          ProviderShared.invalidRequest(
+            `Could not build the request body: ${ProviderShared.errorText(cause)}`,
+            cause,
+          ),
       }),
     observe: (create, frame) =>
       Effect.gen(function* () {

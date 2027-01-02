@@ -32,7 +32,7 @@ export interface Options {
 }
 
 export interface Prepared {
-  readonly http: Effect.Effect<HttpTransport.HttpPrepared<string>>
+  readonly http: Effect.Effect<HttpTransport.HttpPrepared<string>, AIError>
   readonly channel?: {
     readonly url: string
     readonly headers: Headers.Headers
@@ -152,12 +152,15 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
         const encoding = input.request.http?.encoding
         const middleware = input.middleware
         const buildHttp = () =>
-          ProviderShared.jsonPostEffect({
-            url: parts.url,
-            body: parts.bodyText(),
-            headers: parts.headers,
-            encoding,
-          }).pipe(
+          parts.encodeBody.pipe(
+            Effect.flatMap((body) =>
+              ProviderShared.jsonPostEffect({
+                url: parts.url,
+                body,
+                headers: parts.headers,
+                encoding,
+              }),
+            ),
             Effect.map((request) => ({
               request,
               framing: Framing.sse,
@@ -206,11 +209,11 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
   }
 }
 
-// Separate scope so clearing `state.build` releases `prepare`'s lexical environment (including `parts.bodyText`
+// Separate scope so clearing `state.build` releases `prepare`'s lexical environment (including `parts.encodeBody`
 // and its cached uncompressed JSON string) once the fallback request is built.
-const lazyHttp = (build: () => Effect.Effect<HttpTransport.HttpPrepared<string>>) => {
+const lazyHttp = (build: () => Effect.Effect<HttpTransport.HttpPrepared<string>, AIError>) => {
   let state:
-    | { readonly ready: false; readonly build: () => Effect.Effect<HttpTransport.HttpPrepared<string>> }
+    | { readonly ready: false; readonly build: () => Effect.Effect<HttpTransport.HttpPrepared<string>, AIError> }
     | { readonly ready: true; readonly value: HttpTransport.HttpPrepared<string> } = { ready: false, build }
   return Effect.suspend(() => {
     if (state.ready) return Effect.succeed(state.value)
