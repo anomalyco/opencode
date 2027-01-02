@@ -73,11 +73,32 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
       const config = options.mode === "service" ? yield* ServiceConfig.read() : {}
       const hostname = options.hostname ?? config.hostname ?? "127.0.0.1"
       const port = options.port ?? config.port ?? (options.mode === "service" ? ServiceConfig.defaultPort() : undefined)
-      const findIncumbent =
-        registrationFile !== undefined && port !== undefined
-          ? Service.incumbent({ file: registrationFile, url: serviceURL(hostname, port) })
-          : undefined
-      if (findIncumbent !== undefined && (yield* findIncumbent) !== undefined) return
+      // Windows refuses ports inside Hyper-V/WinNAT ranges with WSAEACCES, while Bun.serve reports EADDRINUSE.
+      // Probe the underlying Winsock error so a kernel-refused port moves without guessing from netsh.
+      const refused = port === undefined ? false : yield* PortOwner.kernelRefused(port, hostname)
+      const candidates = PortOwner.fallbackPort(port, refused, registrationFile !== undefined)
+      const bindPort = candidates[0] ?? port
+      if (bindPort !== port)
+        yield* Effect.logWarning(
+          `Managed service port ${port} on ${hostname} is refused by Windows (EACCES); using port ${bindPort} instead`,
+        )
+      // Incumbent detection is about the registered service, not the candidate port: an OS-assigned
+      // port has no URL of its own, so probe the address from the registration file instead.
+      const incumbent = (selected: number | undefined) =>
+        registrationFile === undefined || selected === undefined
+          ? undefined
+          : (selected === 0
+              ? Service.read(registrationFile).pipe(
+                  Effect.flatMap((info) =>
+                    info === undefined
+                      ? Effect.succeed(undefined)
+                      : Service.incumbent({ file: registrationFile, url: info.url }),
+                  ),
+                )
+              : Service.incumbent({ file: registrationFile, url: serviceURL(hostname, selected) })
+            ).pipe(Effect.map((found) => found !== undefined))
+      const findIncumbent = incumbent(bindPort)
+      if (findIncumbent !== undefined && (yield* findIncumbent)) return
       // Older Desktop builds launch the service without its saved environment. This covers variables read at runtime;
       // startup-only ones such as NODE_EXTRA_CA_CERTS must already be in the spawn environment.
       Object.assign(process.env, ServiceConfig.processEnv(config.env))
@@ -102,7 +123,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
       const transform = yield* WebUi.handler()
       const remote = { urls: [] as ReadonlyArray<string> }
       const dbPath = databasePath(global.data)
-      const launch = Effect.gen(function* () {
+      const launch = (selected = bindPort) => Effect.gen(function* () {
         // Ephemeral `--stdio` servers (ACP and `--standalone`) and a second local server sharing the same DB
         // must not bind P2P and evict the primary server's relay login.
         let p2p = options.mode !== "stdio"
@@ -134,7 +155,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
               channel: OPENCODE_CHANNEL,
             },
             hostname,
-            port,
+            port: selected,
             cors: options.cors ?? config.cors,
             password,
             p2p,
@@ -210,9 +231,23 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
         if (p2pLease) yield* Effect.addFinalizer(() => releaseLease)
         return started
       })
-      const server = yield* launch.pipe(
+      const server = yield* launch().pipe(
         Effect.catch((error) => {
-          if (findIncumbent === undefined || !addressInUse(error)) return Effect.fail(error)
+          if (!addressInUse(error)) return Effect.fail(error)
+          const next = candidates.find((candidate) => candidate !== bindPort)
+          if (next !== undefined) {
+            const nextIncumbent = incumbent(next)
+            return (nextIncumbent === undefined ? Effect.succeed(false) : nextIncumbent).pipe(
+              Effect.flatMap((exists) =>
+                exists
+                  ? Effect.succeed(undefined)
+                  : Effect.logWarning(
+                      `Managed service port ${bindPort} on ${hostname} is in use; trying ${next === 0 ? "an OS-assigned port" : `port ${next}`}`,
+                    ).pipe(Effect.andThen(launch(next))),
+              ),
+            )
+          }
+          if (findIncumbent === undefined || bindPort === 0) return Effect.fail(error)
           return Effect.gen(function* () {
             const bindTimeout = process.env.OPENCODE_TEST_HOME
               ? Number(process.env.OPENCODE_SERVICE_BIND_TIMEOUT_MS)
@@ -220,11 +255,11 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
             const deadline = Date.now() + (Number.isFinite(bindTimeout) && bindTimeout > 0 ? bindTimeout : 15_000)
             while (Date.now() < deadline) {
               const found = yield* findIncumbent.pipe(Effect.timeoutOption(deadline - Date.now()))
-              if (Option.isSome(found) && found.value !== undefined) return
+              if (Option.isSome(found) && found.value) return
               yield* Effect.sleep("100 millis")
               if (Date.now() >= deadline) break
               // Failed binds close their scope; a successful bind may take longer than this window to boot.
-              const server = yield* launch.pipe(Effect.catchIf(addressInUse, () => Effect.void))
+              const server = yield* launch().pipe(Effect.catchIf(addressInUse, () => Effect.void))
               if (server !== undefined) return server
             }
             const owner = port === undefined ? undefined : yield* PortOwner.describe(port, hostname)
