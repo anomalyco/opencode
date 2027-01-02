@@ -685,18 +685,19 @@ impl Turns {
         exit: Exit,
         cancel: &CancellationToken,
     ) -> Result<Value, Failure> {
-        let terminal = match exit {
-            Exit::Failed(failure) => return Err(failure),
-            Exit::Done(terminal) => terminal,
-            Exit::Interrupted => Terminal::Interrupted,
+        let (terminal, failure) = match exit {
+            Exit::Failed(failure) => (Terminal::Interrupted, Some(failure)),
+            Exit::Done(terminal) => (terminal, None),
+            Exit::Interrupted => (Terminal::Interrupted, None),
         };
-        if terminal != Terminal::Interrupted
-            && let Some(failure) = translate::failure(current)
-        {
-            return Err(failure);
-        }
+        let failure =
+            failure.or_else(|| if terminal == Terminal::Interrupted { None } else { translate::failure(current) });
+        // Usage was already recorded, so report it even when the turn failed.
         if let Err(failure) = self.send_usage_update(attached, current).await {
             log::warn!(cause = failure.tag(); "ACP usage update failed");
+        }
+        if let Some(failure) = failure {
+            return Err(failure);
         }
         let terminal = if cancel.is_cancelled() { Terminal::Interrupted } else { terminal };
         Ok(translate::response(current, &attached.id, terminal))

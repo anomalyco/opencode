@@ -554,6 +554,30 @@ async fn maps_failures_to_acp_errors() {
 }
 
 #[tokio::test]
+async fn reports_usage_when_a_turn_fails_after_a_step() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                vec![
+                    delivered(&call.session_id, &call.id),
+                    step_ended(&call.session_id, "msg_assistant", "tool-calls", tokens(10)),
+                    failed(&call.session_id, json!({ "type": "provider.rate-limit", "message": "slow down" })),
+                    succeeded(&call.session_id),
+                ]
+            })),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    let error = acp.prompt(&acp.session_id, "hello").await.unwrap_err();
+    assert!(crate::wire::matches(&error.json(), &json!({ "code": -32603 })));
+    let usage = acp.wait_for_update("usage", |item| item["update"]["sessionUpdate"] == "usage_update").await;
+    assert_matches(&usage["update"], &json!({ "used": 20 }));
+}
+
+#[tokio::test]
 async fn session_cancel_during_setup_or_before_admission_returns_cancelled() {
     let dir = opencode_util::temp::tempdir().unwrap();
     std::fs::write(dir.path().join("notes.md"), "# notes\n").unwrap();
