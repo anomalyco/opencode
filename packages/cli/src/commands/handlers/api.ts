@@ -87,9 +87,13 @@ export function rawRequest(input: readonly string[]) {
   return { method: input[0].toUpperCase(), path: input[1] }
 }
 
-function resolveRequest(endpoint: Endpoint, input: readonly string[], params: Record<string, string>) {
+export function resolveRequest(endpoint: Endpoint, input: readonly string[], params: Record<string, string>) {
   const raw = rawRequest(input)
-  if (raw) return Effect.succeed(raw)
+  if (raw)
+    return Effect.try({
+      try: () => ({ method: raw.method, path: interpolate(raw.path, params) }),
+      catch: (cause) => cause,
+    })
   if (input.length !== 1) return Effect.fail(new Error("Expected an operation name or an HTTP method and path"))
   return Effect.tryPromise(async () => {
     const response = await fetch(new URL("/openapi.json", endpoint.url), { headers: Service.headers(endpoint) })
@@ -99,13 +103,18 @@ function resolveRequest(endpoint: Endpoint, input: readonly string[], params: Re
 }
 
 function interpolate(path: string, params: Record<string, string>) {
+  const end = path.includes("?") ? path.indexOf("?") : path.length
   const used = new Set<string>()
-  const pathname = path.replaceAll(/\{([^}]+)\}/g, (_, name: string) => {
+  const pathname = path.slice(0, end).replaceAll(/\{([^}]+)\}/g, (_, name: string) => {
     const value = params[name]
     if (value === undefined) throw new Error(`Missing path parameter: ${name}`)
     used.add(name)
     return encodeURIComponent(value)
   })
-  const query = new URLSearchParams(Object.entries(params).filter(([name]) => !used.has(name))).toString()
-  return query ? `${pathname}?${query}` : pathname
+  const extra = Object.entries(params).filter(([name]) => !used.has(name))
+  // Parsing re-encodes the query string, so send it as typed when there is nothing to add.
+  if (extra.length === 0) return pathname + path.slice(end)
+  const query = new URLSearchParams(path.slice(end))
+  extra.forEach(([name, value]) => query.set(name, value))
+  return `${pathname}?${query}`
 }

@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test"
 import { once } from "node:events"
 import { EOL } from "node:os"
 import { PassThrough } from "node:stream"
-import { rawRequest, resolveOperation, writeBody } from "./api"
+import { Effect } from "effect"
+import { rawRequest, resolveOperation, resolveRequest, writeBody } from "./api"
 
 describe("api request resolution", () => {
   test("resolves an operation ID with path and query parameters", () => {
@@ -35,7 +36,33 @@ describe("api request resolution", () => {
     expect(rawRequest(["post", "/api/foo"])).toEqual({ method: "POST", path: "/api/foo" })
     expect(rawRequest(["session.list"])).toBeUndefined()
   })
+
+  test("applies path and query parameters to a method and path", async () => {
+    expect(await resolveRaw("/api/session/{sessionID}", { sessionID: "ses/a", workspace: "work" })).toEqual({
+      method: "GET",
+      path: "/api/session/ses%2Fa?workspace=work",
+    })
+  })
+
+  test("overrides a query parameter already in the path", async () => {
+    expect((await resolveRaw("/api/session?limit=5&search=a", { limit: "1" })).path).toBe(
+      "/api/session?limit=1&search=a",
+    )
+  })
+
+  test("rejects a missing path parameter in a method and path", async () => {
+    await expect(resolveRaw("/api/session/{sessionID}", {})).rejects.toThrow("Missing path parameter: sessionID")
+  })
+
+  test("sends a query string as typed when no parameter is added to it", async () => {
+    const query = '?q=a%20b&flag&filter={"a":1}'
+    expect((await resolveRaw(`/api/session${query}`, {})).path).toBe(`/api/session${query}`)
+  })
 })
+
+function resolveRaw(path: string, params: Record<string, string>) {
+  return Effect.runPromise(resolveRequest({ url: "http://localhost" }, ["get", path], params))
+}
 
 describe("api response output", () => {
   test("writes streamed chunks before the response ends", async () => {
