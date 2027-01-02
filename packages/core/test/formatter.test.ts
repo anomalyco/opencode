@@ -6,10 +6,15 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { LocationServiceMap } from "@opencode/core/location-services"
+import { Permission } from "@opencode/core/permission"
 import { Plugin } from "@opencode/core/plugin"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import { AbsolutePath } from "@opencode/core/schema"
+import { Agent } from "@opencode/schema/agent"
 import { Info } from "@opencode/schema/config"
+import { Session } from "@opencode/schema/session"
+import { SessionMessage } from "@opencode/schema/session-message"
+import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FileAccess } from "../src/file-access"
@@ -19,11 +24,19 @@ import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { withTempDir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { permissionLayer } from "./lib/permission"
 
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([Database.node, Bus.node, SdkPlugins.node, LocationServiceMap.node, Global.node]),
-    [Global.node.replace(tempGlobalLayer), offlineModels],
+    [
+      Global.node.replace(tempGlobalLayer),
+      offlineModels,
+      // The real permission service resolves rules per session, and these tests use fabricated session IDs.
+      // Everything here allows, so formatter runs keep exercising the formatter itself; the permission
+      // contract has its own tests.
+      Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+    ],
   ),
 )
 type ConfigInput = typeof Info.Encoded
@@ -60,8 +73,15 @@ function withFormatter<A, E, R>(
 function format(formatter: Formatter.Interface, file: string) {
   return Effect.gen(function* () {
     const access = yield* FileAccess.Service
-    return yield* formatter.file(yield* access.resolve({ path: file }))
+    return yield* formatter.file(yield* access.resolve({ path: file }), invocation)
   })
+}
+
+const invocation: FileAccess.Invocation = {
+  sessionID: Session.ID.make("ses_formatter_test"),
+  agent: Agent.ID.make("build"),
+  messageID: SessionMessage.ID.make("msg_formatter_test"),
+  id: Tool.CallID.make("call-formatter-test"),
 }
 
 function append(expression: string) {
