@@ -1,6 +1,6 @@
 import { createMemo, createResource, createSignal, onMount, Show, type JSX } from "solid-js"
 import path from "path"
-import type { SessionInfo } from "@opencode/client"
+import { isSessionNotFoundError, type SessionInfo } from "@opencode/client"
 import { Project } from "@opencode/schema/project"
 import { TextAttributes, type RGBA } from "@opentui/core"
 import { DIALOG_LIST_INSET, useDialog } from "../ui/dialog"
@@ -161,6 +161,8 @@ export function DialogSessionList() {
     const exactID = parseSessionID(query)
     const result = new Map(
       sessions()
+        // Fetched rows are a snapshot, so drop sessions deleted since, here or by another client.
+        .filter((session) => !data.session.missing(session.id))
         .filter((session) => (!session.parentID && !data.session.sideParent(session.id)) || session.id === exactID)
         .map((session) => [session.id, session]),
     )
@@ -313,6 +315,8 @@ export function DialogSessionList() {
               })
               .catch((error) => {
                 setToDelete(undefined)
+                // Already deleted elsewhere: drop the row instead of reporting a failure.
+                if (isSessionNotFoundError(error)) return data.session.forget(option.value)
                 toast.show({
                   message: `Failed to delete session: ${errorMessage(error)}`,
                   variant: "error",

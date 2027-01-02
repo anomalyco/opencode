@@ -591,7 +591,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       createEffect(() => {
         if (config.tabs.enabled || client.connection.status() !== "connected") return
         for (const id of sessionStore.pinned) {
-          if (data.session.get(id) || data.session.missing(id)) continue
+          if (data.session.missing(id)) continue
+          // Cached pins sync too: a reconnect invalidates them, and one may have been deleted while disconnected.
           void data.session.sync(id).catch(() => undefined)
         }
       })
