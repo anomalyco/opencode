@@ -2,7 +2,7 @@
 ///
 /// Runs directly over a mutually authenticated, encrypted `blood-p2p` connection:
 /// - Control stream (opened by worker): `[u32 BE len][UTF-8 JSON]` (`1..=LINK_MAX_MESSAGE`),
-///   starting directly with `hello` (`protocol: 4`).
+///   starting directly with `hello` (`protocol: 5`).
 /// - Bulk streams (one native stream per operation, opened by home):
 ///   `[u32 BE len][JSON BulkOpen]` -> `[u32 BE len][JSON BulkOpenAck]` -> raw bytes + half-close
 ///   (and `[u32 BE len][JSON BulkWriteOutcome]` + half-close for `bulk-write`).

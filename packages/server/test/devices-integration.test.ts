@@ -1024,7 +1024,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
       })
       linked.send({
         type: "hello",
-        protocol: 4,
+        protocol: 5,
         os: "darwin",
         arch: "arm64",
         home: "/Users/dax",
@@ -1336,7 +1336,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
       const helloJson = new TextEncoder().encode(
         JSON.stringify({
           type: "hello",
-          protocol: 4,
+          protocol: 5,
           os: "linux",
           arch: "x64",
           home: "/home/worker",

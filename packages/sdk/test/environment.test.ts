@@ -523,7 +523,7 @@ describe("@opencode/sdk/environment — WorkerTransport", () => {
 
     const validHello: FromWorker = {
       type: "hello",
-      protocol: 4,
+      protocol: 5,
       os: "linux",
       arch: "x64",
       home: "/root",

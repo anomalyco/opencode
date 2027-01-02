@@ -330,6 +330,51 @@ priv fn launchctl_unload(plist_path: str) needs { std.sys.Process } {
     }
 }
 
+/// Quotes a single argument for a systemd `ExecStart=` line (escaping `\`, `"`, control
+/// whitespace, `%` specifiers, and `$` environment expansion).
+pub fn systemd_quote_arg(s: str) -> str {
+    let safe = !s.is_empty()
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        let is_alnum = (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+        if !is_alnum && c != 47u8 && c != 46u8 && c != 45u8 && c != 95u8 && c != 58u8 {
+            safe = false
+            break
+        }
+    }
+    if safe { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    out.push_byte(34u8)
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 92u8 { out.push_str("\\\\") }
+        else if c == 34u8 { out.push_str("\\\"") }
+        else if c == 10u8 { out.push_str("\\n") }
+        else if c == 13u8 { out.push_str("\\r") }
+        else if c == 9u8 { out.push_str("\\t") }
+        else if c == 37u8 { out.push_str("%%") }
+        else if c == 36u8 { out.push_byte(36u8); out.push_byte(36u8) }
+        else { out.push_byte(c) }
+    }
+    out.push_byte(34u8)
+    out.to_str() catch { std.Malformed { .. } => "\"\"" }
+}
+
+/// Escapes text for a launchd XML plist `<string>` element.
+pub fn xml_escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 38u8 { out.push_str("&amp;") }
+        else if c == 60u8 { out.push_str("&lt;") }
+        else if c == 62u8 { out.push_str("&gt;") }
+        else if c == 34u8 { out.push_str("&quot;") }
+        else if c == 39u8 { out.push_str("&apos;") }
+        else { out.push_byte(c) }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
 pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let real_exe = if exe_path.is_empty() { resolve_current_exe() } else { exe_path.clone() }
     let bin_dir = std.path.join(state_dir, "bin")
@@ -376,7 +421,7 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
             return ()
         }
         let unit_path = std.path.join(unit_dir, "opencode-link.service")
-        let unit = "[Unit]\nDescription=OpenCode Link\nAfter=network-online.target\n\n[Service]\nExecStart=${stable_bin} --state ${state_dir} run\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n"
+        let unit = "[Unit]\nDescription=OpenCode Link\nAfter=network-online.target\n\n[Service]\nExecStart=${systemd_quote_arg(stable_bin)} --state ${systemd_quote_arg(state_dir)} run\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n"
         let wr_unit: Result<(), std.sys.IoError> = try {
             std.sys.Fs.write(unit_path, std.bytes.of_str(unit))?
             .Ok(())
@@ -412,7 +457,7 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
         }
         let plist_path = std.path.join(agents_dir, "${LAUNCHD_LABEL}.plist")
         let log_path = std.path.join(state_dir, LOG_FILE)
-        let plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>${LAUNCHD_LABEL}</string>\n<key>ProgramArguments</key><array><string>${stable_bin}</string><string>--state</string><string>${state_dir}</string><string>run</string></array>\n<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>StandardErrorPath</key><string>${log_path}</string>\n</dict></plist>\n"
+        let plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>${LAUNCHD_LABEL}</string>\n<key>ProgramArguments</key><array><string>${xml_escape(stable_bin)}</string><string>--state</string><string>${xml_escape(state_dir)}</string><string>run</string></array>\n<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>StandardErrorPath</key><string>${xml_escape(log_path)}</string>\n</dict></plist>\n"
         let wr_pl: Result<(), std.sys.IoError> = try {
             std.sys.Fs.write(plist_path, std.bytes.of_str(plist))?
             .Ok(())

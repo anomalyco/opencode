@@ -40,7 +40,7 @@ export type Signal = typeof Signal.Type
 export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 /** Wire protocol version this home speaks (length-prefixed JSON control stream + native bulk streams). */
-export const PROTOCOL = 4
+export const PROTOCOL = 5
 /** The worker version this home recommends to a worker it refuses, and updates a machine to when none is named. */
 export const WORKER_VERSION = "0.2.0"
 
@@ -83,7 +83,7 @@ const listed = { id: ProcessID, pid: NonNegativeInt, bytes: NonNegativeInt }
 export const Hello = Schema.Struct({
   type: Schema.Literal("hello"),
   /** The version of the messages after the handshake: a home that does not know a worker's version ends the connection. */
-  protocol: Schema.Literal(4),
+  protocol: Schema.Literal(5),
   /** Node's name for the worker's OS: `win32` gives the machine Windows path rules. */
   os: Schema.String,
   arch: Schema.String,

@@ -126,12 +126,17 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
             break
         }
         if a.starts_with("-") {
-            // Unpadded base64url pairing tokens can start with '-' (1/64 chance).
-            if pos.len() == 1u64 && pos[0] == "join" && !a.starts_with("--") && a.len() == p2p_pair.MP_TOKEN_LEN {
+            // Unpadded base64url pairing tokens can start with '-' (1/64) or '--' (1/4096).
+            if pos.len() == 1u64 && pos[0] == "join" && a.len() == p2p_pair.MP_TOKEN_LEN {
                 let b = try { p2p_pair.mp_parse_token(a)? } catch {
-                    _ => { fail CliError.BadArgs { message: "unknown option: ${a}" } }
+                    _ => {
+                        let msg = if looks_like_token(a) { "unknown option (redacted)" } else { "unknown option: ${a}" }
+                        fail CliError.BadArgs { message: msg }
+                    }
                 }
                 std.mem.volatile_zero(mut b)
+            } else if looks_like_token(a) {
+                fail CliError.BadArgs { message: "unknown option (redacted)" }
             } else {
                 fail CliError.BadArgs { message: "unknown option: ${a}" }
             }
@@ -200,7 +205,39 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
         }
         return ParsedCli { state, cmd: CliCmd.Join { input, install, name, relay } }
     }
+    if looks_like_token(sub) {
+        fail CliError.BadArgs { message: "unknown subcommand (redacted; did you mean `opencode-link join <code>`?)" }
+    }
     fail CliError.BadArgs { message: "unknown subcommand: ${sub}" }
+}
+
+priv fn looks_like_token(s: str) -> bool {
+    if s.starts_with("ocjoin_") || s.contains("/pair#") || s.contains("/link#") {
+        return true
+    }
+    if s.len() != p2p_pair.MP_TOKEN_LEN { return false }
+    let has_token_char = false
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        let is_lower = c >= 97u8 && c <= 122u8
+        let is_upper = c >= 65u8 && c <= 90u8
+        let is_digit = c >= 48u8 && c <= 57u8
+        if !is_lower && !is_upper && !is_digit && c != 45u8 && c != 95u8 {
+            return false
+        }
+        if is_upper || is_digit || c == 95u8 {
+            has_token_char = true
+        }
+    }
+    if has_token_char { return true }
+    let res: Result<(), p2p_pair.PairErr> = try {
+        let b = p2p_pair.mp_parse_token(s)?
+        std.mem.volatile_zero(mut b)
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    res is .Ok(())
 }
 
 pub fn help_text() -> str {

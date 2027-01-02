@@ -54,13 +54,18 @@ function client(origin: string) {
   })
 }
 
-// Lets https://opencode.ai/pair links open the OpenCode iOS app. Only /pair may open the app.
+// Lets https://opencode.ai/pair and /link URLs open the OpenCode iOS app. Only /pair and /link may open the app.
 const APPLE_APP_SITE_ASSOCIATION = JSON.stringify({
   applinks: {
     details: [
       {
         appIDs: ["5NZ4Q7NXJ4.ai.opencode.mobilecode"],
-        components: [{ "/": "/pair", comment: "pairing links, payload in the fragment" }, { "/": "/pair/*" }],
+        components: [
+          { "/": "/pair", comment: "pairing links, payload in the fragment" },
+          { "/": "/pair/*" },
+          { "/": "/link", comment: "link pairing URLs, payload in the fragment" },
+          { "/": "/link/*" },
+        ],
       },
     ],
   },

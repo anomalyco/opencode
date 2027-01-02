@@ -42,7 +42,7 @@ const connection = (os: string, arch: string) =>
   Effect.map(Queue.unbounded<Exclude<Machine.FromWorker, Machine.Hello>, Cause.Done>(), (queue) => ({
     hello: {
       type: "hello" as const,
-      protocol: 4 as const,
+      protocol: 5 as const,
       os,
       arch,
       home: "/home/worker",
@@ -180,7 +180,7 @@ service.effect("refuses a connection for a machine it does not know and serves n
       .connect(machineID("ghost"), {
         hello: {
           type: "hello",
-          protocol: 4,
+          protocol: 5,
           os: "linux",
           arch: "x64",
           home: "/home/ghost",
@@ -679,7 +679,7 @@ it.effect("leaves a live link alone when its worker reconnects to a home that ne
           machines.connect(machineID("gpu"), {
             hello: {
               type: "hello",
-              protocol: 4,
+              protocol: 5,
               os: "linux",
               arch: "x64",
               home: "/home/worker",
@@ -722,7 +722,7 @@ const driven = (machines: Machines.Interface, id: Environment.ID, hold: Readonly
       machines.connect(id, {
         hello: {
           type: "hello",
-          protocol: 4,
+          protocol: 5,
           os: "linux",
           arch: "x64",
           home: "/home/worker",
@@ -1048,7 +1048,7 @@ it.effect("applies transferPolicy symmetrically for chunkBytes and read/write ga
               machines.connect(id, {
                 hello: {
                   type: "hello",
-                  protocol: 4,
+                  protocol: 5,
                   os: "linux",
                   arch: "x64",
                   home: "/home/worker",

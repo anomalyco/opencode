@@ -39,7 +39,7 @@ const text = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
 const cause = (error: PlatformError.PlatformError) => error.reason.cause
 const hello = (processes: Machine.Hello["processes"] = []): Machine.Hello => ({
   type: "hello",
-  protocol: 4,
+  protocol: 5,
   os: "linux",
   arch: "x64",
   home: "/home/worker",
@@ -1460,7 +1460,7 @@ describe("machine wire", () => {
         '{"type":"start","id":"p1","argv":["/bin/sh","-c","make"],"cwd":"/work","env":{"CI":"1"},"stdin":false,"outputFile":"/tmp/sh_1.out"}',
       )
       for (const json of [
-        '{"type":"hello","protocol":4,"os":"linux","arch":"x64","home":"/home/worker","instance":"i1","processes":[],"version":"0.2.0","capabilities":["output-file","future-cap"]}',
+        '{"type":"hello","protocol":5,"os":"linux","arch":"x64","home":"/home/worker","instance":"i1","processes":[],"version":"0.2.0","capabilities":["output-file","future-cap"]}',
         '{"type":"exit","id":"p1","bytes":128,"code":0,"lines":4}',
         '{"type":"exit","id":"p1","bytes":64,"code":1,"lines":2,"outputError":"No space left on device"}',
         '{"type":"exit","id":"p1","bytes":10,"code":null,"signal":"SIGTERM","lines":1,"outputError":"disk full"}',

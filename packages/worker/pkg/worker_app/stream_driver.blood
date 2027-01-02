@@ -5,6 +5,12 @@
 /// `BulkWriter` handles so every FD and sibling `.tmp` file is closed/aborted on disconnect or reset.
 namespace worker_app
 
+/// Maximum unsent bytes buffered on the control stream before disconnecting a stalled link.
+/// Must stay above `LINK_MAX_MESSAGE` (16 MiB) so any single valid control frame fits.
+pub const MAX_CTRL_TX_BYTES: u64 = 32u64 * 1024u64 * 1024u64
+/// Safety cap on tombstoned bulk stream IDs waiting for remote FIN/RST.
+pub const MAX_FINISHED_BULK_SIDS: u64 = 4096u64
+
 pub struct PendingBulkOpen {
     pub stream_id: u16,
     pub buf: std.bytes.Bytes,
@@ -13,6 +19,7 @@ pub struct PendingBulkOpen {
 pub struct ActiveBulkRead {
     pub stream_id: u16,
     pub reader: worker_engine.BulkReader,
+    pub remote_closed: bool,
 }
 
 pub struct ActiveBulkWrite {
@@ -44,11 +51,14 @@ pub struct StreamDriver {
     pub ctrl_rx: std.bytes.Bytes,
     pub ctrl_tx: Vec<Vec<u8>>,
     pub ctrl_tx_head: u64,
+    pub ctrl_tx_bytes: u64,
     pub pending_opens: Vec<PendingBulkOpen>,
     pub readers: Vec<ActiveBulkRead>,
     pub writers: Vec<ActiveBulkWrite>,
     pub bulk_tx: Vec<StreamOutbox>,
     pub resets: Vec<PendingReset>,
+    pub finished_sids: Vec<u16>,
+    pub saw_valid_control: bool,
 }
 
 pub fn StreamDriver.new() -> StreamDriver {
@@ -56,11 +66,14 @@ pub fn StreamDriver.new() -> StreamDriver {
         ctrl_rx: std.bytes.Bytes.with_capacity(4096u64),
         ctrl_tx: Vec.new<Vec<u8>>(),
         ctrl_tx_head: 0u64,
+        ctrl_tx_bytes: 0u64,
         pending_opens: Vec.new<PendingBulkOpen>(),
         readers: Vec.new<ActiveBulkRead>(),
         writers: Vec.new<ActiveBulkWrite>(),
         bulk_tx: Vec.new<StreamOutbox>(),
         resets: Vec.new<PendingReset>(),
+        finished_sids: Vec.new<u16>(),
+        saw_valid_control: false,
     }
 }
 
@@ -104,11 +117,68 @@ priv fn find_outbox(items: Vec<StreamOutbox>, sid: u16) -> Option<u64> {
     .None
 }
 
+priv fn find_u16(items: Vec<u16>, sid: u16) -> Option<u64> {
+    for i: u64 in 0u64..items.len() {
+        if items[i] == sid { return .Some(i) }
+    }
+    .None
+}
+
+priv fn mark_finished(mut d: StreamDriver, sid: u16) {
+    if find_u16(d.finished_sids, sid) is .Some(_) { return () }
+    d.finished_sids.push(sid)
+    if d.finished_sids.len() > MAX_FINISHED_BULK_SIDS {
+        std.Vec.drop_front(mut d.finished_sids, d.finished_sids.len() - MAX_FINISHED_BULK_SIDS)
+    }
+}
+
+priv fn clear_finished(mut d: StreamDriver, sid: u16) {
+    if find_u16(d.finished_sids, sid) is .Some(idx) {
+        let _: Option<u16> = try { .Some(std.Vec.remove(mut d.finished_sids, idx)?) } catch { std.NotFound => .None }
+    }
+}
+
+priv fn push_unique_sid(mut out: Vec<u16>, sid: u16) {
+    if find_u16(out, sid) is .None {
+        out.push(sid)
+    }
+}
+
 priv fn outbox_has_queued(items: Vec<StreamOutbox>, sid: u16) -> bool {
     if find_outbox(items, sid) is .Some(idx) {
         return items[idx].head < items[idx].frames.len() || items[idx].close_after
     }
     false
+}
+
+/// Whether `sid` still has unsent frames (or a pending half-close) in `bulk_tx`.
+pub fn StreamDriver.has_queued_bulk(d: StreamDriver, sid: u16) -> bool {
+    outbox_has_queued(d.bulk_tx, sid)
+}
+
+/// Returns all active bulk stream IDs (pending opens, readers, writers, and queued outboxes)
+/// so shutdown can reset them instead of letting a connection close look like a clean EOF.
+pub fn StreamDriver.active_bulk_sids(d: StreamDriver) -> Vec<u16> {
+    let out = Vec.new<u16>()
+    for i: u64 in 0u64..d.pending_opens.len() { push_unique_sid(mut out, d.pending_opens[i].stream_id) }
+    for i: u64 in 0u64..d.readers.len() { push_unique_sid(mut out, d.readers[i].stream_id) }
+    for i: u64 in 0u64..d.writers.len() { push_unique_sid(mut out, d.writers[i].stream_id) }
+    for i: u64 in 0u64..d.bulk_tx.len() { push_unique_sid(mut out, d.bulk_tx[i].stream_id) }
+    out
+}
+
+/// Drops already-sent prefix frames from `ctrl_tx` so sustained backpressure cannot grow the Vec forever.
+pub fn StreamDriver.compact_ctrl_tx(mut d: StreamDriver) {
+    if d.ctrl_tx_head >= d.ctrl_tx.len() {
+        if !d.ctrl_tx.is_empty() {
+            d.ctrl_tx.clear()
+        }
+        d.ctrl_tx_head = 0u64
+        d.ctrl_tx_bytes = 0u64
+    } else if d.ctrl_tx_head >= 64u64 && d.ctrl_tx_head * 2u64 >= d.ctrl_tx.len() {
+        std.Vec.drop_front(mut d.ctrl_tx, d.ctrl_tx_head)
+        d.ctrl_tx_head = 0u64
+    }
 }
 
 priv fn push_bulk_frame(mut d: StreamDriver, sid: u16, move frame: Vec<u8>) {
@@ -152,6 +222,7 @@ priv fn queue_bulk_json(mut d: StreamDriver, sid: u16, json_bytes: [u8], max_fra
 }
 
 /// Encodes and queues a `FromWorker` JSON message on the control stream, sliced to `max_frame`.
+/// Returns `false` if the frame exceeds `LINK_MAX_MESSAGE` or `ctrl_tx` would exceed `MAX_CTRL_TX_BYTES`.
 pub fn StreamDriver.queue_control(mut d: StreamDriver, msg: worker_proto.FromWorker, max_frame: u64) -> bool {
     let raw = worker_proto.encode_from_worker(msg)
     let framed_res: Result<Vec<u8>, worker_proto.LinkFrameError> = try {
@@ -160,8 +231,12 @@ pub fn StreamDriver.queue_control(mut d: StreamDriver, msg: worker_proto.FromWor
         e => .Err(e)
     }
     let .Ok(framed) = move framed_res else { return false }
+    if framed.len() > MAX_CTRL_TX_BYTES || d.ctrl_tx_bytes > MAX_CTRL_TX_BYTES - framed.len() {
+        return false
+    }
     let chunks = worker_proto.slice_into_frames(framed.view_of(), max_frame)
     for c in move chunks {
+        d.ctrl_tx_bytes += c.len()
         d.ctrl_tx.push(move c)
     }
     true
@@ -192,15 +267,15 @@ pub fn StreamDriver.on_control_bytes(
                     | worker_proto.WireError.MissingField
                     | worker_proto.WireError.BadField => .None
                 }
-                if parsed is .Some(cmd) {
-                    if cmd is .HelloRefused { reason, .. } {
-                        return .Refused { reason: reason.clone() }
-                    }
-                    let replies = dispatch_to_worker(mut pm, cmd, worker_proto.LINK_MAX_MESSAGE)
-                    for ri: u64 in 0u64..replies.len() {
-                        if !d.queue_control(replies[ri].clone(), max_frame) {
-                            return .BadFrame
-                        }
+                let .Some(cmd) = parsed else { return .BadFrame }
+                if cmd is .HelloRefused { reason, .. } {
+                    return .Refused { reason: reason.clone() }
+                }
+                d.saw_valid_control = true
+                let replies = dispatch_to_worker(mut pm, cmd, worker_proto.LINK_MAX_MESSAGE)
+                for ri: u64 in 0u64..replies.len() {
+                    if !d.queue_control(replies[ri].clone(), max_frame) {
+                        return .BadFrame
                     }
                 }
             }
@@ -225,6 +300,7 @@ priv fn write_bulk_payload(mut d: StreamDriver, sid: u16, data: [u8], max_frame:
             }
             if w_err is .Some(fe) {
                 worker_engine.BulkWriter.abort(move writer)
+                mark_finished(mut d, stream_id)
                 let outcome = worker_proto.encode_bulk_write_outcome(false, .Some(fe))
                 queue_bulk_json(mut d, stream_id, outcome.view_of(), max_frame, true)
             } else {
@@ -247,6 +323,7 @@ priv fn handle_bulk_open(
         e => .Err(e)
     }
     let .Ok(open) = open_res else {
+        mark_finished(mut d, sid)
         let ack = worker_proto.encode_bulk_open_ack(worker_proto.BulkOpenAck.Err {
             code: worker_proto.ResetCode.ProtocolError.to_u8(),
             message: "invalid bulk stream header",
@@ -267,9 +344,10 @@ priv fn handle_bulk_open(
                     let info = reader.info()
                     let ack = worker_proto.encode_bulk_open_ack(worker_proto.BulkOpenAck.Ok { info: .Some(info) })
                     queue_bulk_json(mut d, sid, ack.view_of(), max_frame, false)
-                    d.readers.push(ActiveBulkRead { stream_id: sid, reader })
+                    d.readers.push(ActiveBulkRead { stream_id: sid, reader, remote_closed: false })
                 }
                 .Err(fe) => {
+                    mark_finished(mut d, sid)
                     let ack = worker_proto.encode_bulk_open_ack(worker_proto.BulkOpenAck.Err {
                         code: worker_proto.ResetCode.IoError.to_u8(),
                         message: fe.message.clone(),
@@ -295,6 +373,7 @@ priv fn handle_bulk_open(
                     }
                 }
                 .Err(fe) => {
+                    mark_finished(mut d, sid)
                     let ack = worker_proto.encode_bulk_open_ack(worker_proto.BulkOpenAck.Err {
                         code: worker_proto.ResetCode.IoError.to_u8(),
                         message: fe.message.clone(),
@@ -309,6 +388,9 @@ priv fn handle_bulk_open(
 
 /// Feeds incoming bytes from a home-opened bulk stream.
 pub fn StreamDriver.on_bulk_bytes(mut d: StreamDriver, sid: u16, bytes: [u8], max_frame: u64) needs { std.sys.Fs } {
+    if find_u16(d.finished_sids, sid) is .Some(_) {
+        return ()
+    }
     if find_writer(d.writers, sid) is .Some(_) {
         write_bulk_payload(mut d, sid, bytes, max_frame)
         return ()
@@ -336,6 +418,7 @@ pub fn StreamDriver.on_bulk_bytes(mut d: StreamDriver, sid: u16, bytes: [u8], ma
             d.pending_opens.push(PendingBulkOpen { stream_id: sid, buf })
         }
         .BadFrame => {
+            mark_finished(mut d, sid)
             d.resets.push(PendingReset { stream_id: sid, code: worker_proto.ResetCode.ProtocolError.to_u16() })
         }
         .Frame { body } => {
@@ -347,6 +430,10 @@ pub fn StreamDriver.on_bulk_bytes(mut d: StreamDriver, sid: u16, bytes: [u8], ma
 
 /// Handles remote half-close (FIN) on a home-opened bulk stream.
 pub fn StreamDriver.on_bulk_half_closed(mut d: StreamDriver, sid: u16, max_frame: u64) needs { std.sys.Fs } {
+    if find_u16(d.finished_sids, sid) is .Some(_) {
+        clear_finished(mut d, sid)
+        return ()
+    }
     if find_pending(d.pending_opens, sid) is .Some(idx) {
         let _: Option<PendingBulkOpen> = try { .Some(std.Vec.remove(mut d.pending_opens, idx)?) } catch { std.NotFound => .None }
         d.resets.push(PendingReset { stream_id: sid, code: worker_proto.ResetCode.ProtocolError.to_u16() })
@@ -371,12 +458,17 @@ pub fn StreamDriver.on_bulk_half_closed(mut d: StreamDriver, sid: u16, max_frame
                 queue_bulk_json(mut d, stream_id, outcome.view_of(), max_frame, true)
             }
         }
+        return ()
     }
     // For `bulk-read`, home half-closes right after sending the open header; keep reading until EOF or reset.
+    if find_reader(d.readers, sid) is .Some(idx) {
+        d.readers[idx].remote_closed = true
+    }
 }
 
 /// Drops all state and open file handles for a reset or failed bulk stream.
 pub fn StreamDriver.on_bulk_reset(mut d: StreamDriver, sid: u16) needs { std.sys.Fs } {
+    clear_finished(mut d, sid)
     if find_pending(d.pending_opens, sid) is .Some(idx) {
         let _: Option<PendingBulkOpen> = try { .Some(std.Vec.remove(mut d.pending_opens, idx)?) } catch { std.NotFound => .None }
     }
@@ -415,9 +507,9 @@ pub fn StreamDriver.pump_bulk_reads(mut d: StreamDriver, max_chunk: u64) needs {
         match move popped {
             .None => break,
             .Some(ar) => {
-                let ActiveBulkRead { stream_id, reader } = move ar
+                let ActiveBulkRead { stream_id, reader, remote_closed } = move ar
                 if outbox_has_queued(d.bulk_tx, stream_id) {
-                    kept.push(ActiveBulkRead { stream_id, reader })
+                    kept.push(ActiveBulkRead { stream_id, reader, remote_closed })
                     continue
                 }
                 let keep = true
@@ -450,8 +542,11 @@ pub fn StreamDriver.pump_bulk_reads(mut d: StreamDriver, max_chunk: u64) needs {
                     }
                 }
                 if keep {
-                    kept.push(ActiveBulkRead { stream_id, reader })
+                    kept.push(ActiveBulkRead { stream_id, reader, remote_closed })
                 } else {
+                    if !remote_closed {
+                        mark_finished(mut d, stream_id)
+                    }
                     worker_engine.BulkReader.close(move reader)
                 }
             }

@@ -9,7 +9,7 @@ import { FileInfo, FromWorker, FsError, Hello, NonNegativeInt, PROTOCOL, ToWorke
 // `opencode-link/1` stream framing over an already-authenticated, encrypted, multiplexed transport (`blood-p2p`).
 //
 // - Control stream (first stream, opened by the worker): 4-byte big-endian uint32 length-prefixed UTF-8 JSON messages
-//   (`1..=MAX_MESSAGE` bytes), starting directly with `Hello { type: "hello", protocol: 4, ... }`.
+//   (`1..=MAX_MESSAGE` bytes), starting directly with `Hello { type: "hello", protocol: 5, ... }`.
 //   Authentication is provided by the underlying transport (`conn.remotePeerKey`); there is no inner handshake.
 // - Bulk streams (one native bidirectional stream per bulk file operation, opened by the home):
 //   1. Home -> Worker: `[len: u32 BE][JSON BulkOpen]` (`1..=MAX_BULK_HEADER` bytes).
@@ -29,6 +29,7 @@ export const MAX_BULK_HEADER = 64 * 1024
 /** Default per-frame payload cap for `blood-p2p` streams (`65,497` bytes). */
 const DEFAULT_MAX_FRAME_BYTES = 65_497
 const DEADLINE = "10 seconds"
+export const BULK_OPEN_TIMEOUT = "30 seconds"
 
 export const ResetCode = {
   Cancel: 0,
@@ -272,8 +273,8 @@ const safeClose = (stream: ByteStream) => {
 
 const safeReset = (stream: ByteStream, code: ResetCode) => {
   try {
-    if (typeof stream.reset === "function") stream.reset(code)
-    else stream.close()
+    // Never fall back to stream.close(): a clean FIN would commit a truncated bulk-write.
+    stream.reset?.(code)
   } catch {
     // Stream may already be closed or reset.
   }
@@ -339,7 +340,16 @@ export const makeBulk = (
           return await readSingleFrame(stream, new Uint8Array(0), MAX_BULK_HEADER)
         },
         catch: (error) => toBulkError(error, closed ? ResetCode.Superseded : ResetCode.IoError),
-      }).pipe(Effect.onError(() => Effect.sync(() => reset(ResetCode.Cancel))))
+      }).pipe(
+        // Callers acquire bulk channels inside acquireUseRelease/acquireRelease (uninterruptible by default);
+        // keep the open handshake interruptible so both timeouts and caller cancellation abort cleanly.
+        Effect.interruptible,
+        Effect.timeoutOrElse({
+          duration: BULK_OPEN_TIMEOUT,
+          orElse: () => Effect.fail(new BulkError({ code: ResetCode.Cancel, message: "timed out opening bulk stream" })),
+        }),
+        Effect.onError(() => Effect.sync(() => reset(ResetCode.Cancel))),
+      )
 
       const ack = yield* decodeBulkOpenAck(opened.payload).pipe(
         Effect.mapError(() => new BulkError({ code: ResetCode.ProtocolError, message: "invalid bulk open ack" })),

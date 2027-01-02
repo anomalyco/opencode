@@ -129,7 +129,7 @@
     },
     {
       "type": "hello",
-      "protocol": 4,
+      "protocol": 5,
       "os": "linux",
       "arch": "x64",
       "home": "/home/worker",

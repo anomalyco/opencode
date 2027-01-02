@@ -44,7 +44,7 @@ describe("WorkerClient.fromConnection", () => {
         WorkerClient.fromConnection(Environment.ID.make("box"), {
           hello: {
             type: "hello",
-            protocol: 4,
+            protocol: 5,
             arch: "x64",
             instance: Instance.make(crypto.randomUUID()),
             processes: [],

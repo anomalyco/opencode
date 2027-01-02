@@ -1,6 +1,6 @@
 /// Pure sans-IO protocol library for the OpenCode worker:
 /// `opencode-link/1` 4-byte-BE length-prefixed stream framing, bulk stream JSON codecs,
-/// wire v4 JSON message codecs, and 128-bit pairing token helpers.
+/// wire v5 JSON message codecs, and 128-bit pairing token helpers.
 Package {
     name: "worker_proto"
     caps: []
