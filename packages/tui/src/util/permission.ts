@@ -64,11 +64,28 @@ export function permissionPresentation(
   }
 
   if (action === "shell") {
+    const authorized = text(dict(source.metadata).command)
+    if (authorized) {
+      return {
+        icon: "#",
+        title: "Shell command",
+        lines: [`$ ${authorized}`],
+      }
+    }
     const command = text(input.command)
+    const items = resources.filter((item) => item.length > 0)
+    const lines =
+      items.length === 1 && command
+        ? [`$ ${items[0]}`]
+        : items.length > 0
+          ? items.map((item) => `- ${item}`)
+          : command
+            ? [`$ ${command}`]
+            : []
     return {
       icon: "#",
       title: "Shell command",
-      lines: command ? [`$ ${command}`] : resources.map((item) => `- ${item}`),
+      lines,
     }
   }
 
