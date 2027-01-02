@@ -44,6 +44,7 @@ pub fn run(context: &Context, args: &RunArgs) -> error::Result<()> {
         if let Err(failure) = execute(args, &server, json, &exit, signal).await {
             report(json, &exit, &failure.message, failure.session.as_deref());
         }
+        drop(server);
         drop(finished);
     });
     crate::signals::park_during_shutdown();

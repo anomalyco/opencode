@@ -1,31 +1,36 @@
 //! A private server holds a stdin lease: EOF ends the server even if its client is killed.
 
 use std::ffi::OsString;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
 use base64::Engine as _;
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::oneshot;
 
 use crate::probe::Endpoint;
 #[cfg(unix)]
 use crate::stop::{self, Signal};
 
-/// How long `shutdown` waits after SIGTERM before SIGKILL (`forceKillAfter`).
+/// How long the server gets to shut down before it is killed (`STOP_TIMEOUT`).
 const FORCE_KILL_AFTER: Duration = Duration::from_secs(3);
+
+/// Poll interval while `Drop` waits for a ready server to exit after its stdin lease closes.
+const DROP_POLL: Duration = Duration::from_millis(20);
 
 /// How long `start` waits for the server's ready line before giving up (`readyTimeout`).
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// A running standalone server. Dropping it ends the lease and sends SIGTERM.
+/// A running standalone server. Dropping it ends the lease and lets it shut down before killing it.
 #[derive(Debug)]
 pub struct Server {
     pub endpoint: Endpoint,
     pub pid: u32,
     child: Child,
     lease: Option<ChildStdin>,
+    ready: bool,
 }
 
 impl PartialEq for Server {
@@ -46,8 +51,9 @@ pub async fn start(command: &[OsString], cwd: &Path, print_logs: bool) -> Result
         command.split_first().ok_or_else(|| Error("Failed to resolve standalone server command".to_owned()))?;
     let password = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
     let mut command = Command::new(program);
-    // `detached: true`: its own session, as libuv's `setsid`, so it has no controlling terminal and Ctrl+Z, which stops
-    // this client's group, leaves it running. It still ends with its lease, and `shutdown` signals its pid.
+    // `detached: true`: its own session (PGID == PID), as libuv's `setsid`, so it has no controlling terminal and
+    // Ctrl+Z, which stops this client's group, leaves it running. It still ends with its lease, and `shutdown` signals
+    // its process group if it hangs.
     #[cfg(unix)]
     #[allow(unsafe_code)]
     // SAFETY: `setsid` is async-signal-safe and the only call between fork and exec.
@@ -60,6 +66,10 @@ pub async fn start(command: &[OsString], cwd: &Path, print_logs: bool) -> Result
     if !print_logs {
         command.creation_flags(crate::spawn::CREATE_NO_WINDOW);
     }
+    let failed = |error: std::io::Error| {
+        Error(format!("Failed to start standalone server: {}: {error}", program.to_string_lossy()))
+    };
+    let (stdout_read, stdout_write) = std::io::pipe().map_err(failed)?;
     let mut child = command
         .args(args)
         .current_dir(cwd)
@@ -67,20 +77,42 @@ pub async fn start(command: &[OsString], cwd: &Path, print_logs: bool) -> Result
         // shadow the lease credential.
         .env("OPENCODE_PASSWORD", &password)
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .stdout(stdout_write)
         .stderr(if print_logs { Stdio::inherit() } else { Stdio::null() })
         .spawn()
-        .map_err(|error| Error(format!("Failed to start standalone server: {}: {error}", program.to_string_lossy())))?;
+        .map_err(failed)?;
+    // Close the parent's copy of the write end so the reader sees EOF when the server exits.
+    drop(command);
     let pid = child.id().unwrap_or_default();
     let lease = child.stdin.take();
-    let mut lines = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
-    let mut server = Server { endpoint: Endpoint::new(String::new(), Some(password)), pid, child, lease };
+    let mut server = Server { endpoint: Endpoint::new(String::new(), Some(password)), pid, child, lease, ready: false };
+    let (ready_tx, ready_rx) = oneshot::channel();
+    // Drain stdout on a plain OS thread so later writes neither hit EPIPE nor stall shutdown while `Drop` blocks a
+    // `current_thread` runtime (or after the runtime stops).
+    std::thread::Builder::new()
+        .name("opencode-standalone-stdout".into())
+        .spawn(move || {
+            let mut reader = BufReader::new(stdout_read);
+            let mut line = String::new();
+            let first = match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => None,
+                Ok(_) => {
+                    if line.ends_with('\n') {
+                        line.pop();
+                        if line.ends_with('\r') {
+                            line.pop();
+                        }
+                    }
+                    Some(line)
+                }
+            };
+            let _ = ready_tx.send(first);
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        })
+        .map_err(failed)?;
     // A child that stalls without exiting would otherwise leave the caller waiting forever.
-    let ready = tokio::time::timeout(READY_TIMEOUT, lines.next_line()).await;
-    // Keep draining stdout after readiness so later server writes cannot hit EPIPE.
-    tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-    let Ok(ready) = ready else {
-        server.shutdown().await;
+    let Ok(ready) = tokio::time::timeout(READY_TIMEOUT, ready_rx).await else {
+        server.terminate().await;
         return Err(Error(
             "Standalone server did not report readiness within 1m; set OPENCODE_PRINT_LOGS=1 to see its logs"
                 .to_owned(),
@@ -94,6 +126,7 @@ pub async fn start(command: &[OsString], cwd: &Path, print_logs: bool) -> Result
         .ok()
         .and_then(|value| value.get("url")?.as_str().map(str::to_owned))
         .ok_or_else(|| Error(format!("Invalid standalone server ready line: {ready}")))?;
+    server.ready = true;
     Ok(server)
 }
 
@@ -103,15 +136,28 @@ impl Server {
         self.child.wait().await
     }
 
-    /// Ends the lease, then SIGTERM, then SIGKILL after 3 s, and waits for the exit. On Windows both are
-    /// `taskkill /T /F`, which also ends the LSP and MCP servers it started.
+    /// Ends the lease and lets the server shut down by itself, so it can save an OAuth token it is refreshing.
+    /// Signaling it instead kills it at once on Windows. After 3 s its process group is killed (`SIGKILL` on Unix;
+    /// `taskkill /T /F` on Windows), which also ends a wrapped server and the LSP and MCP servers it started.
     pub async fn shutdown(mut self) {
         self.lease.take();
+        self.wait_or_kill().await;
+    }
+
+    /// Stops a server that never reported readiness: signals its process group at once, then kills it after 3 s.
+    async fn terminate(mut self) {
+        self.lease.take();
         #[cfg(unix)]
-        stop::signal(self.pid, Signal::Term);
+        stop::signal_group(self.pid, Signal::Term);
         #[cfg(windows)]
         self.kill_tree().await;
+        self.wait_or_kill().await;
+    }
+
+    async fn wait_or_kill(&mut self) {
         if tokio::time::timeout(FORCE_KILL_AFTER, self.child.wait()).await.is_err() {
+            #[cfg(unix)]
+            stop::signal_group(self.pid, Signal::Kill);
             #[cfg(windows)]
             self.kill_tree().await;
             let _ = self.child.kill().await;
@@ -131,9 +177,21 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.lease.take();
+        if self.ready {
+            // Callers dropping a standalone `Connection` cannot await `shutdown`; let the server exit on stdin EOF
+            // before killing it (on Windows, `taskkill /T /F` would kill it at once).
+            let deadline = std::time::Instant::now() + FORCE_KILL_AFTER;
+            while matches!(self.child.try_wait(), Ok(None)) {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                std::thread::sleep(remaining.min(DROP_POLL));
+            }
+        }
         if matches!(self.child.try_wait(), Ok(None)) {
             #[cfg(unix)]
-            stop::signal(self.pid, Signal::Term);
+            stop::signal_group(self.pid, if self.ready { Signal::Kill } else { Signal::Term });
             // Not waited for: a drop cannot await, and the tree ends either way.
             #[cfg(windows)]
             if taskkill(self.pid).spawn().is_err() {
@@ -190,7 +248,9 @@ mod tests {
         };
         let started = std::time::Instant::now();
         server.shutdown().await;
-        assert!(started.elapsed() < FORCE_KILL_AFTER, "taskkill did not end the server");
+        let elapsed = started.elapsed();
+        assert!(elapsed >= FORCE_KILL_AFTER, "shutdown killed the server before its grace period ({elapsed:?})");
+        assert!(elapsed < Duration::from_secs(30), "taskkill did not end the server in time ({elapsed:?})");
         // `TerminateProcess` returns before the process has exited.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while opencode_util::win::process_alive(ping) {

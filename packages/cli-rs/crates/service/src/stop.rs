@@ -166,6 +166,21 @@ pub(crate) fn signal(pid: u32, signal: Signal) {
     }
 }
 
+/// Sends `signal` to `pid`'s process group (`kill(-pid, sig)`), falling back to `pid` alone (`killGroup` / `killOne`).
+/// Ignores `pid <= 1` so it can never signal the caller's group (`0`) or every process (`-1`).
+#[cfg(unix)]
+pub(crate) fn signal_group(pid: u32, signal: Signal) {
+    use rustix::process::{Pid, Signal as Raw, kill_process, kill_process_group};
+    let Some(pid) = i32::try_from(pid).ok().filter(|&p| p > 1).and_then(Pid::from_raw) else { return };
+    let raw = match signal {
+        Signal::Term => Raw::TERM,
+        Signal::Kill => Raw::KILL,
+    };
+    if kill_process_group(pid, raw).is_err() {
+        let _ = kill_process(pid, raw);
+    }
+}
+
 /// Whether `pid` exists (`process.kill(pid, 0)`; any error counts as gone, but on Windows a process this user may
 /// not open counts as alive).
 pub(crate) fn running(pid: u32) -> bool {

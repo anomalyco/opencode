@@ -110,13 +110,17 @@ async fn serve_stdio(
     let client = server.endpoint.client(Arc::new(Reqwest::default()))?;
     let served = serve(client, tokio::io::stdin(), tokio::io::stdout(), Options::new(version));
     tokio::select! {
-        closed = served => Ok(match closed {
-            Closed::TooLarge(limit) => Some(format!(
-                "incoming message exceeded the {} MiB limit",
-                limit / 1024 / 1024
-            )),
-            Closed::Eof | Closed::Batch | Closed::Read(_) | Closed::Write(_) => None,
-        }),
+        closed = served => {
+            // Let the server shut down on stdin EOF so it can save an OAuth token it is refreshing.
+            server.shutdown().await;
+            Ok(match closed {
+                Closed::TooLarge(limit) => Some(format!(
+                    "incoming message exceeded the {} MiB limit",
+                    limit / 1024 / 1024
+                )),
+                Closed::Eof | Closed::Batch | Closed::Read(_) | Closed::Write(_) => None,
+            })
+        }
         exited = server.wait() => Ok(Some(format!(
             "server exited unexpectedly ({})",
             match exited {
