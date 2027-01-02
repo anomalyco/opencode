@@ -206,6 +206,9 @@ pub struct RequestReads {
     reset_epoch: u64,
     /// `request_id -> epoch` when `permission.asked` / `form.created` arrived over SSE.
     sse_seen: HashMap<String, u64>,
+    /// `request_id -> epoch` when `permission.replied` / `form.replied` / `form.cancelled` arrived
+    /// over SSE while a `Request::Pending` fetch was in flight; pruned as in-flight reads settle.
+    sse_replied: HashMap<String, u64>,
     /// Per-window short-circuit stamp for the host's status poll so multi-window instances never alias.
     pub poll_stamp: std::cell::Cell<Option<StatusPollCache>>,
     /// Per-instance keyed wake state so server `Half`s and Storybook instances never collide.
@@ -343,35 +346,74 @@ impl RequestReads {
         }
     }
 
+    fn min_in_flight_epoch(&self) -> Option<u64> {
+        self.sessions
+            .values()
+            .filter_map(|s| match *s {
+                SessionRead::InFlight { epoch, .. } => Some(epoch),
+                _ => None,
+            })
+            .min()
+    }
+
+    fn prune_replied(&mut self) {
+        if self.sse_replied.is_empty() {
+            return;
+        }
+        match self.min_in_flight_epoch() {
+            Some(min_ep) => self.sse_replied.retain(|_, &mut ep| ep > min_ep),
+            None => self.sse_replied.clear(),
+        }
+        shrink_map(&mut self.sse_replied);
+    }
+
     /// Stamps an SSE `permission.asked` / `form.created` arrival after every already-dispatched
     /// fetch epoch so an in-flight GET cannot prune the live request.
     pub fn note_sse(&mut self, request_id: &str) {
+        self.sse_replied.remove(request_id);
         let ep = self.next_epoch();
         self.sse_seen.insert(request_id.to_owned(), ep);
+    }
+
+    /// Stamps an SSE `permission.replied` / `form.replied` / `form.cancelled` arrival while a
+    /// pending-request fetch is in flight so a stale GET cannot resurrect the answered request.
+    pub fn note_sse_replied(&mut self, request_id: &str) {
+        self.sse_seen.remove(request_id);
+        if request_id.is_empty() || self.min_in_flight_epoch().is_none() {
+            return;
+        }
+        let ep = self.next_epoch();
+        self.sse_replied.insert(request_id.to_owned(), ep);
     }
 
     pub fn forget_sse(&mut self, request_id: &str) {
         self.sse_seen.remove(request_id);
     }
 
-    /// Untracked pre-check whether `sse_seen` holds stale entries, `sessions` holds closed `Read`
-    /// entries, or either map retains oversized bucket slack.
+    /// Untracked pre-check whether `sse_seen` / `sse_replied` holds stale entries, `sessions`
+    /// holds closed `Read` entries, or any map retains oversized bucket slack.
     pub fn has_prunable(
         &self,
         keep_session: &dyn Fn(&str) -> bool,
         is_live_request: &dyn Fn(&str) -> bool,
     ) -> bool {
         let slack = |len: usize, cap: usize| (len == 0 && cap > 0) || cap > len.max(16).saturating_mul(2);
-        self.sse_seen.iter().any(|(rid, &ep)| ep <= self.reset_epoch || !is_live_request(rid))
+        let stale_replied = !self.sse_replied.is_empty() && match self.min_in_flight_epoch() {
+            Some(min_ep) => self.sse_replied.values().any(|&ep| ep <= min_ep),
+            None => true,
+        };
+        stale_replied
+            || self.sse_seen.iter().any(|(rid, &ep)| ep <= self.reset_epoch || !is_live_request(rid))
             || self.sessions.iter().any(|(ReadKey(sid, _), st)| {
                 sid != "global" && matches!(st, SessionRead::Read) && !keep_session(sid)
             })
             || slack(self.sse_seen.len(), self.sse_seen.capacity())
+            || slack(self.sse_replied.len(), self.sse_replied.capacity())
             || slack(self.sessions.len(), self.sessions.capacity())
     }
 
-    /// Prunes stale `sse_seen` stamps (not live in `requests`/`pending` or predating reconnect)
-    /// and closed `SessionRead::Read` entries, shrinking oversized map capacity.
+    /// Prunes stale `sse_seen` / `sse_replied` stamps and closed `SessionRead::Read` entries,
+    /// shrinking oversized map capacity.
     pub fn prune_maintenance(
         &mut self,
         keep_session: &dyn Fn(&str) -> bool,
@@ -380,6 +422,8 @@ impl RequestReads {
         let reset = self.reset_epoch;
         let sse_before = self.sse_seen.len();
         self.sse_seen.retain(|rid, &mut ep| ep > reset && is_live_request(rid));
+        let replied_before = self.sse_replied.len();
+        self.prune_replied();
         let sess_before = self.sessions.len();
         self.sessions.retain(|ReadKey(sid, _), st| {
             sid == "global" || !matches!(st, SessionRead::Read) || keep_session(sid)
@@ -388,27 +432,28 @@ impl RequestReads {
             self.poll_stamp.set(None);
         }
         shrink_map(&mut self.sse_seen);
+        shrink_map(&mut self.sse_replied);
         shrink_map(&mut self.sessions);
-        self.sse_seen.len() != sse_before || self.sessions.len() != sess_before
+        self.sse_seen.len() != sse_before
+            || self.sse_replied.len() != replied_before
+            || self.sessions.len() != sess_before
     }
 
     /// Approximate heap bytes retained by `RequestReads` tables and keys.
     pub fn estimated_bytes(&self) -> usize {
+        let stamp_bucket = size_of::<String>() + size_of::<u64>() + 1;
         let mut total = self
             .sessions
             .capacity()
             .saturating_mul(size_of::<ReadKey>() + size_of::<SessionRead>() + 1)
-            .saturating_add(
-                self.sse_seen
-                    .capacity()
-                    .saturating_mul(size_of::<String>() + size_of::<u64>() + 1),
-            );
+            .saturating_add(self.sse_seen.capacity().saturating_mul(stamp_bucket))
+            .saturating_add(self.sse_replied.capacity().saturating_mul(stamp_bucket));
         for ReadKey(sid, dir) in self.sessions.keys() {
             total = total
                 .saturating_add(sid.capacity())
                 .saturating_add(dir.as_ref().map_or(0, String::capacity));
         }
-        for rid in self.sse_seen.keys() {
+        for rid in self.sse_seen.keys().chain(self.sse_replied.keys()) {
             total = total.saturating_add(rid.capacity());
         }
         total
@@ -417,6 +462,11 @@ impl RequestReads {
     /// True if `request_id` arrived via SSE strictly after `fetch_epoch` was dispatched.
     pub fn arrived_after(&self, request_id: &str, fetch_epoch: u64) -> bool {
         self.sse_seen.get(request_id).is_some_and(|&ep| ep > fetch_epoch)
+    }
+
+    /// True if `request_id` was replied or cancelled via SSE strictly after `fetch_epoch` was dispatched.
+    pub fn replied_after(&self, request_id: &str, fetch_epoch: u64) -> bool {
+        self.sse_replied.get(request_id).is_some_and(|&ep| ep > fetch_epoch)
     }
 
     /// True if `Incoming::Pending { session, directory, epoch, .. }` predates a reconnect or a newer fetch.
@@ -558,6 +608,7 @@ impl RequestReads {
                 } else {
                     self.sessions.insert(ReadKey(session, directory), settled_state(failed, 0, now));
                 }
+                self.prune_replied();
                 if pacer_matches {
                     let step_delay = if failed { BG_DRAIN_BACKOFF } else { BG_STEP };
                     self.pacer = BgPacer::Pause { until: now + step_delay };
@@ -569,6 +620,8 @@ impl RequestReads {
                 shrink_map(&mut self.sessions);
                 self.sse_seen.clear();
                 shrink_map(&mut self.sse_seen);
+                self.sse_replied.clear();
+                shrink_map(&mut self.sse_replied);
                 self.pacer = BgPacer::Idle;
                 self.poll_stamp.set(None);
                 self.reset_epoch = self.next_epoch();

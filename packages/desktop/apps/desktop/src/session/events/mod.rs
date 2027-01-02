@@ -586,7 +586,7 @@ impl App {
                 let had_r = rune::Tracked::untracked(&self.requests).iter().any(|(_, r)| r == rid);
                 if had_p { self.pending.retain(|p| p.id() != rid); }
                 if had_r { self.requests.retain(|(_, r)| r != rid); }
-                self.request_reads.forget_sse(rid);
+                self.request_reads.note_sse_replied(rid);
                 crate::notifications::answered(self, rid);
                 had_p || had_r
             }
