@@ -20,6 +20,7 @@ use super::probe::{
     Decision, ProbeAgent, ProbeOutcome, ServiceState, decide, matches_version, probe_result, same_info,
     same_registration,
 };
+use super::launch::Launch;
 use super::{process, pty_handoff};
 
 /// Verified running service endpoint paired with its registered PID, `/api/info` version,
@@ -100,6 +101,8 @@ pub(super) struct EnsureOptions<'a> {
     pub(super) file: &'a Path,
     pub(super) version: Option<&'a str>,
     pub(super) command: &'a [String],
+    /// The same command from the bundled executable, tried once if `command` cannot be spawned.
+    pub(super) fallback: Option<&'a [String]>,
     pub(super) env: &'a BTreeMap<String, String>,
     pub(super) timing: EnsureTiming,
     pub(super) on_retry: &'a dyn Fn(RetryNotice),
@@ -546,6 +549,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
     let mut spawns: u32 = 0;
     let mut replaces: u32 = 0;
     let mut reported = RetryReport::Quiet;
+    let mut launch = Launch::new(opts.command, opts.fallback);
 
     loop {
         if disposed.load(Ordering::Relaxed) {
@@ -701,7 +705,14 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
             if pool.should_recruit(live_reg) {
                 spawns = spawns.saturating_add(1);
                 let child_env = pty_handoff::environment(opts.file, opts.env);
-                let contender = Contender::spawn(opts.command, &child_env)?;
+                let contender = match Contender::spawn(launch.command(), &child_env) {
+                    Ok(contender) => contender,
+                    Err(err) if launch.spawn_failed() => {
+                        eprintln!("opencode-rune: staged CLI could not be started ({err}); using the bundled executable");
+                        Contender::spawn(launch.command(), &child_env)?
+                    }
+                    Err(err) => return Err(err),
+                };
                 if spawns == 1 {
                     eprintln!("opencode-rune: starting local OpenCode background service (pid {})", contender.pid);
                 } else {
