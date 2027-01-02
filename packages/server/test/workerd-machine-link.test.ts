@@ -521,9 +521,17 @@ const listed = (http: (request: Request) => Promise<Response>) =>
   Effect.promise(async () => {
     const response = await http(new Request("http://opencode.local/api/experimental/device"))
     const rows = Schema.decodeUnknownSync(
-      Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String, status: Schema.Unknown })) }),
+      Schema.Struct({
+        data: Schema.Array(
+          Schema.Struct({
+            id: Schema.String,
+            platform: Schema.optional(Schema.NullOr(Schema.String)),
+            status: Schema.Unknown,
+          }),
+        ),
+      }),
     )(await response.json()).data
-    return rows.map(({ id, status }) => ({ id, status }))
+    return rows.map(({ id, platform, status }) => ({ id, ...(platform ? { platform } : {}), status }))
   })
 
 const sleep = (machines: Machines.Interface, id: Environment.ID) =>
@@ -550,7 +558,7 @@ it.live(
         const files = (yield* next.machines.get(home.id)).files
         expect((yield* files.read("/before")).bytes).toEqual(new Uint8Array([1, 2, 3]))
         expect(yield* listed(next.http)).toEqual([
-          { id: "gpu", status: expect.objectContaining({ type: "online", os: "linux" }) },
+          { id: "gpu", platform: "linux/x64", status: expect.objectContaining({ type: "online" }) },
         ])
 
         // Many frames both ways with a rekey every third message: one nonce or key out of step fails the link.
@@ -584,7 +592,7 @@ it.live("keeps the object awake while a machine has work in flight, and never re
     // Made before the wake that runs its process, so it closes once that wake is gone, as the process is then.
     const work = yield* detached
     const second = yield* home.wake
-    expect(yield* listed(second.http)).toEqual([{ id: "gpu", status: expect.objectContaining({ type: "online" }) }])
+    expect(yield* listed(second.http)).toEqual([{ id: "gpu", platform: "linux/x64", status: expect.objectContaining({ type: "online" }) }])
     const files = (yield* second.machines.get(home.id)).files
     yield* files.write("/after", new Uint8Array([4]))
     expect((yield* files.read("/after")).bytes).toEqual(new Uint8Array([4]))
