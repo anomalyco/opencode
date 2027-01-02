@@ -207,7 +207,8 @@ export const Plugin = {
                 }).pipe(Effect.mapError(toolFailure(`Unable to prepare patch at ${hunk.path}`)))
               }
 
-              const patchFiles = prepared.map((change) => patchFile(change))
+              const changes = mergeUpdates(prepared)
+              const patchFiles = changes.map((change) => patchFile(change))
               const targets = prepared.flatMap((change) => [
                 change.target,
                 ...(change.type === "update" && change.moveTarget ? [change.moveTarget] : []),
@@ -283,7 +284,7 @@ export const Plugin = {
                   }),
                 { discard: true },
               )
-              const files = prepared.map((change) => {
+              const files = changes.map((change) => {
                 if (change.type === "delete") return patchFile(change)
                 const target = change.type === "update" && change.moveTarget ? change.moveTarget : change.target
                 return patchFile(change, formatted.get(FileAccess.key(target)))
@@ -313,6 +314,28 @@ function errorMessage(error: unknown) {
     return error.actual === "directory" ? "path is a directory" : `path is ${error.actual}`
   if (error instanceof Environment.Failed) return errorMessage(error.cause)
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Merges sections that keep editing the same file, so it is reported once with its whole change. A second move stays
+ * separate: the path in between is written too, and approval must show it.
+ */
+function mergeUpdates(prepared: readonly Prepared[]) {
+  return prepared.reduce<Prepared[]>((changes, change) => {
+    const file = FileAccess.key(change.target)
+    const index = changes.findLastIndex(
+      (item) => FileAccess.key((item.type === "update" && item.moveTarget) || item.target) === file,
+    )
+    const previous = changes[index]
+    if (change.type !== "update" || previous?.type !== "update" || (previous.moveTarget && change.moveTarget))
+      return [...changes, change]
+    return changes.with(index, {
+      ...previous,
+      content: change.content,
+      after: change.after,
+      moveTarget: change.moveTarget ?? previous.moveTarget,
+    })
+  }, [])
 }
 
 function patchFile(change: Prepared, after = change.after): typeof FileDiff.Info.Type {

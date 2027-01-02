@@ -363,6 +363,27 @@ describe("PatchTool", () => {
     }),
   )
 
+  it.live("reports a file once when several sections update it", () =>
+    withTempTool((directory, registry) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => fs.writeFile(path.join(directory, "notes.txt"), "one\ntwo\n"))
+        const settled = yield* executeTool(
+          registry,
+          call(
+            "*** Begin Patch\n*** Update File: notes.txt\n@@\n-one\n+ONE\n*** Update File: notes.txt\n@@\n-two\n+TWO\n*** End Patch",
+          ),
+        )
+        const files = [{ file: "notes.txt", status: "modified", additions: 2, deletions: 2 }]
+        expect(settled).toMatchObject({
+          status: "completed",
+          content: [{ type: "text", text: "Success. Updated the following files:\nM notes.txt" }],
+          metadata: { files },
+        })
+        expect(assertions).toMatchObject([{ resources: ["notes.txt"], metadata: { files } }])
+      }),
+    ),
+  )
+
   it.live("moves and updates a file", () =>
     withTempDir((tmp) => {
       reset()
@@ -724,7 +745,15 @@ describe("PatchTool", () => {
             ].join("\n"),
           ),
         )
-        expect(settled).toMatchObject({ status: "completed" })
+        expect(settled).toMatchObject({
+          status: "completed",
+          metadata: {
+            files: [
+              { file: "same.txt", status: "modified", additions: 1, deletions: 1 },
+              { file: "moved.txt", status: "modified", additions: 3, deletions: 3 },
+            ],
+          },
+        })
         expect(yield* Effect.promise(() => fs.readFile(same, "utf8"))).toBe("after\n")
         expect(yield* exists(source)).toBe(false)
         expect(yield* Effect.promise(() => fs.readFile(destination, "utf8"))).toBe("A\nB\nC\n")
