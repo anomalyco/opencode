@@ -194,6 +194,7 @@ export const GithubCopilotPlugin = define({
     const connected = yield* ctx.integration.connection.active("github-copilot")
     const discovered = yield* ProviderRefresh.start({
       integrationID: "github-copilot",
+      discoveryProviderID: Provider.ID.githubCopilot,
       initial: (connected ? { pending: true } : {}) as {
         readonly baseURL?: string
         readonly token?: string

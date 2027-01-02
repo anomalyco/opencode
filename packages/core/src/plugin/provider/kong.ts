@@ -132,6 +132,7 @@ export const KongPlugin = define({
 
     const discovered = yield* ProviderRefresh.start({
       integrationID,
+      discoveryProviderID: providerID,
       initial: undefined as
         | { readonly key: string; readonly baseURL: string; readonly discovered: readonly string[] }
         | undefined,

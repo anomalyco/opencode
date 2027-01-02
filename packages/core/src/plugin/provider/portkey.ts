@@ -104,6 +104,7 @@ export const PortkeyPlugin = define({
 
     const discovered = yield* ProviderRefresh.start({
       integrationID,
+      discoveryProviderID: providerID,
       initial: undefined as
         | { readonly key: string; readonly baseURL: string; readonly models: readonly Listed[] }
         | undefined,

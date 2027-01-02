@@ -1,6 +1,6 @@
 export * as ProviderRefresh from "./refresh.js"
 
-import { Context, Duration, Effect, Equal, Fiber, FiberHandle, Layer, Option, Scope, Semaphore, Stream } from "effect"
+import { Context, Duration, Effect, Equal, Fiber, FiberHandle, Latch, Layer, Option, Scope, Semaphore, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "../../bus.js"
 import { Credential } from "../../credential.js"
@@ -18,6 +18,8 @@ export type Options = { readonly interval?: Duration.Input; readonly force?: boo
  * to load.
  */
 export interface Interface {
+  readonly beginDiscovery: (providerID: string) => Effect.Effect<Effect.Effect<void>, never, Scope.Scope>
+  readonly pendingDiscovery: (providerID: string) => Effect.Effect<Effect.Effect<void> | undefined>
   /** Registers how to reload `integrationID`'s provider config, until the scope closes. */
   readonly register: (integrationID: string, refresh: Effect.Effect<void>) => Effect.Effect<void, never, Scope.Scope>
   /** Runs the registered reload in the background, or does nothing while no plugin has registered one. */
@@ -31,7 +33,33 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const scope = yield* Effect.scope
     const refreshes = new Map<string, Effect.Effect<void>>()
+    const pending = new Map<string, Set<Latch.Latch>>()
     return Service.of({
+      beginDiscovery: (providerID) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            const latch = Latch.makeUnsafe()
+            const latches = pending.get(providerID) ?? new Set()
+            latches.add(latch)
+            pending.set(providerID, latches)
+            const ref = { released: false }
+            return Effect.sync(() => {
+              if (ref.released) return
+              ref.released = true
+              latches.delete(latch)
+              if (latches.size === 0 && pending.get(providerID) === latches) pending.delete(providerID)
+              latch.openUnsafe()
+            })
+          }),
+          (done) => done,
+        ),
+      pendingDiscovery: (providerID) =>
+        Effect.sync(() => {
+          const latches = pending.get(providerID)
+          return latches === undefined || latches.size === 0
+            ? undefined
+            : Effect.raceAll(Array.from(latches, (latch) => latch.await))
+        }),
       register: (integrationID, refresh) =>
         Effect.acquireRelease(
           Effect.sync(() => {
@@ -86,6 +114,7 @@ export const switched = <A>(load: (options: Options) => Effect.Effect<A>, apply:
  */
 export const start = Effect.fnUntraced(function* <A>(input: {
   readonly integrationID: string
+  readonly discoveryProviderID?: string
   readonly initial: A
   readonly interval?: Duration.Input
   readonly active: Effect.Effect<Connection>
@@ -97,7 +126,7 @@ export const start = Effect.fnUntraced(function* <A>(input: {
 }): Effect.fn.Return<
   { readonly current: A; readonly refresh: Effect.Effect<void>; readonly settled: Effect.Effect<void> },
   never,
-  Bus.Service | Scope.Scope
+  Bus.Service | Scope.Scope | Service
 > {
   const interval = input.interval ?? SharedCache.interval
   const lock = Semaphore.makeUnsafe(1)
@@ -133,6 +162,9 @@ export const start = Effect.fnUntraced(function* <A>(input: {
       .pipe(Effect.uninterruptible)
   const refresh = load({}).pipe(Effect.flatMap(apply))
   yield* onSwitch(input.integrationID, FiberHandle.run(loading, switched(load, apply)))
+  const refreshes = yield* Service
+  const ready =
+    input.discoveryProviderID === undefined ? undefined : yield* refreshes.beginDiscovery(input.discoveryProviderID)
   // Yield before running so callers can finish registering transforms, while keeping the fiber visible to `settled`.
   yield* FiberHandle.run(loading, Effect.yieldNow.pipe(Effect.andThen(refresh)), { onlyIfMissing: true })
   const settled: Effect.Effect<void> = Effect.suspend(() => {
@@ -141,6 +173,7 @@ export const start = Effect.fnUntraced(function* <A>(input: {
     // A switch or manual refresh replaces the running fiber, so keep waiting until the handle is empty.
     return Fiber.await(fiber.value).pipe(Effect.andThen(settled))
   })
+  if (ready !== undefined) yield* settled.pipe(Effect.andThen(ready), Effect.forkScoped)
   return {
     get current() {
       return state.current
