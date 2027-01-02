@@ -1468,6 +1468,13 @@ The complete license, source credits, and verbatim component notices ship in `ap
   distributed as widely as possible.
   ```
 
+The browser client (`apps/web`) also ships the **ru_RU Hunspell Dictionary** (from **LibreOffice/dictionaries**, `https://github.com/LibreOffice/dictionaries`) in `apps/web/spell/ru-RU.aff` and `apps/web/spell/ru-RU.dic`.
+
+The complete license and source credits ship in `apps/web/spell/ru-RU.LICENSE.txt` (and `spell/ru-RU.LICENSE.txt` in browser distributions):
+
+- **Russian dictionary:** Copyright (c) 1997-2008, Alexander I. Lebedev; 2012 modification adding the `TRY` line for better suggestions by Laszlo Nemeth
+- **License:** BSD-style permissive license (retain the copyright notice, conditions, and disclaimer; modified versions must be clearly marked; no endorsement by Alexander I. Lebedev)
+
 ---
 
 ## 5. Native & Vendored Engines
