@@ -54,13 +54,22 @@ type KeymapConfig = {
 
 export const COMMAND_PALETTE_COMMAND = "command.palette.show"
 
-const Context = createContext<{
+type Shortcuts = {
+  get(id: string): string | undefined
+  all(id: string): string | undefined
+  list(id: string): readonly string[]
+}
+
+type ContextValue = {
   readonly keymap: OpenTuiKeymap
   readonly config: KeymapConfig
   readonly mode: Mode
   readonly dispatch: (id: string, input?: string) => void
   readonly input: (id: string) => string | undefined
-}>()
+  readonly shortcuts: Shortcuts
+}
+
+const Context = createContext<ContextValue>()
 
 function Provider(props: ParentProps<{ config?: KeymapConfig }>) {
   const renderer = useRenderer()
@@ -114,7 +123,7 @@ function Provider(props: ParentProps<{ config?: KeymapConfig }>) {
   })
   return (
     <KeymapProvider keymap={keymap}>
-      <Context.Provider
+      <ShortcutsProvider
         value={{
           keymap,
           config,
@@ -125,8 +134,26 @@ function Provider(props: ParentProps<{ config?: KeymapConfig }>) {
       >
         <TextareaBindings />
         {props.children}
-      </Context.Provider>
+      </ShortcutsProvider>
     </KeymapProvider>
+  )
+}
+
+function ShortcutsProvider(props: ParentProps<{ value: Omit<ContextValue, "shortcuts"> }>) {
+  const shortcuts = createShortcuts(props.value.config)
+  return (
+    <Context.Provider
+      value={{
+        keymap: props.value.keymap,
+        config: props.value.config,
+        mode: props.value.mode,
+        dispatch: props.value.dispatch,
+        input: props.value.input,
+        shortcuts,
+      }}
+    >
+      {props.children}
+    </Context.Provider>
   )
 }
 
@@ -332,21 +359,21 @@ function groupCommands(commands: readonly KeymapCommand[] = []) {
   )
 }
 
-function useShortcuts() {
-  const value = useValue()
+function createShortcuts(config: KeymapConfig): Shortcuts {
   const shortcuts = useKeymapSelector((keymap) => {
     const commands = keymap.getCommands({ visibility: "registered" }).map((command) => command.name)
     const bindings = keymap.getCommandBindings({ visibility: "registered", commands })
+    const options = formatOptions(config)
     return new Map(
       commands.map((id) => {
         const current = bindings.get(id) ?? []
         return [
           id,
           {
-            first: formatKeySequence(current[0]?.sequence, formatOptions(value.config)),
-            all: formatCommandBindings(current, formatOptions(value.config)),
+            first: formatKeySequence(current[0]?.sequence, options),
+            all: formatCommandBindings(current, options),
             list: current
-              .map((binding) => formatKeySequence(binding.sequence, formatOptions(value.config)))
+              .map((binding) => formatKeySequence(binding.sequence, options))
               .filter((shortcut): shortcut is string => shortcut !== undefined),
           },
         ]
@@ -366,9 +393,13 @@ function useShortcuts() {
   }
 }
 
+function useShortcuts() {
+  return useValue().shortcuts
+}
+
 function useShortcut(id: string) {
   const shortcuts = useShortcuts()
-  return () => shortcuts.get(id)
+  return createMemo(() => shortcuts.get(id))
 }
 
 function useLeaderActive() {
