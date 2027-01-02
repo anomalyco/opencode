@@ -1,6 +1,6 @@
 import type { KeymapActive, KeymapCommand, KeymapLayer, KeymapPending } from "@opencode/plugin/tui/context"
 import { InputRenderable, TextareaRenderable, type KeyEvent, type Renderable } from "@opentui/core"
-import { stringifyKeyStroke, type Binding, type CommandContext } from "@opentui/keymap"
+import { stringifyKeyStroke, type Binding, type CommandContext, type KeyLike } from "@opentui/keymap"
 import {
   createTextareaBindings,
   registerBackspacePopsPendingSequence,
@@ -58,6 +58,8 @@ const Context = createContext<{
   readonly keymap: OpenTuiKeymap
   readonly config: KeymapConfig
   readonly mode: Mode
+  readonly isLeader: Keymap["isLeader"]
+  readonly format: ReturnType<typeof formatOptions>
   readonly dispatch: (id: string, input?: string) => void
   readonly input: (id: string) => string | undefined
 }>()
@@ -94,11 +96,11 @@ function Provider(props: ParentProps<{ config?: KeymapConfig }>) {
     registerEditBufferCommands(keymap, renderer),
     registerTextareaMappingSuspension(keymap, renderer),
   ]
-  const leader = config.keybinds.get("leader")?.[0]?.key
+  const leader = resolveLeader(keymap, config.keybinds.get("leader")[0]?.key)
   if (leader) {
     dispose.push(
       registerTimedLeader(keymap, {
-        trigger: leader,
+        trigger: leader.key,
         name: "leader",
         timeoutMs: config.leader?.timeout ?? ("leader_timeout" in config ? config.leader_timeout : undefined) ?? 2000,
       }),
@@ -119,6 +121,8 @@ function Provider(props: ParentProps<{ config?: KeymapConfig }>) {
           keymap,
           config,
           mode,
+          isLeader: leader?.matches ?? (() => false),
+          format: formatOptions(leader?.key),
           dispatch,
           input: (id) => (invocation?.id === id ? invocation.input : undefined),
         }}
@@ -128,6 +132,15 @@ function Provider(props: ParentProps<{ config?: KeymapConfig }>) {
       </Context.Provider>
     </KeymapProvider>
   )
+}
+
+function resolveLeader(keymap: OpenTuiKeymap, key: KeyLike | undefined) {
+  if (!key) return
+  try {
+    return { key, matches: keymap.createKeyMatcher(key) }
+  } catch {
+    return { key: TuiKeybind.LeaderDefault, matches: keymap.createKeyMatcher(TuiKeybind.LeaderDefault) }
+  }
 }
 
 function TextareaBindings() {
@@ -203,8 +216,6 @@ export interface Keymap {
 function use(): Keymap {
   const value = useValue()
   const enabled = useInteractivity()
-  const leader = value.config.keybinds.get("leader")?.[0]?.key
-  const isLeader = leader ? value.keymap.createKeyMatcher(leader) : () => false
   return {
     dispatch(id, input) {
       value.dispatch(id, input)
@@ -217,7 +228,7 @@ function use(): Keymap {
       },
     },
     intercept: value.keymap.intercept.bind(value.keymap),
-    isLeader,
+    isLeader: value.isLeader,
   }
 }
 
@@ -343,10 +354,10 @@ function useShortcuts() {
         return [
           id,
           {
-            first: formatKeySequence(current[0]?.sequence, formatOptions(value.config)),
-            all: formatCommandBindings(current, formatOptions(value.config)),
+            first: formatKeySequence(current[0]?.sequence, value.format),
+            all: formatCommandBindings(current, value.format),
             list: current
-              .map((binding) => formatKeySequence(binding.sequence, formatOptions(value.config)))
+              .map((binding) => formatKeySequence(binding.sequence, value.format))
               .filter((shortcut): shortcut is string => shortcut !== undefined),
           },
         ]
@@ -429,7 +440,7 @@ function useState() {
     commands,
     pending: (): readonly KeymapPending[] =>
       pending().map((item) => ({
-        key: formatKeySequence([item], formatOptions(value.config)) ?? "",
+        key: formatKeySequence([item], value.format) ?? "",
         ...(item.tokenName ? { token: item.tokenName } : {}),
       })),
     active: (): readonly KeymapActive[] =>
@@ -437,7 +448,7 @@ function useState() {
         key:
           formatKeySequence(
             [{ stroke: item.stroke, display: item.display, tokenName: item.tokenName }],
-            formatOptions(value.config),
+            value.format,
           ) ?? "",
         ...(typeof item.commandAttrs?.title === "string" ? { title: item.commandAttrs.title } : {}),
         ...(typeof item.bindingAttrs?.desc === "string"
@@ -510,8 +521,7 @@ function createMode(keymap: OpenTuiKeymap) {
   }
 }
 
-function formatOptions(config: KeymapConfig) {
-  const leader = config.keybinds.get("leader")?.[0]?.key
+function formatOptions(leader: KeyLike | undefined) {
   return {
     tokenDisplay: {
       leader: leader ? (typeof leader === "string" ? leader : stringifyKeyStroke(leader)) : TuiKeybind.LeaderDefault,
