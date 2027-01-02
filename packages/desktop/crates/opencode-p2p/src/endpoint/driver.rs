@@ -491,8 +491,15 @@ impl Driver {
                 }
             }
             DriverCmd::CloseStream { conn_id, stream_id, evict } => {
-                if self.conns.contains_key(&conn_id) {
+                if let Some(conn) = self.conns.get(&conn_id) {
                     self.lib.ep_stream_close(self.ep, conn_id, stream_id, now_ns);
+                    let credit = conn
+                        .streams
+                        .get(&stream_id)
+                        .map_or(0, |s| s.mark_fin_sent());
+                    if credit > 0 {
+                        self.lib.ep_stream_credit(self.ep, conn_id, stream_id, credit, now_ns);
+                    }
                     if evict {
                         self.evict_stream_now(conn_id, stream_id);
                     }
