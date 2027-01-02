@@ -84,9 +84,17 @@ export function realSourceURL(url: URL) {
   return next
 }
 
+// `.\` and `..\` are relative only where `\` separates paths; elsewhere it is part of a name.
+export function isRelativeSource(spec: string) {
+  return (
+    spec.startsWith("./") ||
+    spec.startsWith("../") ||
+    (path.sep === "\\" && (spec.startsWith(".\\") || spec.startsWith("..\\")))
+  )
+}
+
 export function localSource(spec: string, directory: string) {
   if (spec.startsWith("file://")) return new URL(spec)
-  if (spec.startsWith("./") || spec.startsWith("../") || path.isAbsolute(spec))
-    return pathToFileURL(path.resolve(directory, spec))
+  if (isRelativeSource(spec) || path.isAbsolute(spec)) return pathToFileURL(path.resolve(directory, spec))
   return undefined
 }

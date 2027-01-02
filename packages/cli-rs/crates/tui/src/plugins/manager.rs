@@ -435,6 +435,7 @@ impl Row {
                 target.starts_with("file://")
                     || target.starts_with("./")
                     || target.starts_with("../")
+                    || (cfg!(windows) && (target.starts_with(".\\") || target.starts_with("..\\")))
                     || std::path::Path::new(target).has_root()
             }),
         }

@@ -77,4 +77,21 @@ describe("ConfigPluginSource", () => {
       ),
     ),
   )
+
+  it.live("resolves backslash relative paths from the config directory only on Windows", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const directory = path.join(tmp.path, "config")
+          const operations = yield* load(directory, tmp.path, [{ package: ".\\p" }, { package: "..\\p" }])
+          expect(operations).toEqual(
+            (process.platform === "win32"
+              ? [path.join(directory, "p"), path.join(tmp.path, "p")]
+              : [".\\p", "..\\p"]
+            ).map((target) => expect.objectContaining({ type: "add", target })),
+          )
+        }),
+      ),
+    ),
+  )
 })
