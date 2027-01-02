@@ -12,6 +12,7 @@ if (mode === "record-start") {
   process.exit(1)
 }
 if (mode === "environment") {
+  await appendFile(registration + ".starts", process.pid + "\n")
   await writeFile(registration + ".environment", process.env.OPENCODE_SERVICE_ENV_TEST ?? "")
   await writeFile(registration + ".handoff", process.env.OPENCODE_PTY_HANDOFF ?? "null")
 }
@@ -125,7 +126,18 @@ await writeFile(
 await rename(registration + ".tmp", registration)
 
 async function shutdown(signal?: NodeJS.Signals) {
-  if (signal !== undefined) await writeFile(registration + ".signal", signal)
+  if (signal !== undefined) {
+    await writeFile(registration + ".signal", signal)
+    const starts = (
+      await Bun.file(registration + ".starts")
+        .text()
+        .catch(() => "")
+    )
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+    await writeFile(registration + ".starts-at-signal", String(starts.length))
+  }
   // A lingering server unregisters on SIGTERM but keeps running, and holds its port, until killed.
   if (mode === "lingering") {
     await rm(registration, { force: true })

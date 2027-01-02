@@ -57,6 +57,8 @@ pub(super) struct EnsureTiming {
     pub(super) promise_timeout: Duration,
     pub(super) stop_poll_interval: Duration,
     pub(super) stop_poll_attempts: u32,
+    pub(super) unresponsive_attempts: u32,
+    pub(super) final_probe_timeout: Duration,
 }
 
 pub(super) const DEFAULT_TIMING: EnsureTiming = EnsureTiming {
@@ -68,12 +70,19 @@ pub(super) const DEFAULT_TIMING: EnsureTiming = EnsureTiming {
     stop_poll_interval: Duration::from_millis(STOP_POLL_INTERVAL_MS as u64),
     // Give a stopping service its whole shutdown deadline before SIGKILL cuts its teardown short.
     stop_poll_attempts: (SHUTDOWN_DEADLINE_MS + SHUTDOWN_LOG_FLUSH_MS).div_ceil(STOP_POLL_INTERVAL_MS),
+    // A stalled service can miss probes while it boots a Location for 11-15 s; refused connections
+    // fail immediately, so this grace window only delays replacing a live unresponsive owner.
+    unresponsive_attempts: 9,
+    final_probe_timeout: Duration::from_secs(3),
 };
 
 const _: () = assert!(
     DEFAULT_TIMING.stop_poll_attempts == 230
         && DEFAULT_TIMING.stop_poll_interval.as_millis() * (DEFAULT_TIMING.stop_poll_attempts as u128)
             >= (SHUTDOWN_DEADLINE_MS + SHUTDOWN_LOG_FLUSH_MS) as u128
+        && DEFAULT_TIMING.request_timeout.as_millis() * ((DEFAULT_TIMING.unresponsive_attempts - 1) as u128)
+            + DEFAULT_TIMING.final_probe_timeout.as_millis()
+            >= 18_000
 );
 
 /// Bounded stop timing for synchronous app quit (`shutdown_on_quit`), capping the graceful wait
@@ -571,19 +580,27 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
             {
                 (ProbeOutcome::AuthRejected, false)
             }
+            (ProbeStreak::TimedOut { info: prev, count }, Some(current))
+                if same_info(prev, current) && count + 1 >= opts.timing.unresponsive_attempts =>
+            {
+                (probe_result(current, &mut ProbeAgent::new(opts.timing.final_probe_timeout)), true)
+            }
             (_, Some(current)) => (probe_result(current, &mut agent), true),
             (_, None) => (ProbeOutcome::Unavailable, false),
         };
 
         let mut dangling = false;
         match (&outcome, &info) {
-            (ProbeOutcome::TimedOut, Some(current)) => {
+            (ProbeOutcome::TimedOut, Some(current)) if process::is_alive(current.pid) => {
                 let count = match &streak {
                     ProbeStreak::TimedOut { info: prev, count } if same_info(prev, current) => count + 1,
                     _ => 1,
                 };
-                if count >= 3 {
-                    eprintln!("opencode-rune: background service (pid {}) is unresponsive; replacing it", current.pid);
+                if count >= opts.timing.unresponsive_attempts {
+                    eprintln!(
+                        "opencode-rune: background service (pid {}) is unresponsive; replacing it (recovery cannot preserve persistent terminals)",
+                        current.pid
+                    );
                     pty_handoff::clear(opts.file);
                     // Evict first so if `current.pid` is a contender of ours, its reaper reaps it immediately
                     // on exit instead of `wait_until_stopped` stalling on a Unix zombie.
@@ -698,7 +715,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
             // Match service-contender.ts:100-108: give a live booting registration one spawn
             // delay before competing, while a stale or rejected registration recruits at once.
             let live_reg = !dangling && info.as_ref().is_some_and(|i| process::is_alive(i.pid));
-            if pool.should_recruit(live_reg) {
+            if !matches!(streak, ProbeStreak::TimedOut { .. }) && pool.should_recruit(live_reg) {
                 spawns = spawns.saturating_add(1);
                 let child_env = pty_handoff::environment(opts.file, opts.env);
                 let contender = Contender::spawn(opts.command, &child_env)?;
