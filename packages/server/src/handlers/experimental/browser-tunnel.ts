@@ -20,7 +20,7 @@ import { HttpMiddleware, type HttpServerRequest, HttpServerResponse } from "effe
 import { IncomingMessage } from "node:http"
 import { ServerAuth } from "../../auth"
 import { CorsConfig, isAllowedRequestOrigin } from "../../cors"
-import { isPrincipalRevoked, principalKey, resolvePrincipal } from "../../middleware/authorization"
+import { isPrincipalRevoked, resolvePrincipal } from "../../middleware/authorization"
 import { RemoteAccess } from "../../remote-access"
 import { DeviceStreamTracker } from "../../stream-tracker"
 import { devicesEnabled } from "../device"
@@ -144,7 +144,7 @@ export const makeBrowserTunnel = Effect.gen(function* () {
     if (!principal) {
       return yield* new ForbiddenError({ message: "Authentication required" })
     }
-    return principalKey(principal)
+    return ServerAuth.principalId(principal)
   })
 
   const validatePrincipal = Effect.fnUntraced(function* (principalId: string | undefined) {

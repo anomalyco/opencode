@@ -6,7 +6,7 @@ import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
 import { ServerAuth } from "../auth"
 import { EventFeed } from "../event-feed"
-import { principalKey, resolvePrincipal } from "../middleware/authorization"
+import { resolvePrincipal } from "../middleware/authorization"
 import { DeviceStreamTracker } from "../stream-tracker"
 
 export const EventHandler = HttpApiBuilder.group(Api, "server.event", (handlers) =>
@@ -18,7 +18,7 @@ export const EventHandler = HttpApiBuilder.group(Api, "server.event", (handlers)
     return handlers.handleRaw("event.subscribe", (ctx) =>
       Effect.gen(function* () {
         const principal = ServerAuth.required(auth) ? yield* resolvePrincipal(ctx.request, auth, devices) : undefined
-        const trackedPrincipal = principal ? principalKey(principal) : undefined
+        const trackedPrincipal = principal ? ServerAuth.principalId(principal) : undefined
 
         const output = Stream.unwrap(
           Effect.gen(function* () {

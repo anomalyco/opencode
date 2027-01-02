@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createHash } from "node:crypto"
+import { createHash, createHmac } from "node:crypto"
 import { PassThrough } from "node:stream"
 import { Context, Deferred, Effect, Exit, Layer, Option, Redacted, Scope } from "effect"
 import { TestClock } from "effect/testing"
@@ -574,7 +574,6 @@ describe("ServerAuth Principal, principal-bound file tickets, and URL redaction"
     const client: ServerAuth.Principal = { kind: "client_token", deviceId: "dev_123", tokenHash: "h1" }
     const legacy: ServerAuth.Principal = { kind: "legacy_session", tokenHash: "old_abc" }
     const p2p: ServerAuth.Principal = { kind: "p2p_client", deviceId: "dev_p2p", key: "k1" }
-    const worker: ServerAuth.Principal = { kind: "worker", machineId: "gpu-1", key: "k2" }
 
     expect(ServerAuth.principalId(pw)).toBe("password")
     expect(ServerAuth.isPairedPrincipal(pw)).toBe(false)
@@ -584,8 +583,6 @@ describe("ServerAuth Principal, principal-bound file tickets, and URL redaction"
     expect(ServerAuth.isPairedPrincipal(legacy)).toBe(true)
     expect(ServerAuth.principalId(p2p)).toBe("dev_p2p")
     expect(ServerAuth.isPairedPrincipal(p2p)).toBe(true)
-    expect(ServerAuth.principalId(worker)).toBe("gpu-1")
-    expect(ServerAuth.isPairedPrincipal(worker)).toBe(true)
     expect(ServerAuth.hashToken("hello")).toBe(createHash("sha256").update("hello").digest("hex"))
   })
 
@@ -640,19 +637,19 @@ describe("ServerAuth Principal, principal-bound file tickets, and URL redaction"
     ).toBe(false)
     expect(checkedRevoked).toBe(false)
 
-    // Cross-domain isolation: principal ticket cannot pass legacy file ticket, session, or Basic auth.
-    expect(ServerAuth.verifyFileTicket(issued.ticket, path, config, now)).toBe(false)
+    // Cross-domain isolation: principal ticket cannot pass session or Basic auth.
     expect(ServerAuth.verifySession(issued.ticket, config)).toBe(false)
     expect(
       ServerAuth.authorized({ username: "opencode", password: Redacted.make(issued.ticket) }, config),
     ).toBe(false)
 
-    // Legacy file ticket & session token cannot pass verifyPrincipalFileTicket.
-    const legacyFile = ServerAuth.issueFileTicket(config, path, now)
+    // Removed v1 file ticket (2-part, no principal ID) & session token cannot pass verifyPrincipalFileTicket.
+    const v1Exp = String(Math.floor(now / 1000) + ServerAuth.FILE_TICKET_TTL_SECONDS)
+    const v1Key = createHmac("sha256", "secret").update("opencode-machine-file-v1").digest()
+    const v1Mac = createHmac("sha256", v1Key).update(`${v1Exp}\n${path}`).digest("base64url")
     const session = ServerAuth.issueSession(config, now)
-    if (!legacyFile || !session) throw new Error("Expected legacy tokens")
-    expect(ServerAuth.verifyFileTicket(legacyFile.ticket, path, config, now)).toBe(true)
-    expect(ServerAuth.verifyPrincipalFileTicket(legacyFile.ticket, path, config, () => false, now)).toBe(false)
+    if (!session) throw new Error("Expected session token")
+    expect(ServerAuth.verifyPrincipalFileTicket(`${v1Exp}.${v1Mac}`, path, config, () => false, now)).toBe(false)
     expect(ServerAuth.verifyPrincipalFileTicket(session, path, config, () => false, now)).toBe(false)
 
     // Missing password or empty principalId refuses issuance.

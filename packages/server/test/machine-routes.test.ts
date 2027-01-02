@@ -384,8 +384,17 @@ it.live("a file ticket reads its one path without credentials and authenticates 
     expect(yield* get(issued.url, { range: "bytes=2-5" })).toEqual({ status: 206, body: "2345" })
 
     const config = { password: Option.some("secret"), username: "opencode" }
-    const expired = ServerAuth.issueFileTicket(config, path, Date.now() - 2 * ServerAuth.FILE_TICKET_TTL_SECONDS * 1000)
-    const rotated = ServerAuth.issueFileTicket({ ...config, password: Option.some("rotated") }, path)
+    const expired = ServerAuth.issuePrincipalFileTicket(
+      config,
+      path,
+      ServerAuth.PASSWORD_PRINCIPAL_ID,
+      Date.now() - 2 * ServerAuth.FILE_TICKET_TTL_SECONDS * 1000,
+    )
+    const rotated = ServerAuth.issuePrincipalFileTicket(
+      { ...config, password: Option.some("rotated") },
+      path,
+      ServerAuth.PASSWORD_PRINCIPAL_ID,
+    )
     const rejected = [
       read({ path: "gpu:~/other.mp4", ticket }),
       read({ path: "gpu:/home/worker/clip.mp4", ticket }),

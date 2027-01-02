@@ -13,7 +13,6 @@ import { ServerAuth } from "../auth"
 import { CorsConfig, isAllowedRequestOrigin } from "../cors"
 import {
   isPrincipalRevoked,
-  principalKey,
   resolvePrincipal,
   singleSearchParam,
 } from "../middleware/authorization"
@@ -113,7 +112,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
               ptyID: ctx.params.ptyID,
               directory: location.directory,
               workspaceID: location.workspaceID,
-              ...(principal ? { principalId: principalKey(principal) } : {}),
+              ...(principal ? { principalId: ServerAuth.principalId(principal) } : {}),
             }),
           )
         }),
@@ -142,7 +141,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
           } else if (ServerAuth.required(auth)) {
             const principal = yield* resolvePrincipal(ctx.request, auth, devices)
             if (!principal) return HttpServerResponse.empty({ status: 401 })
-            trackedPrincipal = principalKey(principal)
+            trackedPrincipal = ServerAuth.principalId(principal)
           }
 
           return yield* Effect.gen(function* () {

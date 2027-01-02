@@ -51,6 +51,7 @@ import { ContentHeaders } from "../content-headers"
 import {
   authorizedRequest,
   isPrincipalRevoked,
+  resolveFileTicket,
   resolvePrincipal,
 } from "../middleware/authorization"
 import { ServerPairing } from "../pairing"
@@ -1285,8 +1286,8 @@ export const makeDevice = Effect.gen(function* () {
         return { data: { url: `${DEVICE_FILE_READ_PATH}?${new URLSearchParams({ path: text })}` } }
       }
       const principal = yield* resolvePrincipal(request, auth, devices)
-      const pid = principal ? ServerAuth.principalId(principal) : ServerAuth.PASSWORD_PRINCIPAL_ID
-      const issued = ServerAuth.issuePrincipalFileTicket(auth, text, pid)
+      if (!principal) return yield* new UnauthorizedError({ message: "Authentication required" })
+      const issued = ServerAuth.issuePrincipalFileTicket(auth, text, ServerAuth.principalId(principal))
       if (!issued) {
         return { data: { url: `${DEVICE_FILE_READ_PATH}?${new URLSearchParams({ path: text })}` } }
       }
@@ -1301,16 +1302,12 @@ export const makeDevice = Effect.gen(function* () {
     ) {
       if (ServerAuth.required(auth)) {
         if (ticket) {
-          const decoded = ServerAuth.decodePrincipalFileTicket(ticket, text, auth)
-          if (decoded) {
-            if (isPrincipalRevoked(decoded.principalId, devices)) {
-              return yield* new UnauthorizedError({ message: "File ticket is invalid, expired or for another path" })
-            }
-            if (decoded.principalId !== ServerAuth.PASSWORD_PRINCIPAL_ID) {
-              yield* requireAllowed
-            }
-          } else if (!ServerAuth.verifyFileTicket(ticket, text, auth)) {
+          const decoded = resolveFileTicket(request, ticket, text, auth)
+          if (!decoded || isPrincipalRevoked(decoded.principalId, devices)) {
             return yield* new UnauthorizedError({ message: "File ticket is invalid, expired or for another path" })
+          }
+          if (decoded.principalId !== ServerAuth.PASSWORD_PRINCIPAL_ID) {
+            yield* requireAllowed
           }
         } else if (!(yield* authorizedRequest(request, auth, devices))) {
           return yield* new UnauthorizedError({ message: "Authentication required" })

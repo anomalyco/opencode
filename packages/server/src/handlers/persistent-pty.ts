@@ -28,7 +28,6 @@ import { requestRef } from "../location"
 import { Devices } from "@opencode/core/device"
 import {
   isPrincipalRevoked,
-  principalKey,
   resolvePrincipal,
   singleSearchParam,
 } from "../middleware/authorization"
@@ -237,7 +236,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
           return {
             data: yield* tickets.issue({
               ptyID: ctx.params.ptyID,
-              ...(principal ? { principalId: principalKey(principal) } : {}),
+              ...(principal ? { principalId: ServerAuth.principalId(principal) } : {}),
             }),
           }
         }),
@@ -260,7 +259,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
           } else if (ServerAuth.required(auth)) {
             const principal = yield* resolvePrincipal(ctx.request, auth, devices)
             if (!principal) return HttpServerResponse.empty({ status: 401 })
-            trackedPrincipal = principalKey(principal)
+            trackedPrincipal = ServerAuth.principalId(principal)
           }
 
           const cursor = Number(singleSearchParam(params, "cursor") ?? "0")
