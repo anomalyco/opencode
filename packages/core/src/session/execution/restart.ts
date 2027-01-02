@@ -1539,7 +1539,8 @@ export const layer = (options?: Options) =>
                   .resume(sessionID, { continued: true })
                   .pipe(Effect.ignore, Effect.forkIn(scope, { startImmediately: true }))
               }),
-              { concurrency: "unbounded", discard: true },
+              // Bound concurrent session resumes to prevent a restart storm when dozens of sessions recover.
+              { concurrency: 4, discard: true },
             )
 
             // Start children only now: their settlement reports wake parents, so the parent's
