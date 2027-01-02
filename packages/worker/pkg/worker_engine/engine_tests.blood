@@ -1174,77 +1174,81 @@ test "process manager incremental attach replay preserves live ordering and deta
     }
 }
 
-test "process manager non-blocking stdin and SIGTERM process-group cleanup" {
+test "process manager non-blocking stdin does not stall on full pipe" {
     if std.os.target() is .Windows { return () }
     provide { std.sys.Host } {
         let pm = ProcessManager.new()
         defer ProcessManager.shutdown_all(move pm)
 
-        // 1. Writing 256 KiB to a child that never reads stdin must not block the reactor.
-        let st1 = pm.start("s1", ["/bin/sh", "-c", "sleep 30"], "/", [], true, .None)
-        assert st1 is .Started { .. }
+        let st = pm.start("s1", ["/bin/sh", "-c", "sleep 30"], "/", [], true, .None)
+        assert st is .Started { .. }
         let big = Vec.with_capacity<u8>(262144u64)
         for _ in 0u64..262144u64 { big.push(120u8) }
         let wr = pm.write_stdin("s1", 1u64, .Some(big))
         assert wr.is_empty()
         assert pm.procs[0].stdin_queued_bytes > 0u64
         let _ = pm.poll(1000000u64)
-        let k1 = pm.kill("s1", worker_proto.Signal.Kill)
-        assert k1 is .Some(.Exit { .. })
+        let k = pm.kill("s1", worker_proto.Signal.Kill)
+        assert k is .Some(.Exit { .. })
+    }
+}
 
-        // 2. SIGTERM on a shell with a background child must terminate the child too.
-        let st2 = pm.start("pg", ["/bin/sh", "-c", "sleep 60 & echo $$!; wait"], "/", [], false, .None)
-        assert st2 is .Started { .. }
-        let child_pid: u64 = 0u64
+test "process manager SIGTERM cleans up lingering child in process group" {
+    if std.os.target() is .Windows { return () }
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-pg-")?
+        let fifo = std.path.join(td.path(), "alive.fifo")
+        let pm = ProcessManager.new()
+        defer {
+            let _ = try { td.close()?; true } catch { std.sys.IoError { .. } => false }
+        }
+        defer ProcessManager.shutdown_all(move pm)
+
+        // Observe grandchild exit via FIFO EOF instead of `kill -0`, because the kernel closes a
+        // killed process's descriptors even in containers whose PID 1 does not reap zombies.
+        let mk = std.sys.command("mkfifo")
+        mk.args.push(fifo.clone())
+        let _ = std.sys.Process.run(mk)?
+
+        let st_reader = pm.start("reader", ["cat", fifo.clone()], "/", [], false, .None)
+        assert st_reader is .Started { .. }
+        let st_pg = pm.start("pg", ["/bin/sh", "-c", "(printf 'ready\\n'; sleep 60) > \"$$1\" & wait", "_", fifo.clone()], "/", [], false, .None)
+        assert st_pg is .Started { .. }
+
+        let ready = false
         let out_buf = Vec.new<u8>()
         for _step: u64 in 0u64..200u64 {
             let evs = pm.poll(10000000u64)
             for ev in evs {
-                if ev is .Output { id, data, .. } && id == "pg" {
+                if ev is .Output { id, data, .. } && id == "reader" {
                     std.Vec.push_bytes(mut out_buf, data.view_of())
                 }
             }
             if !out_buf.is_empty() {
                 let s_opt: Option<str> = try { .Some(std.text.from_utf8(out_buf)?) } catch { std.Malformed { .. } => .None }
-                if s_opt is .Some(s) && s.contains("\n") {
-                    let parsed: Option<u64> = try { .Some(std.text.parse_u64(s.trim_view())?) } catch { std.Malformed { .. } | std.Overflow => .None }
-                    if parsed is .Some(p) { child_pid = p; break }
+                if s_opt is .Some(s) && s.contains("ready") {
+                    ready = true
+                    break
                 }
             }
         }
-        assert child_pid > 0u64
-        let k2 = pm.kill("pg", worker_proto.Signal.Term)
-        assert k2 is .None
-        let exited = false
+        assert ready
+
+        let k = pm.kill("pg", worker_proto.Signal.Term)
+        assert k is .None
+        let pg_exited = false
+        let reader_exited = false
         for _step: u64 in 0u64..200u64 {
             let evs = pm.poll(10000000u64)
             for ev in evs {
-                if ev is .Exit { id, .. } && id == "pg" { exited = true }
+                if ev is .Exit { id, .. } {
+                    if id == "pg" { pg_exited = true }
+                    if id == "reader" { reader_exited = true }
+                }
             }
-            if exited { break }
+            if pg_exited && reader_exited { break }
         }
-        assert exited
-        let gone = try {
-            std.sys.Process.kill(child_pid, 0i32)?
-            false
-        } catch {
-            std.os.Errno { code } => code == std.os.ESRCH
-        }
-        if !gone {
-            // Wait briefly for PID 1 to reap the reparented SIGKILLed grandchild.
-            let probe = std.sys.command("/bin/sh")
-            probe.args.push("-c")
-            probe.args.push("i=0; while kill -0 \"$$1\" 2>/dev/null && [ \"$$i\" -lt 40 ]; do sleep 0.05; i=$$((i+1)); done; ! kill -0 \"$$1\" 2>/dev/null")
-            probe.args.push("_")
-            probe.args.push("${child_pid}")
-            let probe_ok = try {
-                let _ = std.sys.Process.run(probe)?
-                true
-            } catch {
-                std.sys.IoError { .. } | std.sys.Nonzero { .. } => false
-            }
-            gone = probe_ok
-        }
-        assert gone
+        assert pg_exited
+        assert reader_exited
     }
 }

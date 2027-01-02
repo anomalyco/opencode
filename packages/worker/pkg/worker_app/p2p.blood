@@ -2650,7 +2650,6 @@ pub fn p2p_run_daemon(
                         }
                     }
                     .Direct { link } => {
-                        all_revoked = false
                         any_live = true
                         let outcome = step_direct_link(
                             mut link,
@@ -2672,6 +2671,7 @@ pub fn p2p_run_daemon(
                         }
                         match outcome {
                             .Alive => {
+                                all_revoked = false
                                 if link.has_ready_work(pm) {
                                     any_ready_readers = true
                                 }
@@ -2679,12 +2679,14 @@ pub fn p2p_run_daemon(
                                 stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm, phase: SlotPhase.Direct { link }, backoff_ms: next_bo })
                             }
                             .Disconnected => {
+                                all_revoked = false
                                 DirectLink.close_abort(move link)
                                 pm.detach_all()
                                 let (next_p, next_bo) = next_backoff_phase(backoff_ms)
                                 stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm, phase: move next_p, backoff_ms: next_bo })
                             }
                             .HelloRefused => {
+                                all_revoked = false
                                 DirectLink.close_abort(move link)
                                 pm.detach_all()
                                 let next_p = SlotPhase.Backoff { next_retry_ns: now_mono_ns() + DIRECT_HELLO_REFUSED_BACKOFF_MS * 1000000u64 }
@@ -2711,7 +2713,6 @@ pub fn p2p_run_daemon(
                         }
                     }
                     .Live { link } => {
-                        all_revoked = false
                         any_live = true
                         let outcome = step_server_link(
                             mut link,
@@ -2727,6 +2728,7 @@ pub fn p2p_run_daemon(
                         )
                         match outcome {
                             .Alive => {
+                                all_revoked = false
                                 // Only reset backoff once hello is confirmed (valid control message received)
                                 // or the link has stayed up past LINK_HEALTHY_NS without refusal/close.
                                 if link.live && (link.drv.has_ready_readers() || (pm.has_pending_replay() && link.drv.ctrl_tx_bytes < CTRL_REPLAY_WATERMARK_BYTES)) {
@@ -2737,6 +2739,7 @@ pub fn p2p_run_daemon(
                                 stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm, phase: SlotPhase.Live { link }, backoff_ms: next_bo })
                             }
                             .Disconnected => {
+                                all_revoked = false
                                 let was_live = link.live
                                 ServerLink.close_abort(move link)
                                 pm.detach_all()
@@ -2752,6 +2755,7 @@ pub fn p2p_run_daemon(
                                 stepped.push(ServerSlot { server, relays: srv_relays, relay_idx: next_idx, relay_url: next_url, pm, phase: move next_p, backoff_ms: next_bo })
                             }
                             .HelloRefused { reason } => {
+                                all_revoked = false
                                 ServerLink.close_abort(move link)
                                 pm.detach_all()
                                 logger.log("Home refused hello for ${server.machine} (${reason}); retrying in 60s (ensure opencode-link and server both speak protocol v${worker_proto.WIRE_PROTOCOL}).")
