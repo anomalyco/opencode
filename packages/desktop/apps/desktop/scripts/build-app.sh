@@ -737,6 +737,24 @@ elif [ "${OPENCODE_REQUIRE_P2P_LIB:-0}" = "1" ] || [ "${CI:-}" = "true" ]; then
 else
   echo "build-app: libblood_p2p.dylib not found for darwin-$p2p_arch; skipping" >&2
 fi
+if [ -n "${OPENCODE_LINK_BIN:-}" ] && [ -f "$OPENCODE_LINK_BIN" ]; then
+  link_dst="$APP/Contents/MacOS/opencode-link"
+  cp "$OPENCODE_LINK_BIN" "$link_dst"
+  chmod 0755 "$link_dst"
+  if command -v lipo >/dev/null 2>&1 && [ -n "${expected_arch:-}" ]; then
+    link_lipo=$(lipo -archs "$link_dst")
+    [ "$link_lipo" = "$expected_arch" ] || {
+      echo "opencode-link arch reported '$link_lipo', expected '$expected_arch'" >&2
+      exit 1
+    }
+  fi
+  codesign --force --sign - "$link_dst"
+elif [ "${OPENCODE_REQUIRE_LINK_BIN:-0}" = "1" ]; then
+  echo "build-app: opencode-link not found for darwin-$p2p_arch (OPENCODE_LINK_BIN='${OPENCODE_LINK_BIN:-}')" >&2
+  exit 1
+else
+  echo "build-app: opencode-link not set for darwin-$p2p_arch; skipping" >&2
+fi
 if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ]; then
   cli_target=$([ "$target_triple" = "x86_64-apple-darwin" ] && echo darwin-x64 || echo darwin-arm64)
   bash "$ROOT/scripts/guardrails/run-js.sh" "$ROOT/scripts/fetch-cli.mjs" \
