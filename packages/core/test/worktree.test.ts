@@ -810,6 +810,79 @@ describe.concurrent("Worktree", () => {
     }),
   )
 
+  it.live("uses caller strategies and source directory when creating from a colliding clone", () =>
+    Effect.gen(function* () {
+      const service = yield* Worktree.Service
+      const projects = yield* Project.Service
+      const strategies = yield* WorktreeStrategies.Service
+      const canonical = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir()))
+      const canonicalDest = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir()))
+      const clone = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir()))
+      const cloneDest = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir()))
+
+      yield* Effect.promise(() => initRepo(canonical.path))
+      const primary = yield* projects.resolve(abs(canonical.path))
+      expect(primary.id).not.toBe(Project.ID.global)
+
+      const cloned = Bun.spawnSync(["git", "clone", canonical.path, clone.path])
+      expect(cloned.exitCode).toBe(0)
+      yield* Effect.promise(() => Bun.write(`${clone.path}/clone-marker.txt`, "from clone\n"))
+      const added = Bun.spawnSync(["git", "add", "clone-marker.txt"], { cwd: clone.path })
+      expect(added.exitCode).toBe(0)
+      const committed = Bun.spawnSync(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "clone marker"],
+        { cwd: clone.path },
+      )
+      expect(committed.exitCode).toBe(0)
+
+      const resolved = yield* projects.resolve(abs(clone.path))
+      expect(resolved.id).toBe(primary.id)
+
+      const baseSettings = strategies.get()
+      const gitStrategy = baseSettings.strategies.get(baseSettings.selected)
+      if (!gitStrategy) throw new Error(`missing strategy ${baseSettings.selected}`)
+      const seenSources: string[] = []
+      const customStrategies = new Map(baseSettings.strategies)
+      customStrategies.set(baseSettings.selected, {
+        ...gitStrategy,
+        create: (createInput) => {
+          seenSources.push(createInput.sourceDirectory)
+          return gitStrategy.create(createInput)
+        },
+      })
+      const cloneStrategies: WorktreeStrategies.Interface = {
+        ...strategies,
+        directory: abs(clone.path),
+        get: () => ({
+          ...baseSettings,
+          directory: abs(cloneDest.path),
+          strategies: customStrategies,
+        }),
+      }
+      const canonicalStrategies: WorktreeStrategies.Interface = {
+        ...strategies,
+        directory: abs(canonical.path),
+        get: () => ({
+          ...baseSettings,
+          directory: abs(canonicalDest.path),
+        }),
+      }
+
+      const created = yield* service.create(
+        { projectID: primary.id, from: abs(clone.path), name: "probe" },
+        cloneStrategies,
+      )
+      expect(created.directory).toBe(abs(`${cloneDest.path}/probe`))
+      expect(seenSources).toEqual([abs(clone.path)])
+      expect(yield* Effect.promise(() => Bun.file(`${created.directory}/clone-marker.txt`).exists())).toBe(true)
+
+      const fromCanonical = yield* service.create({ projectID: primary.id, name: "canonical" }, canonicalStrategies)
+      expect(fromCanonical.directory).toBe(abs(`${canonicalDest.path}/canonical`))
+      expect(seenSources).toEqual([abs(clone.path)])
+      expect(yield* Effect.promise(() => Bun.file(`${fromCanonical.directory}/clone-marker.txt`).exists())).toBe(false)
+    }),
+  )
+
   it.live("cannot remove a worktree belonging to another project", () =>
     Effect.gen(function* () {
       const worktrees = yield* fixtureWorktree()
