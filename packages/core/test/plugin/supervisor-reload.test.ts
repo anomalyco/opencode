@@ -181,6 +181,8 @@ describe("PluginSupervisor reload", () => {
             .call("greeter", "info", {})
             .pipe(Effect.retry({ times: 80, schedule: Schedule.spaced("25 millis") }))
           expect(yield* rpc.call("greeter", "info", {})).toBe(2)
+          // RPC is not backed by State, so its method becomes callable before the reload batch commits staged catalogs.
+          yield* plugins.awaitActivation
           expect(yield* commands.get("greet-v1")).toBeUndefined()
           expect(yield* commands.get("greet-v2")).toBeDefined()
 

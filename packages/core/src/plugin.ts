@@ -38,6 +38,7 @@ const layer = Layer.effect(
     const pendingFailures = yield* Queue.unbounded<PendingFailure>()
     let discovered: readonly Failure[] = []
     let inventory: Plugin.Info[] = []
+    let activated = false
     const snapshot = () => [...Array.from(active.values()).map(slotInfo), ...discovered]
     // A changed `./gui-experimental` bundle alone restarts nothing; its revision is part of what changes, so the event
     // tells the app to reload it.
@@ -124,11 +125,12 @@ const layer = Layer.effect(
               }
               if (prefix === definitions.length && active.size === definitions.length) {
                 inventory = snapshot()
+                activated = true
                 yield* publish(inventory)
                 return
               }
 
-              yield* State.batch(
+              yield* (activated ? State.stage : State.batch)(
                 Effect.gen(function* () {
                   // Registrations are ordered by setup, so only the unchanged prefix can stay alive.
                   const previous = new Map(Array.from(active.entries()).slice(prefix))
@@ -182,6 +184,7 @@ const layer = Layer.effect(
                   }
 
                   inventory = snapshot()
+                  activated = true
                 }),
               )
               yield* publish(inventory)
