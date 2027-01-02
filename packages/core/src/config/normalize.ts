@@ -237,6 +237,7 @@ export function normalize(input: unknown): Result {
     automations: Info.fields.automations,
     snapshots: Info.fields.snapshots,
     media: Info.fields.media,
+    goal: Info.fields.goal,
     tool_output: Info.fields.tool_output,
     websearch: Info.fields.websearch,
     worktree: Info.fields.worktree,

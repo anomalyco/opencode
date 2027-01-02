@@ -3088,6 +3088,7 @@ export type ConfigEntry =
           keep?: { tokens?: number }
           buffer?: ConfigCompactionPercent | number
         }
+        goal?: { max_rounds?: number }
         skills?: Array<string>
         commands?: {
           [x: string]: {

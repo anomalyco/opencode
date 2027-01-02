@@ -14427,6 +14427,12 @@ pub struct ConfigEntryDocumentInfoCompaction {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoGoal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rounds: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDocumentInfoCommandsValue {
     pub template: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -15168,6 +15174,8 @@ pub struct ConfigEntryDocumentInfo {
     pub mcp: Option<ConfigEntryDocumentInfoMcp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<ConfigEntryDocumentInfoCompaction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<ConfigEntryDocumentInfoGoal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

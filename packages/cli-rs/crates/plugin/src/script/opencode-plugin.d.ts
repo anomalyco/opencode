@@ -1475,6 +1475,9 @@ declare module "opencode:plugin" {
       }
       buffer?: ConfigCompactionPercent | number
     }
+    goal?: {
+      max_rounds?: number
+    }
     skills?: string[]
     commands?: Record<string, ConfigCommandEncoded>
     instructions?: string[]
