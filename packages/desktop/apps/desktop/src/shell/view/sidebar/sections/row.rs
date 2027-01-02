@@ -23,6 +23,7 @@ use rune_kit::shell::TabItemStatus;
 /// on one column down the list.
 pub(crate) const SLOT: f32 = 20.0;
 const SLOT_GAP: f32 = 2.0;
+const BELL_GAP: f32 = 6.0;
 pub(super) const SLOT_END: f32 = 4.0;
 const END_CLEAR: f32 = SLOT + SLOT_END;
 const TOUCH_ACTS_END: f32 = SLOT_END + SLOT + SLOT + SLOT_GAP + ACTION_GAP;
@@ -343,6 +344,10 @@ pub(crate) fn session_facts(s: &App, server: &opencode_kit::servers::ServerKey, 
     found.or_else(|| archived_extra.iter().find(|a| a.id.as_str() == id).map(|a| (a.active_ms(), true)))
 }
 
+fn bell_beside_age(m: &TabMeta<'_>) -> bool {
+    m.line2.age.is_some() && m.line2.design.slot_age(Some(""), m.has_draft).is_some()
+}
+
 /// The muted bell in the slot column, on the first line: `lane` is the slot's height above the
 /// first line's foot (the whole slot on a one-line row).
 fn muted_bell(p: &Pal, two: bool, lane: f32) -> El {
@@ -396,14 +401,16 @@ fn build_pill(
     let has_status = status.is_some();
     let is_editing = editing.is_some();
     let has_close = !is_editing && look != Look::Still && drag_count.is_none();
-    // Time alone on row: with no status (or draft, or muted bell) the age takes the end slot,
-    // right-aligned to its end and as wide as it reads, handing it to the ✕ under the pointer.
+    // Time alone on row: with no status (or draft) the age takes the end slot, right-aligned to
+    // its end and as wide as it reads, handing it to the ✕ under the pointer. A muted row keeps
+    // its age, with the bell before it.
     let meta = if m.active || m.picked { p.muted } else { p.faint };
     let age = m.line2.age.map(AgeBucket::format);
-    let slot_age = if is_editing || drag_count.is_some() { None } else { m.line2.design.slot_age(age.as_deref(), has_status || m.has_draft || m.muted) };
+    let slot_age = if is_editing || drag_count.is_some() { None } else { m.line2.design.slot_age(age.as_deref(), has_status || m.has_draft) };
     // The age ends where a 16 pt status icon centred in the slot would, as on Recent's rows.
     let age_inset = (SLOT - 16.0) * 0.5;
-    let mark_w = slot_age.map_or(SLOT, |a| slot_age_width(a).max(16.0) + age_inset);
+    let bell_w = if m.muted { 16.0 + BELL_GAP } else { 0.0 };
+    let mark_w = slot_age.map_or(SLOT, |a| slot_age_width(a).max(16.0) + age_inset + bell_w);
     let tail_extra = if hover_none && has_close && (has_status || slot_age.is_some()) { mark_w + SLOT_GAP } else { 0.0 };
     // `end_clear` keeps the title off the ✕; `mark_clear` off whatever the slot shows at rest.
     let end_clear = END_CLEAR + tail_extra;
@@ -588,17 +595,20 @@ fn build_pill(
         if always_acts { bar } else { look.swap(bar, 0.0, 1.0) }
     });
     // The age sits where the status would, or before the ✕ while it always shows.
-    let slot_age = slot_age.map(|a| {
-        let end = age_inset + if tail_extra > 0.0 { SLOT_END + SLOT + SLOT_GAP } else { SLOT_END };
-        let a = cut(slot_age_el(a, 16.0, meta).h(SLOT).pin(None, Some((super::ROW_H - SLOT) * 0.5), Some(end), None));
-        // Wider than the slot, it gives way to actions that always show, which start past the ✕.
-        match () {
-            _ if tail_extra > 0.0 || !has_close => a,
-            _ if always_acts => a.opacity(0.0),
-            _ => look.swap(a, 1.0, 0.0),
-        }
+    let end = age_inset + if tail_extra > 0.0 { SLOT_END + SLOT + SLOT_GAP } else { SLOT_END };
+    let top = Some((super::ROW_H - SLOT) * 0.5);
+    // Wider than the slot, it gives way to actions that always show, which start past the ✕.
+    let at_rest = |a: El| match () {
+        _ if tail_extra > 0.0 || !has_close => a,
+        _ if always_acts => a.opacity(0.0),
+        _ => look.swap(a, 1.0, 0.0),
+    };
+    let bell = slot_age.filter(|_| m.muted).map(|a| {
+        let end = end + slot_age_width(a).max(16.0) + BELL_GAP;
+        at_rest(cut(el().key("muted-with-age").size(16.0, SLOT).center().pin(None, top, Some(end), None).child(super::super::pins::muted_mark(p))))
     });
-    let mut pill = pill.children(slot_age);
+    let slot_age = slot_age.map(|a| at_rest(cut(slot_age_el(a, 16.0, meta).h(SLOT).pin(None, top, Some(end), None))));
+    let mut pill = pill.children(slot_age).children(bell);
     pill = if lifted {
         pill.motion(super::GLIDE).elevate(p.floating)
     } else {
@@ -638,7 +648,7 @@ pub(super) fn preview_tab(
             .a11y_hidden()
     });
     let mut wrap = el().w_full().h(row_h).children(stacked).child(built.pill.key("pill").children(built.tail).children(built.acts));
-    if meta.muted {
+    if meta.muted && (drag_count.is_some() || !bell_beside_age(&meta)) {
         wrap = super::super::pins::marked_slot(wrap, muted_bell(p, two, super::ROW_H), meta.raw_mark);
     }
     wrap
@@ -725,7 +735,7 @@ fn build_tab_row(
         .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
             sec::on_band_focus(s, &uid, &anchor, focused, tx);
         });
-    if m.muted {
+    if m.muted && (is_editing || !bell_beside_age(m)) {
         slot = super::super::pins::marked_slot(slot, muted_bell(p, row_h > super::ROW_H, super::REACH + super::ROW_H), m.raw_mark);
     }
     slot = if place.over { slot.raise() } else { slot };
