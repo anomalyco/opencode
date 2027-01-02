@@ -63,7 +63,7 @@ fn reopen(s: &mut App, server: &ServerKey, id: &str, tx: &mut Tx) {
     tx.scroll_into_view_in(super::list::SCROLL_KEY, format!("nav-vhdr-{section}"));
 }
 
-/// Sort: Recent (every session) or Manual (your open tabs, like side tabs).
+/// Sort: Recent, Date created or Name (every session), or Manual (your open tabs, like side tabs).
 fn sort_menu(s: &App) -> Menu {
     let current = s.settings.new_navigation.sidebar_sort;
     let sort = SidebarSort::ALL.into_iter().fold(Menu::new(t!("rune.navigation.sort.title")).min_width(160.0), |m, o| {
