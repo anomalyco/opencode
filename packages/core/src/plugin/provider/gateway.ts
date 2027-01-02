@@ -192,6 +192,8 @@ export const filterStatus = Effect.fnUntraced(function* (
 /** A model a gateway lists, with what it reports about it. Anything unset is unknown, not false. */
 export interface Listed {
   readonly id: string
+  /** Display name reported by the gateway, when it provides one. */
+  readonly name?: string
   /** The model the gateway sends it to, when the gateway says. */
   readonly upstream?: string
   /** Other model names the gateway says its target goes by, for finding it on models.dev. */
@@ -231,9 +233,10 @@ export function applyDiscoveredModels(
     editor.models.update(providerID, item.id, (model) => {
       model.modelID = Model.ID.make(item.id)
       model.name =
-        lite && known && item.id !== known.id && item.id !== `${known.providerID}/${known.id}`
+        item.name?.trim() ||
+        (lite && known && item.id !== known.id && item.id !== `${known.providerID}/${known.id}`
           ? `${known.name} (${item.id})`
-          : (known?.name ?? item.id)
+          : (known?.name ?? item.id))
       if (!lite || !item.plain || !lite.configured.has(item.id)) {
         const reported = item.modalities?.filter((input) => input !== "text") ?? []
         // models.dev knows the model's inputs, but an OpenAI-compatible gateway carries text and images, and PDFs
