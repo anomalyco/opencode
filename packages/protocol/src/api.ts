@@ -143,6 +143,9 @@ export type Api<
   >
 >
 
+// The functions below name the API before returning it. If they returned it directly, TypeScript would also use the
+// return type to infer each generic call, which takes about half of this package's type check.
+//
 // Protocol owns middleware placement, while Server injects concrete keys so Core service identities stay downstream.
 const makeApiFromGroup = <
   const Group extends HttpApiGroup.Constraint,
@@ -165,8 +168,8 @@ const makeApiFromGroup = <
   SessionLocationId,
   SessionLocationService,
   Group
-> =>
-  HttpApi.make("server")
+> => {
+  const api = HttpApi.make("server")
     .add(ServerGroup)
     .add(makeLocationGroup(locationMiddleware))
     .add(AgentGroup.middleware(locationMiddleware))
@@ -209,6 +212,8 @@ const makeApiFromGroup = <
     )
     .middleware(Authorization)
     .middleware(SchemaErrorMiddleware)
+  return api
+}
 
 export const makeApi = <
   const Definitions extends ReadonlyArray<Definition>,
@@ -231,13 +236,15 @@ export const makeApi = <
   SessionLocationId,
   SessionLocationService,
   EventGroupFor<Definitions>
-> =>
-  makeApiFromGroup(
+> => {
+  const api = makeApiFromGroup(
     makeEventGroup(options.definitions),
     options.locationMiddleware,
     options.formLocationMiddleware,
     options.sessionLocationMiddleware,
   )
+  return api
+}
 
 export const makeDefaultApi = <
   LocationId extends HttpApiMiddleware.AnyId,
@@ -258,10 +265,12 @@ export const makeDefaultApi = <
   SessionLocationId,
   SessionLocationService,
   typeof EventGroup
-> =>
-  makeApiFromGroup(
+> => {
+  const api = makeApiFromGroup(
     EventGroup,
     options.locationMiddleware,
     options.formLocationMiddleware,
     options.sessionLocationMiddleware,
   )
+  return api
+}

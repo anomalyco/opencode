@@ -25,13 +25,16 @@ type ClientApiShape = Api<
   typeof EventGroup
 >
 
-export const ClientApi: ClientApiShape = makeDefaultApi({
+// Named before it gets its type, for the reason given in api.ts.
+const api = makeDefaultApi({
   locationMiddleware: LocationMiddleware,
   // The real server uses a form-specific middleware with an undocumented `global` sentinel branch.
   // The generated client only needs a middleware identity for API typing.
   formLocationMiddleware: SessionLocationMiddleware,
   sessionLocationMiddleware: SessionLocationMiddleware,
 })
+
+export const ClientApi: ClientApiShape = api
 
 export const groupNames = {
   "server.server": "server",
