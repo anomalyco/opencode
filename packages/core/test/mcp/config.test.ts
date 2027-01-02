@@ -137,6 +137,36 @@ describe("MCP config", () => {
     }),
   )
 
+  // https://github.com/anomalyco/opencode/issues/66790
+  it.live("connects MCP servers added together concurrently", () =>
+    Effect.gen(function* () {
+      const slow = yield* serve({ era: "modern" })
+      const fast = yield* serve({ era: "modern" })
+      const gate = yield* hold(slow, handshake)
+      const env = yield* world
+      const place = yield* env.open({})
+
+      const adding = yield* place.mcp.add("slow", remote(slow.url)).pipe(Effect.forkScoped({ startImmediately: true }))
+      yield* gate.started
+      // Adding the same config again has nothing to reconcile, so it still waits for the in-flight connection.
+      const again = yield* place.mcp.add("slow", remote(slow.url)).pipe(Effect.forkScoped({ startImmediately: true }))
+      yield* place.mcp.add("fast", remote(fast.url))
+      expect(adding.pollUnsafe()).toBeUndefined()
+      expect(again.pollUnsafe()).toBeUndefined()
+      expect((yield* place.status("fast"))?.status).toBe("connected")
+      yield* place.mcp.callTool({ server: "fast", name: "echo" })
+
+      yield* gate.release
+      yield* Fiber.join(adding)
+      yield* Fiber.join(again)
+      expect(slow.seen.discovers).toBe(1)
+      expect((yield* place.mcp.servers()).map((server) => [String(server.name), server.status.status])).toEqual([
+        ["fast", "connected"],
+        ["slow", "connected"],
+      ])
+    }),
+  )
+
   it.live("keeps servers a policy denies out of every list until it is lifted", () =>
     Effect.gen(function* () {
       const server = yield* serve({ era: "modern" })
