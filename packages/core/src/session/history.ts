@@ -1,5 +1,5 @@
 import { and, asc, between, desc, eq, gt, gte, inArray, lt, or, sql } from "drizzle-orm"
-import { Message } from "@opencode/ai/effect"
+import { type MediaPart, Message } from "@opencode/ai/effect"
 import { Context, Effect, Exit, Option, Schema, SchemaGetter } from "effect"
 import type { Credential } from "@opencode/schema/credential"
 import type { Model } from "@opencode/schema/model"
@@ -359,6 +359,34 @@ const messageEntries = Effect.fnUntraced(function* (
   )
 })
 
+const recentRows = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  keepID: SessionMessage.ID,
+  beforeSeq: number,
+) {
+  const start = yield* db
+    .select({ seq: SessionMessageTable.seq })
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, keepID)))
+    .get()
+    .pipe(Effect.orDie)
+  if (!start) return undefined
+  return yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        gte(SessionMessageTable.seq, start.seq),
+        lt(SessionMessageTable.seq, beforeSeq),
+      ),
+    )
+    .orderBy(asc(SessionMessageTable.seq))
+    .all()
+    .pipe(Effect.orDie)
+})
+
 /**
  * A summary compaction references its kept messages by `metadata.keepID` instead of storing them, so
  * history rebuilds their text from the messages between that one and the compaction, in memory only (see
@@ -374,29 +402,38 @@ export const recentText = Effect.fnUntraced(function* (
     rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
   ) => Effect.Effect<ReadonlyArray<SessionMessage.MediaInfo>, MessageDecodeError>,
 ) {
-  const start = yield* db
-    .select({ seq: SessionMessageTable.seq })
-    .from(SessionMessageTable)
-    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, keepID)))
-    .get()
-    .pipe(Effect.orDie)
-  if (!start) return undefined
-  const rows = yield* db
-    .select()
-    .from(SessionMessageTable)
-    .where(
-      and(
-        eq(SessionMessageTable.session_id, sessionID),
-        gte(SessionMessageTable.seq, start.seq),
-        lt(SessionMessageTable.seq, beforeSeq),
-      ),
-    )
-    .orderBy(asc(SessionMessageTable.seq))
-    .all()
-    .pipe(Effect.orDie)
+  const rows = yield* recentRows(db, sessionID, keepID, beforeSeq)
+  if (!rows) return undefined
   // The recent text names attachments by mime and name only, so their bytes are never read.
   const kept = yield* decodeRows(db, rows)
   return kept.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")
+})
+
+const loadRecent = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  keepID: SessionMessage.ID,
+  beforeSeq: number,
+) {
+  const rows = yield* recentRows(db, sessionID, keepID, beforeSeq)
+  if (!rows) return { text: undefined, media: [] as ReadonlyArray<MediaPart>, mediaBytes: 0 }
+  const stored = yield* withParts(db, rows)
+  const decoded = yield* Effect.forEach(stored, decodeStoredRow, { concurrency: 1 })
+  const text = decoded.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")
+  // Hydrate only assistant rows so user attachments stay refs; tool-result images with inline URIs skip blob reads.
+  const assistantStored = stored.filter((row) => row.type === "assistant")
+  const hydratedAssistants =
+    assistantStored.length === 0 ? assistantStored : yield* SessionBlob.hydrate(db, assistantStored)
+  const mediaSource =
+    hydratedAssistants === assistantStored
+      ? decoded
+      : yield* Effect.forEach(hydratedAssistants, decodeMessageRow, { concurrency: 1 })
+  const media = SessionRecentText.extractToolImages(mediaSource)
+  const mediaBytes = media.reduce(
+    (sum, part) => sum + (part.media.source.type === "base64" ? part.media.source.data.length : 0),
+    0,
+  )
+  return { text, media, mediaBytes }
 })
 
 const withRecentText = Effect.fnUntraced(function* (
@@ -414,18 +451,16 @@ const withRecentText = Effect.fnUntraced(function* (
   const keepID = compaction.metadata?.keepID
   if (!Schema.is(SessionMessage.ID)(keepID)) return { entries, recent: undefined }
   const hit = cached && cached.compactionID === compaction.id && cached.keepID === keepID
-  const text = hit
-    ? cached.text
-    : yield* recentText(db, sessionID, keepID, first.seq, (db, rows) =>
-        withParts(db, rows).pipe(Effect.flatMap((rows) => Effect.forEach(rows, decodeStoredRow, { concurrency: 1 }))),
-      )
-  const recent: CachedRecent = hit ? cached : { compactionID: compaction.id, keepID, text }
-  if (text === undefined) return { entries, recent }
+  const recent: CachedRecent = hit
+    ? cached
+    : { compactionID: compaction.id, keepID, ...(yield* loadRecent(db, sessionID, keepID, first.seq)) }
+  if (recent.text === undefined) return { entries, recent }
+  const metadata =
+    recent.media.length > 0
+      ? { ...compaction.metadata, recent: recent.text, recentMedia: recent.media }
+      : { ...compaction.metadata, recent: recent.text }
   return {
-    entries: [
-      { ...first, message: { ...compaction, metadata: { ...compaction.metadata, recent: text } } },
-      ...entries.slice(1),
-    ],
+    entries: [{ ...first, message: { ...compaction, metadata } }, ...entries.slice(1)],
     recent,
   }
 })
@@ -683,6 +718,8 @@ interface CachedRecent {
   readonly compactionID: SessionMessage.ID
   readonly keepID: SessionMessage.ID
   readonly text: string | undefined
+  readonly media: ReadonlyArray<MediaPart>
+  readonly mediaBytes: number
 }
 
 interface CachedSession {
@@ -1004,7 +1041,7 @@ const remember = Effect.fnUntraced(function* (
     readonly recent: CachedRecent | undefined
   },
 ) {
-  const bytes = next.rowBytes + (next.recent?.text?.length ?? 0)
+  const bytes = next.rowBytes + (next.recent?.text?.length ?? 0) + (next.recent?.mediaBytes ?? 0)
   const last = next.rows.at(-1)
   dropSession(cache, sessionID)
   if (!last || bytes > limit) {

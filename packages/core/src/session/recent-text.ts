@@ -1,9 +1,11 @@
 export * as SessionRecentText from "./recent-text.js"
 
+import { Media, type MediaPart } from "@opencode/ai/effect"
 import type { SessionMessage } from "./message.js"
 import type { SessionStored } from "./stored.js"
 
 const TOOL_OUTPUT_MAX_CHARS = 1_250
+const BASE64_DATA_URI = /^data:[^,]*;base64,/i
 
 /**
  * The text of the messages a summary compaction kept verbatim. History rebuilds it from `metadata.keepID`;
@@ -11,6 +13,28 @@ const TOOL_OUTPUT_MAX_CHARS = 1_250
  */
 export const kept = (message: SessionMessage.CompactionCompleted) =>
   typeof message.metadata?.recent === "string" ? message.metadata.recent : ""
+
+const isMediaPart = (value: unknown): value is MediaPart =>
+  typeof value === "object" && value !== null && "type" in value && value.type === "media" && "media" in value
+
+/** Inline tool-result images a summary compaction kept in memory alongside its recent text. */
+export const keptMedia = (message: SessionMessage.CompactionCompleted): MediaPart[] =>
+  Array.isArray(message.metadata?.recentMedia) ? message.metadata.recentMedia.filter(isMediaPart) : []
+
+/** Inline `image/*` data-URI tool-result parts from completed tool calls, in order. */
+export const extractToolImages = (messages: ReadonlyArray<SessionMessage.Info | SessionStored.User>): MediaPart[] =>
+  messages.flatMap((message) => {
+    if (message.type !== "assistant") return []
+    return message.content.flatMap((part) => {
+      if (part.type !== "tool" || part.state.status !== "completed") return []
+      return part.state.content.flatMap((item): MediaPart[] => {
+        if (item.type !== "file" || !item.mime.toLowerCase().startsWith("image/")) return []
+        if (!BASE64_DATA_URI.test(item.uri)) return []
+        const data = item.uri.slice(item.uri.indexOf(",") + 1)
+        return [{ type: "media", media: Media.base64(data, item.mime), filename: item.name }]
+      })
+    })
+  })
 
 /** One message as the recent, verbatim part of a summary shows it. Empty for messages that part leaves out. */
 export const messageToText = (message: SessionMessage.Info | SessionStored.User): string => {
