@@ -276,7 +276,7 @@ export const Plugin = {
                     )
                     formatted.set(
                       FileAccess.key(target),
-                      (yield* FileWrite.format(formatter, target, current.bom).pipe(
+                      (yield* FileWrite.format(formatter, target, current.bom, context).pipe(
                         Effect.mapError((error) => fail(`Failed to sync ${target.absolute}`, error)),
                       )) ?? current.text,
                     )

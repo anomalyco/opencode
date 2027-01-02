@@ -36,10 +36,11 @@ export interface Interface {
       | FileDiff.Info
       | { readonly filepath: string; readonly diff: string; readonly files: ReadonlyArray<FileDiff.Info> },
   ) => Effect.Effect<void, Permission.Error | SessionErrors.NotFoundError>
-  /** Write approved text, keeping an existing UTF-8 BOM, then format the file. */
+  /** Write approved text, keeping an existing UTF-8 BOM, then format the file under the shell permission. */
   readonly commit: (
     target: FileAccess.Target,
     content: string,
+    context: FileAccess.Invocation,
   ) => Effect.Effect<Written, Environment.NotFound | Environment.WrongKind | Environment.Failed>
   /** Resolve, approve, write and format a whole file. */
   readonly write: (
@@ -82,8 +83,9 @@ export const format = Effect.fn("FileWrite.format")(function* (
   formatter: Formatter.Interface,
   target: FileAccess.Target,
   bom: boolean,
+  context: FileAccess.Invocation,
 ) {
-  if (!(yield* formatter.file(target))) return undefined
+  if (!(yield* formatter.file(target, context))) return undefined
   return yield* FileMutation.syncTextBom(target.environment.files, target.absolute, bom)
 })
 
@@ -104,9 +106,13 @@ const layer = Layer.effect(
     const serviceAuthorize: Interface["authorize"] = (target, context, preview) =>
       authorize(permission, target, context, preview)
 
-    const commit = Effect.fn("FileWrite.commit")(function* (target: FileAccess.Target, content: string) {
+    const commit = Effect.fn("FileWrite.commit")(function* (
+      target: FileAccess.Target,
+      content: string,
+      context: FileAccess.Invocation,
+    ) {
       const written = yield* fileMutation.writeTextPreservingBom({ target, content })
-      const formatted = yield* format(formatter, target, written.bom)
+      const formatted = yield* format(formatter, target, written.bom, context)
       if (formatted === undefined) return written
       return { ...written, formatted } satisfies Written
     })
@@ -119,7 +125,7 @@ const layer = Layer.effect(
         const status = current ? "modified" : "added"
         const preview = fileDiff(resolved.resource, before, Bom.split(input.content).text, status)
         yield* serviceAuthorize(resolved, context, preview)
-        const written: Written = yield* commit(resolved, input.content)
+        const written: Written = yield* commit(resolved, input.content, context)
         const diff =
           written.formatted === undefined ? preview : fileDiff(written.resource, before, written.formatted, status)
         return { ...written, diff }
