@@ -1155,15 +1155,27 @@ pub fn format_seconds_tag(seconds: f64) -> String {
     }
 }
 
-/// Validate aspect ratio strings (`<number>:<number>`, e.g. `16:9` or `1.5:1`).
-pub fn is_valid_aspect_ratio(value: &str) -> bool {
-    let Some((w, h)) = value.split_once(':') else {
-        return false;
-    };
-    is_unsigned_decimal(w) && is_unsigned_decimal(h)
+/// Parse a positive, finite aspect ratio string (`<number>:<number>`, e.g. `16:9` or `1.5:1`).
+pub(crate) fn parse_aspect(value: &str) -> Option<f64> {
+    let (w, h) = value.split_once(':')?;
+    if !is_unsigned_decimal(w) || !is_unsigned_decimal(h) {
+        return None;
+    }
+    let w: f64 = w.parse().ok()?;
+    let h: f64 = h.parse().ok()?;
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let ratio = w / h;
+    (ratio.is_finite() && ratio > 0.0).then_some(ratio)
 }
 
-fn is_unsigned_decimal(s: &str) -> bool {
+/// Validate aspect ratio strings (`<number>:<number>`, e.g. `16:9` or `1.5:1`).
+pub fn is_valid_aspect_ratio(value: &str) -> bool {
+    parse_aspect(value).is_some()
+}
+
+pub(crate) fn is_unsigned_decimal(s: &str) -> bool {
     if s.is_empty() {
         return false;
     }

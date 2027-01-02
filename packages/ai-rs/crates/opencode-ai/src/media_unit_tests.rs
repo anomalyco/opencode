@@ -1093,6 +1093,319 @@ fn image_sizing_fits_aspect_ratio_limits_and_nearest() {
     );
 }
 
+#[test]
+fn image_sizing_repairs_max_ratio_and_adversarial_limits() {
+    let gpt_image_2 = Limits {
+        multiple: 16,
+        min_edge: None,
+        max_edge: Some(3840),
+        min_pixels: Some(655_360),
+        max_pixels: Some(8_294_400),
+        max_ratio: Some(3.0),
+    };
+
+    assert_eq!(
+        image_sizing::fit(
+            Shape {
+                aspect: Some("1:3"),
+                resolution: Some("1.5K"),
+            },
+            gpt_image_2,
+        ),
+        Size {
+            width: 896,
+            height: 2656,
+        }
+    );
+    assert_eq!(
+        image_sizing::fit(
+            Shape {
+                aspect: Some("3:1"),
+                resolution: Some("1.5K"),
+            },
+            gpt_image_2,
+        ),
+        Size {
+            width: 2656,
+            height: 896,
+        }
+    );
+
+    let aspects = [
+        "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "9:21", "1:3", "3:1", "4:1",
+        "1:4", "10:1", "1:10", "2.99:1", "1:2.99", "3.01:1", "1:3.01",
+    ];
+    let resolutions = [
+        None,
+        Some("0.25K"),
+        Some("0.5K"),
+        Some("0.75K"),
+        Some("1K"),
+        Some("1.25K"),
+        Some("1.5K"),
+        Some("2K"),
+        Some("3K"),
+        Some("4K"),
+        Some("8K"),
+    ];
+    for aspect in aspects {
+        for resolution in resolutions {
+            let size = image_sizing::fit(
+                Shape {
+                    aspect: Some(aspect),
+                    resolution,
+                },
+                gpt_image_2,
+            );
+            let pixels = (size.width as u64) * (size.height as u64);
+            let long = size.width.max(size.height) as f64;
+            let short = size.width.min(size.height) as f64;
+            assert_eq!(size.width % 16, 0);
+            assert_eq!(size.height % 16, 0);
+            assert!(size.width.max(size.height) <= 3840);
+            assert!((655_360..=8_294_400).contains(&pixels));
+            assert!(long / short <= 3.0);
+        }
+    }
+
+    let capped = image_sizing::fit(
+        Shape {
+            aspect: Some("1:10"),
+            resolution: None,
+        },
+        Limits {
+            max_pixels: Some(500_000),
+            max_ratio: Some(3.0),
+            ..Limits::multiple(16)
+        },
+    );
+    let capped_long = capped.width.max(capped.height) as f64;
+    let capped_short = capped.width.min(capped.height) as f64;
+    assert_eq!(capped.width % 16, 0);
+    assert_eq!(capped.height % 16, 0);
+    assert!((capped.width as u64) * (capped.height as u64) <= 500_000);
+    assert!(capped_long / capped_short <= 3.0);
+
+    assert_eq!(
+        image_sizing::fit(
+            Shape {
+                aspect: Some("1:20"),
+                resolution: None,
+            },
+            Limits {
+                max_pixels: Some(3500),
+                max_ratio: Some(10.0),
+                ..Limits::multiple(16)
+            },
+        ),
+        Size {
+            width: 16,
+            height: 160,
+        }
+    );
+
+    assert_eq!(
+        image_sizing::fit(
+            Shape {
+                aspect: Some("1:3"),
+                resolution: None,
+            },
+            Limits {
+                min_pixels: Some(100_000),
+                max_pixels: Some(105_000),
+                max_ratio: Some(2.5),
+                ..Limits::multiple(16)
+            },
+        ),
+        Size {
+            width: 208,
+            height: 496,
+        }
+    );
+
+    for max_ratio in [1.4, 2.5] {
+        let portrait = format!("1:{max_ratio}");
+        let landscape = format!("{max_ratio}:1");
+        let pair = ["1:5", "5:1", portrait.as_str(), landscape.as_str()];
+        for aspect in pair {
+            for resolution in ["0.5K", "1K", "1.5K", "2K"] {
+                let limits = Limits {
+                    max_ratio: Some(max_ratio),
+                    ..gpt_image_2
+                };
+                let size = image_sizing::fit(
+                    Shape {
+                        aspect: Some(aspect),
+                        resolution: Some(resolution),
+                    },
+                    limits,
+                );
+                let pixels = (size.width as u64) * (size.height as u64);
+                let long = size.width.max(size.height) as f64;
+                let short = size.width.min(size.height) as f64;
+                assert_eq!(size.width % 16, 0);
+                assert_eq!(size.height % 16, 0);
+                assert!((655_360..=8_294_400).contains(&pixels));
+                assert!(long / short <= max_ratio);
+            }
+        }
+    }
+
+    for invalid_ratio in [0.5, f64::NAN] {
+        assert_eq!(
+            image_sizing::fit(
+                Shape {
+                    aspect: Some("4:1"),
+                    resolution: None,
+                },
+                Limits {
+                    max_ratio: Some(invalid_ratio),
+                    ..Limits::multiple(16)
+                },
+            ),
+            Size {
+                width: 2048,
+                height: 512,
+            }
+        );
+    }
+}
+
+#[test]
+fn image_sizing_rejects_degenerate_shapes_and_aspect_validation() {
+    use crate::media::protocol::is_valid_aspect_ratio;
+
+    let gpt_image_2 = Limits {
+        multiple: 16,
+        min_edge: None,
+        max_edge: Some(3840),
+        min_pixels: Some(655_360),
+        max_pixels: Some(8_294_400),
+        max_ratio: Some(3.0),
+    };
+    let standard = [
+        Size {
+            width: 1024,
+            height: 1024,
+        },
+        Size {
+            width: 1536,
+            height: 1024,
+        },
+        Size {
+            width: 1024,
+            height: 1536,
+        },
+    ];
+    let route = MediaIdentity::new("test", "Test", "test");
+
+    assert!(is_valid_aspect_ratio("16:9"));
+    assert!(is_valid_aspect_ratio("1.5:1"));
+    assert!(is_valid_aspect_ratio("1:1"));
+
+    let overflow_w = format!("{}:1", "9".repeat(310));
+    let overflow_h = format!("1:{}", "9".repeat(310));
+    let overflow_both = format!("{}:{}", "9".repeat(310), "9".repeat(310));
+    let bad_aspects = [
+        "0:0",
+        "0:1",
+        "1:0",
+        "0.0:1",
+        "1:0.0",
+        "-1:2",
+        "1:-2",
+        "-1:-2",
+        "1.5:0",
+        "abc",
+        "16:9:4",
+        "NaN:1",
+        overflow_w.as_str(),
+        overflow_h.as_str(),
+        overflow_both.as_str(),
+    ];
+    for aspect in bad_aspects {
+        assert!(!is_valid_aspect_ratio(aspect), "aspect={aspect}");
+        assert!(image_sizing::parse_aspect(aspect).is_none());
+        let shape = Shape {
+            aspect: Some(aspect),
+            resolution: None,
+        };
+        assert_eq!(
+            image_sizing::fit(shape, gpt_image_2),
+            Size {
+                width: 1024,
+                height: 1024,
+            }
+        );
+        assert_eq!(
+            image_sizing::nearest(shape, &standard),
+            Size {
+                width: 1024,
+                height: 1024,
+            }
+        );
+        let err = image_sizing::exact(route, shape, gpt_image_2).unwrap_err();
+        assert!(matches!(err.reason(), AiErrorReason::Unsupported { .. }));
+    }
+
+    let overflow_res = format!("1{}K", "0".repeat(200));
+    let ov = overflow_res.as_str();
+    let bad_resolutions = ["0K", "0.0k", "-1K", "NaNK", "abc", ov];
+    for resolution in bad_resolutions {
+        assert!(image_sizing::tier(resolution).is_none());
+        let shape = Shape {
+            aspect: None,
+            resolution: Some(resolution),
+        };
+        assert_eq!(
+            image_sizing::fit(shape, gpt_image_2),
+            Size {
+                width: 1024,
+                height: 1024,
+            }
+        );
+        assert_eq!(
+            image_sizing::nearest(shape, &standard),
+            Size {
+                width: 1024,
+                height: 1024,
+            }
+        );
+        let err = image_sizing::exact(route, shape, gpt_image_2).unwrap_err();
+        assert!(matches!(err.reason(), AiErrorReason::Unsupported { .. }));
+    }
+}
+
+#[tokio::test]
+async fn validate_image_request_rejects_zero_and_overflow_aspect_ratios() {
+    use crate::schema::options::AspectRatio;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_ref = calls.clone();
+    let client = Client::builder()
+        .transport(Arc::new(CaptureTransport(move |_| {
+            calls_ref.fetch_add(1, Ordering::SeqCst);
+            static_http_response(200, &[], Bytes::new())
+        })))
+        .build()
+        .unwrap();
+    let model = google::Google::from_env()
+        .api_key("test")
+        .image("gemini-2.5-flash-image");
+    let overflow = format!("{}:1", "9".repeat(310));
+    let ov = overflow.as_str();
+    for aspect in ["0:0", "0:1", "1:0", "0.0:1", "1:0.0", ov] {
+        let req = ImageRequest::new(model.clone(), "hi").aspect(AspectRatio::from(aspect));
+        let err = client.image().generate(req).await.unwrap_err();
+        assert!(
+            matches!(err.reason(), AiErrorReason::InvalidRequest { .. }),
+            "aspect={aspect}, got {:?}",
+            err.reason()
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
 // ===========================================================================
 // 3. image-job.test.ts (all 6 scenarios with custom queued image protocol)
 // ===========================================================================
@@ -2572,8 +2885,8 @@ fn media_protocol_google_images_and_sizing_edge_cases() {
         },
         Limits::multiple(16),
     );
-    assert_eq!(zero.width, 16);
-    assert_eq!(zero.height, u32::MAX);
+    assert_eq!(zero.width, 1024);
+    assert_eq!(zero.height, 1024);
     let huge = image_sizing::fit(
         Shape {
             aspect: Some("1000000000000:1"),

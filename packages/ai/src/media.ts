@@ -54,9 +54,19 @@ export type Source = Schema.Schema.Type<typeof Source>
 // Kind, Info
 // ---------------------------------------------------------------------------
 
+const ASPECT_RATIO = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/
+
 export type AspectRatio = `${number}:${number}`
 export const AspectRatio = Schema.declare<AspectRatio>(
-  (value): value is AspectRatio => typeof value === "string" && /^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/.test(value),
+  (value): value is AspectRatio => {
+    if (typeof value !== "string") return false
+    const match = ASPECT_RATIO.exec(value)
+    if (match === null) return false
+    const width = Number(match[1])
+    const height = Number(match[2])
+    const ratio = width / height
+    return width > 0 && height > 0 && Number.isFinite(ratio) && ratio > 0
+  },
   { title: "Media.AspectRatio" },
 )
 
