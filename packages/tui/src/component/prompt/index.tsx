@@ -1475,6 +1475,12 @@ export function Prompt(props: PromptProps) {
     }
 
     const target = sessionID
+    // The session environment is shared by all attached terminals. Only a sender
+    // should replace it. Creation already sets it before admitting the first turn.
+    const syncEnvironment = async () => {
+      if (newSession || terminalEnvironment.variables === undefined) return
+      await client.api.session.environment({ sessionID: target, variables: terminalEnvironment.variables })
+    }
     const prepareAgent = async () => {
       if (!session) {
         await data.session.sync(target)
@@ -1493,6 +1499,7 @@ export function Prompt(props: PromptProps) {
       })
     }
     const commitSelection = async () => {
+      await syncEnvironment()
       await prepareAgent()
       await commitModel()
     }
@@ -1519,7 +1526,10 @@ export function Prompt(props: PromptProps) {
       })
     if (currentMode === "shell") {
       move.startSubmit()
-      const send = () => client.api.session.shell({ sessionID: target, command: inputText })
+      const send = async () => {
+        await syncEnvironment()
+        return client.api.session.shell({ sessionID: target, command: inputText })
+      }
       void (newSession ? newSession.gate.then(send) : send()).catch((error) =>
         newSession ? newSession.recover(error) : fail("Failed to run shell command", error),
       )
@@ -1582,7 +1592,10 @@ export function Prompt(props: PromptProps) {
           // Commit the captured selection after earlier admissions, including
           // compaction setup. Cached state may still precede their SSE echoes;
           // the server makes an unchanged selection a no-op.
-          prepare: commitModel,
+          prepare: async () => {
+            await syncEnvironment()
+            await commitModel()
+          },
         })
         .catch((error) => (newSession ? newSession.recover(error) : fail("Failed to send prompt", error)))
       if (pendingEditorSelection) editor.markSelectionSent()
