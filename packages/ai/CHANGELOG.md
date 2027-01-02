@@ -138,6 +138,7 @@ Covers changes since `2.5.1` (including changes first released in `2.6.0`–`2.6
 - **OpenAI Chat stream errors:** provider error frames with a string `error` or an error object without a `message` now decode and classify with the same fallback message as `opencode-ai`, and only integer `error.code` values in `100..=599` are treated as HTTP statuses so provider error codes (such as `0`, `1261`, or `400003`) keep their classification.
 - **OpenRouter:** replay `reasoning` and `reasoning_details` after tool calls even when the model declares `reasoning_content`.
 - **Amazon Bedrock:** `apiKey: false` sends no credential (no bearer token, no SigV4 signature) and keeps the caller's `authorization` header, instead of failing with `bearer is not a function`.
+- **Node HTTP transport:** classify undici header and body timeouts as `Timeout` instead of `Network`.
 - Enable prompt cache breakpoints for Claude on Microsoft Foundry through Azure Messages.
 - Default Responses image detail to `auto` for user messages and tool results so strict providers accept them.
 - **Open Responses:** the shared parser now streams raw reasoning as `response.reasoning_text.delta` events arrive instead of waiting for `response.reasoning_text.done`.
