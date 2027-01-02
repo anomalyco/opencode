@@ -1,12 +1,17 @@
-import { expect } from "bun:test"
+import { describe, expect } from "bun:test"
+import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
+import { Location } from "@opencode/core/location"
 import { Permission } from "@opencode/core/permission"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginPromise } from "@opencode/core/plugin/promise"
+import { Session } from "@opencode/core/session"
+import { SessionSchema } from "@opencode/core/session/schema"
 import { Tool } from "@opencode/core/tool"
 import type { PermissionDomain } from "@opencode/plugin/promise/permission"
-import { Session } from "@opencode/schema/session"
-import { Cause, Effect, Exit, Layer, Option } from "effect"
+import { SessionMessage } from "@opencode/schema/session-message"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect"
 import { testEffect } from "../lib/effect"
 import { makePluginTestLayer } from "./fixture"
 
@@ -37,7 +42,7 @@ const permission = Layer.succeed(
 )
 
 const it = testEffect(makePluginTestLayer(permission))
-const sessionID = Session.ID.make("ses_plugin_permission")
+const sessionID = SessionSchema.ID.make("ses_plugin_permission")
 
 it.live("Effect plugins assert permissions and receive outcomes as tool errors", () =>
   Effect.gen(function* () {
@@ -92,3 +97,118 @@ it.live("Promise plugins assert permissions with plain input", () =>
     expect(yield* assert("declined")).toBeInstanceOf(Permission.DeclinedError)
   }),
 )
+
+const real = testEffect(makePluginTestLayer(null))
+
+const registerReadTool = Effect.fn(function* (settled?: Deferred.Deferred<void>) {
+  const plugins = yield* Plugin.Service
+  yield* PluginPromise.fromPromise({
+    id: "promise-permission-tool",
+    async setup(context) {
+      await context.permission.hook("evaluate", async (event) => {
+        if (event.action === "read" && event.resources.some((resource) => resource.endsWith("secret.txt"))) {
+          event.effect = "ask"
+        }
+      })
+      await context.tool.transform((editor) => {
+        editor.add({
+          name: "read_secret",
+          description: "Read a file after asserting read permission",
+          input: {
+            type: "object",
+            properties: { path: { type: "string" } },
+            required: ["path"],
+            additionalProperties: false,
+          },
+          options: { codemode: false },
+          execute: async (input, call) => {
+            const target = (input as { path: string }).path
+            try {
+              await context.permission.assert({
+                sessionID: call.sessionID,
+                agent: call.agent,
+                action: "read",
+                resources: [target],
+              })
+            } finally {
+              if (settled) Effect.runSync(Deferred.succeed(settled, undefined))
+            }
+            return { content: `read:${target}` }
+          },
+        })
+      })
+    },
+  }).effect(yield* PluginHost.make(plugins, "test"))
+})
+
+describe("Promise tool permission.assert", () => {
+  real.live("applies Permission.Unattended rules instead of opening an interactive ask", () =>
+    Effect.gen(function* () {
+      const permissions = yield* Permission.Service
+      const sessions = yield* Session.Service
+      const tools = yield* Tool.Service
+      const location = yield* Location.Service
+      yield* registerReadTool()
+      const session = yield* sessions.create({
+        location: Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
+        permissions: [{ action: "*", resource: "*", effect: "allow" }],
+      })
+      const snapshot = yield* tools.snapshot()
+      const call = () =>
+        snapshot.execute({
+          sessionID: session.id,
+          agent: Agent.defaultID,
+          messageID: SessionMessage.ID.create(),
+          call: { type: "tool-call", id: "call_unattended", name: "read_secret", input: { path: "secret.txt" } },
+        })
+
+      const denied = yield* call().pipe(Effect.provideService(Permission.Unattended, []), Effect.exit)
+      const error = Option.getOrUndefined(Exit.findErrorOption(denied))
+      expect(error).toBeInstanceOf(Tool.Error)
+      expect(error?.message).toBe("Permission read needs approval, and nobody is present to give it")
+      expect(yield* permissions.forSession(session.id)).toEqual([])
+
+      const allowed = yield* call().pipe(
+        Effect.provideService(Permission.Unattended, [{ action: "read", resource: "*", effect: "allow" }]),
+      )
+      expect(allowed.content).toEqual([{ type: "text", text: "read:secret.txt" }])
+      expect(yield* permissions.forSession(session.id)).toEqual([])
+    }),
+  )
+
+  real.live("cancels a pending interactive ask when the tool fiber is interrupted", () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const permissions = yield* Permission.Service
+      const sessions = yield* Session.Service
+      const tools = yield* Tool.Service
+      const location = yield* Location.Service
+      const settled = yield* Deferred.make<void>()
+      yield* registerReadTool(settled)
+      const session = yield* sessions.create({
+        location: Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
+        permissions: [{ action: "*", resource: "*", effect: "allow" }],
+      })
+      const asked = yield* Deferred.make<void>()
+      yield* bus.listen((event) =>
+        event.type === Permission.Event.Asked.type ? Deferred.succeed(asked, undefined).pipe(Effect.asVoid) : Effect.void,
+      )
+      const snapshot = yield* tools.snapshot()
+      const fiber = yield* snapshot
+        .execute({
+          sessionID: session.id,
+          agent: Agent.defaultID,
+          messageID: SessionMessage.ID.create(),
+          call: { type: "tool-call", id: "call_interrupt", name: "read_secret", input: { path: "secret.txt" } },
+        })
+        .pipe(Effect.forkChild({ startImmediately: true }))
+
+      yield* Deferred.await(asked)
+      expect((yield* permissions.forSession(session.id)).length).toBe(1)
+
+      yield* Fiber.interrupt(fiber)
+      yield* Deferred.await(settled)
+      expect(yield* permissions.forSession(session.id)).toEqual([])
+    }),
+  )
+})
