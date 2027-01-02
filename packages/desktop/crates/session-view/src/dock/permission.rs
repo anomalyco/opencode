@@ -326,14 +326,11 @@ fn permission_card_frame(
     let mut header = None;
     let mut footer = if let Some(source) = source {
         let heading = row().center_y().gap(8.0).child(prompt).child(source);
-        if let Some(script) = script {
+        if details.is_some() || script.is_some() {
             header = Some(heading.w_full());
-            let body = col().grow(1.0).min_w(0.0).gap(10.0).children(details).child(script);
+            let body = col().grow(1.0).min_w(0.0).gap(10.0).children(details).children(script);
             details = Some(row().w_full().child(el().w(ICON_W + 8.0)).child(body));
             footer
-        } else if let Some(details) = details.take() {
-            header = Some(heading.w_full());
-            footer.child(row().grow(1.0).min_w(200.0).child(el().w(ICON_W + 8.0)).child(details.grow(1.0).min_w(0.0).shrink()))
         } else {
             footer.child(heading.grow(1.0).min_w(250.0))
         }
