@@ -31,6 +31,9 @@ const tests = [
   String.raw`\not\rightarrow`,
   String.raw`x\in[0,1]`,
   String.raw`[-1,1]`,
+  "\\begin{aligned}x &= 1 \\\\\n[A, B] &= C\\end{aligned}",
+  "\\begin{aligned}x &= 1 \\\\ [A, B] &= C\\end{aligned}",
+  "\\begin{aligned}x &= 1 \\\\[2pt] y &= C\\end{aligned}",
   // layout.test.ts
   ...[String.raw`\sqrt{x}`, String.raw`\begin{pmatrix}a&b\\c&d\end{pmatrix}`, String.raw`\underbrace{abcd}`, String.raw`\overbrace{abcd}`, String.raw`\sum`].flatMap(
     (source) => [source, ...["^{}", "_{}", "^{}_{}"].map((scripts) => source + scripts)],
