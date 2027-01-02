@@ -69,7 +69,18 @@ export const Type: Schema.Codec<Type> = Schema.Union([
 ]).annotate({ identifier: "Model.Type" })
 
 export const Settings = Schema.StructWithRest(
-  Schema.Struct(Struct.pick(Provider.Settings.schema.fields, ["compaction", "cache", "encoding"])),
+  // WHY (pQp): compactionThreshold and compactionThresholdPercent are listed next to compaction
+  // so a model-level value can replace the provider-level one through the existing settings merge
+  // (Provider.modelSettings + mergeOverlay) - no second inheritance mechanism is introduced.
+  Schema.Struct(
+    Struct.pick(Provider.Settings.schema.fields, [
+      "compaction",
+      "compactionThreshold",
+      "compactionThresholdPercent",
+      "cache",
+      "encoding",
+    ]),
+  ),
   // Provider packages may define arbitrary model-level options beyond OpenCode's shared compaction policy.
   [Schema.Record(Schema.String, Schema.Any)],
 ).annotate({ identifier: "Model.Settings" })
