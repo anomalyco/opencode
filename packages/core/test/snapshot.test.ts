@@ -459,6 +459,55 @@ describe.concurrent("Snapshot", () => {
     ),
   )
 
+  // Only a case-insensitive filesystem (Windows CI) can lose the file; elsewhere the two names are separate files.
+  testEffect(Layer.empty).live("undoes and redoes a change to only the case of a file name", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const project = path.join(tmp.path, "project")
+        const upper = RelativePath.make("Button.tsx")
+        const lower = RelativePath.make("button.tsx")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(project)
+          await fs.writeFile(path.join(project, upper), "one\n")
+          await initGit(project, true)
+        })
+        const names = Effect.promise(async () =>
+          (await fs.readdir(project)).filter((name) => name.toLowerCase() === lower),
+        )
+        yield* Effect.gen(function* () {
+          const snapshot = yield* Snapshot.Service
+          const before = yield* snapshot.capture()
+          yield* Effect.promise(() => fs.rename(path.join(project, upper), path.join(project, "tmp.tsx")))
+          // Git only records the new case when a capture sees the file under another name first.
+          yield* snapshot.capture()
+          yield* Effect.promise(() => fs.rename(path.join(project, "tmp.tsx"), path.join(project, lower)))
+          const after = yield* snapshot.capture()
+          if (!before || !after) throw new globalThis.Error("capture failed")
+
+          yield* snapshot.restore({
+            files: new Map([
+              [upper, before],
+              [lower, before],
+            ]),
+          })
+          expect(yield* names).toEqual([upper])
+          expect(yield* read(path.join(project, upper))).toBe("one\n")
+          expect(yield* snapshot.capture()).toBe(before)
+
+          yield* snapshot.restore({
+            files: new Map([
+              [upper, after],
+              [lower, after],
+            ]),
+          })
+          expect(yield* names).toEqual([lower])
+          expect(yield* read(path.join(project, lower))).toBe("one\n")
+          expect(yield* snapshot.capture()).toBe(after)
+        }).pipe(Effect.provide(snapshotLayer(tmp.path, project)))
+      }),
+    ),
+  )
+
   testEffect(Layer.empty).live("applies availability transforms", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
