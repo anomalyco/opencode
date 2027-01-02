@@ -343,7 +343,11 @@ fn ask_tmux(tui: &Tui) {
     let pane = std::env::var("TMUX_PANE").unwrap_or_default();
     // A tmux that cannot be asked passes nothing; that is no error to show.
     let ask = async move {
-        let tmux = |args: &[&str]| tokio::process::Command::new("tmux").args(args).output();
+        let tmux = |args: &[&str]| {
+            let mut command = tokio::process::Command::new("tmux");
+            opencode_util::strip_otel_env(command.as_std_mut());
+            command.args(args).output()
+        };
         let client = tmux(&["display-message", "-p", "-t", &pane, "#{client_termtype}\t#{client_termfeatures}"]).await;
         let passthrough = tmux(&["show-options", "-Apv", "-t", &pane, "allow-passthrough"]).await;
         Ok::<_, std::convert::Infallible>(match (client, passthrough) {

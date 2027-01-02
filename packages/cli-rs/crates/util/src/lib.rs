@@ -24,6 +24,20 @@ pub fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Removes inherited `OTEL_*` variables (ASCII case-insensitive) so collector credentials and telemetry config do
+/// not leak to child processes.
+pub fn strip_otel_env(command: &mut std::process::Command) {
+    for (name, _) in std::env::vars_os() {
+        if is_otel_env(&name) {
+            command.env_remove(name);
+        }
+    }
+}
+
+fn is_otel_env(name: &std::ffi::OsStr) -> bool {
+    name.as_encoded_bytes().get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"OTEL_"))
+}
+
 /// A `serde_json::Value` object, like a TS object literal: `json_object!{ "type": "status", "error"?: error }`.
 /// A key marked `?` takes an `Option` and is left out when it is `None`, as `JSON.stringify` drops `undefined`.
 /// `..value` spreads the members of an object value, as `...value` does; other values add nothing.
@@ -80,5 +94,20 @@ mod tests {
         assert_eq!(outer["part"].as_object().unwrap().len(), 1);
         let copied = json_object! { "part": outer };
         assert_ne!(copied["part"]["part"]["state"]["content"].as_str().unwrap().as_ptr(), buffer);
+    }
+
+    #[test]
+    fn is_otel_env_matches_prefix_case_insensitively() {
+        let cases = [
+            ("OTEL_EXPORTER_OTLP_HEADERS", true),
+            ("otel_foo", true),
+            ("Otel_", true),
+            ("OTEL", false),
+            ("MY_OTEL_X", false),
+            ("", false),
+        ];
+        for (name, expected) in cases {
+            assert_eq!(super::is_otel_env(std::ffi::OsStr::new(name)), expected, "{name}");
+        }
     }
 }

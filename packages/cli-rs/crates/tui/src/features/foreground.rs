@@ -65,6 +65,7 @@ pub fn run(tui: &Tui, program: abi::Foreground, alive: Box<dyn Fn() -> bool>, re
                 return answer.send(Err("the plugin that asked for the program is no longer active".to_owned()));
             }
             let mut command = std::process::Command::new(&program.command);
+            opencode_util::strip_otel_env(&mut command);
             command.args(&program.args);
             if let Some(cwd) = &cwd {
                 command.current_dir(cwd);

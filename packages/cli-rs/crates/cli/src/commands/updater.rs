@@ -500,9 +500,11 @@ fn release_request(kind: InstallKind) -> Result<reqwest::RequestBuilder, String>
 }
 
 async fn fetch_winget() -> Result<Release, String> {
+    let mut command = Command::new("winget");
+    opencode_util::strip_otel_env(command.as_std_mut());
     let output = tokio::time::timeout(
         WINGET_TIMEOUT,
-        Command::new("winget")
+        command
             .args(WINGET_ARGS)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
