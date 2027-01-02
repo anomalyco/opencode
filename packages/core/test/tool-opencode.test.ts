@@ -2,10 +2,13 @@ import { $ } from "bun"
 import { expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
+import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
+import { CodeModeInstructions } from "@opencode/core/codemode/instructions"
 import { Database } from "@opencode/core/database/database"
 import { Environment } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
 import { Permission } from "@opencode/core/permission"
+import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
@@ -309,13 +312,56 @@ it.effect("adapts the worktree session_move hint to execute, direct tools, or ne
         })
         .pipe(Effect.map((event) => event.system.map((part) => part.text)))
 
-    expect(yield* trigger({ execute: { description: "execute", input: {} } })).toEqual([
-      "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory.",
-    ])
+    expect(yield* trigger({ execute: { description: "execute", input: {} } })).toEqual([])
     expect(yield* trigger({ opencode_session_move: { description: "move", input: {} } })).toEqual([
       "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider calling `opencode_session_move` to make the worktree the session's working directory.",
     ])
     expect(yield* trigger({ read: { description: "read", input: {} } })).toEqual([])
+  }),
+)
+
+it.effect("ties Code Mode worktree guidance to the available move tool", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const hooks = yield* PluginHooks.Service
+    const registry = yield* Tool.Service
+    yield* OpenCodeTools.Plugin.effect(yield* PluginHost.make(plugins, "test"))
+    const model = Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("alpha") })
+    const guidance = "When you create a worktree outside the current working directory"
+    const advertised = Effect.fnUntraced(function* (snapshot: Tool.Snapshot) {
+      expect(snapshot.definitions.map((tool) => tool.name)).toContain("execute")
+      const event = yield* hooks.trigger("session", "context", {
+        sessionID: Session.ID.make("ses_opencode_hint"),
+        agent: toolIdentity.agent,
+        model,
+        system: [],
+        messages: [],
+        tools: Object.fromEntries(
+          snapshot.definitions.map((tool) => [tool.name, { description: tool.description, input: tool.inputSchema }]),
+        ),
+        options: {},
+      })
+      const catalog = snapshot.codeModeCatalog
+      const text = catalog === undefined ? "" : CodeModeInstructions.render(CodeModeCatalog.build(catalog))
+      return [text, ...event.system.map((part) => part.text)].join("\n")
+    })
+
+    const allowed = yield* advertised(yield* registry.snapshot())
+    expect(allowed).toContain("tools.opencode.session.move")
+    expect(allowed).toContain(guidance)
+
+    const denied = yield* advertised(
+      yield* registry.snapshot(
+        PermissionPolicy.fromRules([{ action: "opencode_session_move", resource: "*", effect: "deny" }]),
+      ),
+    )
+    expect(denied).not.toContain("tools.opencode.session.move")
+    expect(denied).not.toContain(guidance)
+
+    yield* registry.transform((editor) => editor.remove("opencode_session_move"))
+    const removed = yield* advertised(yield* registry.snapshot())
+    expect(removed).not.toContain("tools.opencode.session.move")
+    expect(removed).not.toContain(guidance)
   }),
 )
 
