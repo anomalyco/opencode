@@ -19,9 +19,9 @@ use crate::machine::write_behind as wb;
 use crate::{Cmd, StorageError};
 
 use super::coalesce::{
-    DocValue, close_idb_buffers, fail_queued_caches, fail_queued_docs, fail_queued_previews,
-    handle_batch_failure, settle_closed_caches, settle_closed_docs, settle_closed_previews,
-    write_caches_batch, write_docs_batch, write_previews_batch,
+    DocValue, close_idb_buffers, fail_inflight_idb_buffers, fail_queued_caches, fail_queued_docs,
+    fail_queued_previews, handle_batch_failure, settle_closed_caches, settle_closed_docs,
+    settle_closed_previews, write_caches_batch, write_docs_batch, write_previews_batch,
 };
 use super::{Web, gc_event, idb_cmd, lock_cache, now_ms, offline};
 
@@ -177,6 +177,7 @@ fn run_idb_effect(web: &Rc<RefCell<Web>>, effect: IdbEffect) {
             web_sys::console::warn_1(
                 &"opencode-storage: IndexedDB connection lost; will reopen on next operation".into(),
             );
+            fail_inflight_idb_buffers(web);
         }
         IdbEffect::MarkUnavailable => {
             mark_docs_index_ready(web);
@@ -403,7 +404,7 @@ pub(crate) fn note_connection_error(web: &Rc<RefCell<Web>>, db: &IdbDatabase, ms
         return;
     }
     let name = msg.split_once(':').map_or(msg, |(n, _)| n);
-    if matches!(name, "InvalidStateError" | "UnknownError") {
+    if matches!(name, "InvalidStateError" | "UnknownError" | "AbortError" | "TransactionInactiveError") {
         dispatch_idb(web, IdbEvent::ConnectionLost(db.clone()));
     }
 }
@@ -497,12 +498,23 @@ pub(super) fn write_batch_isolated(
         }
     };
     let done_web = web.clone();
-    wire_tx(web, &tx, track, "IndexedDB batch write failed", move |res| match res {
-        Ok(()) => {
-            crate::note_write(None);
-            on_done(BatchOutcome::Committed);
+    let tx_db = tx.db();
+    wire_tx(web, &tx, track, "IndexedDB batch write failed", move |res| {
+        let superseded = match &done_web.borrow().idb {
+            Idb::Open(cur) => *cur != tx_db,
+            Idb::Reopening(_) => true,
+            _ => false,
+        };
+        match res {
+            Ok(()) => {
+                if !superseded {
+                    crate::note_write(None);
+                }
+                on_done(BatchOutcome::Committed);
+            }
+            Err((msg, _)) if superseded => on_done(BatchOutcome::Failed(msg)),
+            Err(err) => handle_batch_failure(&done_web, store_name, err, entries, on_done),
         }
-        Err(err) => handle_batch_failure(&done_web, store_name, err, entries, on_done),
     });
 }
 
